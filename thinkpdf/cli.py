@@ -12,6 +12,7 @@ from .core.pipeline import pdf_to_markdown
 from .core.models import Options
 from .cache.cache_manager import CacheManager
 from .logger import logger
+from . import __version__
 
 try:
     from rich.console import Console
@@ -78,7 +79,7 @@ Examples:
     )
     parser.add_argument("--password", help="Password for encrypted PDFs", default=None)
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
-    parser.add_argument("--version", action="version", version="thinkpdf 1.0.2")
+    parser.add_argument("--version", action="version", version=f"thinkpdf {__version__}")
 
     return parser
 
@@ -149,15 +150,13 @@ def convert_single_file(
             if progress_callback:
                 progress_callback(done, total)
 
-        pdf_to_markdown(
+        markdown = pdf_to_markdown(
             input_pdf=str(input_path),
             output_md=str(output_path),
             options=options,
             progress_cb=progress if verbose else None,
             pdf_password=password,
         )
-
-        markdown = output_path.read_text(encoding="utf-8")
 
         if cache:
             cache.cache(input_path, markdown)

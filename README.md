@@ -6,11 +6,18 @@ Read directly into memory or save as Markdown. Supports OCR.
 
 ## Install
 
+[![Get it from the Snap Store](https://snapcraft.io/en/dark/install.svg)](https://snapcraft.io/thinkpdf)
+
 ```bash
-pip install thinkpdf
+pip install thinkpdf        # Python (PyPI)
+npx thinkpdf                 # npm (run directly)
+brew install thinkpdf        # macOS (Homebrew)
+choco install thinkpdf       # Windows (Chocolatey)
+snap install thinkpdf        # Linux (Snap Store)
+conda install -c conda-forge thinkpdf  # Anaconda (pending)
 ```
 
-For better table extraction (but sloooower):
+For better table extraction (but slower):
 ```bash
 pip install thinkpdf[docling]
 ```

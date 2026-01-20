@@ -1,11 +1,12 @@
-"""MCP Server for PDF to Markdown conversion."""
+"""MCP Server for PDF to Markdown conversion with progress notifications."""
 
 from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Callable
 
 from .engine import thinkpdfEngine, HAS_DOCLING
 
@@ -16,10 +17,44 @@ class thinkpdfMCPServer:
 
     Allows Cursor, Antigravity, and other MCP-compatible tools to
     convert and read PDFs directly.
+    
+    Features:
+    - Progress notifications for long-running operations (throttled to 1/sec)
+    - Fast pdfmd engine by default
+    - Optional docling for high-quality table extraction
     """
 
     def __init__(self):
         self.engine = thinkpdfEngine()
+        self._stdout = None
+        self._last_progress_time = 0.0
+
+    def _send_progress(self, token: str, progress: int, total: int, message: str, force: bool = False):
+        """Send a progress notification to the client (throttled to max 1/second)."""
+        if self._stdout is None:
+            return
+        
+        now = time.time()
+        if not force and (now - self._last_progress_time) < 1.0:
+            return
+        
+        self._last_progress_time = now
+        
+        notification = {
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": token,
+                "progress": progress,
+                "total": total,
+                "message": message,
+            }
+        }
+        try:
+            self._stdout.write(json.dumps(notification) + "\n")
+            self._stdout.flush()
+        except Exception:
+            pass
 
     def handle_request(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Handle an incoming MCP request."""
@@ -27,6 +62,10 @@ class thinkpdfMCPServer:
         params = request.get("params", {})
         request_id = request.get("id")
         is_notification = request_id is None
+        
+        # Extract progress token from _meta if provided
+        meta = params.get("_meta", {})
+        progress_token = meta.get("progressToken")
 
         try:
             if method == "initialize":
@@ -38,7 +77,7 @@ class thinkpdfMCPServer:
             elif method == "tools/list":
                 result = self._handle_list_tools()
             elif method == "tools/call":
-                result = self._handle_tool_call(params)
+                result = self._handle_tool_call(params, progress_token)
             elif method == "ping":
                 result = {}
             elif method == "resources/list":
@@ -88,7 +127,7 @@ class thinkpdfMCPServer:
             "tools": [
                 {
                     "name": "read_pdf",
-                    "description": "Read a PDF file and return its content as Markdown. Best for reading documents in chat.",
+                    "description": "Read a PDF file and return its content as Markdown. Fast by default, use engine='docling' for high-quality tables.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -98,8 +137,9 @@ class thinkpdfMCPServer:
                             },
                             "engine": {
                                 "type": "string",
-                                "description": "Conversion engine: 'auto' (default), 'docling' (high quality, slow), or 'pdfmd' (fast)",
-                                "enum": ["auto", "docling", "pdfmd"],
+                                "description": "Conversion engine: 'pdfmd' (fast, default), 'docling' (high quality, slow), or 'auto'",
+                                "enum": ["pdfmd", "docling", "auto"],
+                                "default": "pdfmd",
                             },
                         },
                         "required": ["path"],
@@ -121,8 +161,9 @@ class thinkpdfMCPServer:
                             },
                             "engine": {
                                 "type": "string",
-                                "description": "Conversion engine: 'auto' (default), 'docling' (high quality, slow), or 'pdfmd' (fast)",
-                                "enum": ["auto", "docling", "pdfmd"],
+                                "description": "Conversion engine: 'pdfmd' (fast, default), 'docling' (high quality, slow), or 'auto'",
+                                "enum": ["pdfmd", "docling", "auto"],
+                                "default": "pdfmd",
                             },
                         },
                         "required": ["path"],
@@ -145,24 +186,24 @@ class thinkpdfMCPServer:
             ],
         }
 
-    def _handle_tool_call(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Handle a tool call."""
+    def _handle_tool_call(self, params: Dict[str, Any], progress_token: Optional[str] = None) -> Dict[str, Any]:
+        """Handle a tool call with optional progress reporting."""
         tool_name = params.get("name", "")
         arguments = params.get("arguments", {})
 
         if tool_name == "read_pdf":
-            return self._tool_read_pdf(arguments)
+            return self._tool_read_pdf(arguments, progress_token)
         elif tool_name == "convert_pdf":
-            return self._tool_convert_pdf(arguments)
+            return self._tool_convert_pdf(arguments, progress_token)
         elif tool_name == "get_document_info":
             return self._tool_get_document_info(arguments)
         else:
             raise ValueError(f"Unknown tool: {tool_name}")
 
-    def _tool_read_pdf(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    def _tool_read_pdf(self, args: Dict[str, Any], progress_token: Optional[str] = None) -> Dict[str, Any]:
         """Read a PDF and return content as markdown."""
         path = args.get("path")
-        engine_choice = args.get("engine", "auto")
+        engine_choice = args.get("engine", "pdfmd")
         if not path:
             raise ValueError("path is required")
 
@@ -170,23 +211,36 @@ class thinkpdfMCPServer:
         if not pdf_path.exists():
             raise ValueError(f"File not found: {path}")
 
+        if progress_token:
+            self._send_progress(progress_token, 0, 100, f"Starting conversion of {pdf_path.name}...", force=True)
+
+        def on_progress(done: int, total: int):
+            if progress_token:
+                pct = int(done * 100 / total) if total > 0 else 0
+                self._send_progress(progress_token, pct, 100, f"Converting... {pct}%")
+
         temp_engine = thinkpdfEngine(engine=engine_choice)
-        markdown = temp_engine.convert(pdf_path)
+        markdown = temp_engine.convert(pdf_path, progress_callback=on_progress)
+
+        if progress_token:
+            self._send_progress(progress_token, 100, 100, "Conversion complete", force=True)
+
+        word_count = len(markdown.split())
 
         return {
             "content": [
                 {
                     "type": "text",
-                    "text": f"# Content from: {pdf_path.name}\n\n{markdown}",
+                    "text": f"# Content from: {pdf_path.name}\n\n**Words:** {word_count}\n\n---\n\n{markdown}",
                 },
             ],
             "isError": False,
         }
 
-    def _tool_convert_pdf(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    def _tool_convert_pdf(self, args: Dict[str, Any], progress_token: Optional[str] = None) -> Dict[str, Any]:
         """Convert PDF to markdown file."""
         path = args.get("path")
-        engine_choice = args.get("engine", "auto")
+        engine_choice = args.get("engine", "pdfmd")
         if not path:
             raise ValueError("path is required")
 
@@ -200,9 +254,20 @@ class thinkpdfMCPServer:
         else:
             output_path = pdf_path.with_suffix(".md")
 
+        if progress_token:
+            self._send_progress(progress_token, 0, 100, f"Starting conversion of {pdf_path.name}...", force=True)
+
+        def on_progress(done: int, total: int):
+            if progress_token:
+                pct = int(done * 100 / total) if total > 0 else 0
+                self._send_progress(progress_token, pct, 100, f"Converting... {pct}%")
+
         temp_engine = thinkpdfEngine(engine=engine_choice)
-        markdown = temp_engine.convert(pdf_path, output_path)
+        markdown = temp_engine.convert(pdf_path, output_path, progress_callback=on_progress)
         word_count = len(markdown.split())
+
+        if progress_token:
+            self._send_progress(progress_token, 100, 100, "Conversion complete", force=True)
 
         return {
             "content": [
@@ -256,7 +321,8 @@ class thinkpdfMCPServer:
         import io
 
         sys.stderr = io.StringIO()
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
+        self._stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
+        sys.stdout = self._stdout
 
         while True:
             try:
@@ -272,8 +338,8 @@ class thinkpdfMCPServer:
                 response = self.handle_request(request)
 
                 if response is not None:
-                    sys.stdout.write(json.dumps(response) + "\n")
-                    sys.stdout.flush()
+                    self._stdout.write(json.dumps(response) + "\n")
+                    self._stdout.flush()
 
             except json.JSONDecodeError:
                 continue

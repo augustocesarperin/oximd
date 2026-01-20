@@ -10,6 +10,7 @@ from typing import Optional, Union, Callable
 from datetime import datetime
 
 from .logger import logger
+from . import __version__
 
 try:
     from docling.document_converter import DocumentConverter
@@ -159,7 +160,7 @@ class thinkpdfEngine:
         self,
         cache_dir: Optional[Path] = None,
         use_cache: bool = True,
-        engine: str = "auto",  # "auto", "docling", "pdfmd"
+        engine: str = "pdfmd",  # "pdfmd" (fast), "docling" (quality), "auto"
     ):
         self.cache_dir = cache_dir or Path.home() / ".thinkpdf" / "cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -169,7 +170,7 @@ class thinkpdfEngine:
         self.docling_model = None
         self._docling_converter = None
 
-        logger.info("thinkpdf 1.0 - Hybrid PDF Engine")
+        logger.info(f"thinkpdf {__version__} - Hybrid PDF Engine")
 
         if HAS_DOCLING and engine in ("auto", "docling"):
             self._init_docling()

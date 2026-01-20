@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thinkpdf"
-version = "1.0.2"
-description = "PDF to Markdown engine for LLMs. Smart table extraction, OCR, MCP server for AI IDEs."
+version = "1.0.5"
+description = "PDF to Markdown engine for LLMs. Smart table extraction, OCR, MCP server."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "AGPL-3.0"}

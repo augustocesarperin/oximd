@@ -91,7 +91,11 @@ class CacheManager:
             self._remove_entry(cache_key)
             return None
 
-        return md_path.read_text(encoding="utf-8")
+        try:
+            return md_path.read_text(encoding="utf-8")
+        except OSError:
+            self._remove_entry(cache_key)
+            return None
 
     def cache(
         self,

@@ -154,7 +154,7 @@ def pdf_to_markdown(
     log_cb: DefLogger = None,
     pdf_password: Optional[str] = None,
     debug_tables: bool = False,
-) -> None:
+) -> str:
     """Convert a PDF to Markdown using the full pdfmd pipeline.
 
     This is the main entry point for PDF to Markdown conversion. It orchestrates
@@ -168,6 +168,9 @@ def pdf_to_markdown(
         log_cb: Optional callback for log messages
         pdf_password: Optional password for encrypted PDFs (ephemeral)
         debug_tables: Enable debug logging for table detection
+
+    Returns:
+        The generated Markdown content as a string.
 
     Raises:
         RuntimeError: If PyMuPDF is not installed
@@ -275,6 +278,8 @@ def pdf_to_markdown(
 
     if log_cb:
         log_cb(f"[pipeline] Saved → {output_md}")
+
+    return md
 
 
 __all__ = [

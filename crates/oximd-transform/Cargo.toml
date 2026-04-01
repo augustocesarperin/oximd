@@ -1,0 +1,11 @@
+[package]
+name = "oximd-transform"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+once_cell = "1.21"
+regex = "1.12"
+strsim = "0.11"
+oximd-core = { path = "../oximd-core" }
+oximd-markdown = { path = "../oximd-markdown" }

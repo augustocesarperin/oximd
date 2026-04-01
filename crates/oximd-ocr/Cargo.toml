@@ -1,0 +1,7 @@
+[package]
+name = "oximd-ocr"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mupdf = { version = "0.6", default-features = false, features = ["serde"] }

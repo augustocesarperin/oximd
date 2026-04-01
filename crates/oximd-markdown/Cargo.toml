@@ -1,0 +1,9 @@
+[package]
+name = "oximd-markdown"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+once_cell = "1.21"
+regex = "1.12"
+oximd-core = { path = "../oximd-core" }

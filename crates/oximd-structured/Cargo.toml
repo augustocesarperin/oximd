@@ -1,0 +1,8 @@
+[package]
+name = "oximd-structured"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+oximd-core = { path = "../oximd-core" }
+oximd-markdown = { path = "../oximd-markdown" }

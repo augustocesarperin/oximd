@@ -11,11 +11,17 @@ mod pipeline;
 
 pub use pipeline::{
     audit_path, compile_extracted_document_outputs, compile_extracted_document_outputs_legacy,
-    extract_native_document_bundle_from_mupdf_document, extract_native_page_bundle_from_mupdf_page,
+    inspect_layout_path,
 };
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 pub const DEFAULT_MAX_CACHE_SIZE_MB: u64 = 500;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeErrorSummary {
+    pub kind: &'static str,
+    pub message: String,
+}
 
 pub fn default_cache_dir() -> PathBuf {
     dirs_home()
@@ -50,7 +56,7 @@ pub fn convert_path(
         Some(
             output_path
                 .with_file_name(format!(
-                    "{}.chunks.jsonl",
+                    "{}.chunks.json",
                     output_path
                         .file_stem()
                         .and_then(|value| value.to_str())
@@ -76,7 +82,7 @@ pub fn convert_path(
 }
 
 pub fn convert_request(request: &ConvertRequest) -> Result<String, String> {
-    pipeline::convert_path(request)
+    pipeline::convert_path(request).map_err(normalize_runtime_error_message)
 }
 
 pub fn read_path(
@@ -93,7 +99,7 @@ pub fn read_path(
 }
 
 pub fn read_request(request: &ReadRequest) -> Result<String, String> {
-    pipeline::read_path(request)
+    pipeline::read_path(request).map_err(normalize_runtime_error_message)
 }
 
 pub fn inspect_path(
@@ -101,14 +107,16 @@ pub fn inspect_path(
     pdf_password: Option<&str>,
     sample_pages: usize,
 ) -> Result<DocumentInfo, String> {
-    let mut info = pdf::inspect_path(input_pdf, pdf_password, sample_pages)?;
+    let mut info = pdf::inspect_path(input_pdf, pdf_password, sample_pages)
+        .map_err(normalize_runtime_error_message)?;
     let audit_options = Options::default();
     let audit = pipeline::audit_path(
         input_pdf,
         pdf_password,
         &audit_options,
         info.analysis.as_ref(),
-    )?;
+    )
+    .map_err(normalize_runtime_error_message)?;
     attach_audit(&mut info, audit);
     Ok(info)
 }
@@ -151,6 +159,195 @@ pub fn cache_get_stats(cache_dir: &Path) -> Result<CacheStats, String> {
     cache::cache_get_stats(cache_dir)
 }
 
+pub fn summarize_runtime_error(message: impl AsRef<str>) -> RuntimeErrorSummary {
+    let trimmed = message.as_ref().trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let has_password = runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "password required to open this pdf",
+            "password required to decrypt this pdf",
+            "password required",
+            "encrypted pdf",
+        ],
+    );
+    let has_xref = runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "invalid cross-reference table",
+            "cross-reference table",
+            "startxref",
+            "xref",
+        ],
+    );
+    if has_password {
+        let mut normalized = "Password required to open encrypted PDF.".to_string();
+        if has_xref {
+            normalized.push_str(" The file also reports a malformed cross-reference table.");
+        }
+        return RuntimeErrorSummary {
+            kind: "encrypted_pdf",
+            message: normalized,
+        };
+    }
+
+    if trimmed.starts_with("File not found:") || lower == "file not found" {
+        return RuntimeErrorSummary {
+            kind: "input_not_found",
+            message: "Input PDF not found.".to_string(),
+        };
+    }
+
+    if has_xref {
+        return RuntimeErrorSummary {
+            kind: "malformed_xref",
+            message: "Malformed PDF cross-reference table.".to_string(),
+        };
+    }
+
+    if let Some(tool) = detect_missing_tool(lower.as_str()) {
+        return RuntimeErrorSummary {
+            kind: "external_tool_missing",
+            message: format!("Required external tool is not installed or not on PATH: {tool}."),
+        };
+    }
+
+    if runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "rust ocr backend requires paddleocr onnx model files",
+            "rust ocr backend requires configured paddleocr onnx model files",
+            "paddleocr onnx model files",
+            "rust ocr backend requires all three model paths",
+            "rust ocr model file not found",
+            "rust ocr model initialization failed",
+            "oximd_ocr_det_model",
+            "oximd_ocr_rec_model",
+            "oximd_ocr_dict",
+            "oximd_ocr_models_dir",
+        ],
+    ) {
+        return RuntimeErrorSummary {
+            kind: "ocr_model_missing",
+            message: "Rust OCR backend requires configured PaddleOCR ONNX model files.".to_string(),
+        };
+    }
+
+    if runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "/colorspace",
+            "colorspace",
+            "pixreadmem",
+            "image too small",
+            "unsupported image",
+            "unsupported pixel format",
+            "cannot rasterize",
+        ],
+    ) {
+        return RuntimeErrorSummary {
+            kind: "ocr_raster_failure",
+            message:
+                "OCR rasterization failed because the PDF/image data could not be rendered cleanly."
+                    .to_string(),
+        };
+    }
+
+    if lower.contains("tesseract failed") {
+        return RuntimeErrorSummary {
+            kind: "ocr_tool_failure",
+            message: normalize_external_tool_failure(trimmed, "tesseract"),
+        };
+    }
+
+    if runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "permission denied",
+            "access is denied",
+            "operation not permitted",
+        ],
+    ) {
+        return RuntimeErrorSummary {
+            kind: "permission_denied",
+            message: "Permission denied while reading or writing files.".to_string(),
+        };
+    }
+
+    if runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "structured json output was requested but not generated",
+            "chunks output was requested but not generated",
+        ],
+    ) {
+        return RuntimeErrorSummary {
+            kind: "output_generation_failure",
+            message: trimmed.to_string(),
+        };
+    }
+
+    RuntimeErrorSummary {
+        kind: "conversion_failure",
+        message: trimmed.to_string(),
+    }
+}
+
+pub fn classify_runtime_error_kind(message: &str) -> &'static str {
+    summarize_runtime_error(message).kind
+}
+
+pub fn normalize_runtime_error_message(message: impl AsRef<str>) -> String {
+    summarize_runtime_error(message).message
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkPhaseTiming {
+    pub name: &'static str,
+    pub millis: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkDocumentPhaseProfile {
+    pub page_count: usize,
+    pub block_count: usize,
+    pub markdown_bytes: usize,
+    pub attention_pages: usize,
+    pub warning_count: usize,
+    pub phases: Vec<BenchmarkPhaseTiming>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkExtractPhaseTiming {
+    pub name: &'static str,
+    pub micros: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkExtractPageProfile {
+    pub page_index: usize,
+    pub block_count: usize,
+    pub line_count: usize,
+    pub text_bytes: usize,
+    pub phases: Vec<BenchmarkExtractPhaseTiming>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkExtractDocumentProfile {
+    pub page_count: usize,
+    pub pages: Vec<BenchmarkExtractPageProfile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchmarkTextPageFlagsProfile {
+    pub page_count: usize,
+    pub total_text_page_ms: u128,
+    pub worst_page_ms: u128,
+    pub total_blocks: usize,
+    pub total_lines: usize,
+    pub total_chars: usize,
+}
+
 #[doc(hidden)]
 pub fn benchmark_normalize_spaces_for_perf(text: &str) -> String {
     pipeline::normalize_spaces(text)
@@ -174,18 +371,80 @@ pub fn benchmark_apply_basic_table_heuristics_for_perf(
     pipeline::benchmark_apply_basic_table_heuristics(page)
 }
 
+#[doc(hidden)]
+pub fn benchmark_profile_document_phases_for_perf(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    options: &Options,
+) -> Result<BenchmarkDocumentPhaseProfile, String> {
+    pipeline::benchmark_profile_document_phases(input_pdf, pdf_password, options)
+}
+
+#[doc(hidden)]
+pub fn benchmark_profile_extract_pages_for_perf(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    preview_only: bool,
+) -> Result<BenchmarkExtractDocumentProfile, String> {
+    pipeline::benchmark_profile_extract_pages(input_pdf, pdf_password, preview_only)
+}
+
+#[doc(hidden)]
+pub fn benchmark_profile_text_page_flags_for_perf(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    page_limit: Option<usize>,
+    flags_bits: u32,
+) -> Result<BenchmarkTextPageFlagsProfile, String> {
+    pipeline::benchmark_profile_text_page_flags(input_pdf, pdf_password, page_limit, flags_bits)
+}
+
 fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
 }
 
-fn attach_audit(info: &mut DocumentInfo, audit: DocumentAudit) {
+fn runtime_error_contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn detect_missing_tool(lower: &str) -> Option<&'static str> {
+    let missing_markers = [
+        "executable launch failed",
+        "is not recognized as an internal or external command",
+        "the system cannot find the file specified",
+        "os error 2",
+        "no such file or directory",
+    ];
+    if !runtime_error_contains_any(lower, &missing_markers) {
+        return None;
+    }
+    if lower.contains("tesseract") {
+        return Some("tesseract");
+    }
+    None
+}
+
+fn normalize_external_tool_failure(raw: &str, tool: &str) -> String {
+    let prefix = format!("{tool} failed");
+    if let Some((_, detail)) = raw.split_once(": ") {
+        if !detail.trim().is_empty() && detail.trim() != prefix {
+            return format!("{tool} failed: {}", detail.trim());
+        }
+    }
+    format!("{tool} failed.")
+}
+
+fn attach_audit(info: &mut DocumentInfo, mut audit: DocumentAudit) {
+    pipeline::normalize_document_audit_confidence(&mut audit);
+    let page_routing = pipeline::page_routing_from_document_audit(&audit);
     match info.analysis.as_mut() {
         Some(analysis) => {
             analysis.confidence = audit.confidence;
             analysis.recommended_processing = recommended_processing_from_audit(&audit);
             analysis.risk_signals = risk_signals_from_audit(&audit);
+            analysis.page_routing = page_routing;
             analysis.audit = Some(audit);
         }
         None => {
@@ -205,6 +464,7 @@ fn attach_audit(info: &mut DocumentInfo, audit: DocumentAudit) {
                 risk_signals: risk_signals_from_audit(&audit),
                 confidence: audit.confidence,
                 audit: Some(audit),
+                page_routing,
                 error: None,
             });
         }
@@ -248,6 +508,7 @@ fn risk_signals_from_audit(audit: &DocumentAudit) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oximd_core::PageAudit;
     use std::path::Path;
 
     #[test]
@@ -261,11 +522,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("rust")
-            .join("vendor")
-            .join("mupdf")
-            .join("tests")
-            .join("files")
+            .join("benchmarks")
+            .join("fixtures")
             .join(name)
             .to_string_lossy()
             .into_owned()
@@ -279,5 +537,240 @@ mod tests {
         assert!(audit.confidence > 0.70);
         assert!(!audit.ocr_recommended);
         assert_eq!(audit.pages.len(), 1);
+    }
+
+    #[test]
+    fn attach_audit_clamps_published_confidence_to_attention_pages() {
+        let mut info = DocumentInfo {
+            filename: "fixture.pdf".to_string(),
+            path: "fixture.pdf".to_string(),
+            size_bytes: 1,
+            size_mb: 0.0,
+            extension: ".pdf".to_string(),
+            file_hash: "hash".to_string(),
+            native_capabilities: Vec::new(),
+            title: None,
+            author: None,
+            subject: None,
+            creator: None,
+            producer: None,
+            keywords: None,
+            format: None,
+            encryption: None,
+            creation_date: None,
+            mod_date: None,
+            analysis: Some(PdfAnalysis {
+                page_count: 1,
+                has_images: false,
+                is_scanned: false,
+                has_tables: false,
+                has_encoding_issues: false,
+                avg_chars_per_page: 0,
+                recommended_processing: "native_text".to_string(),
+                risk_signals: Vec::new(),
+                confidence: 0.90,
+                audit: None,
+                page_routing: Vec::new(),
+                error: None,
+            }),
+        };
+        let audit = DocumentAudit {
+            confidence: 0.78,
+            pages_requiring_attention: vec![1],
+            suspicious_encoding: false,
+            suspicious_reading_order: false,
+            suspicious_tables: true,
+            suspicious_math: false,
+            ocr_recommended: false,
+            warnings: Vec::new(),
+            recommendations: Vec::new(),
+            pages: vec![PageAudit {
+                page: 1,
+                confidence: 0.70,
+                text_chars: 100,
+                text_density: 10.0,
+                alpha_ratio: 0.8,
+                whitespace_ratio: 0.4,
+                suspicious_encoding: false,
+                suspicious_reading_order: false,
+                suspicious_tables: true,
+                suspicious_math: false,
+                suspicious_columns: false,
+                needs_ocr: false,
+                warnings: Vec::new(),
+                recommendations: Vec::new(),
+            }],
+        };
+
+        attach_audit(&mut info, audit);
+
+        let analysis = info.analysis.expect("analysis");
+        let audit = analysis.audit.expect("audit");
+        assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
+        assert!((audit.confidence - 0.75).abs() < f64::EPSILON);
+    }
+
+    fn benchmark_fixture_path(name: &str) -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("benchmarks")
+            .join("fixtures")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn inspect_path_matches_audit_path_confidence_for_attention_fixture() {
+        let options = Options::default();
+        let input_pdf = benchmark_fixture_path("table-ambiguous-review.pdf");
+        let coarse = super::pdf::inspect_path(&input_pdf, None, 3).expect("coarse inspect");
+        let audit =
+            audit_path(&input_pdf, None, &options, coarse.analysis.as_ref()).expect("audit path");
+        let info = inspect_path(&input_pdf, None, 3).expect("inspect");
+        let analysis = info.analysis.expect("analysis");
+
+        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
+        assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn inspect_path_i32_box_no_longer_requests_ocr_for_trivial_dot_pages() {
+        let info = inspect_path(&fixture_path("i32-box.pdf"), None, 3).expect("inspect");
+        let analysis = info.analysis.expect("analysis");
+        let audit = analysis.audit.expect("audit");
+
+        assert!(!audit.ocr_recommended);
+        assert_eq!(analysis.recommended_processing, "manual_review");
+        assert!(
+            !analysis
+                .risk_signals
+                .iter()
+                .any(|signal| signal == "ocr_needed")
+        );
+    }
+
+    #[test]
+    fn inspect_path_i32_box_no_longer_requests_reading_order_review() {
+        let info = inspect_path(&fixture_path("i32-box.pdf"), None, 3).expect("inspect");
+        let analysis = info.analysis.expect("analysis");
+        let audit = analysis.audit.expect("audit");
+
+        assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
+        assert_eq!(analysis.recommended_processing, "manual_review");
+        assert!(
+            analysis
+                .risk_signals
+                .iter()
+                .any(|signal| signal == "table_layout")
+        );
+        assert!(
+            !analysis
+                .risk_signals
+                .iter()
+                .any(|signal| signal == "reading_order")
+        );
+        assert!(
+            !audit
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "document_reading_order")
+        );
+        assert!(
+            audit
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "document_tables")
+        );
+    }
+
+    #[test]
+    fn inspect_layout_path_exposes_page_audit_and_raw_block_shape() {
+        let layout = inspect_layout_path(&fixture_path("dummy.pdf"), None, &Options::default())
+            .expect("layout inspect");
+
+        assert_eq!(layout.filename, "dummy.pdf");
+        assert_eq!(layout.metadata.page_count, 1);
+        assert_eq!(layout.metadata.audit.pages.len(), layout.pages.len());
+        assert_eq!(layout.metadata.page_routing.len(), layout.pages.len());
+
+        let page = layout.pages.first().expect("page");
+        assert_eq!(page.page, 1);
+        assert_eq!(page.audit.page, 1);
+        assert!(!page.blocks.is_empty());
+        assert!(page.blocks.iter().all(|block| block.page == page.page));
+        assert!(page.blocks.iter().any(|block| !block.raw_lines.is_empty()));
+    }
+
+    #[test]
+    fn inspect_layout_path_i32_box_matches_current_table_only_document_risk() {
+        let layout = inspect_layout_path(&fixture_path("i32-box.pdf"), None, &Options::default())
+            .expect("layout inspect");
+
+        assert!((layout.metadata.audit.confidence - 0.75).abs() < f64::EPSILON);
+        assert!(!layout.metadata.audit.ocr_recommended);
+        assert!(
+            !layout
+                .metadata
+                .audit
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "document_reading_order")
+        );
+        assert!(
+            layout
+                .metadata
+                .audit
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "document_tables")
+        );
+    }
+
+    #[test]
+    fn summarize_runtime_error_prefers_encrypted_pdf_over_xref_noise() {
+        let summary = summarize_runtime_error(
+            "Invalid cross-reference table; fallback decrypt failed: Password required to decrypt this PDF.",
+        );
+
+        assert_eq!(summary.kind, "encrypted_pdf");
+        assert!(
+            summary
+                .message
+                .contains("Password required to open encrypted PDF.")
+        );
+        assert!(summary.message.contains("malformed cross-reference table"));
+    }
+
+    #[test]
+    fn summarize_runtime_error_recognizes_missing_external_ocr_tool() {
+        let summary = summarize_runtime_error(
+            "tesseract executable launch failed: The system cannot find the file specified. (os error 2)",
+        );
+
+        assert_eq!(summary.kind, "external_tool_missing");
+        assert_eq!(
+            summary.message,
+            "Required external tool is not installed or not on PATH: tesseract."
+        );
+    }
+
+    #[test]
+    fn summarize_runtime_error_recognizes_ocr_raster_failure() {
+        let summary = summarize_runtime_error("Color conversion failed for /ColorSpace");
+
+        assert_eq!(summary.kind, "ocr_raster_failure");
+        assert!(summary.message.contains("OCR rasterization failed"));
+    }
+
+    #[test]
+    fn summarize_runtime_error_recognizes_missing_rust_ocr_models() {
+        let summary = summarize_runtime_error(
+            "Rust OCR backend requires PaddleOCR ONNX model files. Set OXIMD_OCR_DET_MODEL, OXIMD_OCR_REC_MODEL, OXIMD_OCR_DICT or OXIMD_OCR_MODELS_DIR.",
+        );
+
+        assert_eq!(summary.kind, "ocr_model_missing");
+        assert!(summary.message.contains("PaddleOCR ONNX model files"));
     }
 }

@@ -1,19 +1,54 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 
 use oximd_core::{
-    AuditSeverity, AuditWarning, DocumentAudit, PageAudit, StructuredBlockOut,
-    StructuredDocumentOut, StructuredLineOut, StructuredPageRecord, StructuredTableOut,
+    AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
+    AiRagDocumentOut, AiRagSourceOut, AuditSeverity, AuditWarning, DEFAULT_CHUNK_MAX_CHARS,
+    DEFAULT_CHUNK_MAX_TOKENS, DocumentAudit, DocumentRoutingProfileOut, PageAudit,
+    PageRoutingKindOut, PageRoutingProfileOut, STRUCTURED_DOCUMENT_SCHEMA_VERSION,
+    StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredOutlineEntryOut,
+    StructuredPageRecord, StructuredTableOut,
 };
-use oximd_markdown::estimate_table_row_capacity;
+use oximd_markdown::{estimate_table_row_capacity, render_markdown_table};
 
 pub fn export_structured_document(
     document: &StructuredDocumentOut,
 ) -> Result<(String, String), String> {
-    let mut json_bytes = Vec::new();
-    let mut chunk_bytes = Vec::new();
+    export_structured_document_with_chunk_options(
+        document,
+        DEFAULT_CHUNK_MAX_CHARS,
+        DEFAULT_CHUNK_MAX_TOKENS,
+        false,
+    )
+}
 
-    json_bytes.extend_from_slice(b"{\"metadata\":{");
+pub fn export_structured_document_with_chunk_config(
+    document: &StructuredDocumentOut,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Result<(String, String), String> {
+    export_structured_document_with_chunk_options(
+        document,
+        chunk_max_chars,
+        chunk_max_tokens,
+        false,
+    )
+}
+
+pub fn export_structured_document_with_chunk_options(
+    document: &StructuredDocumentOut,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+    ai_rag: bool,
+) -> Result<(String, String), String> {
+    let mut json_bytes = Vec::new();
+
+    json_bytes.extend_from_slice(b"{\"schema_version\":");
+    write_json_str(&mut json_bytes, STRUCTURED_DOCUMENT_SCHEMA_VERSION)?;
+    json_bytes.extend_from_slice(b",\"document_type\":");
+    write_json_str(&mut json_bytes, "structured_document")?;
+    json_bytes.extend_from_slice(b",\"metadata\":{");
     json_bytes.extend_from_slice(b"\"page_count\":");
     write_json_usize(&mut json_bytes, document.metadata.page_count)?;
     if let Some(value) = document.metadata.header.as_deref() {
@@ -40,6 +75,21 @@ pub fn export_structured_document(
         json_bytes.extend_from_slice(b",\"audit\":");
         write_document_audit_json(&mut json_bytes, audit)?;
     }
+    if let Some(routing) = document.metadata.document_routing.as_ref() {
+        json_bytes.extend_from_slice(b",\"document_routing\":");
+        write_document_routing_json(&mut json_bytes, routing)?;
+    }
+    if !document.metadata.table_of_contents.is_empty() {
+        json_bytes.extend_from_slice(b",\"table_of_contents\":");
+        write_document_outline_json(
+            &mut json_bytes,
+            document.metadata.table_of_contents.as_slice(),
+        )?;
+    }
+    if !document.metadata.page_routing.is_empty() {
+        json_bytes.extend_from_slice(b",\"page_routing\":");
+        write_page_routing_json(&mut json_bytes, document.metadata.page_routing.as_slice())?;
+    }
     json_bytes.extend_from_slice(b"},\"pages\":[");
 
     for (page_idx, page) in document.pages.iter().enumerate() {
@@ -61,8 +111,6 @@ pub fn export_structured_document(
             let mut block_json = Vec::new();
             write_block_json(&mut block_json, block)?;
             json_bytes.extend_from_slice(&block_json);
-            chunk_bytes.extend_from_slice(&block_json);
-            chunk_bytes.push(b'\n');
         }
 
         json_bytes.extend_from_slice(b"]}");
@@ -70,7 +118,13 @@ pub fn export_structured_document(
 
     json_bytes.extend_from_slice(b"]}");
     let json_text = String::from_utf8(json_bytes).map_err(|err| err.to_string())?;
-    let chunks_text = String::from_utf8(chunk_bytes).map_err(|err| err.to_string())?;
+    let chunk_document = build_ai_chunk_document(document, chunk_max_chars, chunk_max_tokens);
+    let chunks_text = if ai_rag {
+        serde_json::to_string(&build_ai_rag_document(document, &chunk_document))
+    } else {
+        serde_json::to_string(&chunk_document)
+    }
+    .map_err(|err| err.to_string())?;
     Ok((json_text, chunks_text))
 }
 
@@ -87,6 +141,844 @@ pub fn export_structured_document_to_files(
         fs::write(path, chunks_text.as_bytes()).map_err(|err| err.to_string())?;
     }
     Ok(true)
+}
+
+fn build_ai_chunk_document(
+    document: &StructuredDocumentOut,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> AiChunkDocumentOut {
+    let mut chunks = Vec::new();
+    let mut next_chunk_id = 1usize;
+    let mut current: Option<ChunkBuilder> = None;
+
+    for page in &document.pages {
+        for block in &page.blocks {
+            if should_skip_chunk_block(block) {
+                continue;
+            }
+
+            if block.table.is_some() {
+                flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
+                for chunk in build_table_chunks(
+                    document,
+                    block,
+                    &mut next_chunk_id,
+                    chunk_max_chars,
+                    chunk_max_tokens,
+                ) {
+                    chunks.push(chunk);
+                }
+                continue;
+            }
+
+            if block_is_atomic_chunk(block) {
+                flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
+                chunks.push(build_atomic_chunk(document, block, next_chunk_id));
+                next_chunk_id += 1;
+                continue;
+            }
+
+            for piece in build_textual_chunk_pieces(block, chunk_max_chars, chunk_max_tokens) {
+                let should_split = current.as_ref().is_some_and(|chunk| {
+                    chunk.heading_path != piece.heading_path
+                        || chunk.kind != piece.kind
+                        || piece.page > chunk.page_end + 1
+                        || chunk_limit_would_overflow(
+                            chunk,
+                            &piece.text,
+                            chunk_max_chars,
+                            chunk_max_tokens,
+                        )
+                });
+                if should_split {
+                    flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
+                }
+
+                let chunk = current.get_or_insert_with(|| {
+                    ChunkBuilder::new(piece.kind.clone(), piece.heading_path.clone(), piece.page)
+                });
+                chunk.push_piece(&piece);
+            }
+        }
+    }
+
+    flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
+    AiChunkDocumentOut {
+        schema_version: AI_CHUNKS_SCHEMA_VERSION.to_string(),
+        document_type: "ai_chunks".to_string(),
+        metadata: document.metadata.clone(),
+        chunk_count: chunks.len(),
+        chunks,
+    }
+}
+
+fn build_ai_rag_document(
+    document: &StructuredDocumentOut,
+    chunk_document: &AiChunkDocumentOut,
+) -> AiRagDocumentOut {
+    let warnings = document
+        .metadata
+        .audit
+        .as_ref()
+        .map(|audit| {
+            let mut codes = BTreeSet::new();
+            for warning in &audit.warnings {
+                codes.insert(warning.code.clone());
+            }
+            codes.into_iter().collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let chunks: Vec<AiRagChunkOut> = chunk_document
+        .chunks
+        .iter()
+        .map(build_ai_rag_chunk)
+        .collect();
+
+    AiRagDocumentOut {
+        schema_version: AI_RAG_SCHEMA_VERSION.to_string(),
+        document_type: "ai_rag_chunks".to_string(),
+        source: AiRagSourceOut {
+            page_count: document.metadata.page_count,
+            profile: document.metadata.profile.clone(),
+            ocr_mode: document.metadata.ocr_mode.clone(),
+            ocr_backend: document.metadata.ocr_backend.clone(),
+            document_kind: document
+                .metadata
+                .document_routing
+                .as_ref()
+                .map(|routing| routing.document_kind.clone()),
+            document_confidence: document
+                .metadata
+                .audit
+                .as_ref()
+                .map(|audit| audit.confidence),
+            warnings,
+        },
+        chunk_count: chunks.len(),
+        chunks,
+    }
+}
+
+fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
+    let section_path = compact_section_path(chunk.heading_path.as_slice());
+    let context = build_ai_rag_context(chunk.kind.as_str(), section_path.as_slice());
+    let answer_text = clean_ai_rag_text(
+        chunk.kind.as_str(),
+        section_path.as_slice(),
+        chunk.text.as_str(),
+    );
+    let dense_text = build_ai_rag_dense_text(context.as_deref(), answer_text.as_str());
+
+    AiRagChunkOut {
+        chunk_id: chunk.chunk_id.clone(),
+        kind: chunk.kind.clone(),
+        section_path,
+        context,
+        page_start: chunk.page_start,
+        page_end: chunk.page_end,
+        answer_text: answer_text.clone(),
+        dense_text: dense_text.clone(),
+        answer_token_estimate: estimate_token_count(answer_text.as_str()),
+        dense_token_estimate: estimate_token_count(dense_text.as_str()),
+        confidence: chunk.confidence,
+        warnings: chunk.warnings.clone(),
+    }
+}
+
+fn flush_chunk(
+    document: &StructuredDocumentOut,
+    current: &mut Option<ChunkBuilder>,
+    chunks: &mut Vec<AiChunkOut>,
+    next_chunk_id: &mut usize,
+) {
+    let Some(chunk) = current.take() else {
+        return;
+    };
+    chunks.push(finalize_chunk(document, chunk, *next_chunk_id));
+    *next_chunk_id += 1;
+}
+
+fn finalize_chunk(
+    document: &StructuredDocumentOut,
+    chunk: ChunkBuilder,
+    next_chunk_id: usize,
+) -> AiChunkOut {
+    AiChunkOut {
+        chunk_id: format!("chunk-{next_chunk_id:04}"),
+        heading_path: chunk.heading_path,
+        page_start: chunk.page_start,
+        page_end: chunk.page_end,
+        block_ids: chunk.block_ids,
+        kind: chunk.kind,
+        text: chunk.text,
+        markdown: chunk.markdown,
+        confidence: chunk_confidence(document, chunk.page_start, chunk.page_end),
+        warnings: chunk_warnings(document, chunk.page_start, chunk.page_end),
+    }
+}
+
+fn build_atomic_chunk(
+    document: &StructuredDocumentOut,
+    block: &StructuredBlockOut,
+    next_chunk_id: usize,
+) -> AiChunkOut {
+    let text = block_text_for_chunk(block);
+    let markdown = block_markdown_for_chunk(block);
+    finalize_chunk(
+        document,
+        ChunkBuilder {
+            kind: atomic_chunk_kind(block).to_string(),
+            heading_path: block_heading_path(block),
+            page_start: block.page,
+            page_end: block.page,
+            block_ids: vec![block.id.clone()],
+            text_len: text.len(),
+            estimated_tokens: estimate_token_count(&text),
+            text,
+            markdown,
+        },
+        next_chunk_id,
+    )
+}
+
+fn build_table_chunks(
+    document: &StructuredDocumentOut,
+    block: &StructuredBlockOut,
+    next_chunk_id: &mut usize,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<AiChunkOut> {
+    let Some(table) = block.table.as_ref() else {
+        return Vec::new();
+    };
+    let row_groups =
+        split_table_grid_for_budget(table.grid.as_slice(), chunk_max_chars, chunk_max_tokens);
+    let mut chunks = Vec::new();
+
+    for grid in row_groups {
+        let text = table_text_from_grid(grid.as_slice());
+        let markdown = render_markdown_table(grid.as_slice())
+            .join("\n")
+            .trim()
+            .to_string();
+        chunks.push(finalize_chunk(
+            document,
+            ChunkBuilder {
+                kind: "table".to_string(),
+                heading_path: block_heading_path(block),
+                page_start: block.page,
+                page_end: block.page,
+                block_ids: vec![block.id.clone()],
+                text_len: text.len(),
+                estimated_tokens: estimate_token_count(&text),
+                text,
+                markdown,
+            },
+            *next_chunk_id,
+        ));
+        *next_chunk_id += 1;
+    }
+
+    chunks
+}
+
+fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
+    block.kind == "furniture_like"
+        || (block.text.trim().is_empty()
+            && block
+                .table
+                .as_ref()
+                .map(|table| table.grid.is_empty())
+                .unwrap_or(true))
+}
+
+fn compact_section_path(path: &[String]) -> Vec<String> {
+    let mut compact = Vec::with_capacity(path.len());
+    for value in path {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if compact.last().is_some_and(|last: &String| last == trimmed) {
+            continue;
+        }
+        compact.push(trimmed.to_string());
+    }
+    compact
+}
+
+fn build_ai_rag_context(kind: &str, section_path: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if !section_path.is_empty() {
+        parts.push(format!("Section: {}", section_path.join(" > ")));
+    }
+    match kind {
+        "table" => parts.push("Content type: table".to_string()),
+        "code" => parts.push("Content type: code".to_string()),
+        "list" => parts.push("Content type: list".to_string()),
+        "caption" => parts.push("Content type: caption".to_string()),
+        "footnote" => parts.push("Content type: footnote".to_string()),
+        _ => {}
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(". "))
+    }
+}
+
+fn build_ai_rag_dense_text(context: Option<&str>, answer_text: &str) -> String {
+    let trimmed_answer = answer_text.trim();
+    match (context, trimmed_answer.is_empty()) {
+        (Some(context_text), false) => format!("{context_text}\n\n{trimmed_answer}"),
+        (Some(context_text), true) => context_text.to_string(),
+        (None, _) => trimmed_answer.to_string(),
+    }
+}
+
+fn clean_ai_rag_text(kind: &str, section_path: &[String], text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match kind {
+        "table" | "code" => trimmed.to_string(),
+        "list" => clean_ai_rag_list_text(trimmed),
+        _ => clean_ai_rag_prose_text(trimmed, section_path),
+    }
+}
+
+fn clean_ai_rag_list_text(text: &str) -> String {
+    let mut items = Vec::new();
+    for line in text.lines() {
+        let normalized = normalize_inline_whitespace(line);
+        if normalized.is_empty() {
+            continue;
+        }
+        if items
+            .last()
+            .is_some_and(|last: &String| *last == normalized && normalized.len() > 12)
+        {
+            continue;
+        }
+        items.push(normalized);
+    }
+    items.join("\n")
+}
+
+fn clean_ai_rag_prose_text(text: &str, section_path: &[String]) -> String {
+    let mut paragraphs = Vec::new();
+    let mut current_lines = Vec::new();
+
+    for line in text.lines() {
+        let normalized = normalize_inline_whitespace(line);
+        if normalized.is_empty() {
+            if !current_lines.is_empty() {
+                paragraphs.push(current_lines.join(" "));
+                current_lines.clear();
+            }
+            continue;
+        }
+        current_lines.push(normalized);
+    }
+    if !current_lines.is_empty() {
+        paragraphs.push(current_lines.join(" "));
+    }
+
+    if let Some(section_title) = section_path.last() {
+        if paragraphs.len() > 1 && same_normalized_text(paragraphs[0].as_str(), section_title) {
+            paragraphs.remove(0);
+        }
+    }
+
+    let mut compact = Vec::new();
+    for paragraph in paragraphs {
+        if compact
+            .last()
+            .is_some_and(|last: &String| *last == paragraph && paragraph.len() > 24)
+        {
+            continue;
+        }
+        compact.push(paragraph);
+    }
+
+    compact.join("\n\n")
+}
+
+fn normalize_inline_whitespace(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut last_was_space = false;
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !last_was_space {
+                normalized.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            normalized.push(ch);
+            last_was_space = false;
+        }
+    }
+    normalized
+}
+
+fn same_normalized_text(left: &str, right: &str) -> bool {
+    normalize_inline_whitespace(left).to_lowercase()
+        == normalize_inline_whitespace(right).to_lowercase()
+}
+
+fn block_is_atomic_chunk(block: &StructuredBlockOut) -> bool {
+    block.table.is_some() || block.kind == "code"
+}
+
+fn atomic_chunk_kind(block: &StructuredBlockOut) -> &'static str {
+    if block.table.is_some() {
+        "table"
+    } else {
+        "code"
+    }
+}
+
+fn block_group_kind(block: &StructuredBlockOut) -> &'static str {
+    if block.kind == "list" {
+        "list"
+    } else if block.kind == "caption" {
+        "caption"
+    } else if block.kind == "footnote" {
+        "footnote"
+    } else {
+        "section_text"
+    }
+}
+
+fn block_heading_path(block: &StructuredBlockOut) -> Vec<String> {
+    block.section_path.clone().unwrap_or_default()
+}
+
+fn block_text_for_chunk(block: &StructuredBlockOut) -> String {
+    if let Some(table) = block.table.as_ref() {
+        return table_text_for_chunk(table);
+    }
+    if !block.text.trim().is_empty() {
+        return block.text.trim().to_string();
+    }
+    let lines: Vec<&str> = block
+        .lines
+        .iter()
+        .map(|line| line.text.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.join("\n")
+}
+
+fn table_text_for_chunk(table: &StructuredTableOut) -> String {
+    table_text_from_grid(table.grid.as_slice())
+}
+
+fn table_text_from_grid(grid: &[Vec<String>]) -> String {
+    grid.iter()
+        .map(|row| row.join(" | "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn block_markdown_for_chunk(block: &StructuredBlockOut) -> String {
+    if let Some(table) = block.table.as_ref() {
+        return render_markdown_table(table.grid.as_slice())
+            .join("\n")
+            .trim()
+            .to_string();
+    }
+
+    let text = block_text_for_chunk(block);
+    if text.is_empty() {
+        return String::new();
+    }
+
+    match block.kind.as_str() {
+        "heading" => {
+            let level = block
+                .heading_level
+                .or(block.section_level)
+                .unwrap_or(2usize)
+                .clamp(1, 6);
+            format!("{} {}", "#".repeat(level), text)
+        }
+        "code" => format!("```\n{}\n```", text.trim_end()),
+        "caption" => format!("*{}*", text.trim().trim_matches('*').trim()),
+        "list" => block
+            .lines
+            .iter()
+            .map(|line| line.text.trim())
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => text,
+    }
+}
+
+fn build_textual_chunk_pieces(
+    block: &StructuredBlockOut,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<BlockChunkPiece> {
+    let heading_path = block_heading_path(block);
+    let kind = block_group_kind(block).to_string();
+    let text = block_text_for_chunk(block);
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let markdown = block_markdown_for_chunk(block);
+    if block.kind == "heading" || text_within_chunk_budget(&text, chunk_max_chars, chunk_max_tokens)
+    {
+        return vec![BlockChunkPiece::new(
+            block.id.clone(),
+            block.page,
+            kind,
+            heading_path,
+            text,
+            markdown,
+        )];
+    }
+
+    let segments = if block.kind == "list" {
+        split_list_text_for_budget(block, chunk_max_chars, chunk_max_tokens)
+    } else {
+        split_plain_text_for_budget(&text, chunk_max_chars, chunk_max_tokens)
+    };
+
+    segments
+        .into_iter()
+        .filter(|segment| !segment.trim().is_empty())
+        .map(|segment| {
+            BlockChunkPiece::new(
+                block.id.clone(),
+                block.page,
+                kind.clone(),
+                heading_path.clone(),
+                segment.clone(),
+                segment,
+            )
+        })
+        .collect()
+}
+
+fn split_list_text_for_budget(
+    block: &StructuredBlockOut,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<String> {
+    let mut units: Vec<String> = block
+        .lines
+        .iter()
+        .map(|line| line.text.trim())
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    if units.is_empty() {
+        units = block_text_for_chunk(block)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    pack_units_into_segments(units, "\n", chunk_max_chars, chunk_max_tokens)
+}
+
+fn split_plain_text_for_budget(
+    text: &str,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<String> {
+    let sentence_units = sentence_like_units(text);
+    if sentence_units.len() > 1 {
+        return pack_units_into_segments(sentence_units, " ", chunk_max_chars, chunk_max_tokens);
+    }
+
+    let word_units: Vec<String> = text
+        .split_whitespace()
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    if word_units.is_empty() {
+        return vec![text.trim().to_string()];
+    }
+    pack_units_into_segments(word_units, " ", chunk_max_chars, chunk_max_tokens)
+}
+
+fn sentence_like_units(text: &str) -> Vec<String> {
+    let mut units = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (idx, ch) in chars.iter().enumerate() {
+        current.push(*ch);
+        let next = chars.get(idx + 1);
+        let boundary = matches!(ch, '.' | '!' | '?' | ';' | ':')
+            && next.is_none_or(|next| next.is_whitespace());
+        if boundary {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() {
+                units.push(trimmed.to_string());
+            }
+            current.clear();
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        units.push(trimmed.to_string());
+    }
+    units
+}
+
+fn pack_units_into_segments(
+    units: Vec<String>,
+    separator: &str,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+
+    for unit in units {
+        let candidate = if current.is_empty() {
+            unit.clone()
+        } else {
+            format!("{current}{separator}{unit}")
+        };
+
+        if !current.is_empty()
+            && !text_within_chunk_budget(&candidate, chunk_max_chars, chunk_max_tokens)
+        {
+            segments.push(current);
+            current = unit;
+        } else {
+            current = candidate;
+        }
+    }
+
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    if segments.is_empty() {
+        vec![String::new()]
+    } else {
+        segments
+    }
+}
+
+fn split_table_grid_for_budget(
+    grid: &[Vec<String>],
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<Vec<Vec<String>>> {
+    if grid.is_empty() {
+        return Vec::new();
+    }
+    if grid.len() == 1 {
+        return vec![grid.to_vec()];
+    }
+    let full_table_text = table_text_from_grid(grid);
+    if text_within_chunk_budget(&full_table_text, chunk_max_chars, chunk_max_tokens) {
+        return vec![grid.to_vec()];
+    }
+
+    let header = grid[0].clone();
+    let data_rows = &grid[1..];
+    let header_text = table_text_from_grid(std::slice::from_ref(&header));
+    let header_fits = text_within_chunk_budget(&header_text, chunk_max_chars, chunk_max_tokens);
+    let mut groups: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut current: Vec<Vec<String>> = if header_fits {
+        vec![header.clone()]
+    } else {
+        Vec::new()
+    };
+
+    for row in data_rows {
+        let row_owned = row.clone();
+        let mut candidate = current.clone();
+        candidate.push(row_owned.clone());
+        let candidate_text = table_text_from_grid(candidate.as_slice());
+        if text_within_chunk_budget(&candidate_text, chunk_max_chars, chunk_max_tokens) {
+            current = candidate;
+            continue;
+        }
+
+        let current_has_data = current.len() > usize::from(header_fits);
+        if current_has_data {
+            groups.push(current);
+        }
+
+        let mut fresh = if header_fits {
+            vec![header.clone(), row_owned.clone()]
+        } else {
+            vec![row_owned.clone()]
+        };
+        let fresh_text = table_text_from_grid(fresh.as_slice());
+        if !text_within_chunk_budget(&fresh_text, chunk_max_chars, chunk_max_tokens) {
+            fresh = vec![row_owned];
+        }
+        current = fresh;
+    }
+
+    if !current.is_empty() {
+        if current.len() == 1 && header_fits && current[0] == header {
+            return groups;
+        }
+        groups.push(current);
+    }
+
+    if groups.is_empty() {
+        vec![grid.to_vec()]
+    } else {
+        groups
+    }
+}
+
+fn text_within_chunk_budget(text: &str, chunk_max_chars: usize, chunk_max_tokens: usize) -> bool {
+    (chunk_max_chars == 0 || text.len() <= chunk_max_chars)
+        && (chunk_max_tokens == 0 || estimate_token_count(text) <= chunk_max_tokens)
+}
+
+fn chunk_confidence(document: &StructuredDocumentOut, page_start: usize, page_end: usize) -> f64 {
+    let Some(audit) = document.metadata.audit.as_ref() else {
+        return 0.5;
+    };
+    let values: Vec<f64> = audit
+        .pages
+        .iter()
+        .filter(|page| page.page >= page_start && page.page <= page_end)
+        .map(|page| page.confidence)
+        .collect();
+    if values.is_empty() {
+        return audit.confidence.clamp(0.05, 0.99);
+    }
+    (values.iter().sum::<f64>() / values.len() as f64).clamp(0.05, 0.99)
+}
+
+fn chunk_limit_would_overflow(
+    chunk: &ChunkBuilder,
+    block_text: &str,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> bool {
+    let projected_chars =
+        chunk.text_len + block_text.len() + if chunk.text_len > 0 { 2 } else { 0 };
+    if chunk_max_chars > 0 && projected_chars > chunk_max_chars {
+        return true;
+    }
+
+    let projected_tokens = chunk.estimated_tokens + estimate_token_count(block_text);
+    chunk_max_tokens > 0 && projected_tokens > chunk_max_tokens
+}
+
+fn estimate_token_count(text: &str) -> usize {
+    let word_count = text.split_whitespace().count();
+    let char_count = text.chars().filter(|ch| !ch.is_whitespace()).count();
+    word_count.max((char_count + 3) / 4)
+}
+
+fn chunk_warnings(
+    document: &StructuredDocumentOut,
+    page_start: usize,
+    page_end: usize,
+) -> Vec<String> {
+    let Some(audit) = document.metadata.audit.as_ref() else {
+        return Vec::new();
+    };
+    let mut warnings = BTreeSet::new();
+    for page in audit
+        .pages
+        .iter()
+        .filter(|page| page.page >= page_start && page.page <= page_end)
+    {
+        for warning in &page.warnings {
+            warnings.insert(warning.code.clone());
+        }
+    }
+    warnings.into_iter().collect()
+}
+
+struct ChunkBuilder {
+    kind: String,
+    heading_path: Vec<String>,
+    page_start: usize,
+    page_end: usize,
+    block_ids: Vec<String>,
+    text: String,
+    markdown: String,
+    text_len: usize,
+    estimated_tokens: usize,
+}
+
+impl ChunkBuilder {
+    fn new(kind: String, heading_path: Vec<String>, page: usize) -> Self {
+        Self {
+            kind,
+            heading_path,
+            page_start: page,
+            page_end: page,
+            block_ids: Vec::new(),
+            text: String::new(),
+            markdown: String::new(),
+            text_len: 0,
+            estimated_tokens: 0,
+        }
+    }
+
+    fn push_piece(&mut self, piece: &BlockChunkPiece) {
+        self.page_end = piece.page;
+        if self.block_ids.last() != Some(&piece.block_id) {
+            self.block_ids.push(piece.block_id.clone());
+        }
+        if !piece.text.is_empty() {
+            if !self.text.is_empty() {
+                self.text.push_str("\n\n");
+            }
+            self.text.push_str(piece.text.as_str());
+            self.text_len = self.text.len();
+            self.estimated_tokens += estimate_token_count(piece.text.as_str());
+        }
+        if !piece.markdown.is_empty() {
+            if !self.markdown.is_empty() {
+                self.markdown.push_str("\n\n");
+            }
+            self.markdown.push_str(piece.markdown.as_str());
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BlockChunkPiece {
+    block_id: String,
+    page: usize,
+    kind: String,
+    heading_path: Vec<String>,
+    text: String,
+    markdown: String,
+}
+
+impl BlockChunkPiece {
+    fn new(
+        block_id: String,
+        page: usize,
+        kind: String,
+        heading_path: Vec<String>,
+        text: String,
+        markdown: String,
+    ) -> Self {
+        Self {
+            block_id,
+            page,
+            kind,
+            heading_path,
+            text,
+            markdown,
+        }
+    }
 }
 
 pub fn estimate_document_output_capacities_records(
@@ -317,6 +1209,125 @@ fn write_document_audit_json(out: &mut Vec<u8>, audit: &DocumentAudit) -> Result
     Ok(())
 }
 
+fn write_document_routing_json(
+    out: &mut Vec<u8>,
+    routing: &DocumentRoutingProfileOut,
+) -> Result<(), String> {
+    out.extend_from_slice(b"{\"document_kind\":");
+    write_json_str(out, routing.document_kind.as_str())?;
+    out.extend_from_slice(b",\"front_matter_likely\":");
+    out.extend_from_slice(if routing.front_matter_likely {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.extend_from_slice(b",\"back_matter_likely\":");
+    out.extend_from_slice(if routing.back_matter_likely {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.extend_from_slice(b",\"multi_column\":");
+    out.extend_from_slice(if routing.multi_column {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.extend_from_slice(b",\"table_heavy\":");
+    out.extend_from_slice(if routing.table_heavy {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.extend_from_slice(b",\"code_heavy\":");
+    out.extend_from_slice(if routing.code_heavy {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.extend_from_slice(b",\"aggressive_cleanup\":");
+    out.extend_from_slice(if routing.aggressive_cleanup {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.push(b'}');
+    Ok(())
+}
+
+fn write_document_outline_json(
+    out: &mut Vec<u8>,
+    outline: &[StructuredOutlineEntryOut],
+) -> Result<(), String> {
+    out.push(b'[');
+    for (idx, item) in outline.iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"{\"id\":");
+        write_json_str(out, item.id.as_str())?;
+        out.extend_from_slice(b",\"title\":");
+        write_json_str(out, item.title.as_str())?;
+        out.extend_from_slice(b",\"heading_level\":");
+        write_json_usize(out, item.heading_level)?;
+        out.extend_from_slice(b",\"page\":");
+        write_json_usize(out, item.page)?;
+        out.extend_from_slice(b",\"block\":");
+        write_json_usize(out, item.block)?;
+        if let Some(bbox) = item.bbox.as_ref() {
+            out.extend_from_slice(b",\"bbox\":[");
+            for (coord_idx, value) in bbox.iter().enumerate() {
+                if coord_idx > 0 {
+                    out.push(b',');
+                }
+                write_json_f64(out, *value)?;
+            }
+            out.push(b']');
+        }
+        out.push(b'}');
+    }
+    out.push(b']');
+    Ok(())
+}
+
+fn write_page_routing_json(
+    out: &mut Vec<u8>,
+    page_routing: &[PageRoutingProfileOut],
+) -> Result<(), String> {
+    out.push(b'[');
+    for (idx, page) in page_routing.iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"{\"page\":");
+        write_json_usize(out, page.page)?;
+        out.extend_from_slice(b",\"kind\":");
+        let kind = match page.kind {
+            PageRoutingKindOut::NativeText => "native_text",
+            PageRoutingKindOut::ScannedPage => "scanned_page",
+            PageRoutingKindOut::HybridPage => "hybrid_page",
+        };
+        write_json_str(out, kind)?;
+        out.extend_from_slice(b",\"garbled_text\":");
+        out.extend_from_slice(if page.garbled_text { b"true" } else { b"false" });
+        out.extend_from_slice(b",\"multi_column\":");
+        out.extend_from_slice(if page.multi_column { b"true" } else { b"false" });
+        out.extend_from_slice(b",\"table_heavy\":");
+        out.extend_from_slice(if page.table_heavy { b"true" } else { b"false" });
+        out.extend_from_slice(b",\"code_heavy\":");
+        out.extend_from_slice(if page.code_heavy { b"true" } else { b"false" });
+        out.extend_from_slice(b",\"likely_needs_ocr\":");
+        out.extend_from_slice(if page.likely_needs_ocr {
+            b"true"
+        } else {
+            b"false"
+        });
+        out.push(b'}');
+    }
+    out.push(b']');
+    Ok(())
+}
+
 fn write_page_audits_json(out: &mut Vec<u8>, pages: &[PageAudit]) -> Result<(), String> {
     out.push(b'[');
     for (idx, page) in pages.iter().enumerate() {
@@ -431,6 +1442,7 @@ mod capacity_tests {
                     size: 14.0,
                     bold: true,
                     italic: false,
+                    is_monospace: false,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -601,10 +1613,11 @@ fn write_json_f64(buf: &mut Vec<u8>, value: f64) -> Result<(), String> {
 mod tests {
     use super::*;
     use oximd_core::{
-        AuditSeverity, AuditWarning, DocumentAudit, PageAudit, StructuredBlockOut,
-        StructuredDocumentOut, StructuredLineOut, StructuredMetadataOut, StructuredPageOut,
-        StructuredSpanOut,
+        AuditSeverity, AuditWarning, DocumentAudit, PageAudit, PageRoutingKindOut,
+        PageRoutingProfileOut, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut,
+        StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredSpanOut,
     };
+    use serde_json::Value;
 
     #[test]
     fn export_structured_document_writes_json_and_chunks() {
@@ -618,6 +1631,9 @@ mod tests {
                 ocr_backend: "auto".to_string(),
                 preview_only: false,
                 audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -652,9 +1668,141 @@ mod tests {
         };
 
         let (json_text, chunks_text) = export_structured_document(&document).expect("export");
-        assert!(json_text.contains("\"page_count\":1"));
-        assert!(json_text.contains("\"blocks\":["));
-        assert!(chunks_text.contains("\"id\":\"p1-b1\""));
+        let json_value: Value = serde_json::from_str(&json_text).expect("json value");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+        assert_eq!(
+            json_value["schema_version"].as_str(),
+            Some(STRUCTURED_DOCUMENT_SCHEMA_VERSION)
+        );
+        assert_eq!(json_value["metadata"]["page_count"].as_u64(), Some(1));
+        assert!(json_value["pages"][0]["blocks"].is_array());
+        assert_eq!(
+            chunk_value["schema_version"].as_str(),
+            Some(AI_CHUNKS_SCHEMA_VERSION)
+        );
+        assert_eq!(chunk_value["chunk_count"].as_u64(), Some(1));
+        assert_eq!(
+            chunk_value["chunks"][0]["block_ids"][0].as_str(),
+            Some("p1-b1")
+        );
+    }
+
+    #[test]
+    fn export_structured_document_ai_rag_mode_compacts_payload() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: Some(DocumentAudit {
+                    confidence: 0.91,
+                    pages_requiring_attention: vec![],
+                    suspicious_encoding: false,
+                    suspicious_reading_order: false,
+                    suspicious_tables: false,
+                    suspicious_math: false,
+                    ocr_recommended: false,
+                    warnings: vec![AuditWarning {
+                        code: "heading_recovered".to_string(),
+                        severity: AuditSeverity::Info,
+                        message: "Recovered heading context.".to_string(),
+                        page: Some(1),
+                    }],
+                    recommendations: vec![],
+                    pages: vec![],
+                }),
+                document_routing: None,
+                table_of_contents: vec![StructuredOutlineEntryOut {
+                    id: "p1-b1".to_string(),
+                    title: "Chapter 1".to_string(),
+                    heading_level: 1,
+                    page: 1,
+                    block: 1,
+                    bbox: None,
+                }],
+                page_routing: Vec::new(),
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Chapter 1\n\nHello world".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "heading".to_string(),
+                        text: "Chapter 1".to_string(),
+                        lines: vec![],
+                        heading_level: Some(1),
+                        heading_line_count: 1,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Chapter 1".to_string()]),
+                        section_title: Some("Chapter 1".to_string()),
+                        section_level: Some(1),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "paragraph".to_string(),
+                        text: "Hello world".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Chapter 1".to_string()]),
+                        section_title: Some("Chapter 1".to_string()),
+                        section_level: Some(1),
+                    },
+                ],
+            }],
+        };
+
+        let (json_text, chunks_text) =
+            export_structured_document_with_chunk_options(&document, 4096, 700, true)
+                .expect("export");
+        let json_value: Value = serde_json::from_str(&json_text).expect("json value");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+        assert_eq!(
+            json_value["metadata"]["table_of_contents"][0]["title"].as_str(),
+            Some("Chapter 1")
+        );
+        assert_eq!(
+            chunk_value["schema_version"].as_str(),
+            Some(AI_RAG_SCHEMA_VERSION)
+        );
+        assert_eq!(chunk_value["document_type"].as_str(), Some("ai_rag_chunks"));
+        assert_eq!(chunk_value["source"]["page_count"].as_u64(), Some(1));
+        assert_eq!(
+            chunk_value["chunks"][0]["context"].as_str(),
+            Some("Section: Chapter 1")
+        );
+        assert_eq!(
+            chunk_value["chunks"][0]["answer_text"].as_str(),
+            Some("Hello world")
+        );
+        assert_eq!(
+            chunk_value["chunks"][0]["dense_text"].as_str(),
+            Some("Section: Chapter 1\n\nHello world")
+        );
+        assert!(chunk_value["chunks"][0].get("markdown").is_none());
+        assert!(
+            chunk_value["chunks"][0]["answer_token_estimate"]
+                .as_u64()
+                .is_some()
+        );
+        assert!(
+            chunk_value["chunks"][0]["dense_token_estimate"]
+                .as_u64()
+                .is_some()
+        );
     }
 
     #[test]
@@ -705,16 +1853,351 @@ mod tests {
                         recommendations: vec!["Inspect structured output.".to_string()],
                     }],
                 }),
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: vec![PageRoutingProfileOut {
+                    page: 1,
+                    kind: PageRoutingKindOut::NativeText,
+                    garbled_text: false,
+                    multi_column: false,
+                    table_heavy: true,
+                    code_heavy: false,
+                    likely_needs_ocr: false,
+                }],
             },
             pages: vec![],
         };
 
         let (json_text, _chunks_text) = export_structured_document(&document).expect("export");
         assert!(json_text.contains("\"audit\":{"));
+        assert!(json_text.contains("\"page_routing\":["));
         assert!(json_text.contains("\"confidence\":0.73"));
         assert!(json_text.contains("\"pages_requiring_attention\":[1]"));
         assert!(json_text.contains("\"suspicious_math\":true"));
         assert!(json_text.contains("\"encoding_suspect\""));
         assert!(json_text.contains("\"Inspect structured output.\""));
+    }
+
+    #[test]
+    fn export_structured_document_groups_semantic_chunks() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: Some(DocumentAudit {
+                    confidence: 0.88,
+                    pages_requiring_attention: vec![],
+                    suspicious_encoding: false,
+                    suspicious_reading_order: false,
+                    suspicious_tables: false,
+                    suspicious_math: false,
+                    ocr_recommended: false,
+                    warnings: vec![],
+                    recommendations: vec![],
+                    pages: vec![PageAudit {
+                        page: 1,
+                        confidence: 0.88,
+                        text_chars: 42,
+                        text_density: 3.0,
+                        alpha_ratio: 0.9,
+                        whitespace_ratio: 0.1,
+                        suspicious_encoding: false,
+                        suspicious_reading_order: false,
+                        suspicious_tables: false,
+                        suspicious_math: false,
+                        suspicious_columns: false,
+                        needs_ocr: false,
+                        warnings: vec![AuditWarning {
+                            code: "table_signal".to_string(),
+                            severity: AuditSeverity::Info,
+                            message: "Possible table".to_string(),
+                            page: Some(1),
+                        }],
+                        recommendations: vec![],
+                    }],
+                }),
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Chapter 1\n\nHello world".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "heading".to_string(),
+                        text: "Chapter 1".to_string(),
+                        lines: vec![StructuredLineOut {
+                            text: "Chapter 1".to_string(),
+                            spans: vec![StructuredSpanOut {
+                                text: "Chapter 1".to_string(),
+                                size: 16.0,
+                                bold: true,
+                                italic: false,
+                            }],
+                            math_kind: None,
+                            math_tex: None,
+                        }],
+                        heading_level: Some(1),
+                        heading_line_count: 1,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Chapter 1".to_string()]),
+                        section_title: Some("Chapter 1".to_string()),
+                        section_level: Some(1),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "paragraph".to_string(),
+                        text: "Hello world".to_string(),
+                        lines: vec![StructuredLineOut {
+                            text: "Hello world".to_string(),
+                            spans: vec![StructuredSpanOut {
+                                text: "Hello world".to_string(),
+                                size: 11.0,
+                                bold: false,
+                                italic: false,
+                            }],
+                            math_kind: None,
+                            math_tex: None,
+                        }],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Chapter 1".to_string()]),
+                        section_title: Some("Chapter 1".to_string()),
+                        section_level: Some(1),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b3".to_string(),
+                        page: 1,
+                        block: 3,
+                        kind: "paragraph".to_string(),
+                        text: "Name Value".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: Some(StructuredTableOut {
+                            grid: vec![
+                                vec!["Name".to_string(), "Value".to_string()],
+                                vec!["Latency".to_string(), "Fast".to_string()],
+                            ],
+                            table_type: Some("table".to_string()),
+                            score: 0.93,
+                        }),
+                        section_path: Some(vec!["Chapter 1".to_string()]),
+                        section_title: Some("Chapter 1".to_string()),
+                        section_level: Some(1),
+                    },
+                ],
+            }],
+        };
+
+        let (_json_text, chunks_text) = export_structured_document(&document).expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks array");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0]["kind"].as_str(), Some("section_text"));
+        assert_eq!(chunks[0]["heading_path"][0].as_str(), Some("Chapter 1"));
+        assert_eq!(
+            chunks[0]["block_ids"].as_array().map(|ids| ids.len()),
+            Some(2)
+        );
+        assert_eq!(chunks[1]["kind"].as_str(), Some("table"));
+        assert_eq!(chunks[1]["warnings"][0].as_str(), Some("table_signal"));
+    }
+
+    #[test]
+    fn export_structured_document_respects_token_budget() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "One two three four\n\nFive six seven eight".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "paragraph".to_string(),
+                        text: "One two three four".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Section".to_string()]),
+                        section_title: Some("Section".to_string()),
+                        section_level: Some(1),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "paragraph".to_string(),
+                        text: "Five six seven eight".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Section".to_string()]),
+                        section_title: Some("Section".to_string()),
+                        section_level: Some(1),
+                    },
+                ],
+            }],
+        };
+
+        let (_json_text, chunks_text) =
+            export_structured_document_with_chunk_config(&document, 4096, 4).expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks array");
+        assert!(chunks.len() >= 2);
+        let block_ids: Vec<&str> = chunks
+            .iter()
+            .filter_map(|chunk| chunk["block_ids"][0].as_str())
+            .collect();
+        assert!(block_ids.contains(&"p1-b1"));
+        assert!(block_ids.contains(&"p1-b2"));
+        for chunk in chunks {
+            let text = chunk["text"].as_str().expect("chunk text");
+            assert!(text_within_chunk_budget(text, 4096, 4));
+        }
+    }
+
+    #[test]
+    fn export_structured_document_splits_single_oversized_block() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Alpha beta gamma delta epsilon zeta eta theta iota kappa.".to_string(),
+                blocks: vec![StructuredBlockOut {
+                    id: "p1-b1".to_string(),
+                    page: 1,
+                    block: 1,
+                    kind: "paragraph".to_string(),
+                    text: "Alpha beta gamma delta epsilon zeta eta theta iota kappa.".to_string(),
+                    lines: vec![],
+                    heading_level: None,
+                    heading_line_count: 0,
+                    bbox: None,
+                    table: None,
+                    section_path: Some(vec!["Section".to_string()]),
+                    section_title: Some("Section".to_string()),
+                    section_level: Some(1),
+                }],
+            }],
+        };
+
+        let (_json_text, chunks_text) =
+            export_structured_document_with_chunk_config(&document, 18, 4).expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks array");
+        assert!(chunks.len() >= 2);
+        for chunk in chunks {
+            let text = chunk["text"].as_str().expect("chunk text");
+            assert!(text_within_chunk_budget(text, 18, 4));
+            assert_eq!(chunk["block_ids"][0].as_str(), Some("p1-b1"));
+        }
+    }
+
+    #[test]
+    fn export_structured_document_splits_large_tables_and_repeats_header() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Metrics table".to_string(),
+                blocks: vec![StructuredBlockOut {
+                    id: "p1-b7".to_string(),
+                    page: 1,
+                    block: 7,
+                    kind: "paragraph".to_string(),
+                    text: "Metrics table".to_string(),
+                    lines: vec![],
+                    heading_level: None,
+                    heading_line_count: 0,
+                    bbox: None,
+                    table: Some(StructuredTableOut {
+                        grid: vec![
+                            vec!["Metric".to_string(), "Value".to_string()],
+                            vec!["Latency".to_string(), "Fast".to_string()],
+                            vec!["Memory".to_string(), "Low".to_string()],
+                        ],
+                        table_type: Some("table".to_string()),
+                        score: 0.97,
+                    }),
+                    section_path: Some(vec!["Benchmarks".to_string()]),
+                    section_title: Some("Benchmarks".to_string()),
+                    section_level: Some(1),
+                }],
+            }],
+        };
+
+        let (_json_text, chunks_text) =
+            export_structured_document_with_chunk_config(&document, 4096, 6).expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks array");
+        assert_eq!(chunks.len(), 2);
+        for chunk in chunks {
+            assert_eq!(chunk["kind"].as_str(), Some("table"));
+            assert_eq!(chunk["block_ids"][0].as_str(), Some("p1-b7"));
+            let markdown = chunk["markdown"].as_str().expect("chunk markdown");
+            assert!(markdown.contains("| Metric | Value |"));
+        }
     }
 }

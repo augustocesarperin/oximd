@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PUBLIC_MODE_CHOICES: &[&str] = &["clean", "fast"];
+pub const DEFAULT_CHUNK_MAX_CHARS: usize = 3_200;
+pub const DEFAULT_CHUNK_MAX_TOKENS: usize = 700;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PdfAnalysis {
@@ -15,7 +17,28 @@ pub struct PdfAnalysis {
     pub risk_signals: Vec<String>,
     pub confidence: f64,
     pub audit: Option<DocumentAudit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_routing: Vec<PageRoutingProfileOut>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PageRoutingKindOut {
+    NativeText,
+    ScannedPage,
+    HybridPage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PageRoutingProfileOut {
+    pub page: usize,
+    pub kind: PageRoutingKindOut,
+    pub garbled_text: bool,
+    pub multi_column: bool,
+    pub table_heavy: bool,
+    pub code_heavy: bool,
+    pub likely_needs_ocr: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -134,9 +157,13 @@ pub struct Options {
     pub export_images: bool,
     pub export_json: bool,
     pub export_chunks: bool,
+    pub chunk_max_chars: usize,
+    pub chunk_max_tokens: usize,
+    #[serde(default)]
+    pub ai_rag: bool,
 }
 
-pub type RenderSpanInput = (String, f64, bool, bool);
+pub type RenderSpanInput = (String, f64, bool, bool, bool);
 pub type TransformSpanInput = (String, f64);
 pub type TransformLineInput = Vec<TransformSpanInput>;
 pub type TransformBlockInput = (Vec<TransformLineInput>, Option<(f64, f64, f64, f64)>, bool);
@@ -181,11 +208,18 @@ pub struct StructuredSpanRecord {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    pub is_monospace: bool,
 }
 
 impl StructuredSpanRecord {
     pub fn to_wire(self) -> RenderSpanInput {
-        (self.text, self.size, self.bold, self.italic)
+        (
+            self.text,
+            self.size,
+            self.bold,
+            self.italic,
+            self.is_monospace,
+        )
     }
 
     pub fn from_wire(value: &RenderSpanInput) -> Self {
@@ -194,6 +228,7 @@ impl StructuredSpanRecord {
             size: value.1,
             bold: value.2,
             italic: value.3,
+            is_monospace: value.4,
         }
     }
 }
@@ -362,6 +397,27 @@ pub struct StructuredPageOut {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentRoutingProfileOut {
+    pub document_kind: String,
+    pub front_matter_likely: bool,
+    pub back_matter_likely: bool,
+    pub multi_column: bool,
+    pub table_heavy: bool,
+    pub code_heavy: bool,
+    pub aggressive_cleanup: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StructuredOutlineEntryOut {
+    pub id: String,
+    pub title: String,
+    pub heading_level: usize,
+    pub page: usize,
+    pub block: usize,
+    pub bbox: Option<Vec<f64>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredMetadataOut {
     pub page_count: usize,
     pub header: Option<String>,
@@ -371,6 +427,12 @@ pub struct StructuredMetadataOut {
     pub ocr_backend: String,
     pub preview_only: bool,
     pub audit: Option<DocumentAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_routing: Option<DocumentRoutingProfileOut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_of_contents: Vec<StructuredOutlineEntryOut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_routing: Vec<PageRoutingProfileOut>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -379,9 +441,142 @@ pub struct StructuredDocumentOut {
     pub pages: Vec<StructuredPageOut>,
 }
 
+pub const STRUCTURED_DOCUMENT_SCHEMA_VERSION: &str = "oximd.structured.v1";
+pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v1";
+pub const AI_RAG_SCHEMA_VERSION: &str = "oximd.ai_rag.v2";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StructuredDocumentEnvelopeOut {
+    pub schema_version: String,
+    pub document_type: String,
+    pub metadata: StructuredMetadataOut,
+    pub pages: Vec<StructuredPageOut>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CompiledStructuredArtifacts {
     pub document: StructuredDocumentOut,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiChunkOut {
+    pub chunk_id: String,
+    pub heading_path: Vec<String>,
+    pub page_start: usize,
+    pub page_end: usize,
+    pub block_ids: Vec<String>,
+    pub kind: String,
+    pub text: String,
+    pub markdown: String,
+    pub confidence: f64,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiChunkDocumentOut {
+    pub schema_version: String,
+    pub document_type: String,
+    pub metadata: StructuredMetadataOut,
+    pub chunk_count: usize,
+    pub chunks: Vec<AiChunkOut>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiRagSourceOut {
+    pub page_count: usize,
+    pub profile: String,
+    pub ocr_mode: String,
+    pub ocr_backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiRagChunkOut {
+    pub chunk_id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    pub page_start: usize,
+    pub page_end: usize,
+    pub answer_text: String,
+    pub dense_text: String,
+    pub answer_token_estimate: usize,
+    pub dense_token_estimate: usize,
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiRagDocumentOut {
+    pub schema_version: String,
+    pub document_type: String,
+    pub source: AiRagSourceOut,
+    pub chunk_count: usize,
+    pub chunks: Vec<AiRagChunkOut>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LayoutInspectBlock {
+    pub id: String,
+    pub page: usize,
+    pub block: usize,
+    pub kind: String,
+    pub text: String,
+    pub text_chars: usize,
+    pub raw_lines: Vec<String>,
+    pub line_sizes: Vec<f64>,
+    pub lines: Vec<StructuredLineOut>,
+    pub heading_level: Option<usize>,
+    pub heading_line_count: usize,
+    pub bbox: Option<Vec<f64>>,
+    pub table: Option<StructuredTableOut>,
+    pub section_path: Option<Vec<String>>,
+    pub section_title: Option<String>,
+    pub section_level: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LayoutInspectPage {
+    pub page: usize,
+    pub body_size: f64,
+    pub text_chars: usize,
+    pub block_count: usize,
+    pub audit: PageAudit,
+    pub blocks: Vec<LayoutInspectBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LayoutInspectMetadata {
+    pub page_count: usize,
+    pub header: Option<String>,
+    pub footer: Option<String>,
+    pub profile: String,
+    pub ocr_mode: String,
+    pub ocr_backend: String,
+    pub content_mode: String,
+    pub preview_only: bool,
+    pub caps_to_headings: bool,
+    pub remove_headers_footers: bool,
+    pub insert_page_breaks: bool,
+    pub audit: DocumentAudit,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_routing: Vec<PageRoutingProfileOut>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LayoutInspectDocument {
+    pub path: String,
+    pub filename: String,
+    pub metadata: LayoutInspectMetadata,
+    pub pages: Vec<LayoutInspectPage>,
 }
 
 pub type StructuredSpanWire = (String, f64, bool, bool);
@@ -413,6 +608,8 @@ pub type StructuredMetadataWire = (
     String,
     bool,
     Option<DocumentAudit>,
+    Option<DocumentRoutingProfileOut>,
+    Vec<PageRoutingProfileOut>,
 );
 pub type StructuredDocumentWire = (StructuredMetadataWire, Vec<StructuredPageWire>);
 
@@ -533,6 +730,8 @@ pub struct StructuredMetadataData {
     pub ocr_backend: String,
     pub preview_only: bool,
     pub audit: Option<DocumentAudit>,
+    pub document_routing: Option<DocumentRoutingProfileOut>,
+    pub page_routing: Vec<PageRoutingProfileOut>,
 }
 
 impl StructuredMetadataData {
@@ -546,6 +745,8 @@ impl StructuredMetadataData {
             self.ocr_backend,
             self.preview_only,
             self.audit,
+            self.document_routing,
+            self.page_routing,
         )
     }
 }
@@ -579,6 +780,8 @@ pub fn structured_document_to_data(document: StructuredDocumentOut) -> Structure
             ocr_backend: document.metadata.ocr_backend,
             preview_only: document.metadata.preview_only,
             audit: document.metadata.audit,
+            document_routing: document.metadata.document_routing,
+            page_routing: document.metadata.page_routing,
         },
         pages: document
             .pages
@@ -651,6 +854,9 @@ impl Default for Options {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            ai_rag: false,
         }
     }
 }
@@ -672,6 +878,9 @@ impl Options {
             "export_images": self.export_images,
             "export_json": self.export_json,
             "export_chunks": self.export_chunks,
+            "chunk_max_chars": self.chunk_max_chars,
+            "chunk_max_tokens": self.chunk_max_tokens,
+            "ai_rag": self.ai_rag,
         });
         let encoded = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
         let mut hasher = Sha256::new();
@@ -717,6 +926,32 @@ pub fn resolve_mode(
     ))
 }
 
+fn normalize_ocr_mode(ocr_mode: Option<&str>) -> Result<String, String> {
+    let normalized = match ocr_mode.map(|value| value.trim().to_ascii_lowercase()) {
+        None => "auto".to_string(),
+        Some(value) if value.is_empty() => "auto".to_string(),
+        Some(value) => value,
+    };
+    match normalized.as_str() {
+        "off" | "auto" | "force" => Ok(normalized),
+        _ => Err(ocr_mode.unwrap_or_default().to_string()),
+    }
+}
+
+fn normalize_ocr_backend(ocr_backend: Option<&str>) -> Result<String, String> {
+    let normalized = match ocr_backend.map(|value| value.trim().to_ascii_lowercase()) {
+        None => "auto".to_string(),
+        Some(value) if value.is_empty() => "auto".to_string(),
+        Some(value) if value == "native" || value == "engine" => "rust".to_string(),
+        Some(value) => value,
+    };
+    match normalized.as_str() {
+        "auto" | "rust" | "tesseract" => Ok(normalized),
+        _ => Err(ocr_backend.unwrap_or_default().to_string()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn build_options(
     mode: Option<&str>,
     ocr_mode: Option<&str>,
@@ -728,9 +963,14 @@ pub fn build_options(
     export_chunks: bool,
 ) -> Result<Options, String> {
     let (resolved_profile, resolved_content_mode) = resolve_mode(mode, profile, content_mode)?;
+    let resolved_ocr_mode = normalize_ocr_mode(ocr_mode)
+        .map_err(|value| format!("invalid ocr_mode '{value}' (choose from: off, auto, force)"))?;
+    let resolved_ocr_backend = normalize_ocr_backend(ocr_backend).map_err(|value| {
+        format!("invalid ocr_backend '{value}' (choose from: auto, rust, tesseract)")
+    })?;
     Ok(Options {
-        ocr_mode: ocr_mode.unwrap_or("auto").to_string(),
-        ocr_backend: ocr_backend.unwrap_or("auto").to_string(),
+        ocr_mode: resolved_ocr_mode,
+        ocr_backend: resolved_ocr_backend,
         profile: resolved_profile,
         content_mode: resolved_content_mode,
         export_images,
@@ -756,6 +996,74 @@ mod tests {
             .expect("options");
         assert_eq!(options.profile, "fast");
         assert_eq!(options.content_mode, "preserve");
+        assert_eq!(options.ocr_mode, "auto");
+        assert_eq!(options.ocr_backend, "auto");
+        assert_eq!(options.chunk_max_chars, DEFAULT_CHUNK_MAX_CHARS);
+        assert_eq!(options.chunk_max_tokens, DEFAULT_CHUNK_MAX_TOKENS);
+    }
+
+    #[test]
+    fn build_options_normalizes_ocr_inputs() {
+        let options = build_options(
+            None,
+            Some(" Force "),
+            Some(" TESSERACT "),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect("options");
+        assert_eq!(options.ocr_mode, "force");
+        assert_eq!(options.ocr_backend, "tesseract");
+    }
+
+    #[test]
+    fn build_options_normalizes_rust_ocr_aliases() {
+        let options = build_options(
+            None,
+            Some(" Auto "),
+            Some(" Native "),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect("options");
+        assert_eq!(options.ocr_mode, "auto");
+        assert_eq!(options.ocr_backend, "rust");
+    }
+
+    #[test]
+    fn build_options_rejects_invalid_ocr_mode() {
+        let err = build_options(None, Some("weird"), None, None, None, false, false, false)
+            .expect_err("invalid ocr_mode should fail");
+        assert!(err.contains("invalid ocr_mode 'weird'"));
+    }
+
+    #[test]
+    fn build_options_rejects_invalid_ocr_backend() {
+        let err = build_options(None, None, Some("custom"), None, None, false, false, false)
+            .expect_err("invalid ocr_backend should fail");
+        assert!(err.contains("invalid ocr_backend 'custom'"));
+    }
+
+    #[test]
+    fn build_options_rejects_removed_legacy_ocr_backend() {
+        let err = build_options(
+            None,
+            None,
+            Some("legacy_ocr"),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .expect_err("removed backend should fail");
+        assert!(err.contains("invalid ocr_backend 'legacy_ocr'"));
     }
 
     #[test]
@@ -763,6 +1071,15 @@ mod tests {
         let base = Options::default();
         let mut variant = base.clone();
         variant.export_json = true;
+        assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
+    }
+
+    #[test]
+    fn cache_key_changes_with_chunk_limits() {
+        let base = Options::default();
+        let mut variant = base.clone();
+        variant.chunk_max_chars += 256;
+        variant.chunk_max_tokens += 64;
         assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
     }
 }

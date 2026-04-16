@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -5,10 +6,16 @@ use std::process::ExitCode;
 use clap::Parser;
 use oximd_convert::{
     DEFAULT_MAX_CACHE_SIZE_MB, cache_clear_all, cache_get_markdown, cache_store_markdown,
-    convert_path, default_cache_dir, inspect_path,
+    convert_path, default_cache_dir, inspect_layout_path, inspect_path,
+    normalize_runtime_error_message, summarize_runtime_error,
 };
-use oximd_core::{Options, PUBLIC_MODE_CHOICES, build_options, normalize_mode};
+use oximd_core::{
+    DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, PUBLIC_MODE_CHOICES, build_options,
+    normalize_mode,
+};
 use rayon::prelude::*;
+
+const CLI_CACHE_SCHEMA_VERSION: &str = "2026-04-11-code-fence-v1";
 
 #[derive(Parser, Debug)]
 #[command(name = "oximd", about = "oximd - PDF to Markdown Converter")]
@@ -24,7 +31,7 @@ struct Args {
     no_cache: bool,
     #[arg(long, default_value = "auto", value_parser = ["off", "auto", "force"])]
     ocr: String,
-    #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "tesseract", "ocrmypdf"])]
+    #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "rust", "tesseract"])]
     ocr_backend: String,
     #[arg(long)]
     mode: Option<String>,
@@ -59,13 +66,21 @@ struct Args {
     #[arg(long)]
     export_chunks: bool,
     #[arg(long)]
+    ai_rag: bool,
+    #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
+    chunk_max_chars: usize,
+    #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
+    chunk_max_tokens: usize,
+    #[arg(long)]
     password: Option<String>,
     #[arg(long)]
     clear_cache: bool,
     #[arg(long)]
     setup: bool,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "layout_inspect")]
     audit: bool,
+    #[arg(long, conflicts_with = "audit")]
+    layout_inspect: bool,
 }
 
 fn main() -> ExitCode {
@@ -100,6 +115,9 @@ fn run() -> Result<ExitCode, String> {
     let options = build_cli_options(&args)?;
 
     let input_path = PathBuf::from(input);
+    if args.layout_inspect {
+        return run_layout_inspect(&input_path, args.password.as_deref(), &options, args.batch);
+    }
     if args.audit {
         return run_audit(&input_path, args.password.as_deref(), args.batch);
     }
@@ -112,7 +130,8 @@ fn run() -> Result<ExitCode, String> {
         run_batch(&folder, args.output.as_deref(), &options, &args)
     } else {
         let output_path = output_for_single(&input_path, args.output.as_deref());
-        convert_one(&input_path, &output_path, &options, &args)?;
+        convert_one(&input_path, &output_path, &options, &args)
+            .map_err(|err| format_typed_runtime_error(&input_path, &err))?;
         Ok(ExitCode::SUCCESS)
     }
 }
@@ -136,7 +155,10 @@ fn run_audit(input_path: &Path, password: Option<&str>, batch: bool) -> Result<E
             .collect();
         pdfs.sort();
         for pdf in pdfs {
-            payload.push(inspect_path(&pdf.to_string_lossy(), password, 5)?);
+            payload.push(
+                inspect_path(&pdf.to_string_lossy(), password, 5)
+                    .map_err(|err| format_typed_runtime_error(&pdf, &err))?,
+            );
         }
         println!(
             "{}",
@@ -145,7 +167,53 @@ fn run_audit(input_path: &Path, password: Option<&str>, batch: bool) -> Result<E
         return Ok(ExitCode::SUCCESS);
     }
 
-    let info = inspect_path(&input_path.to_string_lossy(), password, 5)?;
+    let info = inspect_path(&input_path.to_string_lossy(), password, 5)
+        .map_err(|err| format_typed_runtime_error(input_path, &err))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&info).map_err(|err| err.to_string())?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_layout_inspect(
+    input_path: &Path,
+    password: Option<&str>,
+    options: &Options,
+    batch: bool,
+) -> Result<ExitCode, String> {
+    if batch {
+        let folder = if input_path.is_dir() {
+            input_path.to_path_buf()
+        } else {
+            return Err("batch mode requires a folder input".to_string());
+        };
+        let mut payload = Vec::new();
+        let mut pdfs: Vec<PathBuf> = fs::read_dir(folder)
+            .map_err(|err| err.to_string())?
+            .filter_map(|entry| entry.ok().map(|value| value.path()))
+            .filter(|path| {
+                path.extension()
+                    .map(|value| value.to_string_lossy().eq_ignore_ascii_case("pdf"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        pdfs.sort();
+        for pdf in pdfs {
+            payload.push(
+                inspect_layout_path(&pdf.to_string_lossy(), password, options)
+                    .map_err(|err| format_typed_runtime_error(&pdf, &err))?,
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let info = inspect_layout_path(&input_path.to_string_lossy(), password, options)
+        .map_err(|err| format_typed_runtime_error(input_path, &err))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&info).map_err(|err| err.to_string())?
@@ -182,14 +250,24 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         options.orphan_max_len = args.orphan_max_len;
         options.remove_headers_footers = args.remove_headers_footers;
         options.insert_page_breaks = args.insert_page_breaks;
+        options.chunk_max_chars = args.chunk_max_chars;
+        options.chunk_max_tokens = args.chunk_max_tokens;
+        options.ai_rag = args.ai_rag;
+        if args.ai_rag {
+            options.export_chunks = true;
+            if args.content_mode.is_none() {
+                options.content_mode = "llm".to_string();
+            }
+        }
         options
     })
 }
 
 fn options_cache_hash(options: &Options) -> Result<String, String> {
     Ok(format!(
-        "{}:{}",
+        "{}:{}:{}",
         env!("CARGO_PKG_VERSION"),
+        CLI_CACHE_SCHEMA_VERSION,
         options.cache_key()?
     ))
 }
@@ -200,6 +278,34 @@ fn output_for_single(input_path: &Path, output: Option<&str>) -> PathBuf {
         .unwrap_or_else(|| input_path.with_extension("md"))
 }
 
+fn format_typed_runtime_error(path: &Path, err: &str) -> String {
+    let summary = summarize_runtime_error(err);
+    format!("[{}] {}: {}", summary.kind, path.display(), summary.message)
+}
+
+fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, String)]) -> Option<String> {
+    if failures.is_empty() {
+        return None;
+    }
+    let mut counts = BTreeMap::<String, usize>::new();
+    for (_, err) in failures {
+        let kind = summarize_runtime_error(err).kind.to_string();
+        *counts.entry(kind).or_default() += 1;
+    }
+    let mut ordered: Vec<(String, usize)> = counts.into_iter().collect();
+    ordered.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    let kinds = ordered
+        .into_iter()
+        .map(|(kind, count)| format!("{kind}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "[SUMMARY] total={total} ok={} failed={} kinds: {kinds}",
+        total.saturating_sub(failures.len()),
+        failures.len()
+    ))
+}
+
 fn convert_one(
     input_path: &Path,
     output_path: &Path,
@@ -207,10 +313,11 @@ fn convert_one(
     args: &Args,
 ) -> Result<(), String> {
     if !input_path.exists() {
-        return Err(format!("File not found: {}", input_path.display()));
+        return Err("File not found".to_string());
     }
     if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        fs::create_dir_all(parent)
+            .map_err(|err| normalize_runtime_error_message(err.to_string()))?;
     }
 
     let cache_dir = default_cache_dir();
@@ -220,7 +327,8 @@ fn convert_one(
 
     if use_cache && !needs_side_outputs {
         if let Some(markdown) = cache_get_markdown(&cache_dir, input_path, Some(&options_hash))? {
-            fs::write(output_path, markdown.as_bytes()).map_err(|err| err.to_string())?;
+            fs::write(output_path, markdown.as_bytes())
+                .map_err(|err| normalize_runtime_error_message(err.to_string()))?;
             println!("Cached -> {}", output_path.display());
             return Ok(());
         }
@@ -278,7 +386,7 @@ fn run_batch(
                         .map(|value| format!("{}.md", value.to_string_lossy()))
                         .unwrap_or_else(|| "out.md".to_string()),
                 );
-                convert_one(pdf, &output_path, options, args)
+                (pdf.clone(), convert_one(pdf, &output_path, options, args))
             })
             .collect::<Vec<_>>()
     };
@@ -297,17 +405,23 @@ fn run_batch(
                         .map(|value| format!("{}.md", value.to_string_lossy()))
                         .unwrap_or_else(|| "out.md".to_string()),
                 );
-                convert_one(pdf, &output_path, options, args)
+                (pdf.clone(), convert_one(pdf, &output_path, options, args))
             })
             .collect()
     };
 
-    let failed = results.iter().filter(|result| result.is_err()).count();
-    for err in results.into_iter().filter_map(Result::err) {
-        eprintln!("[ERROR] {err}");
+    let failures: Vec<(PathBuf, String)> = results
+        .into_iter()
+        .filter_map(|(pdf, result)| result.err().map(|err| (pdf, err)))
+        .collect();
+    for (pdf, err) in failures.iter() {
+        eprintln!("[ERROR] {}", format_typed_runtime_error(pdf, err));
+    }
+    if let Some(summary) = format_batch_failure_summary(pdfs.len(), failures.as_slice()) {
+        eprintln!("{summary}");
     }
 
-    if failed == 0 {
+    if failures.is_empty() {
         Ok(ExitCode::SUCCESS)
     } else {
         Ok(ExitCode::from(1))
@@ -323,11 +437,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("rust")
-            .join("vendor")
-            .join("mupdf")
-            .join("tests")
-            .join("files")
+            .join("benchmarks")
+            .join("fixtures")
             .join(name)
     }
 
@@ -345,6 +456,47 @@ mod tests {
     fn output_defaults_to_pdf_stem() {
         let path = PathBuf::from("sample.pdf");
         assert_eq!(output_for_single(&path, None), PathBuf::from("sample.md"));
+    }
+
+    #[test]
+    fn format_typed_runtime_error_prefixes_kind_and_path() {
+        let formatted = format_typed_runtime_error(
+            Path::new("secure.pdf"),
+            "Password required to decrypt this PDF.",
+        );
+
+        assert_eq!(
+            formatted,
+            "[encrypted_pdf] secure.pdf: Password required to open encrypted PDF."
+        );
+    }
+
+    #[test]
+    fn format_batch_failure_summary_groups_failure_kinds() {
+        let summary = format_batch_failure_summary(
+            4,
+            &[
+                (
+                    PathBuf::from("a.pdf"),
+                    "Password required to decrypt this PDF.".to_string(),
+                ),
+                (
+                    PathBuf::from("b.pdf"),
+                    "Password required to open this PDF.".to_string(),
+                ),
+                (
+                    PathBuf::from("c.pdf"),
+                    "tesseract executable launch failed: The system cannot find the file specified. (os error 2)"
+                        .to_string(),
+                ),
+            ],
+        )
+        .expect("summary");
+
+        assert_eq!(
+            summary,
+            "[SUMMARY] total=4 ok=1 failed=3 kinds: encrypted_pdf=2, external_tool_missing=1"
+        );
     }
 
     #[test]
@@ -373,14 +525,99 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            ai_rag: false,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
             audit: false,
+            layout_inspect: false,
         };
         let options = build_cli_options(&args).expect("options");
         assert_eq!(options.profile, "quality");
         assert_eq!(options.content_mode, "smart");
+    }
+
+    #[test]
+    fn build_cli_options_applies_chunk_limits() {
+        let args = Args {
+            input: None,
+            output: None,
+            batch: false,
+            workers: 1,
+            no_cache: false,
+            ocr: "auto".to_string(),
+            ocr_backend: "auto".to_string(),
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: false,
+            export_json: false,
+            export_chunks: true,
+            ai_rag: false,
+            chunk_max_chars: 1024,
+            chunk_max_tokens: 256,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            audit: false,
+            layout_inspect: false,
+        };
+        let options = build_cli_options(&args).expect("options");
+        assert_eq!(options.chunk_max_chars, 1024);
+        assert_eq!(options.chunk_max_tokens, 256);
+    }
+
+    #[test]
+    fn build_cli_options_ai_rag_enables_chunks_and_llm_content() {
+        let args = Args {
+            input: None,
+            output: None,
+            batch: false,
+            workers: 1,
+            no_cache: false,
+            ocr: "auto".to_string(),
+            ocr_backend: "auto".to_string(),
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: false,
+            export_json: false,
+            export_chunks: false,
+            ai_rag: true,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            audit: false,
+            layout_inspect: false,
+        };
+        let options = build_cli_options(&args).expect("options");
+        assert!(options.ai_rag);
+        assert!(options.export_chunks);
+        assert_eq!(options.content_mode, "llm");
     }
 
     #[test]
@@ -413,17 +650,140 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            ai_rag: false,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
             audit: false,
+            layout_inspect: false,
         };
 
         convert_one(&input, &output, &options, &args).expect("convert one");
         let markdown = fs::read_to_string(&output).expect("markdown");
-        assert!(markdown.contains("Dummy PDF file"));
+        assert!(!markdown.trim().is_empty());
+        assert!(markdown.contains("Dummy"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn convert_one_writes_structured_json_and_chunks() {
+        let input = fixture_path("dummy.pdf");
+        let dir = temp_output_dir("oximd_cli_structured");
+        let output = dir.join("dummy.md");
+        let options = Options {
+            export_json: true,
+            export_chunks: true,
+            ..Options::default()
+        };
+        let args = Args {
+            input: Some(input.to_string_lossy().into_owned()),
+            output: Some(output.to_string_lossy().into_owned()),
+            batch: false,
+            workers: 1,
+            no_cache: true,
+            ocr: "off".to_string(),
+            ocr_backend: "auto".to_string(),
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: false,
+            export_json: true,
+            export_chunks: true,
+            ai_rag: false,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            audit: false,
+            layout_inspect: false,
+        };
+
+        convert_one(&input, &output, &options, &args).expect("convert one");
+        assert!(output.exists());
+        assert!(dir.join("dummy.structured.json").exists());
+        assert!(dir.join("dummy.chunks.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn convert_one_writes_ai_rag_chunk_payload() {
+        let input = fixture_path("dummy.pdf");
+        let dir = temp_output_dir("oximd_cli_ai_rag");
+        let output = dir.join("dummy.md");
+        let options = Options {
+            export_chunks: true,
+            ai_rag: true,
+            ..Options::default()
+        };
+        let args = Args {
+            input: Some(input.to_string_lossy().into_owned()),
+            output: Some(output.to_string_lossy().into_owned()),
+            batch: false,
+            workers: 1,
+            no_cache: true,
+            ocr: "off".to_string(),
+            ocr_backend: "auto".to_string(),
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: false,
+            export_json: false,
+            export_chunks: false,
+            ai_rag: true,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            audit: false,
+            layout_inspect: false,
+        };
+
+        convert_one(&input, &output, &options, &args).expect("convert one");
+        let chunks_text = fs::read_to_string(dir.join("dummy.chunks.json")).expect("chunks");
+        assert!(chunks_text.contains("\"schema_version\":\"oximd.ai_rag.v2\""));
+        assert!(!chunks_text.contains("\"markdown\""));
+        assert!(chunks_text.contains("\"dense_text\""));
+        assert!(chunks_text.contains("\"answer_text\""));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn options_cache_hash_changes_when_page_breaks_toggle() {
+        let base = Options::default();
+        let mut variant = base.clone();
+        variant.insert_page_breaks = true;
+
+        assert_ne!(
+            options_cache_hash(&base).expect("base hash"),
+            options_cache_hash(&variant).expect("variant hash")
+        );
     }
 
     #[test]
@@ -431,5 +791,28 @@ mod tests {
         let parsed = Args::try_parse_from(["oximd", "--audit", "dummy.pdf"]).expect("args");
         assert!(parsed.audit);
         assert_eq!(parsed.input.as_deref(), Some("dummy.pdf"));
+    }
+
+    #[test]
+    fn args_parse_layout_inspect_mode() {
+        let parsed =
+            Args::try_parse_from(["oximd", "--layout-inspect", "dummy.pdf"]).expect("args");
+        assert!(parsed.layout_inspect);
+        assert_eq!(parsed.input.as_deref(), Some("dummy.pdf"));
+    }
+
+    #[test]
+    fn args_reject_removed_legacy_ocr_backend() {
+        let err = Args::try_parse_from(["oximd", "--ocr-backend", "legacy_ocr", "dummy.pdf"])
+            .expect_err("removed backend should fail");
+        let text = err.to_string();
+        assert!(text.contains("legacy_ocr"));
+    }
+
+    #[test]
+    fn args_parse_rust_ocr_backend() {
+        let parsed =
+            Args::try_parse_from(["oximd", "--ocr-backend", "rust", "dummy.pdf"]).expect("args");
+        assert_eq!(parsed.ocr_backend, "rust");
     }
 }

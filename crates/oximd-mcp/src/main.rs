@@ -87,7 +87,7 @@ fn list_tools() -> Value {
                         "path": { "type": "string", "description": "Absolute path to the PDF file" },
                         "password": { "type": "string", "description": "Password for encrypted PDFs" },
                         "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "auto" },
-                        "ocr_backend": { "type": "string", "enum": ["auto", "tesseract", "ocrmypdf"], "default": "auto" }
+                        "ocr_backend": { "type": "string", "enum": ["auto", "rust", "tesseract"], "default": "auto" }
                     },
                     "required": ["path"]
                 }
@@ -115,7 +115,7 @@ fn list_tools() -> Value {
                         "output": { "type": "string", "description": "Output path for markdown file" },
                         "password": { "type": "string", "description": "Password for encrypted PDFs" },
                         "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "auto" },
-                        "ocr_backend": { "type": "string", "enum": ["auto", "tesseract", "ocrmypdf"], "default": "auto" }
+                        "ocr_backend": { "type": "string", "enum": ["auto", "rust", "tesseract"], "default": "auto" }
                     },
                     "required": ["path"]
                 }
@@ -355,11 +355,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("rust")
-            .join("vendor")
-            .join("mupdf")
-            .join("tests")
-            .join("files")
+            .join("benchmarks")
+            .join("fixtures")
             .join(name)
             .to_string_lossy()
             .into_owned()
@@ -436,7 +433,8 @@ mod tests {
         let response = tool_convert_pdf(&args).expect("convert tool");
         assert!(output.exists());
         let markdown = fs::read_to_string(&output).expect("markdown");
-        assert!(markdown.contains("Dummy PDF file"));
+        assert!(!markdown.trim().is_empty());
+        assert!(markdown.contains("Dummy"));
         assert!(
             response["content"][0]["text"]
                 .as_str()

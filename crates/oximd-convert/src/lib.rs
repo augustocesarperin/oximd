@@ -7,6 +7,7 @@ use oximd_core::{
 };
 use oximd_document as pdf;
 
+pub mod extraction;
 mod pipeline;
 
 pub use pipeline::{
@@ -439,8 +440,20 @@ fn normalize_external_tool_failure(raw: &str, tool: &str) -> String {
 fn attach_audit(info: &mut DocumentInfo, mut audit: DocumentAudit) {
     pipeline::normalize_document_audit_confidence(&mut audit);
     let page_routing = pipeline::page_routing_from_document_audit(&audit);
+    let avg_chars_per_page = audit
+        .pages
+        .iter()
+        .map(|page| page.text_chars)
+        .sum::<usize>()
+        / audit.pages.len().max(1);
     match info.analysis.as_mut() {
         Some(analysis) => {
+            analysis.page_count = analysis.page_count.max(audit.pages.len());
+            analysis.is_scanned = analysis.is_scanned || audit.ocr_recommended;
+            analysis.has_tables = analysis.has_tables || audit.suspicious_tables;
+            analysis.has_encoding_issues =
+                analysis.has_encoding_issues || audit.suspicious_encoding;
+            analysis.avg_chars_per_page = avg_chars_per_page;
             analysis.confidence = audit.confidence;
             analysis.recommended_processing = recommended_processing_from_audit(&audit);
             analysis.risk_signals = risk_signals_from_audit(&audit);
@@ -454,12 +467,7 @@ fn attach_audit(info: &mut DocumentInfo, mut audit: DocumentAudit) {
                 is_scanned: audit.ocr_recommended,
                 has_tables: audit.suspicious_tables,
                 has_encoding_issues: audit.suspicious_encoding,
-                avg_chars_per_page: audit
-                    .pages
-                    .iter()
-                    .map(|page| page.text_chars)
-                    .sum::<usize>()
-                    / audit.pages.len().max(1),
+                avg_chars_per_page,
                 recommended_processing: recommended_processing_from_audit(&audit),
                 risk_signals: risk_signals_from_audit(&audit),
                 confidence: audit.confidence,
@@ -608,6 +616,93 @@ mod tests {
         let audit = analysis.audit.expect("audit");
         assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
         assert!((audit.confidence - 0.75).abs() < f64::EPSILON);
+        assert!(analysis.has_tables);
+        assert_eq!(analysis.avg_chars_per_page, 100);
+    }
+
+    #[test]
+    fn attach_audit_promotes_public_analysis_flags_from_audit() {
+        let mut info = DocumentInfo {
+            filename: "fixture.pdf".to_string(),
+            path: "fixture.pdf".to_string(),
+            size_bytes: 1,
+            size_mb: 0.0,
+            extension: ".pdf".to_string(),
+            file_hash: "hash".to_string(),
+            native_capabilities: Vec::new(),
+            title: None,
+            author: None,
+            subject: None,
+            creator: None,
+            producer: None,
+            keywords: None,
+            format: None,
+            encryption: None,
+            creation_date: None,
+            mod_date: None,
+            analysis: Some(PdfAnalysis {
+                page_count: 1,
+                has_images: false,
+                is_scanned: false,
+                has_tables: false,
+                has_encoding_issues: false,
+                avg_chars_per_page: 0,
+                recommended_processing: "native_text".to_string(),
+                risk_signals: Vec::new(),
+                confidence: 0.95,
+                audit: None,
+                page_routing: Vec::new(),
+                error: None,
+            }),
+        };
+        let audit = DocumentAudit {
+            confidence: 0.66,
+            pages_requiring_attention: vec![1],
+            suspicious_encoding: true,
+            suspicious_reading_order: false,
+            suspicious_tables: true,
+            suspicious_math: false,
+            ocr_recommended: true,
+            warnings: Vec::new(),
+            recommendations: Vec::new(),
+            pages: vec![PageAudit {
+                page: 1,
+                confidence: 0.52,
+                text_chars: 0,
+                text_density: 0.0,
+                alpha_ratio: 0.0,
+                whitespace_ratio: 1.0,
+                suspicious_encoding: true,
+                suspicious_reading_order: false,
+                suspicious_tables: true,
+                suspicious_math: false,
+                suspicious_columns: false,
+                needs_ocr: true,
+                warnings: Vec::new(),
+                recommendations: Vec::new(),
+            }],
+        };
+
+        attach_audit(&mut info, audit);
+
+        let analysis = info.analysis.expect("analysis");
+        assert!(analysis.is_scanned);
+        assert!(analysis.has_tables);
+        assert!(analysis.has_encoding_issues);
+        assert_eq!(analysis.avg_chars_per_page, 0);
+        assert_eq!(analysis.recommended_processing, "native_ocr");
+        assert!(
+            analysis
+                .risk_signals
+                .iter()
+                .any(|signal| signal == "ocr_needed")
+        );
+        assert!(
+            analysis
+                .risk_signals
+                .iter()
+                .any(|signal| signal == "encoding_loss")
+        );
     }
 
     fn benchmark_fixture_path(name: &str) -> String {

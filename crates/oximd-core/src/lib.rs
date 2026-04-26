@@ -145,6 +145,10 @@ pub struct ReadRequest {
 pub struct Options {
     pub ocr_mode: String,
     pub ocr_backend: String,
+    #[serde(default)]
+    pub ocr_language: Option<String>,
+    #[serde(default)]
+    pub tesseract_data_dir: Option<String>,
     pub profile: String,
     pub content_mode: String,
     pub preview_only: bool,
@@ -842,6 +846,8 @@ impl Default for Options {
         Self {
             ocr_mode: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             profile: "quality".to_string(),
             content_mode: "preserve".to_string(),
             preview_only: false,
@@ -866,6 +872,8 @@ impl Options {
         let payload = serde_json::json!({
             "ocr_mode": self.ocr_mode,
             "ocr_backend": self.ocr_backend,
+            "ocr_language": self.ocr_language,
+            "tesseract_data_dir": self.tesseract_data_dir,
             "profile": self.profile,
             "content_mode": self.content_mode,
             "preview_only": self.preview_only,
@@ -1080,6 +1088,15 @@ mod tests {
         let mut variant = base.clone();
         variant.chunk_max_chars += 256;
         variant.chunk_max_tokens += 64;
+        assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
+    }
+
+    #[test]
+    fn cache_key_changes_with_tesseract_language_options() {
+        let base = Options::default();
+        let mut variant = base.clone();
+        variant.ocr_language = Some("chi_sim+eng".to_string());
+        variant.tesseract_data_dir = Some("D:\\tessdata".to_string());
         assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
     }
 }

@@ -1,0 +1,227 @@
+use oximd_core::{
+    StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord,
+};
+use oximd_document::{
+    render_pdf_pages_to_png_for_ocr as render_pdf_pages_to_png_for_ocr_crate,
+    render_pdf_selected_pages_to_png_for_ocr as render_pdf_selected_pages_to_png_for_ocr_crate,
+};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+
+use crate::pipeline::median_size;
+
+struct TesseractWord {
+    left: f64,
+    top: f64,
+    height: f64,
+    text: String,
+}
+
+pub(crate) fn run_tesseract_tsv_cli(image_path: &str) -> Result<String, String> {
+    let output = Command::new("tesseract")
+        .args([image_path, "stdout", "tsv"])
+        .output()
+        .map_err(|err| format!("tesseract executable launch failed: {err}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = stderr
+        .lines()
+        .next()
+        .filter(|line| !line.trim().is_empty())
+        .or_else(|| stdout.lines().next().filter(|line| !line.trim().is_empty()))
+        .unwrap_or("tesseract failed");
+    Err(format!(
+        "tesseract failed with status {:?}: {}",
+        output.status.code(),
+        detail
+    ))
+}
+
+pub(crate) fn extract_tesseract_document_from_mupdf_path(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    preview_only: bool,
+    tmpdir: &PathBuf,
+) -> Result<Vec<Vec<StructuredBlockInput>>, String> {
+    let limit = if preview_only { 3 } else { usize::MAX };
+    let dpi = if preview_only { 200 } else { 300 };
+    let image_jobs =
+        render_pdf_pages_to_png_for_ocr_crate(input_pdf, pdf_password, limit, dpi, tmpdir)?;
+
+    let mut page_results = image_jobs
+        .into_par_iter()
+        .map(|(page_index, image_path)| {
+            let tsv = run_tesseract_tsv_cli(&image_path)?;
+            let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
+            Ok::<(usize, Vec<StructuredBlockInput>), String>((page_index, page_struct))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    page_results.sort_by_key(|(page_index, _)| *page_index);
+    Ok(page_results
+        .into_iter()
+        .map(|(_, page_struct)| page_struct)
+        .collect())
+}
+
+pub(crate) fn extract_selected_tesseract_pages_from_mupdf_path(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    preview_only: bool,
+    page_indexes: &[usize],
+    tmpdir: &PathBuf,
+) -> Result<Vec<(usize, Vec<StructuredBlockInput>)>, String> {
+    let dpi = if preview_only { 200 } else { 300 };
+    let image_jobs = render_pdf_selected_pages_to_png_for_ocr_crate(
+        input_pdf,
+        pdf_password,
+        page_indexes,
+        dpi,
+        tmpdir,
+    )?;
+
+    let mut page_results = image_jobs
+        .into_par_iter()
+        .map(|(page_index, image_path)| {
+            let tsv = run_tesseract_tsv_cli(&image_path)?;
+            let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
+            Ok::<(usize, Vec<StructuredBlockInput>), String>((page_index, page_struct))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    page_results.sort_by_key(|(page_index, _)| *page_index);
+    Ok(page_results)
+}
+
+pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>, Vec<f64>) {
+    let mut lines = tsv.lines();
+    let Some(header) = lines.next() else {
+        return (Vec::new(), Vec::new());
+    };
+    if !header.contains("text") {
+        return (Vec::new(), Vec::new());
+    }
+    let mut groups: HashMap<(i32, i32), Vec<TesseractWord>> = HashMap::new();
+    for line in lines {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 12 {
+            continue;
+        }
+        let text = cols[11].trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let block_num = cols[2].parse::<i32>().unwrap_or(0);
+        let line_num = cols[4].parse::<i32>().unwrap_or(0);
+        let left = cols[6].parse::<f64>().unwrap_or(0.0);
+        let top = cols[7].parse::<f64>().unwrap_or(0.0);
+        let height = cols[9].parse::<f64>().unwrap_or(0.0);
+        groups
+            .entry((block_num, line_num))
+            .or_default()
+            .push(TesseractWord {
+                left,
+                top,
+                height,
+                text,
+            });
+    }
+    if groups.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut ordered_keys: Vec<(i32, i32)> = groups.keys().copied().collect();
+    ordered_keys.sort_by(|a, b| {
+        let top_a = groups
+            .get(a)
+            .and_then(|words| words.iter().map(|word| word.top).reduce(f64::min))
+            .unwrap_or(0.0);
+        let top_b = groups
+            .get(b)
+            .and_then(|words| words.iter().map(|word| word.top).reduce(f64::min))
+            .unwrap_or(0.0);
+        a.0.cmp(&b.0).then_with(|| top_a.total_cmp(&top_b))
+    });
+    let mut page = Vec::new();
+    let mut page_sizes = Vec::new();
+    let mut current_block_num: Option<i32> = None;
+    let mut block_index = 0usize;
+    let mut raw_lines = Vec::new();
+    let mut line_sizes = Vec::new();
+    let mut native_lines = Vec::new();
+    for (block_num, line_num) in ordered_keys {
+        let mut words = groups.remove(&(block_num, line_num)).unwrap_or_default();
+        if words.is_empty() {
+            continue;
+        }
+        let heights: Vec<f64> = words.iter().map(|word| word.height).collect();
+        let size_est = median_size(heights);
+        words.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let line_text = words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let trimmed = line_text.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if current_block_num.is_none() {
+            current_block_num = Some(block_num);
+        }
+        if current_block_num != Some(block_num) {
+            if !native_lines.is_empty() {
+                page.push(
+                    StructuredBlockRecord {
+                        index: block_index,
+                        text: raw_lines.join("\n").trim().to_string(),
+                        raw_lines: std::mem::take(&mut raw_lines),
+                        line_sizes: std::mem::take(&mut line_sizes),
+                        lines: std::mem::take(&mut native_lines),
+                        bbox: None,
+                        table_grid: None,
+                        table_type: None,
+                        table_score: 0.0,
+                    }
+                    .to_wire(),
+                );
+                block_index += 1;
+            }
+            current_block_num = Some(block_num);
+        }
+        raw_lines.push(trimmed.clone());
+        line_sizes.push(size_est);
+        page_sizes.push(size_est);
+        native_lines.push(StructuredLineRecord {
+            text: trimmed.clone(),
+            spans: vec![StructuredSpanRecord {
+                text: trimmed,
+                size: size_est,
+                bold: false,
+                italic: false,
+                is_monospace: false,
+            }],
+            math_kind: None,
+            math_tex: None,
+        });
+    }
+    if !native_lines.is_empty() {
+        page.push(
+            StructuredBlockRecord {
+                index: block_index,
+                text: raw_lines.join("\n").trim().to_string(),
+                raw_lines,
+                line_sizes,
+                lines: native_lines,
+                bbox: None,
+                table_grid: None,
+                table_type: None,
+                table_score: 0.0,
+            }
+            .to_wire(),
+        );
+    }
+    (page, page_sizes)
+}

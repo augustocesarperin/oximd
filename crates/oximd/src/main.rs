@@ -33,6 +33,10 @@ struct Args {
     ocr: String,
     #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "rust", "tesseract"])]
     ocr_backend: String,
+    #[arg(long = "ocr-lang", alias = "ocr-language")]
+    ocr_language: Option<String>,
+    #[arg(long = "tessdata-dir", alias = "tesseract-data-dir")]
+    tesseract_data_dir: Option<String>,
     #[arg(long)]
     mode: Option<String>,
     #[arg(long, value_parser = ["fast", "quality"])]
@@ -243,6 +247,8 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         args.export_chunks,
     )
     .map(|mut options| {
+        options.ocr_language = non_empty_option(args.ocr_language.as_deref());
+        options.tesseract_data_dir = non_empty_option(args.tesseract_data_dir.as_deref());
         options.preview_only = args.preview_only;
         options.caps_to_headings = args.caps_to_headings;
         options.defragment_short = args.defragment_short;
@@ -261,6 +267,13 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         }
         options
     })
+}
+
+fn non_empty_option(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 fn options_cache_hash(options: &Options) -> Result<String, String> {
@@ -509,6 +522,8 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             mode: Some("clean".to_string()),
             profile: None,
             content_mode: None,
@@ -549,6 +564,8 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             mode: None,
             profile: None,
             content_mode: None,
@@ -580,6 +597,48 @@ mod tests {
     }
 
     #[test]
+    fn build_cli_options_applies_tesseract_language_options() {
+        let args = Args {
+            input: None,
+            output: None,
+            batch: false,
+            workers: 1,
+            no_cache: false,
+            ocr: "force".to_string(),
+            ocr_backend: "tesseract".to_string(),
+            ocr_language: Some(" chi_sim+eng ".to_string()),
+            tesseract_data_dir: Some(" D:\\tessdata ".to_string()),
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: false,
+            export_json: false,
+            export_chunks: false,
+            ai_rag: false,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            audit: false,
+            layout_inspect: false,
+        };
+        let options = build_cli_options(&args).expect("options");
+        assert_eq!(options.ocr_language.as_deref(), Some("chi_sim+eng"));
+        assert_eq!(options.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
+    }
+
+    #[test]
     fn build_cli_options_ai_rag_enables_chunks_and_llm_content() {
         let args = Args {
             input: None,
@@ -589,6 +648,8 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             mode: None,
             profile: None,
             content_mode: None,
@@ -634,6 +695,8 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             mode: None,
             profile: None,
             content_mode: None,
@@ -686,6 +749,8 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             mode: None,
             profile: None,
             content_mode: None,
@@ -738,6 +803,8 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
             mode: None,
             profile: None,
             content_mode: None,
@@ -814,5 +881,23 @@ mod tests {
         let parsed =
             Args::try_parse_from(["oximd", "--ocr-backend", "rust", "dummy.pdf"]).expect("args");
         assert_eq!(parsed.ocr_backend, "rust");
+    }
+
+    #[test]
+    fn args_parse_tesseract_language_options() {
+        let parsed = Args::try_parse_from([
+            "oximd",
+            "--ocr-backend",
+            "tesseract",
+            "--ocr-lang",
+            "chi_sim+eng",
+            "--tessdata-dir",
+            "D:\\tessdata",
+            "dummy.pdf",
+        ])
+        .expect("args");
+        assert_eq!(parsed.ocr_backend, "tesseract");
+        assert_eq!(parsed.ocr_language.as_deref(), Some("chi_sim+eng"));
+        assert_eq!(parsed.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
     }
 }

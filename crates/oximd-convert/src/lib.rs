@@ -1,4 +1,6 @@
+use std::env;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use oximd_cache as cache;
 use oximd_core::{
@@ -8,6 +10,7 @@ use oximd_core::{
 use oximd_document as pdf;
 
 pub mod extraction;
+pub mod layout;
 mod pipeline;
 
 pub use pipeline::{
@@ -17,6 +20,23 @@ pub use pipeline::{
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 pub const DEFAULT_MAX_CACHE_SIZE_MB: u64 = 500;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OcrBackendStatus {
+    pub name: &'static str,
+    pub available: bool,
+    pub detail: String,
+    pub resolved_paths: Vec<(String, String)>,
+    pub languages: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OcrEnvironmentStatus {
+    pub default_strategy: &'static str,
+    pub rust_ocr_compiled: bool,
+    pub auto_backend: &'static str,
+    pub backends: Vec<OcrBackendStatus>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeErrorSummary {
@@ -69,6 +89,22 @@ pub fn convert_path(
     } else {
         None
     };
+    let output_audit = if options.export_audit {
+        Some(
+            output_path
+                .with_file_name(format!(
+                    "{}.audit.json",
+                    output_path
+                        .file_stem()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("out")
+                ))
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        None
+    };
     let request = ConvertRequest {
         input_pdf: input_pdf.to_string(),
         pdf_password: pdf_password.map(str::to_string),
@@ -76,6 +112,7 @@ pub fn convert_path(
             output_md: output_md.to_string(),
             output_json,
             output_chunks,
+            output_audit,
         },
         options,
     };
@@ -199,6 +236,27 @@ pub fn summarize_runtime_error(message: impl AsRef<str>) -> RuntimeErrorSummary 
         };
     }
 
+    if runtime_error_contains_any(
+        lower.as_str(),
+        &[
+            "zip-based archive",
+            "not a pdf document",
+            "does not start with a pdf header",
+        ],
+    ) {
+        return RuntimeErrorSummary {
+            kind: "not_a_pdf",
+            message: trimmed.to_string(),
+        };
+    }
+
+    if lower.contains("truncated or incomplete") {
+        return RuntimeErrorSummary {
+            kind: "truncated_pdf",
+            message: trimmed.to_string(),
+        };
+    }
+
     if has_xref {
         return RuntimeErrorSummary {
             kind: "malformed_xref",
@@ -300,6 +358,128 @@ pub fn classify_runtime_error_kind(message: &str) -> &'static str {
 
 pub fn normalize_runtime_error_message(message: impl AsRef<str>) -> String {
     summarize_runtime_error(message).message
+}
+
+pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
+    let rust_backend = inspect_rust_ocr_backend();
+    let tesseract_backend = inspect_tesseract_backend();
+    let auto_backend = if rust_backend.available && rust_ocr_auto_opt_in_enabled() {
+        "rust"
+    } else {
+        "tesseract"
+    };
+
+    OcrEnvironmentStatus {
+        default_strategy: "native Rust extraction first; OCR only for scanned/low-text pages or when forced",
+        rust_ocr_compiled: rust_ocr_compiled(),
+        auto_backend,
+        backends: vec![rust_backend, tesseract_backend],
+    }
+}
+
+fn rust_ocr_compiled() -> bool {
+    false
+}
+
+fn inspect_rust_ocr_backend() -> OcrBackendStatus {
+    OcrBackendStatus {
+        name: "rust",
+        available: false,
+        detail: "not built into this program".to_string(),
+        resolved_paths: Vec::new(),
+        languages: Vec::new(),
+    }
+}
+
+fn rust_ocr_auto_opt_in_enabled() -> bool {
+    env::var("OXIMD_RUST_OCR_AUTO")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn inspect_tesseract_backend() -> OcrBackendStatus {
+    match Command::new("tesseract").arg("--version").output() {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .unwrap_or("tesseract available")
+                .trim()
+                .to_string();
+            OcrBackendStatus {
+                name: "tesseract",
+                available: true,
+                detail: version,
+                resolved_paths: Vec::new(),
+                languages: inspect_tesseract_languages(),
+            }
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr
+                .lines()
+                .next()
+                .filter(|line| !line.trim().is_empty())
+                .unwrap_or("tesseract --version returned a non-zero exit status")
+                .trim()
+                .to_string();
+            OcrBackendStatus {
+                name: "tesseract",
+                available: false,
+                detail,
+                resolved_paths: Vec::new(),
+                languages: Vec::new(),
+            }
+        }
+        Err(err) => OcrBackendStatus {
+            name: "tesseract",
+            available: false,
+            detail: format!("not found on PATH: {err}"),
+            resolved_paths: Vec::new(),
+            languages: Vec::new(),
+        },
+    }
+}
+
+fn inspect_tesseract_languages() -> Vec<String> {
+    let Ok(output) = Command::new("tesseract").arg("--list-langs").output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parse_tesseract_language_list(combined.as_str())
+}
+
+fn parse_tesseract_language_list(output: &str) -> Vec<String> {
+    let mut languages = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| {
+            !line
+                .to_ascii_lowercase()
+                .starts_with("list of available languages")
+        })
+        .filter(|line| {
+            line.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        })
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    languages.sort();
+    languages.dedup();
+    languages
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -516,7 +696,7 @@ fn risk_signals_from_audit(audit: &DocumentAudit) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::PageAudit;
+    use oximd_core::{PageAudit, TextSpacingAudit};
     use std::path::Path;
 
     #[test]
@@ -530,8 +710,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("benchmarks")
             .join("fixtures")
+            .join("pdf-regression")
             .join(name)
             .to_string_lossy()
             .into_owned()
@@ -548,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_audit_clamps_published_confidence_to_attention_pages() {
+    fn attach_audit_publishes_normalized_audit_confidence() {
         let mut info = DocumentInfo {
             filename: "fixture.pdf".to_string(),
             path: "fixture.pdf".to_string(),
@@ -605,6 +785,7 @@ mod tests {
                 suspicious_math: false,
                 suspicious_columns: false,
                 needs_ocr: false,
+                spacing: TextSpacingAudit::default(),
                 warnings: Vec::new(),
                 recommendations: Vec::new(),
             }],
@@ -614,8 +795,9 @@ mod tests {
 
         let analysis = info.analysis.expect("analysis");
         let audit = analysis.audit.expect("audit");
-        assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
-        assert!((audit.confidence - 0.75).abs() < f64::EPSILON);
+        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
+        assert!(analysis.confidence <= 0.78);
+        assert!(analysis.confidence > 0.70);
         assert!(analysis.has_tables);
         assert_eq!(analysis.avg_chars_per_page, 100);
     }
@@ -678,6 +860,7 @@ mod tests {
                 suspicious_math: false,
                 suspicious_columns: false,
                 needs_ocr: true,
+                spacing: TextSpacingAudit::default(),
                 warnings: Vec::new(),
                 recommendations: Vec::new(),
             }],
@@ -727,7 +910,8 @@ mod tests {
         let analysis = info.analysis.expect("analysis");
 
         assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
-        assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
+        assert!(analysis.confidence > 0.70);
+        assert!(analysis.confidence < 0.95);
     }
 
     #[test]
@@ -752,7 +936,9 @@ mod tests {
         let analysis = info.analysis.expect("analysis");
         let audit = analysis.audit.expect("audit");
 
-        assert!((analysis.confidence - 0.75).abs() < f64::EPSILON);
+        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
+        assert!(analysis.confidence > 0.70);
+        assert!(analysis.confidence < 0.95);
         assert_eq!(analysis.recommended_processing, "manual_review");
         assert!(
             analysis
@@ -803,7 +989,8 @@ mod tests {
         let layout = inspect_layout_path(&fixture_path("i32-box.pdf"), None, &Options::default())
             .expect("layout inspect");
 
-        assert!((layout.metadata.audit.confidence - 0.75).abs() < f64::EPSILON);
+        assert!(layout.metadata.audit.confidence > 0.70);
+        assert!(layout.metadata.audit.confidence < 0.95);
         assert!(!layout.metadata.audit.ocr_recommended);
         assert!(
             !layout
@@ -867,5 +1054,42 @@ mod tests {
 
         assert_eq!(summary.kind, "ocr_model_missing");
         assert!(summary.message.contains("PaddleOCR ONNX model files"));
+    }
+
+    #[test]
+    fn inspect_ocr_environment_reports_expected_backends() {
+        let status = inspect_ocr_environment();
+
+        assert_eq!(
+            status.default_strategy,
+            "native Rust extraction first; OCR only for scanned/low-text pages or when forced"
+        );
+        assert!(status.backends.iter().any(|backend| backend.name == "rust"));
+        assert!(
+            status
+                .backends
+                .iter()
+                .any(|backend| backend.name == "tesseract")
+        );
+        assert!(
+            status
+                .backends
+                .iter()
+                .filter(|backend| backend.name == "tesseract")
+                .all(|backend| backend
+                    .languages
+                    .iter()
+                    .all(|language| !language.trim().is_empty()))
+        );
+        assert!(matches!(status.auto_backend, "rust" | "tesseract"));
+    }
+
+    #[test]
+    fn parse_tesseract_language_list_ignores_header_and_sorts_codes() {
+        let languages = parse_tesseract_language_list(
+            "List of available languages in \"C:\\Program Files\\Tesseract-OCR/tessdata/\" (3):\r\npor\r\neng\r\nosd\r\n",
+        );
+
+        assert_eq!(languages, vec!["eng", "osd", "por"]);
     }
 }

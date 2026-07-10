@@ -3,5 +3,6 @@ name = "oximd-ocr"
 version = "0.1.0"
 edition = "2021"
 
+publish = false
 [dependencies]
 oximd-document = { path = "../oximd-document" }

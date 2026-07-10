@@ -469,7 +469,7 @@ pub fn apply_document_transform_records(
     }
 
     let mut out_pages = Vec::with_capacity(pages.len());
-    for (page, page_plan) in pages.iter().zip(page_plans.into_iter()) {
+    for (page, page_plan) in pages.iter().zip(page_plans) {
         let (drop_plans, bullet_plans, line_keep_plans, block_keep_indexes) = page_plan;
         if drop_plans.len() != page.len()
             || bullet_plans.len() != page.len()
@@ -1070,6 +1070,7 @@ fn apply_transform_plan_to_structured_block(
                     bold: src_span.bold,
                     italic: src_span.italic,
                     is_monospace: src_span.is_monospace,
+                    bbox: None,
                 });
             } else {
                 updated_spans.push(StructuredSpanRecord {
@@ -1078,6 +1079,7 @@ fn apply_transform_plan_to_structured_block(
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    bbox: None,
                 });
             }
             merged_lines.push(rebuild_structured_line(
@@ -1145,6 +1147,7 @@ fn rebuild_transformed_block(
         table_grid: block.table_grid.clone(),
         table_type: block.table_type.clone(),
         table_score: block.table_score,
+        semantic_role: None,
     })
 }
 
@@ -1262,7 +1265,21 @@ fn similarity_ratio(a: &str, b: &str, edge_mode: bool) -> f64 {
     if left == right {
         return 1.0;
     }
+    if edge_mode && !edge_similarity_can_reach_threshold(left.as_str(), right.as_str(), 0.90) {
+        return 0.0;
+    }
     normalized_levenshtein(&left, &right)
+}
+
+fn edge_similarity_can_reach_threshold(left: &str, right: &str, threshold: f64) -> bool {
+    let left_len = left.chars().count();
+    let right_len = right.chars().count();
+    let max_len = left_len.max(right_len);
+    if max_len == 0 {
+        return false;
+    }
+    let min_len = left_len.min(right_len);
+    min_len as f64 / max_len as f64 >= threshold
 }
 
 fn max_consecutive_run(indexes: &[usize]) -> usize {
@@ -1467,6 +1484,19 @@ mod tests {
     }
 
     #[test]
+    fn edge_similarity_rejects_length_impossible_matches() {
+        assert_eq!(
+            similarity_ratio(
+                "Black Hat Python chapter body with many unrelated words and sentences",
+                "Black Hat Python",
+                true,
+            ),
+            0.0
+        );
+        assert!(similarity_ratio("Report Header 1", "Report Header 2", true) >= 0.9);
+    }
+
+    #[test]
     fn apply_transform_records_drops_annual_report_footer_in_bottom_band() {
         let body = StructuredBlockRecord {
             index: 0,
@@ -1481,6 +1511,7 @@ mod tests {
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    bbox: None,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -1489,6 +1520,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         };
         let footer = StructuredBlockRecord {
             index: 1,
@@ -1506,6 +1538,7 @@ mod tests {
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    bbox: None,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -1514,6 +1547,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         };
 
         let (pages, _, _) =
@@ -1540,6 +1574,7 @@ mod tests {
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    bbox: None,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -1548,6 +1583,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         };
         let footer = StructuredBlockRecord {
             index: 1,
@@ -1562,6 +1598,7 @@ mod tests {
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    bbox: None,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -1570,6 +1607,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         };
 
         let (pages, _, _) =
@@ -1597,6 +1635,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        bbox: None,
                     }],
                     math_kind: None,
                     math_tex: None,
@@ -1609,6 +1648,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        bbox: None,
                     }],
                     math_kind: None,
                     math_tex: None,
@@ -1618,6 +1658,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         }];
         let (pages, _, _) =
             apply_document_transform_records(&[page], false, "smart", false).expect("transform");
@@ -1645,6 +1686,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        bbox: None,
                     }],
                     math_kind: None,
                     math_tex: None,
@@ -1657,6 +1699,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        bbox: None,
                     }],
                     math_kind: None,
                     math_tex: None,
@@ -1666,6 +1709,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         };
 
         let transformed = apply_transform_plan_to_structured_block(
@@ -1699,6 +1743,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        bbox: None,
                     }],
                     math_kind: None,
                     math_tex: None,
@@ -1712,6 +1757,7 @@ mod tests {
                             bold: false,
                             italic: false,
                             is_monospace: false,
+                            bbox: None,
                         },
                         StructuredSpanRecord {
                             text: "let".to_string(),
@@ -1719,6 +1765,7 @@ mod tests {
                             bold: false,
                             italic: false,
                             is_monospace: false,
+                            bbox: None,
                         },
                     ],
                     math_kind: None,
@@ -1732,6 +1779,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        bbox: None,
                     }],
                     math_kind: None,
                     math_tex: None,
@@ -1741,6 +1789,7 @@ mod tests {
             table_grid: None,
             table_type: None,
             table_score: 0.0,
+            semantic_role: None,
         };
 
         let transformed = apply_transform_plan_to_structured_block(

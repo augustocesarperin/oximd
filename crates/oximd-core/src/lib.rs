@@ -58,6 +58,34 @@ pub struct AuditWarning {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TextSpacingAudit {
+    pub line_count: usize,
+    pub boundary_count: usize,
+    pub inserted_space_count: usize,
+    pub tight_join_count: usize,
+    pub suspicious_split_count: usize,
+    pub suspicious_fused_count: usize,
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<String>,
+}
+
+impl Default for TextSpacingAudit {
+    fn default() -> Self {
+        Self {
+            line_count: 0,
+            boundary_count: 0,
+            inserted_space_count: 0,
+            tight_join_count: 0,
+            suspicious_split_count: 0,
+            suspicious_fused_count: 0,
+            confidence: 1.0,
+            samples: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PageAudit {
     pub page: usize,
     pub confidence: f64,
@@ -71,6 +99,8 @@ pub struct PageAudit {
     pub suspicious_math: bool,
     pub suspicious_columns: bool,
     pub needs_ocr: bool,
+    #[serde(default)]
+    pub spacing: TextSpacingAudit,
     pub warnings: Vec<AuditWarning>,
     pub recommendations: Vec<String>,
 }
@@ -87,6 +117,65 @@ pub struct DocumentAudit {
     pub warnings: Vec<AuditWarning>,
     pub recommendations: Vec<String>,
     pub pages: Vec<PageAudit>,
+}
+
+pub fn audit_average_page_confidence(audit: &DocumentAudit) -> Option<f64> {
+    if audit.pages.is_empty() {
+        return None;
+    }
+    Some(audit.pages.iter().map(|page| page.confidence).sum::<f64>() / audit.pages.len() as f64)
+}
+
+pub fn audit_reliable_page_confidence(audit: &DocumentAudit) -> Option<f64> {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for page in &audit.pages {
+        if page.confidence >= 0.75 {
+            sum += page.confidence;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(sum / count as f64)
+    }
+}
+
+pub fn audit_low_confidence_pages(audit: &DocumentAudit) -> Vec<usize> {
+    audit
+        .pages
+        .iter()
+        .filter(|page| page.confidence < 0.75)
+        .map(|page| page.page)
+        .collect()
+}
+
+pub fn audit_confidence_adjustment_reason(audit: &DocumentAudit) -> Option<&'static str> {
+    let average = audit_average_page_confidence(audit)?;
+    if average <= audit.confidence + 0.01 {
+        return None;
+    }
+
+    if audit.ocr_recommended && audit.confidence <= 0.650_001 {
+        return Some("blocking_ocr_or_unusable_text");
+    }
+
+    if audit.suspicious_encoding
+        || audit.suspicious_math
+        || audit.suspicious_reading_order
+        || audit.suspicious_tables
+    {
+        return Some("document_risk_adjustment");
+    }
+
+    if !audit.pages_requiring_attention.is_empty()
+        && audit.pages.iter().any(|page| page.confidence < 0.75)
+    {
+        return Some("low_confidence_pages");
+    }
+
+    Some("risk_adjusted_document_confidence")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -124,6 +213,8 @@ pub struct ConvertPaths {
     pub output_md: String,
     pub output_json: Option<String>,
     pub output_chunks: Option<String>,
+    #[serde(default)]
+    pub output_audit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -161,13 +252,17 @@ pub struct Options {
     pub export_images: bool,
     pub export_json: bool,
     pub export_chunks: bool,
+    #[serde(default)]
+    pub export_audit: bool,
+    #[serde(default)]
+    pub strict_quality: bool,
     pub chunk_max_chars: usize,
     pub chunk_max_tokens: usize,
     #[serde(default)]
     pub ai_rag: bool,
 }
 
-pub type RenderSpanInput = (String, f64, bool, bool, bool);
+pub type RenderSpanInput = (String, f64, bool, bool, bool, Option<(f64, f64, f64, f64)>);
 pub type TransformSpanInput = (String, f64);
 pub type TransformLineInput = Vec<TransformSpanInput>;
 pub type TransformBlockInput = (Vec<TransformLineInput>, Option<(f64, f64, f64, f64)>, bool);
@@ -191,6 +286,7 @@ pub type StructuredBlockInput = (
     Option<Vec<Vec<String>>>,
     Option<String>,
     f64,
+    Option<String>,
 );
 pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;
@@ -213,6 +309,8 @@ pub struct StructuredSpanRecord {
     pub bold: bool,
     pub italic: bool,
     pub is_monospace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<(f64, f64, f64, f64)>,
 }
 
 impl StructuredSpanRecord {
@@ -223,6 +321,7 @@ impl StructuredSpanRecord {
             self.bold,
             self.italic,
             self.is_monospace,
+            self.bbox,
         )
     }
 
@@ -233,6 +332,18 @@ impl StructuredSpanRecord {
             bold: value.2,
             italic: value.3,
             is_monospace: value.4,
+            bbox: value.5,
+        }
+    }
+
+    pub fn from_wire_owned(value: RenderSpanInput) -> Self {
+        Self {
+            text: value.0,
+            size: value.1,
+            bold: value.2,
+            italic: value.3,
+            is_monospace: value.4,
+            bbox: value.5,
         }
     }
 }
@@ -270,6 +381,19 @@ impl StructuredLineRecord {
             math_tex: value.3.clone(),
         }
     }
+
+    pub fn from_wire_owned(value: StructuredLinePayload) -> Self {
+        Self {
+            text: value.0,
+            spans: value
+                .1
+                .into_iter()
+                .map(StructuredSpanRecord::from_wire_owned)
+                .collect(),
+            math_kind: value.2,
+            math_tex: value.3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -283,6 +407,7 @@ pub struct StructuredBlockRecord {
     pub table_grid: Option<Vec<Vec<String>>>,
     pub table_type: Option<String>,
     pub table_score: f64,
+    pub semantic_role: Option<String>,
 }
 
 impl StructuredBlockRecord {
@@ -301,6 +426,26 @@ impl StructuredBlockRecord {
             table_grid: value.6.clone(),
             table_type: value.7.clone(),
             table_score: value.8,
+            semantic_role: value.9.clone(),
+        }
+    }
+
+    pub fn from_wire_owned(value: StructuredBlockInput) -> Self {
+        Self {
+            index: value.0,
+            text: value.1,
+            raw_lines: value.2,
+            line_sizes: value.3,
+            lines: value
+                .4
+                .into_iter()
+                .map(StructuredLineRecord::from_wire_owned)
+                .collect(),
+            bbox: value.5,
+            table_grid: value.6,
+            table_type: value.7,
+            table_score: value.8,
+            semantic_role: value.9,
         }
     }
 
@@ -318,12 +463,19 @@ impl StructuredBlockRecord {
             self.table_grid,
             self.table_type,
             self.table_score,
+            self.semantic_role,
         )
     }
 }
 
 pub fn structured_page_from_wire(page: &[StructuredBlockInput]) -> StructuredPageRecord {
     page.iter().map(StructuredBlockRecord::from_wire).collect()
+}
+
+pub fn structured_page_from_wire_owned(page: Vec<StructuredBlockInput>) -> StructuredPageRecord {
+    page.into_iter()
+        .map(StructuredBlockRecord::from_wire_owned)
+        .collect()
 }
 
 pub fn structured_page_to_wire(page: &[StructuredBlockRecord]) -> Vec<StructuredBlockInput> {
@@ -342,6 +494,15 @@ pub fn structured_document_from_wire(
         .collect()
 }
 
+pub fn structured_document_from_wire_owned(
+    pages: Vec<Vec<StructuredBlockInput>>,
+) -> StructuredDocumentRecord {
+    pages
+        .into_iter()
+        .map(structured_page_from_wire_owned)
+        .collect()
+}
+
 pub fn structured_document_to_wire(
     pages: &[StructuredPageRecord],
 ) -> Vec<Vec<StructuredBlockInput>> {
@@ -357,6 +518,8 @@ pub struct StructuredSpanOut {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -390,6 +553,8 @@ pub struct StructuredBlockOut {
     pub section_path: Option<Vec<String>>,
     pub section_title: Option<String>,
     pub section_level: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic_role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -409,6 +574,27 @@ pub struct DocumentRoutingProfileOut {
     pub table_heavy: bool,
     pub code_heavy: bool,
     pub aggressive_cleanup: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentAstNode {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub node_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<StructuredTableOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_ref: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub children: Vec<DocumentAstNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -454,6 +640,8 @@ pub struct StructuredDocumentEnvelopeOut {
     pub schema_version: String,
     pub document_type: String,
     pub metadata: StructuredMetadataOut,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_node: Option<DocumentAstNode>,
     pub pages: Vec<StructuredPageOut>,
 }
 
@@ -497,12 +685,18 @@ pub struct AiRagSourceOut {
     pub document_confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recommended_next_steps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiRagChunkOut {
     pub chunk_id: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub section_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -860,6 +1054,8 @@ impl Default for Options {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             ai_rag: false,
@@ -886,6 +1082,8 @@ impl Options {
             "export_images": self.export_images,
             "export_json": self.export_json,
             "export_chunks": self.export_chunks,
+            "export_audit": self.export_audit,
+            "strict_quality": self.strict_quality,
             "chunk_max_chars": self.chunk_max_chars,
             "chunk_max_tokens": self.chunk_max_tokens,
             "ai_rag": self.ai_rag,
@@ -936,8 +1134,8 @@ pub fn resolve_mode(
 
 fn normalize_ocr_mode(ocr_mode: Option<&str>) -> Result<String, String> {
     let normalized = match ocr_mode.map(|value| value.trim().to_ascii_lowercase()) {
-        None => "auto".to_string(),
-        Some(value) if value.is_empty() => "auto".to_string(),
+        None => "off".to_string(),
+        Some(value) if value.is_empty() => "off".to_string(),
         Some(value) => value,
     };
     match normalized.as_str() {
@@ -1004,7 +1202,7 @@ mod tests {
             .expect("options");
         assert_eq!(options.profile, "fast");
         assert_eq!(options.content_mode, "preserve");
-        assert_eq!(options.ocr_mode, "auto");
+        assert_eq!(options.ocr_mode, "off");
         assert_eq!(options.ocr_backend, "auto");
         assert_eq!(options.chunk_max_chars, DEFAULT_CHUNK_MAX_CHARS);
         assert_eq!(options.chunk_max_tokens, DEFAULT_CHUNK_MAX_TOKENS);
@@ -1080,6 +1278,12 @@ mod tests {
         let mut variant = base.clone();
         variant.export_json = true;
         assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
+        let mut audit_variant = base.clone();
+        audit_variant.export_audit = true;
+        assert_ne!(
+            base.cache_key().unwrap(),
+            audit_variant.cache_key().unwrap()
+        );
     }
 
     #[test]

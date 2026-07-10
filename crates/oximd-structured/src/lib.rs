@@ -2,13 +2,16 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
 
+pub mod ast;
+
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
     AiRagDocumentOut, AiRagSourceOut, AuditSeverity, AuditWarning, DEFAULT_CHUNK_MAX_CHARS,
     DEFAULT_CHUNK_MAX_TOKENS, DocumentAudit, DocumentRoutingProfileOut, PageAudit,
     PageRoutingKindOut, PageRoutingProfileOut, STRUCTURED_DOCUMENT_SCHEMA_VERSION,
     StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredOutlineEntryOut,
-    StructuredPageRecord, StructuredTableOut,
+    StructuredPageRecord, StructuredTableOut, TextSpacingAudit, audit_average_page_confidence,
+    audit_confidence_adjustment_reason, audit_low_confidence_pages, audit_reliable_page_confidence,
 };
 use oximd_markdown::{estimate_table_row_capacity, render_markdown_table};
 
@@ -90,7 +93,15 @@ pub fn export_structured_document_with_chunk_options(
         json_bytes.extend_from_slice(b",\"page_routing\":");
         write_page_routing_json(&mut json_bytes, document.metadata.page_routing.as_slice())?;
     }
-    json_bytes.extend_from_slice(b"},\"pages\":[");
+    json_bytes.push(b'}');
+
+    if let Some(ast_node) = crate::ast::build_document_ast(document) {
+        json_bytes.extend_from_slice(b",\"document_node\":");
+        let serialized_node = serde_json::to_vec(&ast_node).map_err(|e| e.to_string())?;
+        json_bytes.extend_from_slice(&serialized_node);
+    }
+
+    json_bytes.extend_from_slice(b",\"pages\":[");
 
     for (page_idx, page) in document.pages.iter().enumerate() {
         if page_idx > 0 {
@@ -234,6 +245,8 @@ fn build_ai_rag_document(
         .iter()
         .map(build_ai_rag_chunk)
         .collect();
+    let (processing_state, recommended_next_steps) =
+        ai_rag_source_processing_state(document, warnings.as_slice(), chunks.len());
 
     AiRagDocumentOut {
         schema_version: AI_RAG_SCHEMA_VERSION.to_string(),
@@ -254,10 +267,85 @@ fn build_ai_rag_document(
                 .as_ref()
                 .map(|audit| audit.confidence),
             warnings,
+            processing_state: Some(processing_state),
+            recommended_next_steps,
         },
         chunk_count: chunks.len(),
         chunks,
     }
+}
+
+fn ai_rag_source_processing_state(
+    document: &StructuredDocumentOut,
+    warning_codes: &[String],
+    chunk_count: usize,
+) -> (String, Vec<String>) {
+    let audit = document.metadata.audit.as_ref();
+    let has_needs_ocr = warning_codes.iter().any(|code| code == "needs_ocr");
+    let has_document_ocr_warning = warning_codes
+        .iter()
+        .any(|code| code == "document_ocr_recommended" || code == "ocr_recommended")
+        || audit.map(|audit| audit.ocr_recommended).unwrap_or(false);
+    let audit_text_chars = audit
+        .map(|audit| audit.pages.iter().map(|page| page.text_chars).sum())
+        .unwrap_or(0usize);
+    let page_text_chars: usize = document
+        .pages
+        .iter()
+        .map(|page| page.text.chars().count())
+        .sum();
+    let text_chars = audit_text_chars.max(page_text_chars);
+    let page_count = document
+        .metadata
+        .page_count
+        .max(document.pages.len())
+        .max(audit.map(|audit| audit.pages.len()).unwrap_or(0));
+    let ocr_page_count = audit
+        .map(|audit| audit.pages.iter().filter(|page| page.needs_ocr).count())
+        .unwrap_or(0usize);
+    let ocr_page_majority = page_count > 0 && ocr_page_count * 2 >= page_count;
+    let native_text_unusable = text_chars < 800;
+
+    if chunk_count == 0 {
+        if has_needs_ocr || has_document_ocr_warning || ocr_page_majority || native_text_unusable {
+            return (
+                "needs_ocr".to_string(),
+                vec![
+                    "Run OCR or route this PDF through an OCR converter before indexing it for RAG."
+                        .to_string(),
+                ],
+            );
+        }
+        return (
+            "unusable_for_rag".to_string(),
+            vec![
+                "Review the structured JSON before indexing; no semantic chunks were produced."
+                    .to_string(),
+            ],
+        );
+    }
+
+    if has_needs_ocr || (has_document_ocr_warning && (ocr_page_majority || native_text_unusable)) {
+        return (
+            "partial_needs_ocr".to_string(),
+            vec![
+                "Index only after reviewing the flagged pages or rerunning with OCR fallback."
+                    .to_string(),
+            ],
+        );
+    }
+
+    if has_document_ocr_warning {
+        return (
+            "partial_needs_ocr_review".to_string(),
+            vec![
+                "Review the OCR-recommended pages before treating the RAG corpus as complete."
+                    .to_string(),
+            ],
+        );
+    }
+
+    ("ready_for_rag".to_string(), Vec::new())
 }
 
 fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
@@ -273,6 +361,7 @@ fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
     AiRagChunkOut {
         chunk_id: chunk.chunk_id.clone(),
         kind: chunk.kind.clone(),
+        block_ids: chunk.block_ids.clone(),
         section_path,
         context,
         page_start: chunk.page_start,
@@ -878,7 +967,7 @@ fn chunk_limit_would_overflow(
 fn estimate_token_count(text: &str) -> usize {
     let word_count = text.split_whitespace().count();
     let char_count = text.chars().filter(|ch| !ch.is_whitespace()).count();
-    word_count.max((char_count + 3) / 4)
+    word_count.max(char_count.div_ceil(4))
 }
 
 fn chunk_warnings(
@@ -1108,6 +1197,10 @@ fn write_block_json(out: &mut Vec<u8>, block: &StructuredBlockOut) -> Result<(),
     write_json_usize(out, block.block)?;
     out.extend_from_slice(b",\"kind\":");
     write_json_str(out, block.kind.as_str())?;
+    if let Some(role) = block.semantic_role.as_deref() {
+        out.extend_from_slice(b",\"semantic_role\":");
+        write_json_str(out, role)?;
+    }
     out.extend_from_slice(b",\"text\":");
     write_json_str(out, block.text.as_str())?;
     out.extend_from_slice(b",\"lines\":");
@@ -1157,6 +1250,33 @@ fn write_block_json(out: &mut Vec<u8>, block: &StructuredBlockOut) -> Result<(),
 fn write_document_audit_json(out: &mut Vec<u8>, audit: &DocumentAudit) -> Result<(), String> {
     out.extend_from_slice(b"{\"confidence\":");
     write_json_f64(out, audit.confidence)?;
+    if let Some(average) = audit_average_page_confidence(audit) {
+        out.extend_from_slice(b",\"average_page_confidence\":");
+        write_json_f64(out, average)?;
+    }
+    if let Some(reliable) = audit_reliable_page_confidence(audit) {
+        out.extend_from_slice(b",\"reliable_page_confidence\":");
+        write_json_f64(out, reliable)?;
+    }
+    out.extend_from_slice(b",\"low_confidence_pages\":[");
+    for (idx, page) in audit_low_confidence_pages(audit).iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        write_json_usize(out, *page)?;
+    }
+    out.extend_from_slice(b"],\"confidence_is_adjusted\":");
+    let adjustment_reason = audit_confidence_adjustment_reason(audit);
+    out.extend_from_slice(if adjustment_reason.is_some() {
+        b"true"
+    } else {
+        b"false"
+    });
+    out.extend_from_slice(b",\"confidence_is_capped\":false");
+    if let Some(reason) = adjustment_reason {
+        out.extend_from_slice(b",\"confidence_adjustment_reason\":");
+        write_json_str(out, reason)?;
+    }
     out.extend_from_slice(b",\"pages_requiring_attention\":[");
     for (idx, page) in audit.pages_requiring_attention.iter().enumerate() {
         if idx > 0 {
@@ -1378,6 +1498,8 @@ fn write_page_audits_json(out: &mut Vec<u8>, pages: &[PageAudit]) -> Result<(), 
         });
         out.extend_from_slice(b",\"needs_ocr\":");
         out.extend_from_slice(if page.needs_ocr { b"true" } else { b"false" });
+        out.extend_from_slice(b",\"spacing\":");
+        write_text_spacing_audit_json(out, &page.spacing)?;
         out.extend_from_slice(b",\"warnings\":");
         write_audit_warnings_json(out, page.warnings.as_slice())?;
         out.extend_from_slice(b",\"recommendations\":[");
@@ -1391,6 +1513,38 @@ fn write_page_audits_json(out: &mut Vec<u8>, pages: &[PageAudit]) -> Result<(), 
         out.push(b'}');
     }
     out.push(b']');
+    Ok(())
+}
+
+fn write_text_spacing_audit_json(
+    out: &mut Vec<u8>,
+    spacing: &TextSpacingAudit,
+) -> Result<(), String> {
+    out.extend_from_slice(b"{\"line_count\":");
+    write_json_usize(out, spacing.line_count)?;
+    out.extend_from_slice(b",\"boundary_count\":");
+    write_json_usize(out, spacing.boundary_count)?;
+    out.extend_from_slice(b",\"inserted_space_count\":");
+    write_json_usize(out, spacing.inserted_space_count)?;
+    out.extend_from_slice(b",\"tight_join_count\":");
+    write_json_usize(out, spacing.tight_join_count)?;
+    out.extend_from_slice(b",\"suspicious_split_count\":");
+    write_json_usize(out, spacing.suspicious_split_count)?;
+    out.extend_from_slice(b",\"suspicious_fused_count\":");
+    write_json_usize(out, spacing.suspicious_fused_count)?;
+    out.extend_from_slice(b",\"confidence\":");
+    write_json_f64(out, spacing.confidence)?;
+    if !spacing.samples.is_empty() {
+        out.extend_from_slice(b",\"samples\":[");
+        for (idx, sample) in spacing.samples.iter().enumerate() {
+            if idx > 0 {
+                out.push(b',');
+            }
+            write_json_str(out, sample)?;
+        }
+        out.push(b']');
+    }
+    out.push(b'}');
     Ok(())
 }
 
@@ -1443,6 +1597,7 @@ mod capacity_tests {
                     bold: true,
                     italic: false,
                     is_monospace: false,
+                    bbox: None,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -1451,6 +1606,7 @@ mod capacity_tests {
             table_grid: Some(vec![vec!["A".to_string(), "B".to_string()]]),
             table_type: Some("grid".to_string()),
             table_score: 0.95,
+            semantic_role: None,
         }]];
 
         let (markdown, json, chunks) = estimate_document_output_capacities_records(&pages);
@@ -1472,6 +1628,7 @@ mod capacity_tests {
                 table_grid: None,
                 table_type: None,
                 table_score: 0.0,
+                semantic_role: None,
             },
             StructuredBlockRecord {
                 index: 1,
@@ -1483,6 +1640,7 @@ mod capacity_tests {
                 table_grid: None,
                 table_type: None,
                 table_score: 0.0,
+                semantic_role: None,
             },
         ]];
 
@@ -1652,6 +1810,7 @@ mod tests {
                             size: 11.0,
                             bold: false,
                             italic: false,
+                            bbox: None,
                         }],
                         math_kind: None,
                         math_tex: None,
@@ -1663,6 +1822,7 @@ mod tests {
                     section_path: None,
                     section_title: None,
                     section_level: None,
+                    semantic_role: Some("body".to_string()),
                 }],
             }],
         };
@@ -1676,6 +1836,10 @@ mod tests {
         );
         assert_eq!(json_value["metadata"]["page_count"].as_u64(), Some(1));
         assert!(json_value["pages"][0]["blocks"].is_array());
+        assert_eq!(
+            json_value["pages"][0]["blocks"][0]["semantic_role"].as_str(),
+            Some("body")
+        );
         assert_eq!(
             chunk_value["schema_version"].as_str(),
             Some(AI_CHUNKS_SCHEMA_VERSION)
@@ -1745,6 +1909,7 @@ mod tests {
                         section_path: Some(vec!["Chapter 1".to_string()]),
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b2".to_string(),
@@ -1760,6 +1925,7 @@ mod tests {
                         section_path: Some(vec!["Chapter 1".to_string()]),
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                 ],
             }],
@@ -1781,8 +1947,20 @@ mod tests {
         assert_eq!(chunk_value["document_type"].as_str(), Some("ai_rag_chunks"));
         assert_eq!(chunk_value["source"]["page_count"].as_u64(), Some(1));
         assert_eq!(
+            chunk_value["source"]["processing_state"].as_str(),
+            Some("ready_for_rag")
+        );
+        assert_eq!(
             chunk_value["chunks"][0]["context"].as_str(),
             Some("Section: Chapter 1")
+        );
+        assert_eq!(
+            chunk_value["chunks"][0]["block_ids"][0].as_str(),
+            Some("p1-b1")
+        );
+        assert_eq!(
+            chunk_value["chunks"][0]["block_ids"][1].as_str(),
+            Some("p1-b2")
         );
         assert_eq!(
             chunk_value["chunks"][0]["answer_text"].as_str(),
@@ -1802,6 +1980,96 @@ mod tests {
             chunk_value["chunks"][0]["dense_token_estimate"]
                 .as_u64()
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn export_structured_document_ai_rag_marks_ocr_only_payload() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: Some(DocumentAudit {
+                    confidence: 0.31,
+                    pages_requiring_attention: vec![1],
+                    suspicious_encoding: false,
+                    suspicious_reading_order: false,
+                    suspicious_tables: false,
+                    suspicious_math: false,
+                    ocr_recommended: true,
+                    warnings: vec![
+                        AuditWarning {
+                            code: "document_ocr_recommended".to_string(),
+                            severity: AuditSeverity::Critical,
+                            message: "OCR recommended.".to_string(),
+                            page: None,
+                        },
+                        AuditWarning {
+                            code: "needs_ocr".to_string(),
+                            severity: AuditSeverity::Critical,
+                            message: "Needs OCR fallback.".to_string(),
+                            page: None,
+                        },
+                    ],
+                    recommendations: vec!["Route through OCR before indexing.".to_string()],
+                    pages: vec![PageAudit {
+                        page: 1,
+                        confidence: 0.31,
+                        text_chars: 0,
+                        text_density: 0.0,
+                        alpha_ratio: 0.0,
+                        whitespace_ratio: 1.0,
+                        suspicious_encoding: false,
+                        suspicious_reading_order: false,
+                        suspicious_tables: false,
+                        suspicious_math: false,
+                        suspicious_columns: false,
+                        needs_ocr: true,
+                        spacing: TextSpacingAudit::default(),
+                        warnings: Vec::new(),
+                        recommendations: Vec::new(),
+                    }],
+                }),
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: String::new(),
+                blocks: Vec::new(),
+            }],
+        };
+
+        let (_json_text, chunks_text) =
+            export_structured_document_with_chunk_options(&document, 4096, 700, true)
+                .expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
+
+        assert_eq!(chunk_value["chunk_count"].as_u64(), Some(0));
+        assert_eq!(
+            chunk_value["source"]["processing_state"].as_str(),
+            Some("needs_ocr")
+        );
+        assert!(
+            chunk_value["source"]["warnings"]
+                .as_array()
+                .expect("warnings")
+                .iter()
+                .any(|code| code.as_str() == Some("needs_ocr"))
+        );
+        assert!(
+            chunk_value["source"]["recommended_next_steps"]
+                .as_array()
+                .expect("steps")
+                .iter()
+                .any(|step| step.as_str().unwrap_or_default().contains("OCR or route"))
         );
     }
 
@@ -1844,6 +2112,7 @@ mod tests {
                         suspicious_math: true,
                         suspicious_columns: false,
                         needs_ocr: false,
+                        spacing: TextSpacingAudit::default(),
                         warnings: vec![AuditWarning {
                             code: "table_signal".to_string(),
                             severity: AuditSeverity::Info,
@@ -1874,6 +2143,7 @@ mod tests {
         assert!(json_text.contains("\"confidence\":0.73"));
         assert!(json_text.contains("\"pages_requiring_attention\":[1]"));
         assert!(json_text.contains("\"suspicious_math\":true"));
+        assert!(json_text.contains("\"spacing\":{"));
         assert!(json_text.contains("\"encoding_suspect\""));
         assert!(json_text.contains("\"Inspect structured output.\""));
     }
@@ -1912,6 +2182,7 @@ mod tests {
                         suspicious_math: false,
                         suspicious_columns: false,
                         needs_ocr: false,
+                        spacing: TextSpacingAudit::default(),
                         warnings: vec![AuditWarning {
                             code: "table_signal".to_string(),
                             severity: AuditSeverity::Info,
@@ -1943,6 +2214,7 @@ mod tests {
                                 size: 16.0,
                                 bold: true,
                                 italic: false,
+                                bbox: None,
                             }],
                             math_kind: None,
                             math_tex: None,
@@ -1954,6 +2226,7 @@ mod tests {
                         section_path: Some(vec!["Chapter 1".to_string()]),
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b2".to_string(),
@@ -1968,6 +2241,7 @@ mod tests {
                                 size: 11.0,
                                 bold: false,
                                 italic: false,
+                                bbox: None,
                             }],
                             math_kind: None,
                             math_tex: None,
@@ -1979,6 +2253,7 @@ mod tests {
                         section_path: Some(vec!["Chapter 1".to_string()]),
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b3".to_string(),
@@ -2001,6 +2276,7 @@ mod tests {
                         section_path: Some(vec!["Chapter 1".to_string()]),
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                 ],
             }],
@@ -2055,6 +2331,7 @@ mod tests {
                         section_path: Some(vec!["Section".to_string()]),
                         section_title: Some("Section".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b2".to_string(),
@@ -2070,6 +2347,7 @@ mod tests {
                         section_path: Some(vec!["Section".to_string()]),
                         section_title: Some("Section".to_string()),
                         section_level: Some(1),
+                        semantic_role: None,
                     },
                 ],
             }],
@@ -2126,6 +2404,7 @@ mod tests {
                     section_path: Some(vec!["Section".to_string()]),
                     section_title: Some("Section".to_string()),
                     section_level: Some(1),
+                    semantic_role: None,
                 }],
             }],
         };
@@ -2184,6 +2463,7 @@ mod tests {
                     section_path: Some(vec!["Benchmarks".to_string()]),
                     section_title: Some("Benchmarks".to_string()),
                     section_level: Some(1),
+                    semantic_role: None,
                 }],
             }],
         };

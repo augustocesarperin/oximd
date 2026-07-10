@@ -86,7 +86,7 @@ fn list_tools() -> Value {
                     "properties": {
                         "path": { "type": "string", "description": "Absolute path to the PDF file" },
                         "password": { "type": "string", "description": "Password for encrypted PDFs" },
-                        "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "auto" },
+                        "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "off" },
                         "ocr_backend": { "type": "string", "enum": ["auto", "rust", "tesseract"], "default": "auto" }
                     },
                     "required": ["path"]
@@ -114,7 +114,7 @@ fn list_tools() -> Value {
                         "path": { "type": "string", "description": "Absolute path to the PDF file" },
                         "output": { "type": "string", "description": "Output path for markdown file" },
                         "password": { "type": "string", "description": "Password for encrypted PDFs" },
-                        "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "auto" },
+                        "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "off" },
                         "ocr_backend": { "type": "string", "enum": ["auto", "rust", "tesseract"], "default": "auto" }
                     },
                     "required": ["path"]

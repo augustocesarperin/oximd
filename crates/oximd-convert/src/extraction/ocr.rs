@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
+
 use oximd_core::{
     StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord,
 };
@@ -6,9 +10,6 @@ use oximd_document::{
     render_pdf_selected_pages_to_png_for_ocr as render_pdf_selected_pages_to_png_for_ocr_crate,
 };
 use rayon::prelude::*;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::process::Command;
 
 use crate::pipeline::median_size;
 
@@ -19,9 +20,41 @@ struct TesseractWord {
     text: String,
 }
 
-pub(crate) fn run_tesseract_tsv_cli(image_path: &str) -> Result<String, String> {
+pub(crate) struct TesseractExtractionOptions<'a> {
+    pub(crate) preview_only: bool,
+    pub(crate) language: Option<&'a str>,
+    pub(crate) tessdata_dir: Option<&'a str>,
+}
+
+pub(crate) fn build_tesseract_tsv_args(
+    image_path: &str,
+    language: Option<&str>,
+    tessdata_dir: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![image_path.to_string(), "stdout".to_string()];
+    if let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) {
+        args.push("-l".to_string());
+        args.push(language.to_string());
+    }
+    if let Some(tessdata_dir) = tessdata_dir
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        args.push("--tessdata-dir".to_string());
+        args.push(tessdata_dir.to_string());
+    }
+    args.push("tsv".to_string());
+    args
+}
+
+pub(crate) fn run_tesseract_tsv_cli(
+    image_path: &str,
+    language: Option<&str>,
+    tessdata_dir: Option<&str>,
+) -> Result<String, String> {
+    let args = build_tesseract_tsv_args(image_path, language, tessdata_dir);
     let output = Command::new("tesseract")
-        .args([image_path, "stdout", "tsv"])
+        .args(args)
         .output()
         .map_err(|err| format!("tesseract executable launch failed: {err}"))?;
     if output.status.success() {
@@ -42,21 +75,21 @@ pub(crate) fn run_tesseract_tsv_cli(image_path: &str) -> Result<String, String> 
     ))
 }
 
-pub(crate) fn extract_tesseract_document_from_mupdf_path(
+pub(crate) fn extract_tesseract_document_from_pdf_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    preview_only: bool,
-    tmpdir: &PathBuf,
+    tmpdir: &Path,
+    options: TesseractExtractionOptions<'_>,
 ) -> Result<Vec<Vec<StructuredBlockInput>>, String> {
-    let limit = if preview_only { 3 } else { usize::MAX };
-    let dpi = if preview_only { 200 } else { 300 };
+    let limit = if options.preview_only { 3 } else { usize::MAX };
+    let dpi = if options.preview_only { 200 } else { 300 };
     let image_jobs =
         render_pdf_pages_to_png_for_ocr_crate(input_pdf, pdf_password, limit, dpi, tmpdir)?;
 
     let mut page_results = image_jobs
         .into_par_iter()
         .map(|(page_index, image_path)| {
-            let tsv = run_tesseract_tsv_cli(&image_path)?;
+            let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
             let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
             Ok::<(usize, Vec<StructuredBlockInput>), String>((page_index, page_struct))
         })
@@ -68,14 +101,14 @@ pub(crate) fn extract_tesseract_document_from_mupdf_path(
         .collect())
 }
 
-pub(crate) fn extract_selected_tesseract_pages_from_mupdf_path(
+pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    preview_only: bool,
     page_indexes: &[usize],
-    tmpdir: &PathBuf,
+    tmpdir: &Path,
+    options: TesseractExtractionOptions<'_>,
 ) -> Result<Vec<(usize, Vec<StructuredBlockInput>)>, String> {
-    let dpi = if preview_only { 200 } else { 300 };
+    let dpi = if options.preview_only { 200 } else { 300 };
     let image_jobs = render_pdf_selected_pages_to_png_for_ocr_crate(
         input_pdf,
         pdf_password,
@@ -87,7 +120,7 @@ pub(crate) fn extract_selected_tesseract_pages_from_mupdf_path(
     let mut page_results = image_jobs
         .into_par_iter()
         .map(|(page_index, image_path)| {
-            let tsv = run_tesseract_tsv_cli(&image_path)?;
+            let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
             let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
             Ok::<(usize, Vec<StructuredBlockInput>), String>((page_index, page_struct))
         })
@@ -184,6 +217,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>,
                         table_grid: None,
                         table_type: None,
                         table_score: 0.0,
+                        semantic_role: None,
                     }
                     .to_wire(),
                 );
@@ -202,6 +236,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>,
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                bbox: None,
             }],
             math_kind: None,
             math_tex: None,
@@ -219,9 +254,39 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>,
                 table_grid: None,
                 table_type: None,
                 table_score: 0.0,
+                semantic_role: None,
             }
             .to_wire(),
         );
     }
     (page, page_sizes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_tesseract_tsv_args_includes_language_and_tessdata_dir() {
+        assert_eq!(
+            build_tesseract_tsv_args("page.png", Some(" eng+por "), Some(" C:\\tessdata ")),
+            vec![
+                "page.png",
+                "stdout",
+                "-l",
+                "eng+por",
+                "--tessdata-dir",
+                "C:\\tessdata",
+                "tsv"
+            ]
+        );
+    }
+
+    #[test]
+    fn build_tesseract_tsv_args_omits_blank_language_options() {
+        assert_eq!(
+            build_tesseract_tsv_args("page.png", Some(" "), None),
+            vec!["page.png", "stdout", "tsv"]
+        );
+    }
 }

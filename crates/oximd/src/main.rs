@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::Parser;
 use oximd_convert::{
-    DEFAULT_MAX_CACHE_SIZE_MB, cache_clear_all, cache_get_markdown, cache_store_markdown,
-    convert_path, default_cache_dir, inspect_layout_path, inspect_path,
-    normalize_runtime_error_message, summarize_runtime_error,
+    DEFAULT_MAX_CACHE_SIZE_MB, OcrEnvironmentStatus, cache_clear_all, cache_get_markdown,
+    cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
+    inspect_ocr_environment, inspect_path, normalize_runtime_error_message,
+    summarize_runtime_error,
 };
 use oximd_core::{
     DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, PUBLIC_MODE_CHOICES, build_options,
@@ -15,7 +17,7 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "2026-04-11-code-fence-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "2026-07-08-book-spacing-and-code-fence-repairs-v1";
 
 #[derive(Parser, Debug)]
 #[command(name = "oximd", about = "oximd - PDF to Markdown Converter")]
@@ -29,7 +31,7 @@ struct Args {
     workers: usize,
     #[arg(long)]
     no_cache: bool,
-    #[arg(long, default_value = "auto", value_parser = ["off", "auto", "force"])]
+    #[arg(long, default_value = "off", value_parser = ["off", "auto", "force"])]
     ocr: String,
     #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "rust", "tesseract"])]
     ocr_backend: String,
@@ -70,6 +72,10 @@ struct Args {
     #[arg(long)]
     export_chunks: bool,
     #[arg(long)]
+    export_audit: bool,
+    #[arg(long)]
+    strict_quality: bool,
+    #[arg(long)]
     ai_rag: bool,
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
     chunk_max_chars: usize,
@@ -81,6 +87,8 @@ struct Args {
     clear_cache: bool,
     #[arg(long)]
     setup: bool,
+    #[arg(long = "ocr-doctor", help = "Print OCR backend availability and exit")]
+    ocr_doctor: bool,
     #[arg(long, conflicts_with = "layout_inspect")]
     audit: bool,
     #[arg(long, conflicts_with = "audit")]
@@ -109,6 +117,11 @@ fn run() -> Result<ExitCode, String> {
         let cache_dir = default_cache_dir();
         cache_clear_all(&cache_dir)?;
         println!("Cleared cache at {}", cache_dir.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if args.ocr_doctor {
+        print_ocr_doctor(&inspect_ocr_environment());
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -258,9 +271,13 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         options.insert_page_breaks = args.insert_page_breaks;
         options.chunk_max_chars = args.chunk_max_chars;
         options.chunk_max_tokens = args.chunk_max_tokens;
+        options.export_audit = args.export_audit;
+        options.strict_quality = args.strict_quality;
         options.ai_rag = args.ai_rag;
         if args.ai_rag {
+            options.export_json = true;
             options.export_chunks = true;
+            options.export_audit = true;
             if args.content_mode.is_none() {
                 options.content_mode = "llm".to_string();
             }
@@ -274,6 +291,29 @@ fn non_empty_option(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn print_ocr_doctor(status: &OcrEnvironmentStatus) {
+    println!("OxiMD OCR doctor");
+    println!("strategy: {}", status.default_strategy);
+    println!("rust_ocr_compiled: {}", status.rust_ocr_compiled);
+    println!("auto_backend: {}", status.auto_backend);
+    for backend in &status.backends {
+        let state = if backend.available {
+            "available"
+        } else {
+            "unavailable"
+        };
+        println!();
+        println!("backend: {} ({state})", backend.name);
+        println!("detail: {}", backend.detail);
+        for (label, path) in &backend.resolved_paths {
+            println!("{label}: {path}");
+        }
+        if !backend.languages.is_empty() {
+            println!("languages: {}", backend.languages.join(", "));
+        }
+    }
 }
 
 fn options_cache_hash(options: &Options) -> Result<String, String> {
@@ -325,6 +365,8 @@ fn convert_one(
     options: &Options,
     args: &Args,
 ) -> Result<(), String> {
+    let timings = cli_timings_enabled();
+    let total_started = Instant::now();
     if !input_path.exists() {
         return Err("File not found".to_string());
     }
@@ -335,38 +377,91 @@ fn convert_one(
 
     let cache_dir = default_cache_dir();
     let use_cache = !args.no_cache;
-    let needs_side_outputs = options.export_images || options.export_json || options.export_chunks;
+    let needs_side_outputs = options.export_images
+        || options.export_json
+        || options.export_chunks
+        || options.export_audit;
+    let hash_started = Instant::now();
     let options_hash = options_cache_hash(options)?;
+    log_cli_timing(timings, input_path, "options_hash", hash_started);
 
     if use_cache && !needs_side_outputs {
+        let cache_lookup_started = Instant::now();
         if let Some(markdown) = cache_get_markdown(&cache_dir, input_path, Some(&options_hash))? {
+            log_cli_timing(
+                timings,
+                input_path,
+                "cache_lookup_hit",
+                cache_lookup_started,
+            );
+            let write_started = Instant::now();
             fs::write(output_path, markdown.as_bytes())
                 .map_err(|err| normalize_runtime_error_message(err.to_string()))?;
+            log_cli_timing(timings, input_path, "write_cached_markdown", write_started);
+            log_cli_timing(timings, input_path, "total", total_started);
             println!("Cached -> {}", output_path.display());
             return Ok(());
         }
+        log_cli_timing(
+            timings,
+            input_path,
+            "cache_lookup_miss",
+            cache_lookup_started,
+        );
     }
 
+    let convert_started = Instant::now();
     let markdown = convert_path(
         &input_path.to_string_lossy(),
         &output_path.to_string_lossy(),
         args.password.as_deref(),
         options.clone(),
     )?;
+    log_cli_timing(timings, input_path, "convert_path", convert_started);
 
     if use_cache && !needs_side_outputs {
-        let _ = cache_store_markdown(
+        let cache_store_started = Instant::now();
+        if let Err(err) = cache_store_markdown(
             &cache_dir,
             input_path,
             &markdown,
             Some(&options_hash),
             None,
             DEFAULT_MAX_CACHE_SIZE_MB,
-        );
+        ) {
+            eprintln!(
+                "[WARN] cache store failed for {}: {err}",
+                input_path.display()
+            );
+        }
+        log_cli_timing(timings, input_path, "cache_store", cache_store_started);
     }
 
+    log_cli_timing(timings, input_path, "total", total_started);
     println!("Saved -> {}", output_path.display());
     Ok(())
+}
+
+fn cli_timings_enabled() -> bool {
+    std::env::var("OXIMD_TIMINGS")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn log_cli_timing(enabled: bool, input_path: &Path, stage: &str, started: Instant) {
+    if enabled {
+        eprintln!(
+            "[TIMING] {} stage={} ms={}",
+            input_path.display(),
+            stage,
+            started.elapsed().as_millis()
+        );
+    }
 }
 
 fn run_batch(
@@ -380,7 +475,10 @@ fn run_batch(
         .filter_map(|entry| entry.ok().map(|value| value.path()))
         .filter(|path| {
             path.extension()
-                .map(|value| value.to_string_lossy().eq_ignore_ascii_case("pdf"))
+                .map(|value| {
+                    let ext = value.to_string_lossy();
+                    ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub")
+                })
                 .unwrap_or(false)
         })
         .collect();
@@ -450,8 +548,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("benchmarks")
             .join("fixtures")
+            .join("pdf-regression")
             .join(name)
     }
 
@@ -463,6 +561,47 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{prefix}_{}_{}", std::process::id(), nonce));
         fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    fn base_args() -> Args {
+        Args {
+            input: None,
+            output: None,
+            batch: false,
+            workers: 1,
+            no_cache: false,
+            ocr: "off".to_string(),
+            ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: false,
+            export_json: false,
+            export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
+            ai_rag: false,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            ocr_doctor: false,
+            audit: false,
+            layout_inspect: false,
+        }
     }
 
     #[test]
@@ -540,12 +679,15 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
@@ -582,12 +724,15 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: true,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: false,
             chunk_max_chars: 1024,
             chunk_max_tokens: 256,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
@@ -624,12 +769,15 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
@@ -639,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn build_cli_options_ai_rag_enables_chunks_and_llm_content() {
+    fn build_cli_options_ai_rag_enables_text_sidecars_without_images() {
         let args = Args {
             input: None,
             output: None,
@@ -666,19 +814,73 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: true,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
         let options = build_cli_options(&args).expect("options");
         assert!(options.ai_rag);
+        assert!(!options.export_images);
+        assert!(options.export_json);
         assert!(options.export_chunks);
+        assert!(options.export_audit);
         assert_eq!(options.content_mode, "llm");
+    }
+
+    #[test]
+    fn build_cli_options_ai_rag_preserves_explicit_image_export() {
+        let args = Args {
+            input: None,
+            output: None,
+            batch: false,
+            workers: 1,
+            no_cache: false,
+            ocr: "off".to_string(),
+            ocr_backend: "auto".to_string(),
+            ocr_language: None,
+            tesseract_data_dir: None,
+            mode: None,
+            profile: None,
+            content_mode: None,
+            preview_only: false,
+            caps_to_headings: true,
+            _no_caps_to_headings: false,
+            defragment_short: true,
+            _no_defragment_short: false,
+            heading_size_ratio: 1.15,
+            orphan_max_len: 45,
+            remove_headers_footers: true,
+            _no_remove_headers_footers: false,
+            insert_page_breaks: false,
+            export_images: true,
+            export_json: false,
+            export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
+            ai_rag: true,
+            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
+            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            password: None,
+            clear_cache: false,
+            setup: false,
+            ocr_doctor: false,
+            audit: false,
+            layout_inspect: false,
+        };
+        let options = build_cli_options(&args).expect("options");
+        assert!(options.ai_rag);
+        assert!(options.export_images);
+        assert!(options.export_json);
+        assert!(options.export_chunks);
+        assert!(options.export_audit);
     }
 
     #[test]
@@ -713,12 +915,15 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
@@ -767,12 +972,15 @@ mod tests {
             export_images: false,
             export_json: true,
             export_chunks: true,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
@@ -790,8 +998,14 @@ mod tests {
         let input = fixture_path("dummy.pdf");
         let dir = temp_output_dir("oximd_cli_ai_rag");
         let output = dir.join("dummy.md");
+        let stale_assets = dir.join("dummy_assets");
+        fs::create_dir_all(&stale_assets).expect("create stale assets");
+        fs::write(stale_assets.join("stale.txt"), b"old image").expect("write stale asset");
         let options = Options {
+            export_json: true,
             export_chunks: true,
+            export_audit: true,
+            strict_quality: false,
             ai_rag: true,
             ..Options::default()
         };
@@ -821,22 +1035,30 @@ mod tests {
             export_images: false,
             export_json: false,
             export_chunks: false,
+            export_audit: false,
+            strict_quality: false,
             ai_rag: true,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             password: None,
             clear_cache: false,
             setup: false,
+            ocr_doctor: false,
             audit: false,
             layout_inspect: false,
         };
 
         convert_one(&input, &output, &options, &args).expect("convert one");
         let chunks_text = fs::read_to_string(dir.join("dummy.chunks.json")).expect("chunks");
+        let audit_text = fs::read_to_string(dir.join("dummy.audit.json")).expect("audit");
         assert!(chunks_text.contains("\"schema_version\":\"oximd.ai_rag.v2\""));
         assert!(!chunks_text.contains("\"markdown\""));
+        assert!(chunks_text.contains("\"block_ids\""));
         assert!(chunks_text.contains("\"dense_text\""));
         assert!(chunks_text.contains("\"answer_text\""));
+        assert!(audit_text.contains("\"confidence\""));
+        assert!(dir.join("dummy.structured.json").exists());
+        assert!(!dir.join("dummy_assets").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -866,6 +1088,13 @@ mod tests {
             Args::try_parse_from(["oximd", "--layout-inspect", "dummy.pdf"]).expect("args");
         assert!(parsed.layout_inspect);
         assert_eq!(parsed.input.as_deref(), Some("dummy.pdf"));
+    }
+
+    #[test]
+    fn args_parse_ocr_doctor_without_input() {
+        let parsed = Args::try_parse_from(["oximd", "--ocr-doctor"]).expect("args");
+        assert!(parsed.ocr_doctor);
+        assert!(parsed.input.is_none());
     }
 
     #[test]

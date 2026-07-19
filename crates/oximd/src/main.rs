@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use clap::Parser;
 use oximd_convert::{
     DEFAULT_MAX_CACHE_SIZE_MB, OcrEnvironmentStatus, cache_clear_all, cache_get_markdown,
@@ -17,7 +20,7 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "2026-07-08-book-spacing-and-code-fence-repairs-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "2026-07-18-indd-and-bullet-glyph-v1";
 
 #[derive(Parser, Debug)]
 #[command(name = "oximd", about = "oximd - PDF to Markdown Converter")]
@@ -477,7 +480,11 @@ fn run_batch(
             path.extension()
                 .map(|value| {
                     let ext = value.to_string_lossy();
-                    ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub")
+                    ext.eq_ignore_ascii_case("pdf")
+                        || ext.eq_ignore_ascii_case("epub")
+                        || ext.eq_ignore_ascii_case("html")
+                        || ext.eq_ignore_ascii_case("htm")
+                        || ext.eq_ignore_ascii_case("xhtml")
                 })
                 .unwrap_or(false)
         })

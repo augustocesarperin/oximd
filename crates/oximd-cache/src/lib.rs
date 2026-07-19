@@ -271,29 +271,30 @@ fn enforce_cache_size_limit(
         return Ok(());
     }
 
-    loop {
-        let current_size: u64 = index
-            .values()
-            .filter_map(|entry| {
-                fs::metadata(&entry.markdown_path)
-                    .ok()
-                    .map(|meta| meta.len())
-            })
-            .sum();
-        if current_size <= max_size_bytes {
-            return Ok(());
-        }
-
-        let Some(oldest_key) = index
-            .iter()
-            .min_by_key(|(_, entry)| entry.conversion_time.clone())
-            .map(|(key, _)| key.clone())
-        else {
-            return Ok(());
-        };
-
-        remove_cache_entry(&oldest_key, cache_dir, index);
+    let mut entries: Vec<(String, u64, u64)> = index
+        .iter()
+        .map(|(key, entry)| {
+            let size = fs::metadata(&entry.markdown_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            let age = entry.conversion_time.parse::<u64>().unwrap_or(0);
+            (key.clone(), size, age)
+        })
+        .collect();
+    let mut current_size: u64 = entries.iter().map(|(_, size, _)| *size).sum();
+    if current_size <= max_size_bytes {
+        return Ok(());
     }
+
+    entries.sort_by_key(|(_, _, age)| *age);
+    for (key, size, _) in entries {
+        if current_size <= max_size_bytes {
+            break;
+        }
+        remove_cache_entry(&key, cache_dir, index);
+        current_size = current_size.saturating_sub(size);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

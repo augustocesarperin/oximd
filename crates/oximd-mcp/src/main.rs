@@ -1,4 +1,7 @@
 use std::io::{self, BufRead, Write};
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::Path;
 
 use oximd_convert::{convert_path, inspect_path, read_path};

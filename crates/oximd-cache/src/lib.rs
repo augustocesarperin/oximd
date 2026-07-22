@@ -222,6 +222,7 @@ fn save_cache_index(
     index: &HashMap<String, CacheEntryData>,
 ) -> Result<(), String> {
     let payload = serde_json::to_string_pretty(index).map_err(|err| err.to_string())?;
+
     let nonce = TMP_INDEX_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_path = index_path.with_extension(format!("tmp.{}.{nonce}", std::process::id()));
     fs::write(&tmp_path, payload).map_err(|err| err.to_string())?;

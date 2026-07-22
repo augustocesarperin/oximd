@@ -1,0 +1,12 @@
+[package]
+name = "oximd-pdf"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-only"
+description = "Owned PDF L1-L2 extract for OxiMD (lopdf + content interpreter)"
+
+[dependencies]
+lopdf = "0.34.0"
+rayon = "1.11"
+oximd-core = { path = "../oximd-core" }

@@ -7,11 +7,12 @@ pub mod ast;
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
     AiRagDocumentOut, AiRagSourceOut, AuditSeverity, AuditWarning, DEFAULT_CHUNK_MAX_CHARS,
-    DEFAULT_CHUNK_MAX_TOKENS, DocumentAudit, DocumentRoutingProfileOut, PageAudit,
-    PageRoutingKindOut, PageRoutingProfileOut, STRUCTURED_DOCUMENT_SCHEMA_VERSION,
-    StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredOutlineEntryOut,
-    StructuredPageRecord, StructuredTableOut, TextSpacingAudit, audit_average_page_confidence,
-    audit_confidence_adjustment_reason, audit_low_confidence_pages, audit_reliable_page_confidence,
+    DEFAULT_CHUNK_MAX_TOKENS, DocumentAudit, DocumentRoutingProfileOut, EMBED_READY_THRESHOLD,
+    EMBED_REFUSE_THRESHOLD, EmbedGateOut, PageAudit, PageRoutingKindOut, PageRoutingProfileOut,
+    STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut, StructuredDocumentOut,
+    StructuredLineOut, StructuredOutlineEntryOut, StructuredPageRecord, StructuredTableOut,
+    TextSpacingAudit, audit_average_page_confidence, audit_confidence_adjustment_reason,
+    audit_low_confidence_pages, audit_reliable_page_confidence,
 };
 use oximd_markdown::{estimate_table_row_capacity, render_markdown_table};
 
@@ -44,6 +45,22 @@ pub fn export_structured_document_with_chunk_options(
     chunk_max_chars: usize,
     chunk_max_tokens: usize,
     ai_rag: bool,
+) -> Result<(String, String), String> {
+    export_structured_document_with_chunk_controls(
+        document,
+        chunk_max_chars,
+        chunk_max_tokens,
+        ai_rag,
+        true,
+    )
+}
+
+pub fn export_structured_document_with_chunk_controls(
+    document: &StructuredDocumentOut,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+    ai_rag: bool,
+    merge_peers: bool,
 ) -> Result<(String, String), String> {
     let mut json_bytes = Vec::new();
 
@@ -129,7 +146,8 @@ pub fn export_structured_document_with_chunk_options(
 
     json_bytes.extend_from_slice(b"]}");
     let json_text = String::from_utf8(json_bytes).map_err(|err| err.to_string())?;
-    let chunk_document = build_ai_chunk_document(document, chunk_max_chars, chunk_max_tokens);
+    let chunk_document =
+        build_ai_chunk_document(document, chunk_max_chars, chunk_max_tokens, merge_peers);
     let chunks_text = if ai_rag {
         serde_json::to_string(&build_ai_rag_document(document, &chunk_document))
     } else {
@@ -158,6 +176,7 @@ fn build_ai_chunk_document(
     document: &StructuredDocumentOut,
     chunk_max_chars: usize,
     chunk_max_tokens: usize,
+    merge_peers: bool,
 ) -> AiChunkDocumentOut {
     let mut chunks = Vec::new();
     let mut next_chunk_id = 1usize;
@@ -215,13 +234,85 @@ fn build_ai_chunk_document(
     }
 
     flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
+    if merge_peers {
+        chunks = merge_peer_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+        for _ in 0..4 {
+            let before = chunks.len();
+            chunks = absorb_undersized_prose_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+            chunks = fold_satellite_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+            if chunks.len() >= before {
+                break;
+            }
+        }
+        chunks = merge_peer_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+        renumber_chunks(&mut chunks);
+    }
+    let embed_gate = Some(build_embed_gate(document, chunks.len(), None));
+    let chunk_quality = Some(build_chunk_quality(chunks.as_slice()));
     AiChunkDocumentOut {
         schema_version: AI_CHUNKS_SCHEMA_VERSION.to_string(),
         document_type: "ai_chunks".to_string(),
         metadata: document.metadata.clone(),
         chunk_count: chunks.len(),
+        embed_gate,
+        chunk_quality,
         chunks,
     }
+}
+
+fn build_chunk_quality(chunks: &[AiChunkOut]) -> oximd_core::ChunkQualityOut {
+    let chunk_count = chunks.len();
+    let in_budget_count = chunks
+        .iter()
+        .filter(|chunk| chunk_counts_toward_size_budget(chunk))
+        .count();
+    let table_chunks: Vec<&AiChunkOut> = chunks
+        .iter()
+        .filter(|chunk| chunk.kind == "table")
+        .collect();
+    let table_chunk_count = table_chunks.len();
+    let table_intact = table_chunks
+        .iter()
+        .all(|chunk| table_chunk_keeps_header(chunk));
+    let size_compliance = if chunk_count == 0 {
+        1.0
+    } else {
+        in_budget_count as f64 / chunk_count as f64
+    };
+    oximd_core::ChunkQualityOut {
+        size_compliance,
+        table_intact,
+        chunk_count,
+        in_budget_count,
+        table_chunk_count,
+    }
+}
+
+fn chunk_counts_toward_size_budget(chunk: &AiChunkOut) -> bool {
+    match chunk.kind.as_str() {
+        "code" | "table" | "caption" | "footnote" => !chunk.full_text.trim().is_empty(),
+        _ => chunk.token_estimate >= 100 && chunk.token_estimate <= 1100,
+    }
+}
+
+fn table_chunk_keeps_header(chunk: &AiChunkOut) -> bool {
+    let lines: Vec<&str> = chunk
+        .markdown
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return true;
+    }
+    let has_pipe_header = lines[0].starts_with('|');
+    if !has_pipe_header {
+        return true;
+    }
+    if lines.len() == 1 {
+        return true;
+    }
+    lines.get(1).is_some_and(|line| line.contains("---"))
 }
 
 fn build_ai_rag_document(
@@ -247,6 +338,7 @@ fn build_ai_rag_document(
         .collect();
     let (processing_state, recommended_next_steps) =
         ai_rag_source_processing_state(document, warnings.as_slice(), chunks.len());
+    let embed_gate = build_embed_gate(document, chunks.len(), Some(processing_state.as_str()));
 
     AiRagDocumentOut {
         schema_version: AI_RAG_SCHEMA_VERSION.to_string(),
@@ -269,6 +361,8 @@ fn build_ai_rag_document(
             warnings,
             processing_state: Some(processing_state),
             recommended_next_steps,
+            refuse_to_embed: Some(embed_gate.refuse_to_embed),
+            embed_gate: Some(embed_gate),
         },
         chunk_count: chunks.len(),
         chunks,
@@ -370,6 +464,9 @@ fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
         dense_text: dense_text.clone(),
         answer_token_estimate: estimate_token_count(answer_text.as_str()),
         dense_token_estimate: estimate_token_count(dense_text.as_str()),
+        heading_source: chunk.heading_source.clone(),
+        region: chunk.region.clone(),
+        bbox: chunk.bbox.clone(),
         confidence: chunk.confidence,
         warnings: chunk.warnings.clone(),
     }
@@ -393,6 +490,7 @@ fn finalize_chunk(
     chunk: ChunkBuilder,
     next_chunk_id: usize,
 ) -> AiChunkOut {
+    let full_text = build_chunk_full_text(chunk.heading_path.as_slice(), chunk.text.as_str());
     AiChunkOut {
         chunk_id: format!("chunk-{next_chunk_id:04}"),
         heading_path: chunk.heading_path,
@@ -402,6 +500,11 @@ fn finalize_chunk(
         kind: chunk.kind,
         text: chunk.text,
         markdown: chunk.markdown,
+        full_text,
+        token_estimate: chunk.estimated_tokens,
+        heading_source: chunk.heading_source,
+        region: "body".to_string(),
+        bbox: chunk.bbox,
         confidence: chunk_confidence(document, chunk.page_start, chunk.page_end),
         warnings: chunk_warnings(document, chunk.page_start, chunk.page_end),
     }
@@ -426,6 +529,8 @@ fn build_atomic_chunk(
             estimated_tokens: estimate_token_count(&text),
             text,
             markdown,
+            heading_source: block.heading_source.clone(),
+            bbox: block.bbox.clone(),
         },
         next_chunk_id,
     )
@@ -463,6 +568,8 @@ fn build_table_chunks(
                 estimated_tokens: estimate_token_count(&text),
                 text,
                 markdown,
+                heading_source: block.heading_source.clone(),
+                bbox: block.bbox.clone(),
             },
             *next_chunk_id,
         ));
@@ -473,13 +580,364 @@ fn build_table_chunks(
 }
 
 fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
-    block.kind == "furniture_like"
-        || (block.text.trim().is_empty()
-            && block
-                .table
-                .as_ref()
-                .map(|table| table.grid.is_empty())
-                .unwrap_or(true))
+    if block.kind == "furniture_like" || block.region.as_deref() == Some("furniture") {
+        return true;
+    }
+    if block.text.trim().is_empty()
+        && block
+            .table
+            .as_ref()
+            .map(|table| table.grid.is_empty())
+            .unwrap_or(true)
+    {
+        return true;
+    }
+    looks_like_toc_residue_chunk_text(block.text.as_str())
+}
+
+fn looks_like_toc_residue_chunk_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper == "CONTENTS"
+        || upper == "BRIEF CONTENTS"
+        || upper == "TABLE OF CONTENTS"
+        || upper == "DETAILED CONTENTS"
+    {
+        return true;
+    }
+    let dot_leaders = trimmed.matches('.').count();
+    if dot_leaders >= 4 && trimmed.chars().any(|ch| ch.is_ascii_digit()) {
+        let alpha = trimmed.chars().filter(|ch| ch.is_alphabetic()).count();
+        if alpha > 0 && alpha * 3 < trimmed.len() {
+            return true;
+        }
+        if dot_leaders >= 8 {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_chunk_full_text(heading_path: &[String], text: &str) -> String {
+    let trimmed = text.trim();
+    if heading_path.is_empty() {
+        return trimmed.to_string();
+    }
+    if trimmed.is_empty() {
+        return heading_path.join(" > ");
+    }
+    format!("{}\n\n{trimmed}", heading_path.join(" > "))
+}
+
+fn build_embed_gate(
+    document: &StructuredDocumentOut,
+    chunk_count: usize,
+    processing_state: Option<&str>,
+) -> EmbedGateOut {
+    let readiness_score = document
+        .metadata
+        .audit
+        .as_ref()
+        .map(|audit| {
+            if audit.readiness_score > 0.0 {
+                audit.readiness_score
+            } else {
+                audit.confidence
+            }
+        })
+        .unwrap_or(0.0);
+    let state = processing_state.unwrap_or("");
+    let mut reason_codes = Vec::new();
+    if chunk_count == 0 {
+        reason_codes.push("zero_chunks".to_string());
+    }
+    if readiness_score < EMBED_REFUSE_THRESHOLD {
+        reason_codes.push("low_readiness".to_string());
+    }
+    if state == "unusable_for_rag" {
+        reason_codes.push("unusable".to_string());
+    }
+    if state == "needs_ocr" || state == "partial_needs_ocr" {
+        reason_codes.push("needs_ocr".to_string());
+    }
+    let refuse_to_embed =
+        chunk_count == 0 || readiness_score < EMBED_REFUSE_THRESHOLD || state == "unusable_for_rag";
+    let ready_to_embed = !refuse_to_embed
+        && readiness_score >= EMBED_READY_THRESHOLD
+        && (state.is_empty() || state == "ready_for_rag");
+    EmbedGateOut {
+        readiness_score,
+        ready_to_embed,
+        refuse_to_embed,
+        reason_codes,
+    }
+}
+
+fn merge_peer_chunks(
+    chunks: Vec<AiChunkOut>,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<AiChunkOut> {
+    if chunks.len() < 2 {
+        return chunks;
+    }
+    let mut merged: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        if let Some(previous) = merged.last_mut() {
+            if previous.kind == chunk.kind
+                && previous.heading_path == chunk.heading_path
+                && previous.page_end + 1 >= chunk.page_start
+                && can_merge_peer_texts(
+                    previous.text.as_str(),
+                    chunk.text.as_str(),
+                    chunk_max_chars,
+                    chunk_max_tokens,
+                )
+            {
+                append_chunk_into(previous, chunk);
+                continue;
+            }
+        }
+        merged.push(chunk);
+    }
+    merged
+}
+
+fn absorb_undersized_prose_chunks(
+    chunks: Vec<AiChunkOut>,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<AiChunkOut> {
+    if chunks.len() < 2 {
+        return chunks;
+    }
+    let mut out: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
+    let mut index = 0usize;
+    while index < chunks.len() {
+        let current = chunks[index].clone();
+        if is_undersized_prose_chunk(&current) {
+            if index + 1 < chunks.len() {
+                let next = &chunks[index + 1];
+                if next.kind == "section_text"
+                    && current.page_end + 2 >= next.page_start
+                    && can_merge_peer_texts(
+                        current.text.as_str(),
+                        next.text.as_str(),
+                        chunk_max_chars,
+                        chunk_max_tokens,
+                    )
+                {
+                    let mut absorbed = next.clone();
+                    prepend_chunk_into(&mut absorbed, current);
+                    out.push(absorbed);
+                    index += 2;
+                    continue;
+                }
+            }
+            if let Some(previous) = out.last_mut() {
+                if previous.kind == "section_text"
+                    && previous.page_end + 2 >= current.page_start
+                    && can_merge_peer_texts(
+                        previous.text.as_str(),
+                        current.text.as_str(),
+                        chunk_max_chars,
+                        chunk_max_tokens,
+                    )
+                {
+                    append_chunk_into(previous, current);
+                    index += 1;
+                    continue;
+                }
+            }
+        }
+        out.push(current);
+        index += 1;
+    }
+    out
+}
+
+fn is_undersized_prose_chunk(chunk: &AiChunkOut) -> bool {
+    (chunk.kind == "section_text" || chunk.kind == "list") && chunk.token_estimate < 100
+}
+
+fn fold_satellite_chunks(
+    chunks: Vec<AiChunkOut>,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> Vec<AiChunkOut> {
+    if chunks.len() < 2 {
+        return chunks;
+    }
+    let mut out: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
+    let mut index = 0usize;
+    while index < chunks.len() {
+        let current = chunks[index].clone();
+        if is_foldable_satellite(&current) {
+            if index + 1 < chunks.len() {
+                let next = &chunks[index + 1];
+                if is_fold_host(next)
+                    && current.page_end + 2 >= next.page_start
+                    && can_merge_peer_texts(
+                        current.text.as_str(),
+                        next.text.as_str(),
+                        chunk_max_chars,
+                        chunk_max_tokens,
+                    )
+                {
+                    let mut absorbed = next.clone();
+                    prepend_chunk_into(&mut absorbed, current);
+                    out.push(absorbed);
+                    index += 2;
+                    continue;
+                }
+            }
+            if let Some(previous) = out.last_mut() {
+                if is_fold_host(previous)
+                    && previous.page_end + 2 >= current.page_start
+                    && can_merge_peer_texts(
+                        previous.text.as_str(),
+                        current.text.as_str(),
+                        chunk_max_chars,
+                        chunk_max_tokens,
+                    )
+                {
+                    append_chunk_into(previous, current);
+                    index += 1;
+                    continue;
+                }
+            }
+        }
+        out.push(current);
+        index += 1;
+    }
+    out
+}
+
+fn is_foldable_satellite(chunk: &AiChunkOut) -> bool {
+    match chunk.kind.as_str() {
+        "caption" | "footnote" => true,
+        "code" => chunk.token_estimate < 48,
+        "section_text" | "list" => chunk.token_estimate < 100,
+        _ => false,
+    }
+}
+
+fn is_fold_host(chunk: &AiChunkOut) -> bool {
+    matches!(
+        chunk.kind.as_str(),
+        "section_text" | "list" | "code" | "caption"
+    )
+}
+
+fn append_chunk_into(previous: &mut AiChunkOut, chunk: AiChunkOut) {
+    if !chunk.text.is_empty() {
+        if !previous.text.is_empty() {
+            previous.text.push_str("\n\n");
+        }
+        previous.text.push_str(chunk.text.as_str());
+    }
+    if !chunk.markdown.is_empty() {
+        if !previous.markdown.is_empty() {
+            previous.markdown.push_str("\n\n");
+        }
+        previous.markdown.push_str(chunk.markdown.as_str());
+    }
+    previous.page_end = previous.page_end.max(chunk.page_end);
+    for block_id in chunk.block_ids {
+        if previous.block_ids.last() != Some(&block_id) {
+            previous.block_ids.push(block_id);
+        }
+    }
+    previous.token_estimate = estimate_token_count(previous.text.as_str());
+    previous.full_text =
+        build_chunk_full_text(previous.heading_path.as_slice(), previous.text.as_str());
+    previous.confidence = previous.confidence.min(chunk.confidence);
+    for warning in chunk.warnings {
+        if !previous.warnings.contains(&warning) {
+            previous.warnings.push(warning);
+        }
+    }
+    previous.bbox = merge_bbox_option(previous.bbox.take(), chunk.bbox);
+    if previous.heading_source.as_deref() != Some("bookmark") {
+        if chunk.heading_source.as_deref() == Some("bookmark") {
+            previous.heading_source = chunk.heading_source;
+        } else if previous.heading_source.is_none() {
+            previous.heading_source = chunk.heading_source;
+        }
+    }
+}
+
+fn prepend_chunk_into(target: &mut AiChunkOut, prefix: AiChunkOut) {
+    if !prefix.text.is_empty() {
+        if target.text.is_empty() {
+            target.text = prefix.text;
+        } else {
+            target.text = format!("{}\n\n{}", prefix.text, target.text);
+        }
+    }
+    if !prefix.markdown.is_empty() {
+        if target.markdown.is_empty() {
+            target.markdown = prefix.markdown;
+        } else {
+            target.markdown = format!("{}\n\n{}", prefix.markdown, target.markdown);
+        }
+    }
+    target.page_start = target.page_start.min(prefix.page_start);
+    let mut block_ids = prefix.block_ids;
+    for block_id in target.block_ids.drain(..) {
+        if block_ids.last() != Some(&block_id) {
+            block_ids.push(block_id);
+        }
+    }
+    target.block_ids = block_ids;
+    target.token_estimate = estimate_token_count(target.text.as_str());
+    target.full_text = build_chunk_full_text(target.heading_path.as_slice(), target.text.as_str());
+    target.confidence = target.confidence.min(prefix.confidence);
+    for warning in prefix.warnings {
+        if !target.warnings.contains(&warning) {
+            target.warnings.push(warning);
+        }
+    }
+    target.bbox = merge_bbox_option(prefix.bbox, target.bbox.take());
+}
+
+fn can_merge_peer_texts(
+    left: &str,
+    right: &str,
+    chunk_max_chars: usize,
+    chunk_max_tokens: usize,
+) -> bool {
+    let combined = if left.is_empty() {
+        right.to_string()
+    } else if right.is_empty() {
+        left.to_string()
+    } else {
+        format!("{left}\n\n{right}")
+    };
+    text_within_chunk_budget(combined.as_str(), chunk_max_chars, chunk_max_tokens)
+}
+
+fn merge_bbox_option(left: Option<Vec<f64>>, right: Option<Vec<f64>>) -> Option<Vec<f64>> {
+    match (left, right) {
+        (Some(a), Some(b)) if a.len() >= 4 && b.len() >= 4 => Some(vec![
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        _ => None,
+    }
+}
+
+fn renumber_chunks(chunks: &mut [AiChunkOut]) {
+    for (index, chunk) in chunks.iter_mut().enumerate() {
+        chunk.chunk_id = format!("chunk-{:04}", index + 1);
+    }
 }
 
 fn compact_section_path(path: &[String]) -> Vec<String> {
@@ -720,6 +1178,8 @@ fn build_textual_chunk_pieces(
     }
 
     let markdown = block_markdown_for_chunk(block);
+    let heading_source = block.heading_source.clone();
+    let bbox = block.bbox.clone();
     if block.kind == "heading" || text_within_chunk_budget(&text, chunk_max_chars, chunk_max_tokens)
     {
         return vec![BlockChunkPiece::new(
@@ -729,6 +1189,8 @@ fn build_textual_chunk_pieces(
             heading_path,
             text,
             markdown,
+            heading_source,
+            bbox,
         )];
     }
 
@@ -749,6 +1211,8 @@ fn build_textual_chunk_pieces(
                 heading_path.clone(),
                 segment.clone(),
                 segment,
+                heading_source.clone(),
+                bbox.clone(),
             )
         })
         .collect()
@@ -1001,6 +1465,8 @@ struct ChunkBuilder {
     markdown: String,
     text_len: usize,
     estimated_tokens: usize,
+    heading_source: Option<String>,
+    bbox: Option<Vec<f64>>,
 }
 
 impl ChunkBuilder {
@@ -1015,6 +1481,8 @@ impl ChunkBuilder {
             markdown: String::new(),
             text_len: 0,
             estimated_tokens: 0,
+            heading_source: None,
+            bbox: None,
         }
     }
 
@@ -1037,6 +1505,30 @@ impl ChunkBuilder {
             }
             self.markdown.push_str(piece.markdown.as_str());
         }
+        self.merge_heading_source(piece.heading_source.as_deref());
+        self.bbox = merge_bbox_option(self.bbox.take(), piece.bbox.clone());
+    }
+
+    fn merge_heading_source(&mut self, source: Option<&str>) {
+        let Some(source) = source else {
+            return;
+        };
+        let rank = |value: &str| -> u8 {
+            match value {
+                "bookmark" => 3,
+                "numbering" => 2,
+                _ => 1,
+            }
+        };
+        let normalized = match source {
+            "bookmark" => "bookmark",
+            "numbering" => "numbering",
+            _ => "style",
+        };
+        match self.heading_source.as_deref() {
+            Some(existing) if rank(existing) >= rank(normalized) => {}
+            _ => self.heading_source = Some(normalized.to_string()),
+        }
     }
 }
 
@@ -1048,6 +1540,8 @@ struct BlockChunkPiece {
     heading_path: Vec<String>,
     text: String,
     markdown: String,
+    heading_source: Option<String>,
+    bbox: Option<Vec<f64>>,
 }
 
 impl BlockChunkPiece {
@@ -1058,6 +1552,8 @@ impl BlockChunkPiece {
         heading_path: Vec<String>,
         text: String,
         markdown: String,
+        heading_source: Option<String>,
+        bbox: Option<Vec<f64>>,
     ) -> Self {
         Self {
             block_id,
@@ -1066,6 +1562,8 @@ impl BlockChunkPiece {
             heading_path,
             text,
             markdown,
+            heading_source,
+            bbox,
         }
     }
 }
@@ -1242,6 +1740,14 @@ fn write_block_json(out: &mut Vec<u8>, block: &StructuredBlockOut) -> Result<(),
     if let Some(level) = block.section_level {
         out.extend_from_slice(b",\"section_level\":");
         write_json_usize(out, level)?;
+    }
+    if let Some(source) = block.heading_source.as_deref() {
+        out.extend_from_slice(b",\"heading_source\":");
+        write_json_str(out, source)?;
+    }
+    if let Some(region) = block.region.as_deref() {
+        out.extend_from_slice(b",\"region\":");
+        write_json_str(out, region)?;
     }
     out.push(b'}');
     Ok(())
@@ -1792,6 +2298,7 @@ mod tests {
                 document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -1823,6 +2330,8 @@ mod tests {
                     section_title: None,
                     section_level: None,
                     semantic_role: Some("body".to_string()),
+                    heading_source: None,
+                    region: None,
                 }],
             }],
         };
@@ -1864,6 +2373,8 @@ mod tests {
                 preview_only: false,
                 audit: Some(DocumentAudit {
                     confidence: 0.91,
+                    readiness_score: 0.0,
+                    furniture_blocks: 0,
                     pages_requiring_attention: vec![],
                     suspicious_encoding: false,
                     suspicious_reading_order: false,
@@ -1878,6 +2389,10 @@ mod tests {
                     }],
                     recommendations: vec![],
                     pages: vec![],
+                    page_router: None,
+                    table_honesty: None,
+                    outline_applied: false,
+                    struct_tree_used: false,
                 }),
                 document_routing: None,
                 table_of_contents: vec![StructuredOutlineEntryOut {
@@ -1889,6 +2404,7 @@ mod tests {
                     bbox: None,
                 }],
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -1910,6 +2426,8 @@ mod tests {
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b2".to_string(),
@@ -1926,6 +2444,8 @@ mod tests {
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                 ],
             }],
@@ -1996,6 +2516,8 @@ mod tests {
                 preview_only: false,
                 audit: Some(DocumentAudit {
                     confidence: 0.31,
+                    readiness_score: 0.0,
+                    furniture_blocks: 0,
                     pages_requiring_attention: vec![1],
                     suspicious_encoding: false,
                     suspicious_reading_order: false,
@@ -2031,13 +2553,19 @@ mod tests {
                         suspicious_columns: false,
                         needs_ocr: true,
                         spacing: TextSpacingAudit::default(),
+                        classifier: oximd_core::PageClassifierSignals::default(),
                         warnings: Vec::new(),
                         recommendations: Vec::new(),
                     }],
+                    page_router: None,
+                    table_honesty: None,
+                    outline_applied: false,
+                    struct_tree_used: false,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -2086,6 +2614,8 @@ mod tests {
                 preview_only: false,
                 audit: Some(DocumentAudit {
                     confidence: 0.73,
+                    readiness_score: 0.0,
+                    furniture_blocks: 0,
                     pages_requiring_attention: vec![1],
                     suspicious_encoding: true,
                     suspicious_reading_order: false,
@@ -2113,6 +2643,7 @@ mod tests {
                         suspicious_columns: false,
                         needs_ocr: false,
                         spacing: TextSpacingAudit::default(),
+                        classifier: oximd_core::PageClassifierSignals::default(),
                         warnings: vec![AuditWarning {
                             code: "table_signal".to_string(),
                             severity: AuditSeverity::Info,
@@ -2121,6 +2652,10 @@ mod tests {
                         }],
                         recommendations: vec!["Inspect structured output.".to_string()],
                     }],
+                    page_router: None,
+                    table_honesty: None,
+                    outline_applied: false,
+                    struct_tree_used: false,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
@@ -2133,6 +2668,7 @@ mod tests {
                     code_heavy: false,
                     likely_needs_ocr: false,
                 }],
+                page_router: None,
             },
             pages: vec![],
         };
@@ -2161,6 +2697,8 @@ mod tests {
                 preview_only: false,
                 audit: Some(DocumentAudit {
                     confidence: 0.88,
+                    readiness_score: 0.0,
+                    furniture_blocks: 0,
                     pages_requiring_attention: vec![],
                     suspicious_encoding: false,
                     suspicious_reading_order: false,
@@ -2183,6 +2721,7 @@ mod tests {
                         suspicious_columns: false,
                         needs_ocr: false,
                         spacing: TextSpacingAudit::default(),
+                        classifier: oximd_core::PageClassifierSignals::default(),
                         warnings: vec![AuditWarning {
                             code: "table_signal".to_string(),
                             severity: AuditSeverity::Info,
@@ -2191,10 +2730,15 @@ mod tests {
                         }],
                         recommendations: vec![],
                     }],
+                    page_router: None,
+                    table_honesty: None,
+                    outline_applied: false,
+                    struct_tree_used: false,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -2227,6 +2771,8 @@ mod tests {
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b2".to_string(),
@@ -2254,6 +2800,8 @@ mod tests {
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b3".to_string(),
@@ -2277,6 +2825,8 @@ mod tests {
                         section_title: Some("Chapter 1".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                 ],
             }],
@@ -2294,6 +2844,257 @@ mod tests {
         );
         assert_eq!(chunks[1]["kind"].as_str(), Some("table"));
         assert_eq!(chunks[1]["warnings"][0].as_str(), Some("table_signal"));
+        assert!(chunk_value["chunk_quality"].is_object());
+        assert_eq!(
+            chunk_value["chunk_quality"]["table_intact"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            chunk_value["chunk_quality"]["size_compliance"]
+                .as_f64()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn table_chunk_split_repeats_header_and_reports_quality() {
+        let mut grid = vec![vec!["ColA".to_string(), "ColB".to_string()]];
+        for i in 0..40 {
+            grid.push(vec![format!("row{i}"), format!("val{i}")]);
+        }
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+                page_router: None,
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "table".to_string(),
+                blocks: vec![StructuredBlockOut {
+                    id: "p1-t1".to_string(),
+                    page: 1,
+                    block: 1,
+                    kind: "table".to_string(),
+                    text: "table".to_string(),
+                    lines: vec![],
+                    heading_level: None,
+                    heading_line_count: 0,
+                    bbox: None,
+                    table: Some(StructuredTableOut {
+                        grid,
+                        table_type: Some("table".to_string()),
+                        score: 0.95,
+                    }),
+                    section_path: None,
+                    section_title: None,
+                    section_level: None,
+                    semantic_role: Some("body".to_string()),
+                    heading_source: None,
+                    region: Some("body".to_string()),
+                }],
+            }],
+        };
+        let (_json, chunks_text) =
+            export_structured_document_with_chunk_options(&document, 180, 40, false)
+                .expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk json");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks");
+        assert!(chunks.len() >= 2);
+        for chunk in chunks {
+            assert_eq!(chunk["kind"].as_str(), Some("table"));
+            let md = chunk["markdown"].as_str().unwrap_or("");
+            assert!(md.contains("| ColA | ColB |") || md.starts_with("| ColA"));
+        }
+        assert_eq!(
+            chunk_value["chunk_quality"]["table_intact"].as_bool(),
+            Some(true)
+        );
+        assert!(
+            chunk_value["chunk_quality"]["table_chunk_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 2
+        );
+    }
+
+    #[test]
+    fn absorb_undersized_section_text_into_neighbors() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+                page_router: None,
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Short.\n\nLong body text that should absorb the short neighbor chunk into a healthier size.".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "paragraph".to_string(),
+                        text: "Short.".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["A".to_string()]),
+                        section_title: Some("A".to_string()),
+                        section_level: Some(1),
+                        semantic_role: Some("body".to_string()),
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "paragraph".to_string(),
+                        text: "Long body text that should absorb the short neighbor chunk into a healthier size. Repeat enough tokens for a meaningful section body after absorption of the tiny sibling.".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["B".to_string()]),
+                        section_title: Some("B".to_string()),
+                        section_level: Some(1),
+                        semantic_role: Some("body".to_string()),
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                ],
+            }],
+        };
+        let (_json, chunks_text) =
+            export_structured_document_with_chunk_controls(&document, 3200, 700, false, true)
+                .expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("json");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks");
+        assert_eq!(chunks.len(), 1);
+        let text = chunks[0]["full_text"].as_str().unwrap_or("");
+        assert!(text.contains("Short."));
+        assert!(text.contains("Long body text"));
+    }
+
+    #[test]
+    fn fold_caption_and_micro_code_into_neighbors() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+                page_router: None,
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Body prose for the section that should host satellites.".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "paragraph".to_string(),
+                        text: "Body prose for the section that should host satellites and remain a healthy chunk after folding nearby caption and tiny code stubs into it for retrieval quality.".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Host".to_string()]),
+                        section_title: Some("Host".to_string()),
+                        section_level: Some(1),
+                        semantic_role: Some("body".to_string()),
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "caption".to_string(),
+                        text: "Figure 1. Tiny caption".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Host".to_string()]),
+                        section_title: Some("Host".to_string()),
+                        section_level: Some(1),
+                        semantic_role: Some("caption".to_string()),
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b3".to_string(),
+                        page: 1,
+                        block: 3,
+                        kind: "code".to_string(),
+                        text: "ssh".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Host".to_string()]),
+                        section_title: Some("Host".to_string()),
+                        section_level: Some(1),
+                        semantic_role: Some("code".to_string()),
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                ],
+            }],
+        };
+        let (_json, chunks_text) =
+            export_structured_document_with_chunk_controls(&document, 3200, 700, false, true)
+                .expect("export");
+        let chunk_value: Value = serde_json::from_str(&chunks_text).expect("json");
+        let chunks = chunk_value["chunks"].as_array().expect("chunks");
+        assert_eq!(chunks.len(), 1);
+        let text = chunks[0]["full_text"].as_str().unwrap_or("");
+        assert!(text.contains("Body prose"));
+        assert!(text.contains("Figure 1"));
+        assert!(text.contains("ssh"));
+        assert!(
+            chunk_value["chunk_quality"]["size_compliance"]
+                .as_f64()
+                .unwrap_or(0.0)
+                >= 0.99
+        );
     }
 
     #[test]
@@ -2311,6 +3112,7 @@ mod tests {
                 document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -2332,6 +3134,8 @@ mod tests {
                         section_title: Some("Section".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                     StructuredBlockOut {
                         id: "p1-b2".to_string(),
@@ -2348,6 +3152,8 @@ mod tests {
                         section_title: Some("Section".to_string()),
                         section_level: Some(1),
                         semantic_role: None,
+                        heading_source: None,
+                        region: None,
                     },
                 ],
             }],
@@ -2385,6 +3191,7 @@ mod tests {
                 document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -2405,6 +3212,8 @@ mod tests {
                     section_title: Some("Section".to_string()),
                     section_level: Some(1),
                     semantic_role: None,
+                    heading_source: None,
+                    region: None,
                 }],
             }],
         };
@@ -2436,6 +3245,7 @@ mod tests {
                 document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
+                page_router: None,
             },
             pages: vec![StructuredPageOut {
                 page: 1,
@@ -2464,6 +3274,8 @@ mod tests {
                     section_title: Some("Benchmarks".to_string()),
                     section_level: Some(1),
                     semantic_role: None,
+                    heading_source: None,
+                    region: None,
                 }],
             }],
         };
@@ -2479,5 +3291,242 @@ mod tests {
             let markdown = chunk["markdown"].as_str().expect("chunk markdown");
             assert!(markdown.contains("| Metric | Value |"));
         }
+    }
+
+    #[test]
+    fn merge_peers_combines_undersized_same_path_chunks() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: Some(DocumentAudit {
+                    confidence: 0.9,
+                    readiness_score: 0.88,
+                    furniture_blocks: 0,
+                    pages_requiring_attention: Vec::new(),
+                    suspicious_encoding: false,
+                    suspicious_reading_order: false,
+                    suspicious_tables: false,
+                    suspicious_math: false,
+                    ocr_recommended: false,
+                    warnings: Vec::new(),
+                    recommendations: Vec::new(),
+                    pages: Vec::new(),
+                    page_router: None,
+                    table_honesty: None,
+                    outline_applied: false,
+                    struct_tree_used: false,
+                }),
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+                page_router: None,
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "Alpha.\n\nBeta.".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "paragraph".to_string(),
+                        text: "Alpha.".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: Some(vec![0.0, 0.0, 10.0, 10.0]),
+                        table: None,
+                        section_path: Some(vec!["Chapter".to_string()]),
+                        section_title: Some("Chapter".to_string()),
+                        section_level: Some(1),
+                        semantic_role: None,
+                        heading_source: Some("bookmark".to_string()),
+                        region: Some("body".to_string()),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "paragraph".to_string(),
+                        text: "Beta.".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: Some(vec![0.0, 20.0, 10.0, 30.0]),
+                        table: None,
+                        section_path: Some(vec!["Chapter".to_string()]),
+                        section_title: Some("Chapter".to_string()),
+                        section_level: Some(1),
+                        semantic_role: None,
+                        heading_source: Some("bookmark".to_string()),
+                        region: Some("body".to_string()),
+                    },
+                ],
+            }],
+        };
+        let (_json, chunks_text) =
+            export_structured_document_with_chunk_controls(&document, 4096, 700, false, true)
+                .expect("export");
+        let value: Value = serde_json::from_str(&chunks_text).expect("json");
+        assert_eq!(value["schema_version"].as_str(), Some("oximd.chunks.v2"));
+        assert_eq!(value["chunk_count"].as_u64(), Some(1));
+        assert_eq!(
+            value["chunks"][0]["full_text"].as_str(),
+            Some("Chapter\n\nAlpha.\n\nBeta.")
+        );
+        assert!(value["chunks"][0]["token_estimate"].as_u64().unwrap() > 0);
+        assert_eq!(value["embed_gate"]["ready_to_embed"].as_bool(), Some(true));
+        assert_eq!(
+            value["embed_gate"]["refuse_to_embed"].as_bool(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn toc_residue_and_brief_contents_skipped_from_chunks() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: None,
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+                page_router: None,
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "BRIEF CONTENTS\n\nKeep me.".to_string(),
+                blocks: vec![
+                    StructuredBlockOut {
+                        id: "p1-b1".to_string(),
+                        page: 1,
+                        block: 1,
+                        kind: "paragraph".to_string(),
+                        text: "BRIEF CONTENTS".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: None,
+                        section_title: None,
+                        section_level: None,
+                        semantic_role: None,
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                    StructuredBlockOut {
+                        id: "p1-b2".to_string(),
+                        page: 1,
+                        block: 2,
+                        kind: "paragraph".to_string(),
+                        text: "Keep me.".to_string(),
+                        lines: vec![],
+                        heading_level: None,
+                        heading_line_count: 0,
+                        bbox: None,
+                        table: None,
+                        section_path: Some(vec!["Body".to_string()]),
+                        section_title: Some("Body".to_string()),
+                        section_level: Some(1),
+                        semantic_role: None,
+                        heading_source: None,
+                        region: Some("body".to_string()),
+                    },
+                ],
+            }],
+        };
+        let (_json, chunks_text) = export_structured_document(&document).expect("export");
+        let value: Value = serde_json::from_str(&chunks_text).expect("json");
+        let chunks = value["chunks"].as_array().expect("chunks");
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0]["text"].as_str().unwrap().contains("Keep me."));
+        assert!(!chunks_text.contains("BRIEF CONTENTS"));
+    }
+
+    #[test]
+    fn embed_gate_refuses_zero_readiness_document() {
+        let document = StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: 1,
+                header: None,
+                footer: None,
+                profile: "quality".to_string(),
+                ocr_mode: "off".to_string(),
+                ocr_backend: "auto".to_string(),
+                preview_only: false,
+                audit: Some(DocumentAudit {
+                    confidence: 0.1,
+                    readiness_score: 0.1,
+                    furniture_blocks: 0,
+                    pages_requiring_attention: vec![1],
+                    suspicious_encoding: true,
+                    suspicious_reading_order: false,
+                    suspicious_tables: false,
+                    suspicious_math: false,
+                    ocr_recommended: true,
+                    warnings: Vec::new(),
+                    recommendations: Vec::new(),
+                    pages: Vec::new(),
+                    page_router: None,
+                    table_honesty: None,
+                    outline_applied: false,
+                    struct_tree_used: false,
+                }),
+                document_routing: None,
+                table_of_contents: Vec::new(),
+                page_routing: Vec::new(),
+                page_router: None,
+            },
+            pages: vec![StructuredPageOut {
+                page: 1,
+                body_size: 11.0,
+                text: "x".to_string(),
+                blocks: vec![StructuredBlockOut {
+                    id: "p1-b1".to_string(),
+                    page: 1,
+                    block: 1,
+                    kind: "paragraph".to_string(),
+                    text: "x".to_string(),
+                    lines: vec![],
+                    heading_level: None,
+                    heading_line_count: 0,
+                    bbox: None,
+                    table: None,
+                    section_path: None,
+                    section_title: None,
+                    section_level: None,
+                    semantic_role: None,
+                    heading_source: None,
+                    region: Some("body".to_string()),
+                }],
+            }],
+        };
+        let (_json, chunks_text) = export_structured_document(&document).expect("export");
+        let value: Value = serde_json::from_str(&chunks_text).expect("json");
+        assert_eq!(value["embed_gate"]["refuse_to_embed"].as_bool(), Some(true));
+        assert_eq!(value["embed_gate"]["ready_to_embed"].as_bool(), Some(false));
+        let reasons = value["embed_gate"]["reason_codes"]
+            .as_array()
+            .expect("codes");
+        assert!(
+            reasons
+                .iter()
+                .any(|code| code.as_str() == Some("low_readiness"))
+        );
     }
 }

@@ -42,7 +42,7 @@ static GLUED_EMPHASIS_RE: Lazy<Regex> = Lazy::new(|| {
 });
 
 static ORPHAN_INTERNAL_TAIL_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r" ?\]\((?:[A-Za-z0-9_./\\-]*\.x?html?)?#[^)\s]*\)")
+    Regex::new(r"(?:^|[\s\(\{\[])\]\((?:[A-Za-z0-9_./\\-]*\.x?html?)?#[^)\s]*\)")
         .expect("valid orphan tail regex")
 });
 
@@ -54,9 +54,21 @@ static ESCAPED_HEAD_TAG_RE: Lazy<Regex> = Lazy::new(|| {
 });
 
 static HTML_FOOTNOTE_REF_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?is)<sup\b[^>]*>.*?</sup>|<a\b[^>]*data-type=\x22noteref\x22[^>]*>.*?</a>")
-        .expect("valid footnote regex")
+    Regex::new(
+        r#"(?is)<a\b([^>]*data-type=["']noteref["'][^>]*)>(.*?)</a>|<sup\b[^>]*>(.*?)</sup>"#,
+    )
+    .expect("valid footnote regex")
 });
+
+static HTML_FOOTNOTE_DEF_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?is)<(?:aside|div|section)\b[^>]*(?:data-type=["']footnote["']|epub:type=["']footnote["']|class=["'][^"']*footnote[^"']*["'])[^>]*>(.*?)</(?:aside|div|section)>"#,
+    )
+    .expect("valid footnote def regex")
+});
+
+static HTML_TAG_STRIP_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid html tag strip regex"));
 
 static HTML_CODELINK_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -174,6 +186,7 @@ fn lift_pre_paragraphs(html: &str, base: usize) -> (String, Vec<String>) {
         .replace_all(html, |caps: &regex::Captures| {
             let inner = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
             let normalized_breaks = HTML_BR_RE.replace_all(inner, "\u{1}");
+
             let lines: Vec<String> = normalized_breaks
                 .split('\u{1}')
                 .map(|segment| {
@@ -482,6 +495,7 @@ fn lift_pre_blocks(html: &str) -> (String, Vec<String>) {
     let rewritten = HTML_PRE_BLOCK_RE
         .replace_all(html, |caps: &regex::Captures| {
             let inner = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
+
             let with_breaks = HTML_BR_RE.replace_all(inner, "\n");
             let stripped = HTML_INNER_TAG_RE.replace_all(with_breaks.as_ref(), "");
             let code = decode_code_entities(stripped.as_ref());
@@ -822,19 +836,125 @@ fn restore_img_blocks(markdown: &str, refs: &[String]) -> String {
 static MD_LINK_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?s)(!?)\[([^\]]*)\]\(([^)]*)\)").expect("valid md link regex"));
 
-fn flatten_internal_epub_links(markdown: &str) -> String {
+fn rewrite_internal_epub_links(markdown: &str) -> String {
     MD_LINK_RE
         .replace_all(markdown, |caps: &regex::Captures| {
             let whole = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
             let is_image = caps.get(1).is_some_and(|m| !m.as_str().is_empty());
             let text = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-            let target = caps.get(3).map(|m| m.as_str()).unwrap_or_default();
+            let target = caps.get(3).map(|m| m.as_str()).unwrap_or_default().trim();
             if is_image || link_target_is_external(target) {
                 return whole.to_string();
             }
-            text.trim().to_string()
+            if target.is_empty() {
+                return text.trim().to_string();
+            }
+            let slug = if let Some(hash) = target.split('#').nth(1) {
+                hash.trim().to_string()
+            } else {
+                slugify_link_target(target)
+            };
+            if slug.is_empty() {
+                return text.trim().to_string();
+            }
+            format!("[{}](#{})", text.trim(), slug)
         })
         .into_owned()
+}
+
+fn slugify_link_target(target: &str) -> String {
+    let base = target
+        .rsplit('/')
+        .next()
+        .unwrap_or(target)
+        .trim()
+        .trim_end_matches(".xhtml")
+        .trim_end_matches(".html")
+        .trim_end_matches(".htm");
+    let mut out = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if ch == '-' || ch == '_' {
+            out.push(ch);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn convert_html_footnotes(html: &str) -> (String, Vec<(String, String)>) {
+    let mut defs: Vec<(String, String)> = Vec::new();
+    let mut counter = 0usize;
+    let with_refs = HTML_FOOTNOTE_REF_RE.replace_all(html, |caps: &regex::Captures| {
+        counter += 1;
+        let id = format!("fn{counter}");
+        let label = caps
+            .get(2)
+            .or_else(|| caps.get(3))
+            .map(|m| m.as_str())
+            .unwrap_or("")
+            .trim();
+        let label = if label.is_empty() {
+            counter.to_string()
+        } else {
+            label.to_string()
+        };
+        defs.push((id.clone(), label));
+        format!("[^{id}]")
+    });
+    let mut body = with_refs.into_owned();
+    for (i, caps) in HTML_FOOTNOTE_DEF_RE.captures_iter(html).enumerate() {
+        let text = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let plain = HTML_TAG_STRIP_RE.replace_all(text, " ");
+        let plain = collapse_blank_runs(plain.trim());
+        if plain.is_empty() {
+            continue;
+        }
+        if let Some((_, label)) = defs.get_mut(i) {
+            *label = plain;
+        } else {
+            defs.push((format!("fn{}", i + 1), plain));
+        }
+        if let Some(m) = caps.get(0) {
+            body = body.replacen(m.as_str(), " ", 1);
+        }
+    }
+    (body, defs)
+}
+
+fn append_markdown_footnotes(markdown: &str, defs: &[(String, String)]) -> String {
+    if defs.is_empty() {
+        return markdown.to_string();
+    }
+    let mut out = String::from(markdown.trim_end());
+    out.push_str("\n\n");
+    for (id, body) in defs {
+        out.push_str(&format!("[^{id}]: {}\n", body.trim()));
+    }
+    out
+}
+
+fn apply_shared_book_markdown_repairs(markdown: &str) -> String {
+    let flattened = rewrite_internal_epub_links(markdown);
+    let flattened = strip_empty_target_refs(flattened.as_str());
+    let flattened = strip_leaked_html_tags(flattened.as_str());
+    let flattened = strip_pervasive_blockquotes(flattened.as_str());
+    let flattened = strip_zero_width_noise(flattened.as_str());
+    let flattened = strip_scanned_page_markers(flattened.as_str());
+    let flattened = normalize_setext_headings_to_atx(flattened.as_str());
+    let flattened = space_before_inline_code(flattened.as_str());
+    let flattened = space_before_inline_emphasis(flattened.as_str());
+    let flattened = unescape_intraword_underscores(flattened.as_str());
+    let flattened = normalize_indented_fence_markers(flattened.as_str());
+    let flattened = unflatten_fused_inline_code(flattened.as_str());
+    let flattened = fence_blockquoted_code_runs(flattened.as_str());
+    let flattened = fence_unmarked_code_runs(flattened.as_str());
+    let flattened = straighten_quotes_in_code_fences(flattened.as_str());
+    let flattened = decode_leftover_entities(flattened.as_str());
+    let flattened = collapse_double_spaces_in_prose(flattened.as_str());
+    collapse_blank_runs(flattened.as_str())
 }
 
 fn strip_empty_target_refs(markdown: &str) -> String {
@@ -853,6 +973,7 @@ fn strip_empty_target_refs(markdown: &str) -> String {
             out.push('\n');
             continue;
         }
+
         let mut in_code = false;
         for (idx, segment) in line.split('`').enumerate() {
             if idx > 0 {
@@ -914,12 +1035,14 @@ pub fn file_looks_like_epub(input_path: &str) -> bool {
     if !header.starts_with(b"PK\x03\x04") {
         return false;
     }
+
     if header
         .windows(20)
         .any(|window| window == b"application/epub+zip")
     {
         return true;
     }
+
     EpubDoc::new(path).is_ok()
 }
 
@@ -992,8 +1115,8 @@ pub fn convert_epub_to_markdown(
         }
         let cleaned = normalize_xhtml_for_html2md(content.as_str());
         let cleaned = HTML_NOISE_BLOCK_RE.replace_all(cleaned.as_str(), " ");
-        let cleaned = HTML_FOOTNOTE_REF_RE.replace_all(cleaned.as_ref(), "");
-        let cleaned = HTML_CODELINK_RE.replace_all(cleaned.as_ref(), " ");
+        let (cleaned, footnote_defs) = convert_html_footnotes(cleaned.as_ref());
+        let cleaned = HTML_CODELINK_RE.replace_all(cleaned.as_str(), " ");
         let (pre_lifted, pre_fences) = lift_pre_blocks(cleaned.as_ref());
         let (code_lifted, code_fences) = lift_all_code_blocks(pre_lifted.as_str());
         let (img_lifted, img_refs) = lift_img_blocks(
@@ -1006,6 +1129,7 @@ pub fn convert_epub_to_markdown(
         let chapter_markdown = restore_pre_blocks(chapter_markdown.as_str(), &pre_fences);
         let chapter_markdown = restore_codeish_runs(chapter_markdown.as_str(), &code_fences);
         let chapter_markdown = restore_img_blocks(chapter_markdown.as_str(), &img_refs);
+        let chapter_markdown = append_markdown_footnotes(chapter_markdown.as_str(), &footnote_defs);
         let trimmed = chapter_markdown.trim();
         if trimmed.is_empty() {
             continue;
@@ -1027,24 +1151,7 @@ pub fn convert_epub_to_markdown(
         return Err("EPUB spine contained no convertible XHTML chapters.".to_string());
     }
 
-    let flattened = flatten_internal_epub_links(markdown.as_str());
-    let flattened = strip_empty_target_refs(flattened.as_str());
-    let flattened = strip_leaked_html_tags(flattened.as_str());
-    let flattened = strip_pervasive_blockquotes(flattened.as_str());
-    let flattened = strip_zero_width_noise(flattened.as_str());
-    let flattened = strip_scanned_page_markers(flattened.as_str());
-    let flattened = normalize_setext_headings_to_atx(flattened.as_str());
-    let flattened = space_before_inline_code(flattened.as_str());
-    let flattened = space_before_inline_emphasis(flattened.as_str());
-    let flattened = unescape_intraword_underscores(flattened.as_str());
-    let flattened = normalize_indented_fence_markers(flattened.as_str());
-    let flattened = unflatten_fused_inline_code(flattened.as_str());
-    let flattened = fence_blockquoted_code_runs(flattened.as_str());
-    let flattened = fence_unmarked_code_runs(flattened.as_str());
-    let flattened = straighten_quotes_in_code_fences(flattened.as_str());
-    let flattened = decode_leftover_entities(flattened.as_str());
-    let flattened = collapse_double_spaces_in_prose(flattened.as_str());
-    Ok(collapse_blank_runs(flattened.as_str()))
+    Ok(apply_shared_book_markdown_repairs(markdown.as_str()))
 }
 
 static INDENTED_FENCE_RE: Lazy<Regex> = Lazy::new(|| {
@@ -1123,6 +1230,7 @@ fn unescape_intraword_underscores(markdown: &str) -> String {
             out.push('\n');
             continue;
         }
+
         let once = ESCAPED_INTRAWORD_UNDERSCORE_RE.replace_all(line, "${1}_${2}");
         let twice = ESCAPED_INTRAWORD_UNDERSCORE_RE.replace_all(once.as_ref(), "${1}_${2}");
         let hashed = ESCAPED_HASH_RE.replace_all(twice.as_ref(), "#${a}");
@@ -1209,6 +1317,7 @@ fn line_is_strongly_code(line: &str) -> bool {
     if t.is_empty() || t.chars().count() > 140 {
         return false;
     }
+
     if t.starts_with('#')
         || t.starts_with('|')
         || t.starts_with('>')
@@ -1232,9 +1341,11 @@ fn line_is_strongly_code(line: &str) -> bool {
     let has_assign = t.contains(" = ") || t.contains(" == ") || t.contains(" += ");
     let has_call = CALLISH_RE.is_match(t);
     let symbol_run = t.contains("::") || t.contains("{}") || t.contains("()") || t.contains("=>");
+
     if prose_word_count(&lower) >= 3 && !ends_code && !starts_kw {
         return false;
     }
+
     let sentence_end = matches!(t.chars().last(), Some('.') | Some('?') | Some('!'))
         && t.split_whitespace().count() >= 6;
     if sentence_end && !ends_code && !starts_kw {
@@ -1392,6 +1503,7 @@ fn fence_blockquoted_code_runs(markdown: &str) -> String {
             i += 1;
             continue;
         }
+
         let mut run: Vec<String> = Vec::new();
         let mut code_count = 0usize;
         let mut j = i;
@@ -1466,6 +1578,7 @@ fn split_fused_inline_code_line(line: &str) -> Option<Vec<String>> {
     if !line.starts_with('`') || !line.ends_with('`') || line.len() < 6 {
         return None;
     }
+
     let segs: Vec<&str> = line.split('`').collect();
     let mut spans: Vec<String> = Vec::new();
     for (idx, seg) in segs.iter().enumerate() {
@@ -1481,6 +1594,7 @@ fn split_fused_inline_code_line(line: &str) -> Option<Vec<String>> {
     if spans.len() < 3 {
         return None;
     }
+
     let code_like = spans.iter().filter(|s| span_looks_codey(s)).count();
     if code_like * 3 < spans.len() * 2 {
         return None;
@@ -1500,6 +1614,7 @@ fn span_looks_codey(span: &str) -> bool {
     if CODE_LINE_KEYWORDS.iter().any(|kw| lower.starts_with(kw)) {
         return true;
     }
+
     t.contains(['{', '}', '(', ')', ';', '='])
         || CALLISH_RE.is_match(t)
         || DOTTED_SELECTOR_RE.is_match(t)
@@ -1526,6 +1641,7 @@ fn fence_unmarked_code_runs(markdown: &str) -> String {
             i += 1;
             continue;
         }
+
         let mut run: Vec<&str> = Vec::new();
         let mut j = i;
         while j < lines.len() {
@@ -1542,6 +1658,7 @@ fn fence_unmarked_code_runs(markdown: &str) -> String {
                 break;
             }
         }
+
         let code_count = run.iter().filter(|l| line_is_strongly_code(l)).count();
         if code_count >= 3 {
             while run.last().is_some_and(|l| l.trim().is_empty()) {
@@ -1628,6 +1745,7 @@ fn space_before_inline_code(markdown: &str) -> String {
                         prev = Some(c);
                         continue;
                     }
+
                     out.push(c);
                     open = true;
                     if chars.get(i + 1).is_some_and(|n| n.is_alphabetic())
@@ -1684,6 +1802,7 @@ fn normalize_setext_headings_to_atx(markdown: &str) -> String {
             i += 2;
             continue;
         }
+
         if !in_fence
             && trimmed.trim_end().chars().all(|c| c == '=')
             && trimmed.trim_end().len() >= 2
@@ -1913,8 +2032,10 @@ pub fn convert_html_to_markdown(
     exporter.clear_stale();
 
     let without_head = HTML_HEAD_BLOCK_RE.replace(content.as_str(), " ");
-    let cleaned = HTML_NOISE_BLOCK_RE.replace_all(without_head.as_ref(), " ");
-    let cleaned = HTML_FOOTNOTE_REF_RE.replace_all(cleaned.as_ref(), "");
+    let cleaned = normalize_xhtml_for_html2md(without_head.as_ref());
+    let cleaned = HTML_NOISE_BLOCK_RE.replace_all(cleaned.as_str(), " ");
+    let (cleaned, footnote_defs) = convert_html_footnotes(cleaned.as_ref());
+    let cleaned = HTML_CODELINK_RE.replace_all(cleaned.as_str(), " ");
     let (pre_lifted, pre_fences) = lift_pre_blocks(cleaned.as_ref());
     let (code_lifted, code_fences) = lift_all_code_blocks(pre_lifted.as_str());
     let (img_lifted, img_refs) = lift_html_disk_img_blocks(code_lifted.as_str(), &mut exporter);
@@ -1922,29 +2043,14 @@ pub fn convert_html_to_markdown(
     let body = restore_pre_blocks(body.as_str(), &pre_fences);
     let body = restore_codeish_runs(body.as_str(), &code_fences);
     let body = restore_img_blocks(body.as_str(), &img_refs);
+    let body = append_markdown_footnotes(body.as_str(), &footnote_defs);
 
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return Err("HTML document contained no convertible content.".to_string());
     }
 
-    let flattened = flatten_internal_epub_links(trimmed);
-    let flattened = strip_empty_target_refs(flattened.as_str());
-    let flattened = strip_leaked_html_tags(flattened.as_str());
-    let flattened = strip_pervasive_blockquotes(flattened.as_str());
-    let flattened = strip_zero_width_noise(flattened.as_str());
-    let flattened = normalize_setext_headings_to_atx(flattened.as_str());
-    let flattened = space_before_inline_code(flattened.as_str());
-    let flattened = space_before_inline_emphasis(flattened.as_str());
-    let flattened = unescape_intraword_underscores(flattened.as_str());
-    let flattened = normalize_indented_fence_markers(flattened.as_str());
-    let flattened = unflatten_fused_inline_code(flattened.as_str());
-    let flattened = fence_blockquoted_code_runs(flattened.as_str());
-    let flattened = fence_unmarked_code_runs(flattened.as_str());
-    let flattened = straighten_quotes_in_code_fences(flattened.as_str());
-    let flattened = decode_leftover_entities(flattened.as_str());
-    let flattened = collapse_double_spaces_in_prose(flattened.as_str());
-    Ok(collapse_blank_runs(flattened.as_str()))
+    Ok(apply_shared_book_markdown_repairs(trimmed))
 }
 
 #[cfg(test)]
@@ -2042,16 +2148,21 @@ mod tests {
     }
 
     #[test]
-    fn flattens_internal_cross_references_to_text() {
+    fn rewrites_internal_cross_references_to_slugs() {
         let md = "See [the index](ch07-git-tools.xhtml#_the_index) and [note](#fn1).";
-        assert_eq!(flatten_internal_epub_links(md), "See the index and note.");
+        let out = rewrite_internal_epub_links(md);
+        assert!(
+            out.contains("[the index](#_the_index)"),
+            "chapter hash: {out}"
+        );
+        assert!(out.contains("[note](#fn1)"), "anchor kept: {out}");
     }
 
     #[test]
     fn keeps_external_links_and_images() {
         let md = "[docs](https://git-scm.com/docs) and ![fig](Book_assets/001_fig.png)";
         assert_eq!(
-            flatten_internal_epub_links(md),
+            rewrite_internal_epub_links(md),
             "[docs](https://git-scm.com/docs) and ![fig](Book_assets/001_fig.png)"
         );
     }
@@ -2065,6 +2176,7 @@ mod tests {
             "identifier unescaped: {out}"
         );
         assert!(out.contains("my_survey"), "chain unescaped: {out}");
+
         let emph = "this is \\_important\\_ text";
         assert_eq!(unescape_intraword_underscores(emph).trim(), emph);
     }
@@ -2081,6 +2193,7 @@ mod tests {
         let out = unescape_intraword_underscores(md);
         assert!(out.contains("#include"), "directive unescaped: {out}");
         assert!(out.contains("#1"), "callout unescaped: {out}");
+
         let heading = "\\# not a heading";
         assert_eq!(unescape_intraword_underscores(heading).trim(), heading);
     }
@@ -2552,6 +2665,62 @@ mod tests {
         assert!(md.contains("```"));
         assert!(!md.contains("Ignore"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn html_footnotes_and_cross_refs_golden() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/foa-goldens/footnotes.html"
+        );
+        let out = std::env::temp_dir().join("foa_footnotes.md");
+        let md = convert_html_to_markdown(path, out.to_str().unwrap(), false).unwrap();
+        assert!(md.contains("[^fn1]"), "footnote ref: {md}");
+        assert!(md.contains("[^fn1]:"), "footnote def: {md}");
+        assert!(
+            md.contains("Footnote body one") || md.contains("next section"),
+            "body retained: {md}"
+        );
+        assert!(
+            md.contains("[next section](#sec)"),
+            "internal cross-ref must survive as #slug: {md}"
+        );
+    }
+
+    #[test]
+    fn html_codeish_golden() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/foa-goldens/codeish.html"
+        );
+        let out = std::env::temp_dir().join("foa_codeish.md");
+        let md = convert_html_to_markdown(path, out.to_str().unwrap(), false).unwrap();
+        assert!(md.contains("Hello world"), "prose: {md}");
+        assert!(
+            !md.to_ascii_lowercase()
+                .contains("click here to view code image")
+        );
+    }
+
+    #[test]
+    fn epub_sample_goldens_convert() {
+        for name in ["sample1.epub", "sample2.epub", "sample3.epub"] {
+            let path = format!(
+                "{}/../../fixtures/foa-goldens/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let out = std::env::temp_dir().join(format!("foa_{name}.md"));
+            let md = convert_epub_to_markdown(&path, out.to_str().unwrap(), false)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert!(
+                md.contains("FOA Sample") || md.contains("Chapter"),
+                "title/body: {md}"
+            );
+            assert!(
+                md.contains("[^fn") || md.contains("cross ref") || md.contains("Chapter"),
+                "content: {md}"
+            );
+        }
     }
 }
 

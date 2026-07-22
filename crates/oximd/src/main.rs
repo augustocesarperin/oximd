@@ -36,8 +36,10 @@ struct Args {
     no_cache: bool,
     #[arg(long, default_value = "off", value_parser = ["off", "auto", "force"])]
     ocr: String,
-    #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "rust", "tesseract"])]
+    #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "tesseract"])]
     ocr_backend: String,
+    #[arg(long = "backend", default_value = "native", value_parser = ["native"])]
+    backend: String,
     #[arg(long = "ocr-lang", alias = "ocr-language")]
     ocr_language: Option<String>,
     #[arg(long = "tessdata-dir", alias = "tesseract-data-dir")]
@@ -79,11 +81,15 @@ struct Args {
     #[arg(long)]
     strict_quality: bool,
     #[arg(long)]
+    strict_embed: bool,
+    #[arg(long)]
     ai_rag: bool,
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
     chunk_max_chars: usize,
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
     chunk_max_tokens: usize,
+    #[arg(long = "no-chunk-merge-peers", action = clap::ArgAction::SetTrue)]
+    no_chunk_merge_peers: bool,
     #[arg(long)]
     password: Option<String>,
     #[arg(long)]
@@ -263,6 +269,8 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         args.export_chunks,
     )
     .map(|mut options| {
+        options.pdf_backend = oximd_core::normalize_pdf_backend(Some(args.backend.as_str()))
+            .unwrap_or_else(|_| "engine".to_string());
         options.ocr_language = non_empty_option(args.ocr_language.as_deref());
         options.tesseract_data_dir = non_empty_option(args.tesseract_data_dir.as_deref());
         options.preview_only = args.preview_only;
@@ -274,8 +282,10 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         options.insert_page_breaks = args.insert_page_breaks;
         options.chunk_max_chars = args.chunk_max_chars;
         options.chunk_max_tokens = args.chunk_max_tokens;
+        options.chunk_merge_peers = !args.no_chunk_merge_peers;
         options.export_audit = args.export_audit;
         options.strict_quality = args.strict_quality;
+        options.strict_embed = args.strict_embed;
         options.ai_rag = args.ai_rag;
         if args.ai_rag {
             options.export_json = true;
@@ -299,7 +309,6 @@ fn non_empty_option(value: Option<&str>) -> Option<String> {
 fn print_ocr_doctor(status: &OcrEnvironmentStatus) {
     println!("OxiMD OCR doctor");
     println!("strategy: {}", status.default_strategy);
-    println!("rust_ocr_compiled: {}", status.rust_ocr_compiled);
     println!("auto_backend: {}", status.auto_backend);
     for backend in &status.backends {
         let state = if backend.available {
@@ -579,6 +588,7 @@ mod tests {
             no_cache: false,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -599,9 +609,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -668,6 +680,7 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: Some("clean".to_string()),
@@ -688,9 +701,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -713,6 +728,7 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -733,9 +749,11 @@ mod tests {
             export_chunks: true,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: false,
             chunk_max_chars: 1024,
             chunk_max_tokens: 256,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -758,6 +776,7 @@ mod tests {
             no_cache: false,
             ocr: "force".to_string(),
             ocr_backend: "tesseract".to_string(),
+            backend: "engine".to_string(),
             ocr_language: Some(" chi_sim+eng ".to_string()),
             tesseract_data_dir: Some(" D:\\tessdata ".to_string()),
             mode: None,
@@ -778,9 +797,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -803,6 +824,7 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -823,9 +845,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: true,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -852,6 +876,7 @@ mod tests {
             no_cache: false,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -872,9 +897,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: true,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -904,6 +931,7 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -924,9 +952,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -961,6 +991,7 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -981,9 +1012,11 @@ mod tests {
             export_chunks: true,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -1013,6 +1046,7 @@ mod tests {
             export_chunks: true,
             export_audit: true,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: true,
             ..Options::default()
         };
@@ -1024,6 +1058,7 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -1044,9 +1079,11 @@ mod tests {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            strict_embed: false,
             ai_rag: true,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            no_chunk_merge_peers: false,
             password: None,
             clear_cache: false,
             setup: false,
@@ -1113,10 +1150,9 @@ mod tests {
     }
 
     #[test]
-    fn args_parse_rust_ocr_backend() {
-        let parsed =
-            Args::try_parse_from(["oximd", "--ocr-backend", "rust", "dummy.pdf"]).expect("args");
-        assert_eq!(parsed.ocr_backend, "rust");
+    fn args_reject_unavailable_rust_ocr_backend() {
+        Args::try_parse_from(["oximd", "--ocr-backend", "rust", "dummy.pdf"])
+            .expect_err("unavailable backend should fail");
     }
 
     #[test]

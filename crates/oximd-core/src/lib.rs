@@ -1,6 +1,27 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod page_router;
+pub use page_router::{
+    OcrDecision, PAGE_ROUTER_SCHEMA_VERSION, PageClass, PageRouteOut, PageRouteSignals,
+    PageRouterAuditOut, REASON_BLANK_PAGE, REASON_FORCE_PAGE_UNRESOLVED, REASON_HAS_IMAGES_NO_TEXT,
+    REASON_LOW_CONFIDENCE, REASON_LOW_DENSITY, REASON_MIXED_CONTENT, REASON_NATIVE_CLEAN,
+    REASON_NEEDS_OCR_HINT, REASON_REPLACEMENT_CHARS, REASON_SUSPICIOUS_ENCODING,
+    REASON_TABLEY_SKIP, classify_page, classify_pages_from_audits, signals_from_page_audit,
+};
+
+mod table_honesty;
+pub use table_honesty::{
+    TABLE_HONESTY_SCHEMA_VERSION, TableHonestyAuditOut, count_markdown_pipe_rows,
+    empty_table_honesty_audit,
+};
+
+pub const LARGE_DOCUMENT_PAGE_THRESHOLD: usize = 500;
+
+pub fn is_large_document(page_count: usize) -> bool {
+    page_count >= LARGE_DOCUMENT_PAGE_THRESHOLD
+}
+
 pub const PUBLIC_MODE_CHOICES: &[&str] = &["clean", "fast"];
 pub const DEFAULT_CHUNK_MAX_CHARS: usize = 3_200;
 pub const DEFAULT_CHUNK_MAX_TOKENS: usize = 700;
@@ -85,6 +106,18 @@ impl Default for TextSpacingAudit {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PageClassifierSignals {
+    #[serde(default)]
+    pub text_op_density: f64,
+    #[serde(default)]
+    pub image_op_count: usize,
+    #[serde(default)]
+    pub invisible_text_ratio: f64,
+    #[serde(default)]
+    pub replacement_char_ratio: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PageAudit {
     pub page: usize,
@@ -101,6 +134,8 @@ pub struct PageAudit {
     pub needs_ocr: bool,
     #[serde(default)]
     pub spacing: TextSpacingAudit,
+    #[serde(default)]
+    pub classifier: PageClassifierSignals,
     pub warnings: Vec<AuditWarning>,
     pub recommendations: Vec<String>,
 }
@@ -108,6 +143,10 @@ pub struct PageAudit {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocumentAudit {
     pub confidence: f64,
+    #[serde(default)]
+    pub readiness_score: f64,
+    #[serde(default)]
+    pub furniture_blocks: usize,
     pub pages_requiring_attention: Vec<usize>,
     pub suspicious_encoding: bool,
     pub suspicious_reading_order: bool,
@@ -117,6 +156,56 @@ pub struct DocumentAudit {
     pub warnings: Vec<AuditWarning>,
     pub recommendations: Vec<String>,
     pub pages: Vec<PageAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_router: Option<PageRouterAuditOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_honesty: Option<TableHonestyAuditOut>,
+    #[serde(default)]
+    pub outline_applied: bool,
+    #[serde(default)]
+    pub struct_tree_used: bool,
+}
+
+pub fn compute_readiness_score(audit: &DocumentAudit) -> f64 {
+    let mut score = audit.confidence;
+    if audit.ocr_recommended {
+        score -= 0.25;
+    }
+    if audit.suspicious_encoding {
+        score -= 0.12;
+    }
+    if audit.suspicious_reading_order {
+        score -= 0.08;
+    }
+    if audit.suspicious_tables {
+        score -= 0.06;
+    }
+    if !audit.pages_requiring_attention.is_empty() {
+        let ratio = audit.pages_requiring_attention.len() as f64 / audit.pages.len().max(1) as f64;
+        score -= ratio * 0.15;
+    }
+    let replacement = audit
+        .pages
+        .iter()
+        .map(|page| page.classifier.replacement_char_ratio)
+        .sum::<f64>()
+        / audit.pages.len().max(1) as f64;
+    score -= replacement * 0.20;
+    if let Some(router) = audit.page_router.as_ref() {
+        if router.force_page_count > 0 {
+            let ratio = router.force_page_count as f64 / router.pages.len().max(1) as f64;
+            score -= ratio * 0.20;
+        }
+        if router.pages.iter().any(|route| {
+            route
+                .reasons
+                .iter()
+                .any(|reason| reason == REASON_FORCE_PAGE_UNRESOLVED)
+        }) {
+            score -= 0.15;
+        }
+    }
+    score.clamp(0.0, 1.0)
 }
 
 pub fn audit_average_page_confidence(audit: &DocumentAudit) -> Option<f64> {
@@ -236,6 +325,8 @@ pub struct ReadRequest {
 pub struct Options {
     pub ocr_mode: String,
     pub ocr_backend: String,
+    #[serde(default = "default_pdf_backend")]
+    pub pdf_backend: String,
     #[serde(default)]
     pub ocr_language: Option<String>,
     #[serde(default)]
@@ -258,8 +349,20 @@ pub struct Options {
     pub strict_quality: bool,
     pub chunk_max_chars: usize,
     pub chunk_max_tokens: usize,
+    #[serde(default = "default_chunk_merge_peers")]
+    pub chunk_merge_peers: bool,
     #[serde(default)]
     pub ai_rag: bool,
+    #[serde(default)]
+    pub strict_embed: bool,
+}
+
+fn default_chunk_merge_peers() -> bool {
+    true
+}
+
+fn default_pdf_backend() -> String {
+    "native".to_string()
 }
 
 pub type RenderSpanInput = (String, f64, bool, bool, bool, Option<(f64, f64, f64, f64)>);
@@ -299,6 +402,8 @@ pub type StructuredPlanItem = (
     Vec<String>,
     Option<String>,
     Option<usize>,
+    Option<String>,
+    Option<String>,
 );
 pub type StructuredPlanPages = Vec<Vec<StructuredPlanItem>>;
 
@@ -555,6 +660,10 @@ pub struct StructuredBlockOut {
     pub section_level: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -623,6 +732,8 @@ pub struct StructuredMetadataOut {
     pub table_of_contents: Vec<StructuredOutlineEntryOut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_routing: Vec<PageRoutingProfileOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_router: Option<PageRouterAuditOut>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -632,8 +743,10 @@ pub struct StructuredDocumentOut {
 }
 
 pub const STRUCTURED_DOCUMENT_SCHEMA_VERSION: &str = "oximd.structured.v1";
-pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v1";
+pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v2";
 pub const AI_RAG_SCHEMA_VERSION: &str = "oximd.ai_rag.v2";
+pub const EMBED_READY_THRESHOLD: f64 = 0.70;
+pub const EMBED_REFUSE_THRESHOLD: f64 = 0.35;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredDocumentEnvelopeOut {
@@ -651,6 +764,15 @@ pub struct CompiledStructuredArtifacts {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EmbedGateOut {
+    pub readiness_score: f64,
+    pub ready_to_embed: bool,
+    pub refuse_to_embed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_codes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiChunkOut {
     pub chunk_id: String,
     pub heading_path: Vec<String>,
@@ -660,8 +782,29 @@ pub struct AiChunkOut {
     pub kind: String,
     pub text: String,
     pub markdown: String,
+    pub full_text: String,
+    pub token_estimate: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_source: Option<String>,
+    #[serde(default = "default_chunk_region")]
+    pub region: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<Vec<f64>>,
     pub confidence: f64,
     pub warnings: Vec<String>,
+}
+
+fn default_chunk_region() -> String {
+    "body".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChunkQualityOut {
+    pub size_compliance: f64,
+    pub table_intact: bool,
+    pub chunk_count: usize,
+    pub in_budget_count: usize,
+    pub table_chunk_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -670,6 +813,10 @@ pub struct AiChunkDocumentOut {
     pub document_type: String,
     pub metadata: StructuredMetadataOut,
     pub chunk_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_gate: Option<EmbedGateOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_quality: Option<ChunkQualityOut>,
     pub chunks: Vec<AiChunkOut>,
 }
 
@@ -689,6 +836,10 @@ pub struct AiRagSourceOut {
     pub processing_state: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recommended_next_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse_to_embed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed_gate: Option<EmbedGateOut>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -707,6 +858,12 @@ pub struct AiRagChunkOut {
     pub dense_text: String,
     pub answer_token_estimate: usize,
     pub dense_token_estimate: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_source: Option<String>,
+    #[serde(default = "default_chunk_region")]
+    pub region: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<Vec<f64>>,
     pub confidence: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -1040,6 +1197,7 @@ impl Default for Options {
         Self {
             ocr_mode: "off".to_string(),
             ocr_backend: "auto".to_string(),
+            pdf_backend: default_pdf_backend(),
             ocr_language: None,
             tesseract_data_dir: None,
             profile: "quality".to_string(),
@@ -1058,7 +1216,9 @@ impl Default for Options {
             strict_quality: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
+            chunk_merge_peers: true,
             ai_rag: false,
+            strict_embed: false,
         }
     }
 }
@@ -1068,6 +1228,7 @@ impl Options {
         let payload = serde_json::json!({
             "ocr_mode": self.ocr_mode,
             "ocr_backend": self.ocr_backend,
+            "pdf_backend": self.pdf_backend,
             "ocr_language": self.ocr_language,
             "tesseract_data_dir": self.tesseract_data_dir,
             "profile": self.profile,
@@ -1086,7 +1247,9 @@ impl Options {
             "strict_quality": self.strict_quality,
             "chunk_max_chars": self.chunk_max_chars,
             "chunk_max_tokens": self.chunk_max_tokens,
+            "chunk_merge_peers": self.chunk_merge_peers,
             "ai_rag": self.ai_rag,
+            "strict_embed": self.strict_embed,
         });
         let encoded = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
         let mut hasher = Sha256::new();
@@ -1148,12 +1311,23 @@ fn normalize_ocr_backend(ocr_backend: Option<&str>) -> Result<String, String> {
     let normalized = match ocr_backend.map(|value| value.trim().to_ascii_lowercase()) {
         None => "auto".to_string(),
         Some(value) if value.is_empty() => "auto".to_string(),
-        Some(value) if value == "native" || value == "engine" => "rust".to_string(),
         Some(value) => value,
     };
     match normalized.as_str() {
-        "auto" | "rust" | "tesseract" => Ok(normalized),
+        "auto" | "tesseract" => Ok(normalized),
         _ => Err(ocr_backend.unwrap_or_default().to_string()),
+    }
+}
+
+pub fn normalize_pdf_backend(pdf_backend: Option<&str>) -> Result<String, String> {
+    let normalized = match pdf_backend.map(|value| value.trim().to_ascii_lowercase()) {
+        None => default_pdf_backend(),
+        Some(value) if value.is_empty() => default_pdf_backend(),
+        Some(value) => value,
+    };
+    match normalized.as_str() {
+        "native" => Ok(normalized),
+        _ => Err(pdf_backend.unwrap_or_default().to_string()),
     }
 }
 
@@ -1171,9 +1345,8 @@ pub fn build_options(
     let (resolved_profile, resolved_content_mode) = resolve_mode(mode, profile, content_mode)?;
     let resolved_ocr_mode = normalize_ocr_mode(ocr_mode)
         .map_err(|value| format!("invalid ocr_mode '{value}' (choose from: off, auto, force)"))?;
-    let resolved_ocr_backend = normalize_ocr_backend(ocr_backend).map_err(|value| {
-        format!("invalid ocr_backend '{value}' (choose from: auto, rust, tesseract)")
-    })?;
+    let resolved_ocr_backend = normalize_ocr_backend(ocr_backend)
+        .map_err(|value| format!("invalid ocr_backend '{value}' (choose from: auto, tesseract)"))?;
     Ok(Options {
         ocr_mode: resolved_ocr_mode,
         ocr_backend: resolved_ocr_backend,
@@ -1226,20 +1399,10 @@ mod tests {
     }
 
     #[test]
-    fn build_options_normalizes_rust_ocr_aliases() {
-        let options = build_options(
-            None,
-            Some(" Auto "),
-            Some(" Native "),
-            None,
-            None,
-            false,
-            false,
-            false,
-        )
-        .expect("options");
-        assert_eq!(options.ocr_mode, "auto");
-        assert_eq!(options.ocr_backend, "rust");
+    fn build_options_rejects_unavailable_ocr_backend() {
+        let err = build_options(None, None, Some("rust"), None, None, false, false, false)
+            .expect_err("unavailable backend should fail");
+        assert!(err.contains("invalid ocr_backend 'rust'"));
     }
 
     #[test]

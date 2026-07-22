@@ -1,4 +1,3 @@
-use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,7 +32,6 @@ pub struct OcrBackendStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrEnvironmentStatus {
     pub default_strategy: &'static str,
-    pub rust_ocr_compiled: bool,
     pub auto_backend: &'static str,
     pub backends: Vec<OcrBackendStatus>,
 }
@@ -274,27 +272,6 @@ pub fn summarize_runtime_error(message: impl AsRef<str>) -> RuntimeErrorSummary 
     if runtime_error_contains_any(
         lower.as_str(),
         &[
-            "rust ocr backend requires paddleocr onnx model files",
-            "rust ocr backend requires configured paddleocr onnx model files",
-            "paddleocr onnx model files",
-            "rust ocr backend requires all three model paths",
-            "rust ocr model file not found",
-            "rust ocr model initialization failed",
-            "oximd_ocr_det_model",
-            "oximd_ocr_rec_model",
-            "oximd_ocr_dict",
-            "oximd_ocr_models_dir",
-        ],
-    ) {
-        return RuntimeErrorSummary {
-            kind: "ocr_model_missing",
-            message: "Rust OCR backend requires configured PaddleOCR ONNX model files.".to_string(),
-        };
-    }
-
-    if runtime_error_contains_any(
-        lower.as_str(),
-        &[
             "/colorspace",
             "colorspace",
             "pixreadmem",
@@ -361,45 +338,13 @@ pub fn normalize_runtime_error_message(message: impl AsRef<str>) -> String {
 }
 
 pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
-    let rust_backend = inspect_rust_ocr_backend();
     let tesseract_backend = inspect_tesseract_backend();
-    let auto_backend = if rust_backend.available && rust_ocr_auto_opt_in_enabled() {
-        "rust"
-    } else {
-        "tesseract"
-    };
 
     OcrEnvironmentStatus {
         default_strategy: "native Rust extraction first; OCR only for scanned/low-text pages or when forced",
-        rust_ocr_compiled: rust_ocr_compiled(),
-        auto_backend,
-        backends: vec![rust_backend, tesseract_backend],
+        auto_backend: "tesseract",
+        backends: vec![tesseract_backend],
     }
-}
-
-fn rust_ocr_compiled() -> bool {
-    false
-}
-
-fn inspect_rust_ocr_backend() -> OcrBackendStatus {
-    OcrBackendStatus {
-        name: "rust",
-        available: false,
-        detail: "not built into this program".to_string(),
-        resolved_paths: Vec::new(),
-        languages: Vec::new(),
-    }
-}
-
-fn rust_ocr_auto_opt_in_enabled() -> bool {
-    env::var("OXIMD_RUST_OCR_AUTO")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
 }
 
 fn inspect_tesseract_backend() -> OcrBackendStatus {
@@ -764,6 +709,8 @@ mod tests {
         };
         let audit = DocumentAudit {
             confidence: 0.78,
+            readiness_score: 0.0,
+            furniture_blocks: 0,
             pages_requiring_attention: vec![1],
             suspicious_encoding: false,
             suspicious_reading_order: false,
@@ -786,9 +733,14 @@ mod tests {
                 suspicious_columns: false,
                 needs_ocr: false,
                 spacing: TextSpacingAudit::default(),
+                classifier: oximd_core::PageClassifierSignals::default(),
                 warnings: Vec::new(),
                 recommendations: Vec::new(),
             }],
+            page_router: None,
+            table_honesty: None,
+            outline_applied: false,
+            struct_tree_used: false,
         };
 
         attach_audit(&mut info, audit);
@@ -839,6 +791,8 @@ mod tests {
         };
         let audit = DocumentAudit {
             confidence: 0.66,
+            readiness_score: 0.0,
+            furniture_blocks: 0,
             pages_requiring_attention: vec![1],
             suspicious_encoding: true,
             suspicious_reading_order: false,
@@ -861,9 +815,14 @@ mod tests {
                 suspicious_columns: false,
                 needs_ocr: true,
                 spacing: TextSpacingAudit::default(),
+                classifier: oximd_core::PageClassifierSignals::default(),
                 warnings: Vec::new(),
                 recommendations: Vec::new(),
             }],
+            page_router: None,
+            table_honesty: None,
+            outline_applied: false,
+            struct_tree_used: false,
         };
 
         attach_audit(&mut info, audit);
@@ -1047,16 +1006,6 @@ mod tests {
     }
 
     #[test]
-    fn summarize_runtime_error_recognizes_missing_rust_ocr_models() {
-        let summary = summarize_runtime_error(
-            "Rust OCR backend requires PaddleOCR ONNX model files. Set OXIMD_OCR_DET_MODEL, OXIMD_OCR_REC_MODEL, OXIMD_OCR_DICT or OXIMD_OCR_MODELS_DIR.",
-        );
-
-        assert_eq!(summary.kind, "ocr_model_missing");
-        assert!(summary.message.contains("PaddleOCR ONNX model files"));
-    }
-
-    #[test]
     fn inspect_ocr_environment_reports_expected_backends() {
         let status = inspect_ocr_environment();
 
@@ -1064,7 +1013,6 @@ mod tests {
             status.default_strategy,
             "native Rust extraction first; OCR only for scanned/low-text pages or when forced"
         );
-        assert!(status.backends.iter().any(|backend| backend.name == "rust"));
         assert!(
             status
                 .backends
@@ -1081,7 +1029,7 @@ mod tests {
                     .iter()
                     .all(|language| !language.trim().is_empty()))
         );
-        assert!(matches!(status.auto_backend, "rust" | "tesseract"));
+        assert_eq!(status.auto_backend, "tesseract");
     }
 
     #[test]

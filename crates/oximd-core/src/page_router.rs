@@ -1,0 +1,417 @@
+use serde::{Deserialize, Serialize};
+
+pub const PAGE_ROUTER_SCHEMA_VERSION: &str = "oximd.page_router.v1";
+
+pub const REASON_BLANK_PAGE: &str = "blank_page";
+pub const REASON_HAS_IMAGES_NO_TEXT: &str = "has_images_no_text";
+pub const REASON_LOW_DENSITY: &str = "low_density";
+pub const REASON_REPLACEMENT_CHARS: &str = "replacement_chars";
+pub const REASON_SUSPICIOUS_ENCODING: &str = "suspicious_encoding";
+pub const REASON_NEEDS_OCR_HINT: &str = "needs_ocr_hint";
+pub const REASON_TABLEY_SKIP: &str = "tabley_skip_ocr";
+pub const REASON_NATIVE_CLEAN: &str = "native_clean";
+pub const REASON_MIXED_CONTENT: &str = "mixed_content";
+pub const REASON_LOW_CONFIDENCE: &str = "low_confidence";
+pub const REASON_FORCE_PAGE_UNRESOLVED: &str = "force_page_unresolved";
+
+const BLANK_TEXT_CHARS: usize = 0;
+const SCANNED_MAX_TEXT_CHARS: usize = 80;
+const GARBLE_REPLACEMENT_RATIO: f64 = 0.02;
+const LOW_DENSITY: f64 = 0.12;
+const LOW_CONFIDENCE: f64 = 0.70;
+const TABLEY_MIN_TEXT_CHARS: usize = 200;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PageClass {
+    NativeClean,
+    Garbled,
+    Scanned,
+    Mixed,
+    Tabley,
+    Blank,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrDecision {
+    Skip,
+    RedoLike,
+    ForcePage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PageRouteSignals {
+    #[serde(default)]
+    pub text_chars: usize,
+    #[serde(default)]
+    pub text_density: f64,
+    #[serde(default)]
+    pub replacement_char_ratio: f64,
+    #[serde(default)]
+    pub image_op_count: usize,
+    #[serde(default)]
+    pub needs_ocr_hint: bool,
+    #[serde(default)]
+    pub suspicious_encoding: bool,
+    #[serde(default)]
+    pub suspicious_tables: bool,
+    #[serde(default)]
+    pub confidence: f64,
+    #[serde(default)]
+    pub invisible_text_ratio: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PageRouteOut {
+    pub page: usize,
+    pub class: PageClass,
+    pub decision: OcrDecision,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    pub signals: PageRouteSignals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PageRouterAuditOut {
+    pub schema_version: String,
+    pub pages: Vec<PageRouteOut>,
+    #[serde(default)]
+    pub force_page_count: usize,
+    #[serde(default)]
+    pub redo_like_count: usize,
+    #[serde(default)]
+    pub skip_count: usize,
+}
+
+impl PageRouterAuditOut {
+    pub fn from_routes(pages: Vec<PageRouteOut>) -> Self {
+        let force_page_count = pages
+            .iter()
+            .filter(|route| route.decision == OcrDecision::ForcePage)
+            .count();
+        let redo_like_count = pages
+            .iter()
+            .filter(|route| route.decision == OcrDecision::RedoLike)
+            .count();
+        let skip_count = pages
+            .iter()
+            .filter(|route| route.decision == OcrDecision::Skip)
+            .count();
+        Self {
+            schema_version: PAGE_ROUTER_SCHEMA_VERSION.to_string(),
+            pages,
+            force_page_count,
+            redo_like_count,
+            skip_count,
+        }
+    }
+
+    pub fn ocr_page_indexes_zero_based(&self) -> Vec<usize> {
+        self.pages
+            .iter()
+            .filter(|route| {
+                matches!(
+                    route.decision,
+                    OcrDecision::ForcePage | OcrDecision::RedoLike
+                )
+            })
+            .filter_map(|route| route.page.checked_sub(1))
+            .collect()
+    }
+}
+
+pub fn classify_page(page: usize, signals: &PageRouteSignals) -> PageRouteOut {
+    if signals.text_chars == BLANK_TEXT_CHARS && signals.image_op_count == 0 {
+        if signals.needs_ocr_hint {
+            return route(
+                page,
+                PageClass::Scanned,
+                OcrDecision::ForcePage,
+                vec![REASON_NEEDS_OCR_HINT, REASON_HAS_IMAGES_NO_TEXT],
+                signals,
+            );
+        }
+        return route(
+            page,
+            PageClass::Blank,
+            OcrDecision::Skip,
+            vec![REASON_BLANK_PAGE],
+            signals,
+        );
+    }
+
+    if signals.text_chars <= SCANNED_MAX_TEXT_CHARS && signals.image_op_count > 0 {
+        return route(
+            page,
+            PageClass::Scanned,
+            OcrDecision::ForcePage,
+            vec![REASON_HAS_IMAGES_NO_TEXT],
+            signals,
+        );
+    }
+
+    if signals.needs_ocr_hint && signals.text_chars <= SCANNED_MAX_TEXT_CHARS {
+        let mut reasons = vec![REASON_NEEDS_OCR_HINT.to_string()];
+        if signals.image_op_count > 0 {
+            reasons.push(REASON_HAS_IMAGES_NO_TEXT.to_string());
+        } else if signals.text_chars == BLANK_TEXT_CHARS {
+            reasons.push(REASON_BLANK_PAGE.to_string());
+        }
+        let class = if signals.image_op_count > 0 {
+            PageClass::Scanned
+        } else {
+            PageClass::Garbled
+        };
+        let decision = if signals.image_op_count > 0 {
+            OcrDecision::ForcePage
+        } else {
+            OcrDecision::RedoLike
+        };
+        return route(page, class, decision, reasons, signals);
+    }
+
+    if signals.suspicious_tables
+        && signals.text_chars >= TABLEY_MIN_TEXT_CHARS
+        && signals.replacement_char_ratio < GARBLE_REPLACEMENT_RATIO
+        && !signals.needs_ocr_hint
+    {
+        return route(
+            page,
+            PageClass::Tabley,
+            OcrDecision::Skip,
+            vec![REASON_TABLEY_SKIP],
+            signals,
+        );
+    }
+
+    let mut garbled_reasons: Vec<String> = Vec::new();
+    if signals.replacement_char_ratio >= GARBLE_REPLACEMENT_RATIO {
+        garbled_reasons.push(REASON_REPLACEMENT_CHARS.to_string());
+    }
+    if signals.suspicious_encoding {
+        garbled_reasons.push(REASON_SUSPICIOUS_ENCODING.to_string());
+    }
+    if signals.confidence > 0.0 && signals.confidence < LOW_CONFIDENCE {
+        garbled_reasons.push(REASON_LOW_CONFIDENCE.to_string());
+    }
+    if !garbled_reasons.is_empty()
+        && (signals.replacement_char_ratio >= GARBLE_REPLACEMENT_RATIO
+            || (signals.suspicious_encoding && signals.confidence < LOW_CONFIDENCE))
+    {
+        return route(
+            page,
+            PageClass::Garbled,
+            OcrDecision::RedoLike,
+            garbled_reasons,
+            signals,
+        );
+    }
+
+    if signals.image_op_count > 0
+        && signals.text_chars > SCANNED_MAX_TEXT_CHARS
+        && (signals.needs_ocr_hint
+            || signals.text_density < LOW_DENSITY
+            || signals.invisible_text_ratio >= 0.35)
+    {
+        let mut reasons = vec![REASON_MIXED_CONTENT.to_string()];
+        if signals.text_density < LOW_DENSITY {
+            reasons.push(REASON_LOW_DENSITY.to_string());
+        }
+        if signals.needs_ocr_hint {
+            reasons.push(REASON_NEEDS_OCR_HINT.to_string());
+        }
+        let decision = if signals.text_density < LOW_DENSITY || signals.invisible_text_ratio >= 0.35
+        {
+            OcrDecision::ForcePage
+        } else {
+            OcrDecision::RedoLike
+        };
+        return route(page, PageClass::Mixed, decision, reasons, signals);
+    }
+
+    if signals.needs_ocr_hint {
+        return route(
+            page,
+            PageClass::Garbled,
+            OcrDecision::RedoLike,
+            vec![REASON_NEEDS_OCR_HINT],
+            signals,
+        );
+    }
+
+    route(
+        page,
+        PageClass::NativeClean,
+        OcrDecision::Skip,
+        vec![REASON_NATIVE_CLEAN],
+        signals,
+    )
+}
+
+pub fn classify_pages_from_audits(pages: &[crate::PageAudit]) -> PageRouterAuditOut {
+    let routes = pages
+        .iter()
+        .map(|page| classify_page(page.page, &signals_from_page_audit(page)))
+        .collect();
+    PageRouterAuditOut::from_routes(routes)
+}
+
+pub fn signals_from_page_audit(page: &crate::PageAudit) -> PageRouteSignals {
+    PageRouteSignals {
+        text_chars: page.text_chars,
+        text_density: page.text_density,
+        replacement_char_ratio: page.classifier.replacement_char_ratio,
+        image_op_count: page.classifier.image_op_count,
+        needs_ocr_hint: page.needs_ocr,
+        suspicious_encoding: page.suspicious_encoding,
+        suspicious_tables: page.suspicious_tables,
+        confidence: page.confidence,
+        invisible_text_ratio: page.classifier.invisible_text_ratio,
+    }
+}
+
+fn route(
+    page: usize,
+    class: PageClass,
+    decision: OcrDecision,
+    reasons: Vec<impl Into<String>>,
+    signals: &PageRouteSignals,
+) -> PageRouteOut {
+    PageRouteOut {
+        page,
+        class,
+        decision,
+        reasons: reasons.into_iter().map(Into::into).collect(),
+        signals: signals.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_clean_skips_ocr() {
+        let signals = PageRouteSignals {
+            text_chars: 2_400,
+            text_density: 0.82,
+            replacement_char_ratio: 0.0,
+            image_op_count: 0,
+            needs_ocr_hint: false,
+            suspicious_encoding: false,
+            suspicious_tables: false,
+            confidence: 0.94,
+            invisible_text_ratio: 0.0,
+        };
+        let route = classify_page(1, &signals);
+        assert_eq!(route.class, PageClass::NativeClean);
+        assert_eq!(route.decision, OcrDecision::Skip);
+        assert!(route.reasons.iter().any(|r| r == REASON_NATIVE_CLEAN));
+    }
+
+    #[test]
+    fn scanned_forces_page() {
+        let signals = PageRouteSignals {
+            text_chars: 12,
+            text_density: 0.05,
+            replacement_char_ratio: 0.0,
+            image_op_count: 3,
+            needs_ocr_hint: true,
+            suspicious_encoding: false,
+            suspicious_tables: false,
+            confidence: 0.40,
+            invisible_text_ratio: 0.0,
+        };
+        let route = classify_page(4, &signals);
+        assert_eq!(route.class, PageClass::Scanned);
+        assert_eq!(route.decision, OcrDecision::ForcePage);
+        assert!(route.reasons.iter().any(|r| r == REASON_HAS_IMAGES_NO_TEXT));
+    }
+
+    #[test]
+    fn blank_without_images_skips() {
+        let signals = PageRouteSignals::default();
+        let route = classify_page(2, &signals);
+        assert_eq!(route.class, PageClass::Blank);
+        assert_eq!(route.decision, OcrDecision::Skip);
+    }
+
+    #[test]
+    fn empty_needs_ocr_forces_scanned() {
+        let signals = PageRouteSignals {
+            needs_ocr_hint: true,
+            ..PageRouteSignals::default()
+        };
+        let route = classify_page(2, &signals);
+        assert_eq!(route.class, PageClass::Scanned);
+        assert_eq!(route.decision, OcrDecision::ForcePage);
+    }
+
+    #[test]
+    fn garbled_replacement_chars_redo_like() {
+        let signals = PageRouteSignals {
+            text_chars: 900,
+            text_density: 0.55,
+            replacement_char_ratio: 0.08,
+            image_op_count: 0,
+            needs_ocr_hint: false,
+            suspicious_encoding: true,
+            suspicious_tables: false,
+            confidence: 0.55,
+            invisible_text_ratio: 0.0,
+        };
+        let route = classify_page(3, &signals);
+        assert_eq!(route.class, PageClass::Garbled);
+        assert_eq!(route.decision, OcrDecision::RedoLike);
+        assert!(route.reasons.iter().any(|r| r == REASON_REPLACEMENT_CHARS));
+    }
+
+    #[test]
+    fn tabley_skips_ocr() {
+        let signals = PageRouteSignals {
+            text_chars: 1_200,
+            text_density: 0.70,
+            replacement_char_ratio: 0.0,
+            image_op_count: 0,
+            needs_ocr_hint: false,
+            suspicious_encoding: false,
+            suspicious_tables: true,
+            confidence: 0.88,
+            invisible_text_ratio: 0.0,
+        };
+        let route = classify_page(7, &signals);
+        assert_eq!(route.class, PageClass::Tabley);
+        assert_eq!(route.decision, OcrDecision::Skip);
+    }
+
+    #[test]
+    fn router_audit_counts_and_indexes() {
+        let routes = vec![
+            classify_page(
+                1,
+                &PageRouteSignals {
+                    text_chars: 2_000,
+                    text_density: 0.8,
+                    confidence: 0.9,
+                    ..PageRouteSignals::default()
+                },
+            ),
+            classify_page(
+                2,
+                &PageRouteSignals {
+                    text_chars: 10,
+                    image_op_count: 2,
+                    needs_ocr_hint: true,
+                    confidence: 0.3,
+                    ..PageRouteSignals::default()
+                },
+            ),
+        ];
+        let audit = PageRouterAuditOut::from_routes(routes);
+        assert_eq!(audit.schema_version, PAGE_ROUTER_SCHEMA_VERSION);
+        assert_eq!(audit.skip_count, 1);
+        assert_eq!(audit.force_page_count, 1);
+        assert_eq!(audit.ocr_page_indexes_zero_based(), vec![1usize]);
+    }
+}

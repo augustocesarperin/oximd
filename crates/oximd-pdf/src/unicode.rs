@@ -1,0 +1,946 @@
+use std::collections::HashMap;
+
+use lopdf::{Document, Object, ObjectId};
+
+const FALLBACK_WIDTH: f64 = 500.0;
+
+pub struct FontMaps {
+    fonts: HashMap<String, Font>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FontStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub monospace: bool,
+}
+
+struct Font {
+    kind: FontKind,
+    to_unicode: Option<CMap>,
+    style: FontStyle,
+}
+
+enum FontKind {
+    Simple {
+        encoding: Box<[Option<char>; 256]>,
+        widths: HashMap<u32, f64>,
+        default_width: f64,
+    },
+    Composite {
+        widths: HashMap<u32, f64>,
+        default_width: f64,
+        bytes_per_code: usize,
+    },
+}
+
+impl FontMaps {
+    pub fn from_page(doc: &Document, page_id: ObjectId) -> Result<FontMaps, String> {
+        let mut fonts = HashMap::new();
+        if let Some(font_dict) = page_font_dict(doc, page_id) {
+            for (name, value) in font_dict.iter() {
+                let key = String::from_utf8_lossy(name).into_owned();
+                if let Some(dict) = resolve_dict(doc, value) {
+                    fonts.insert(key, build_font(doc, dict));
+                }
+            }
+        }
+        Ok(FontMaps { fonts })
+    }
+
+    pub fn advance_units(&self, font: &str, code: u32) -> f64 {
+        match self.fonts.get(font) {
+            Some(f) => f.width(code),
+            None => FALLBACK_WIDTH,
+        }
+    }
+
+    pub fn style(&self, font: &str) -> FontStyle {
+        self.fonts.get(font).map(|f| f.style).unwrap_or_default()
+    }
+
+    fn decode(&self, font: &str, raw: &[u8]) -> (String, Vec<u32>) {
+        match self.fonts.get(font) {
+            Some(f) => f.decode(raw),
+            None => fallback_decode(raw),
+        }
+    }
+
+    pub(crate) fn word_space_count(&self, font: &str, raw: &[u8]) -> usize {
+        if matches!(self.fonts.get(font).map(|font| &font.kind),
+            Some(FontKind::Composite { bytes_per_code, .. }) if *bytes_per_code != 1)
+        {
+            return 0;
+        }
+        raw.iter().filter(|&&b| b == b' ').count()
+    }
+}
+
+impl Font {
+    fn width(&self, code: u32) -> f64 {
+        match &self.kind {
+            FontKind::Simple {
+                widths,
+                default_width,
+                ..
+            } => widths.get(&code).copied().unwrap_or(*default_width),
+            FontKind::Composite {
+                widths,
+                default_width,
+                ..
+            } => widths.get(&code).copied().unwrap_or(*default_width),
+        }
+    }
+
+    fn decode(&self, raw: &[u8]) -> (String, Vec<u32>) {
+        let mut text = String::new();
+        let mut codes = Vec::new();
+        match &self.kind {
+            FontKind::Simple { encoding, .. } => {
+                for &b in raw {
+                    let code = b as u32;
+                    codes.push(code);
+                    text.push_str(&self.glyph_for(code, encoding[b as usize]));
+                }
+            }
+            FontKind::Composite { bytes_per_code, .. } => {
+                let n = (*bytes_per_code).max(1);
+                let mut i = 0;
+                while i < raw.len() {
+                    let end = (i + n).min(raw.len());
+                    let mut code = 0u32;
+                    for &b in &raw[i..end] {
+                        code = (code << 8) | b as u32;
+                    }
+                    codes.push(code);
+                    text.push_str(&self.glyph_for(code, None));
+                    i += n;
+                }
+            }
+        }
+        (text, codes)
+    }
+
+    fn glyph_for(&self, code: u32, encoded: Option<char>) -> String {
+        if let Some(map) = &self.to_unicode {
+            if let Some(s) = map.lookup(code) {
+                return s;
+            }
+        }
+        match encoded {
+            Some(ch) => ch.to_string(),
+            None => '\u{FFFD}'.to_string(),
+        }
+    }
+}
+
+pub fn resolve_show_string(fonts: &FontMaps, font: &str, raw: &[u8]) -> String {
+    fonts.decode(font, raw).0
+}
+
+pub fn resolve_show_string_with_codes(
+    fonts: &FontMaps,
+    font: &str,
+    raw: &[u8],
+) -> (String, Vec<u32>) {
+    fonts.decode(font, raw)
+}
+
+fn fallback_decode(raw: &[u8]) -> (String, Vec<u32>) {
+    let base = winansi_base();
+    let mut text = String::new();
+    let mut codes = Vec::with_capacity(raw.len());
+    for &b in raw {
+        codes.push(b as u32);
+        text.push(base[b as usize].unwrap_or('\u{FFFD}'));
+    }
+    (text, codes)
+}
+
+fn build_font(doc: &Document, dict: &lopdf::Dictionary) -> Font {
+    let subtype = dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .map(|n| n.to_vec())
+        .unwrap_or_default();
+
+    let to_unicode = dict
+        .get(b"ToUnicode")
+        .ok()
+        .and_then(|o| stream_bytes(doc, o))
+        .map(|bytes| parse_cmap(&bytes));
+
+    if subtype == b"Type0" {
+        build_composite(doc, dict, to_unicode)
+    } else {
+        build_simple(doc, dict, to_unicode)
+    }
+}
+
+fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMap>) -> Font {
+    let mut encoding = Box::new([None; 256]);
+    for (i, slot) in winansi_base().iter().enumerate() {
+        encoding[i] = *slot;
+    }
+    apply_encoding(doc, dict, &mut encoding);
+
+    let (widths, default_width) = simple_widths(doc, dict);
+    let style = detect_style(doc, dict);
+
+    Font {
+        kind: FontKind::Simple {
+            encoding,
+            widths,
+            default_width,
+        },
+        to_unicode,
+        style,
+    }
+}
+
+fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMap>) -> Font {
+    let bytes_per_code = 2;
+
+    let descendant = dict
+        .get(b"DescendantFonts")
+        .ok()
+        .and_then(|o| first_descendant(doc, o));
+
+    let (widths, default_width, style) = match descendant {
+        Some(cid) => {
+            let (w, dw) = composite_widths(doc, cid);
+            (w, dw, detect_style(doc, cid))
+        }
+        None => (HashMap::new(), 1000.0, FontStyle::default()),
+    };
+
+    Font {
+        kind: FontKind::Composite {
+            widths,
+            default_width,
+            bytes_per_code,
+        },
+        to_unicode,
+        style,
+    }
+}
+
+fn apply_encoding(doc: &Document, dict: &lopdf::Dictionary, encoding: &mut [Option<char>; 256]) {
+    let enc = match dict.get(b"Encoding").ok() {
+        Some(e) => e,
+        None => return,
+    };
+    let enc = resolve(doc, enc);
+    match enc {
+        Object::Name(name) => *encoding = named_encoding(doc, name),
+        Object::Dictionary(ed) => {
+            if let Ok(base) = ed.get(b"BaseEncoding") {
+                if let Object::Name(name) = resolve(doc, base) {
+                    *encoding = named_encoding(doc, name);
+                }
+            }
+            apply_differences(doc, ed, encoding);
+        }
+        _ => {}
+    }
+}
+
+fn named_encoding(doc: &Document, name: &[u8]) -> [Option<char>; 256] {
+    let mut font = lopdf::Dictionary::new();
+    font.set("Type", "Font");
+    font.set("Encoding", Object::Name(name.to_vec()));
+    match font.get_font_encoding(doc) {
+        Ok(lopdf::Encoding::OneByteEncoding(table)) => {
+            std::array::from_fn(|i| table[i].and_then(|cp| char::from_u32(u32::from(cp))))
+        }
+        _ => [None; 256],
+    }
+}
+
+pub(crate) fn decode_pdf_text_string(doc: &Document, bytes: &[u8]) -> String {
+    if let Some(bytes) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        return utf16be_string(bytes);
+    }
+    if let Some(bytes) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let encoding = named_encoding(doc, b"PDFDocEncoding");
+    bytes
+        .iter()
+        .map(|&b| encoding[b as usize].unwrap_or('\u{fffd}'))
+        .collect()
+}
+
+fn apply_differences(
+    doc: &Document,
+    enc_dict: &lopdf::Dictionary,
+    encoding: &mut [Option<char>; 256],
+) {
+    let _ = doc;
+    let diffs = match enc_dict
+        .get(b"Differences")
+        .ok()
+        .and_then(|o| o.as_array().ok())
+    {
+        Some(a) => a,
+        None => return,
+    };
+    let mut code = 0usize;
+    for item in diffs {
+        match item {
+            Object::Integer(n) => code = (*n).max(0) as usize,
+            Object::Name(name) => {
+                if code < 256 {
+                    encoding[code] = glyph_name_to_char(&String::from_utf8_lossy(name));
+                }
+                code += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn simple_widths(doc: &Document, dict: &lopdf::Dictionary) -> (HashMap<u32, f64>, f64) {
+    let mut widths = HashMap::new();
+    let first = dict
+        .get(b"FirstChar")
+        .ok()
+        .and_then(|o| as_i64(o))
+        .unwrap_or(0)
+        .max(0) as u32;
+    if let Some(arr) = dict.get(b"Widths").ok().and_then(|o| resolve_array(doc, o)) {
+        for (i, w) in arr.iter().enumerate() {
+            if let Some(v) = as_f64(w) {
+                widths.insert(first + i as u32, v);
+            }
+        }
+    }
+    let default = font_descriptor(doc, dict)
+        .and_then(|fd| fd.get(b"MissingWidth").ok().and_then(as_f64))
+        .unwrap_or(0.0);
+    (widths, default)
+}
+
+fn composite_widths(doc: &Document, cid: &lopdf::Dictionary) -> (HashMap<u32, f64>, f64) {
+    let mut widths = HashMap::new();
+    let default = cid.get(b"DW").ok().and_then(as_f64).unwrap_or(1000.0);
+    if let Some(w) = cid.get(b"W").ok().and_then(|o| resolve_array(doc, o)) {
+        let mut i = 0;
+        while i < w.len() {
+            let start = match as_i64(&w[i]) {
+                Some(v) => v.max(0) as u32,
+                None => {
+                    i += 1;
+                    continue;
+                }
+            };
+            if i + 1 >= w.len() {
+                break;
+            }
+            match &w[i + 1] {
+                Object::Array(list) => {
+                    for (j, item) in list.iter().enumerate() {
+                        if let Some(v) = as_f64(item) {
+                            widths.insert(start + j as u32, v);
+                        }
+                    }
+                    i += 2;
+                }
+                _ => {
+                    if i + 2 >= w.len() {
+                        break;
+                    }
+                    let end = as_i64(&w[i + 1]).unwrap_or(start as i64).max(0) as u32;
+                    let val = as_f64(&w[i + 2]).unwrap_or(default);
+                    if end >= start && end - start <= 65_535 {
+                        for c in start..=end {
+                            widths.insert(c, val);
+                        }
+                    }
+                    i += 3;
+                }
+            }
+        }
+    }
+    (widths, default)
+}
+
+fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
+    let mut style = FontStyle::default();
+
+    if let Some(name) = dict.get(b"BaseFont").ok().and_then(|o| o.as_name().ok()) {
+        let name = String::from_utf8_lossy(name);
+        let bare = name
+            .rsplit('+')
+            .next()
+            .unwrap_or(&name)
+            .to_ascii_lowercase();
+        if bare.contains("bold") {
+            style.bold = true;
+        }
+        if bare.contains("italic") || bare.contains("oblique") {
+            style.italic = true;
+        }
+        if bare.contains("mono") || bare.contains("courier") || bare.contains("consol") {
+            style.monospace = true;
+        }
+    }
+
+    if let Some(fd) = font_descriptor(doc, dict) {
+        if let Some(flags) = fd.get(b"Flags").ok().and_then(as_i64) {
+            let flags = flags as u32;
+            if flags & (1 << 0) != 0 {
+                style.monospace = true;
+            }
+            if flags & (1 << 6) != 0 {
+                style.italic = true;
+            }
+            if flags & (1 << 18) != 0 {
+                style.bold = true;
+            }
+        }
+    }
+
+    style
+}
+
+fn font_descriptor<'a>(
+    doc: &'a Document,
+    dict: &'a lopdf::Dictionary,
+) -> Option<&'a lopdf::Dictionary> {
+    dict.get(b"FontDescriptor")
+        .ok()
+        .and_then(|o| resolve_dict(doc, o))
+}
+
+fn first_descendant<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a lopdf::Dictionary> {
+    let arr = resolve_array(doc, obj)?;
+    resolve_dict(doc, arr.first()?)
+}
+
+fn page_font_dict<'a>(doc: &'a Document, page_id: ObjectId) -> Option<&'a lopdf::Dictionary> {
+    let mut current = doc.get_dictionary(page_id).ok()?;
+    for _ in 0..32 {
+        if let Some(res) = current
+            .get(b"Resources")
+            .ok()
+            .and_then(|o| resolve_dict(doc, o))
+        {
+            if let Some(fonts) = res.get(b"Font").ok().and_then(|o| resolve_dict(doc, o)) {
+                return Some(fonts);
+            }
+        }
+        match current.get(b"Parent").ok() {
+            Some(parent) => match resolve_dict(doc, parent) {
+                Some(p) => current = p,
+                None => break,
+            },
+            None => break,
+        }
+    }
+    None
+}
+
+fn resolve<'a>(doc: &'a Document, obj: &'a Object) -> &'a Object {
+    match obj {
+        Object::Reference(id) => doc.get_object(*id).unwrap_or(obj),
+        _ => obj,
+    }
+}
+
+fn resolve_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a lopdf::Dictionary> {
+    match obj {
+        Object::Dictionary(d) => Some(d),
+        Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_dict().ok()),
+        _ => None,
+    }
+}
+
+fn resolve_array<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Vec<Object>> {
+    match obj {
+        Object::Array(a) => Some(a),
+        Object::Reference(id) => doc.get_object(*id).ok().and_then(|o| o.as_array().ok()),
+        _ => None,
+    }
+}
+
+fn stream_bytes(doc: &Document, obj: &Object) -> Option<Vec<u8>> {
+    let obj = match obj {
+        Object::Reference(id) => doc.get_object(*id).ok()?,
+        other => other,
+    };
+    let stream = obj.as_stream().ok()?;
+    match stream.decompressed_content() {
+        Ok(data) => Some(data),
+        Err(_) => Some(stream.content.clone()),
+    }
+}
+
+fn as_i64(obj: &Object) -> Option<i64> {
+    match obj {
+        Object::Integer(v) => Some(*v),
+        Object::Real(v) => Some(*v as i64),
+        _ => None,
+    }
+}
+
+fn as_f64(obj: &Object) -> Option<f64> {
+    match obj {
+        Object::Integer(v) => Some(*v as f64),
+        Object::Real(v) => Some(f64::from(*v)),
+        _ => None,
+    }
+}
+
+struct CMap {
+    single: HashMap<u32, String>,
+    ranges: Vec<CmapRange>,
+}
+
+struct CmapRange {
+    lo: u32,
+    hi: u32,
+    dst: RangeDst,
+}
+
+enum RangeDst {
+    Base(Vec<u16>),
+    List(Vec<String>),
+}
+
+impl CMap {
+    fn lookup(&self, code: u32) -> Option<String> {
+        if let Some(s) = self.single.get(&code) {
+            return Some(s.clone());
+        }
+        for r in &self.ranges {
+            if code >= r.lo && code <= r.hi {
+                let offset = code - r.lo;
+                return Some(match &r.dst {
+                    RangeDst::Base(units) => {
+                        let mut units = units.clone();
+                        if let Some(last) = units.last_mut() {
+                            *last = last.wrapping_add(offset as u16);
+                        }
+                        String::from_utf16_lossy(&units)
+                    }
+                    RangeDst::List(list) => list.get(offset as usize).cloned()?,
+                });
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Tok {
+    Hex(Vec<u8>),
+    ArrStart,
+    ArrEnd,
+    Word(String),
+}
+
+fn tokenize_cmap(bytes: &[u8]) -> Vec<Tok> {
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'%' => {
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'<' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'<' {
+                    toks.push(Tok::Word("<<".into()));
+                    i += 2;
+                } else {
+                    let mut hex = Vec::new();
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'>' {
+                        let h = bytes[i];
+                        if h.is_ascii_hexdigit() {
+                            hex.push(h);
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                    toks.push(Tok::Hex(hex_to_bytes(&hex)));
+                }
+            }
+            b'>' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'>' {
+                    toks.push(Tok::Word(">>".into()));
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'[' => {
+                toks.push(Tok::ArrStart);
+                i += 1;
+            }
+            b']' => {
+                toks.push(Tok::ArrEnd);
+                i += 1;
+            }
+            b'(' => {
+                let mut depth = 1;
+                i += 1;
+                while i < bytes.len() && depth > 0 {
+                    match bytes[i] {
+                        b'\\' => i += 1,
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            b'/' => {
+                i += 1;
+                while i < bytes.len() && !is_delim_or_ws(bytes[i]) {
+                    i += 1;
+                }
+            }
+            _ if c.is_ascii_whitespace() => i += 1,
+            _ => {
+                let start = i;
+                while i < bytes.len() && !is_delim_or_ws(bytes[i]) {
+                    i += 1;
+                }
+                toks.push(Tok::Word(
+                    String::from_utf8_lossy(&bytes[start..i]).into_owned(),
+                ));
+            }
+        }
+    }
+    toks
+}
+
+fn is_delim_or_ws(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'/' | b'%')
+}
+
+fn parse_cmap(bytes: &[u8]) -> CMap {
+    let toks = tokenize_cmap(bytes);
+    let mut single = HashMap::new();
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            Tok::Word(w) if w == "beginbfchar" => {
+                i += 1;
+                while i < toks.len() && toks[i] != Tok::Word("endbfchar".into()) {
+                    if let (Some(Tok::Hex(src)), Some(Tok::Hex(dst))) =
+                        (toks.get(i), toks.get(i + 1))
+                    {
+                        single.insert(be_u32(src), utf16be_string(dst));
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            Tok::Word(w) if w == "beginbfrange" => {
+                i += 1;
+                while i < toks.len() && toks[i] != Tok::Word("endbfrange".into()) {
+                    let lo = match toks.get(i) {
+                        Some(Tok::Hex(h)) => be_u32(h),
+                        _ => {
+                            i += 1;
+                            continue;
+                        }
+                    };
+                    let hi = match toks.get(i + 1) {
+                        Some(Tok::Hex(h)) => be_u32(h),
+                        _ => {
+                            i += 1;
+                            continue;
+                        }
+                    };
+                    match toks.get(i + 2) {
+                        Some(Tok::Hex(dst)) => {
+                            ranges.push(CmapRange {
+                                lo,
+                                hi,
+                                dst: RangeDst::Base(utf16be_units(dst)),
+                            });
+                            i += 3;
+                        }
+                        Some(Tok::ArrStart) => {
+                            let mut list = Vec::new();
+                            let mut j = i + 3;
+                            while j < toks.len() && toks[j] != Tok::ArrEnd {
+                                if let Tok::Hex(h) = &toks[j] {
+                                    list.push(utf16be_string(h));
+                                }
+                                j += 1;
+                            }
+                            ranges.push(CmapRange {
+                                lo,
+                                hi,
+                                dst: RangeDst::List(list),
+                            });
+                            i = j + 1;
+                        }
+                        _ => i += 2,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    CMap { single, ranges }
+}
+
+fn hex_to_bytes(hex: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hex.len() / 2 + 1);
+    let mut i = 0;
+    while i + 1 < hex.len() {
+        let hi = hex_val(hex[i]);
+        let lo = hex_val(hex[i + 1]);
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    if i < hex.len() {
+        out.push(hex_val(hex[i]) << 4);
+    }
+    out
+}
+
+fn hex_val(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
+    }
+}
+
+fn be_u32(bytes: &[u8]) -> u32 {
+    let mut v = 0u32;
+    for &b in bytes.iter().take(4) {
+        v = (v << 8) | b as u32;
+    }
+    v
+}
+
+fn utf16be_units(bytes: &[u8]) -> Vec<u16> {
+    bytes
+        .chunks(2)
+        .map(|c| ((c[0] as u16) << 8) | *c.get(1).unwrap_or(&0) as u16)
+        .collect()
+}
+
+fn utf16be_string(bytes: &[u8]) -> String {
+    String::from_utf16_lossy(&utf16be_units(bytes))
+}
+
+fn winansi_base() -> [Option<char>; 256] {
+    let mut t: [Option<char>; 256] = [None; 256];
+    for b in 0x20u32..=0x7E {
+        t[b as usize] = char::from_u32(b);
+    }
+    for b in 0xA0u32..=0xFF {
+        t[b as usize] = char::from_u32(b);
+    }
+    const SPECIALS: &[(usize, u32)] = &[
+        (0x80, 0x20AC),
+        (0x82, 0x201A),
+        (0x83, 0x0192),
+        (0x84, 0x201E),
+        (0x85, 0x2026),
+        (0x86, 0x2020),
+        (0x87, 0x2021),
+        (0x88, 0x02C6),
+        (0x89, 0x2030),
+        (0x8A, 0x0160),
+        (0x8B, 0x2039),
+        (0x8C, 0x0152),
+        (0x8E, 0x017D),
+        (0x91, 0x2018),
+        (0x92, 0x2019),
+        (0x93, 0x201C),
+        (0x94, 0x201D),
+        (0x95, 0x2022),
+        (0x96, 0x2013),
+        (0x97, 0x2014),
+        (0x98, 0x02DC),
+        (0x99, 0x2122),
+        (0x9A, 0x0161),
+        (0x9B, 0x203A),
+        (0x9C, 0x0153),
+        (0x9E, 0x017E),
+        (0x9F, 0x0178),
+    ];
+    for &(b, cp) in SPECIALS {
+        t[b] = char::from_u32(cp);
+    }
+    t
+}
+
+fn glyph_name_to_char(name: &str) -> Option<char> {
+    if name == ".notdef" || name.is_empty() {
+        return None;
+    }
+    if let Some(rest) = name.strip_prefix("uni") {
+        if rest.len() >= 4 {
+            if let Ok(cp) = u32::from_str_radix(&rest[..4], 16) {
+                return char::from_u32(cp);
+            }
+        }
+    }
+    if let Some(rest) = name.strip_prefix('u') {
+        if (4..=6).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if let Ok(cp) = u32::from_str_radix(rest, 16) {
+                return char::from_u32(cp);
+            }
+        }
+    }
+    if let Some(dot) = name.find('.') {
+        if dot > 0 {
+            return glyph_name_to_char(&name[..dot]);
+        }
+    }
+    if let Some(ch) = standard_glyph(name) {
+        return Some(ch);
+    }
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return Some(c);
+    }
+    None
+}
+
+fn standard_glyph(name: &str) -> Option<char> {
+    let ch = match name {
+        "space" => ' ',
+        "exclam" => '!',
+        "quotedbl" => '"',
+        "numbersign" => '#',
+        "dollar" => '$',
+        "percent" => '%',
+        "ampersand" => '&',
+        "quotesingle" => '\'',
+        "quoteright" => '\u{2019}',
+        "quoteleft" => '\u{2018}',
+        "parenleft" => '(',
+        "parenright" => ')',
+        "asterisk" => '*',
+        "plus" => '+',
+        "comma" => ',',
+        "hyphen" | "sfthyphen" => '-',
+        "period" => '.',
+        "slash" => '/',
+        "zero" => '0',
+        "one" => '1',
+        "two" => '2',
+        "three" => '3',
+        "four" => '4',
+        "five" => '5',
+        "six" => '6',
+        "seven" => '7',
+        "eight" => '8',
+        "nine" => '9',
+        "colon" => ':',
+        "semicolon" => ';',
+        "less" => '<',
+        "equal" => '=',
+        "greater" => '>',
+        "question" => '?',
+        "at" => '@',
+        "bracketleft" => '[',
+        "backslash" => '\\',
+        "bracketright" => ']',
+        "asciicircum" => '^',
+        "underscore" => '_',
+        "grave" => '`',
+        "braceleft" => '{',
+        "bar" => '|',
+        "braceright" => '}',
+        "asciitilde" => '~',
+        "bullet" => '\u{2022}',
+        "ellipsis" => '\u{2026}',
+        "emdash" => '\u{2014}',
+        "endash" => '\u{2013}',
+        "quotedblleft" => '\u{201C}',
+        "quotedblright" => '\u{201D}',
+        "quotesinglbase" => '\u{201A}',
+        "quotedblbase" => '\u{201E}',
+        "dagger" => '\u{2020}',
+        "daggerdbl" => '\u{2021}',
+        "perthousand" => '\u{2030}',
+        "trademark" => '\u{2122}',
+        "fi" => '\u{FB01}',
+        "fl" => '\u{FB02}',
+        "ff" => '\u{FB00}',
+        "ffi" => '\u{FB03}',
+        "ffl" => '\u{FB04}',
+        "florin" => '\u{0192}',
+        "guilsinglleft" => '\u{2039}',
+        "guilsinglright" => '\u{203A}',
+        "guillemotleft" => '\u{00AB}',
+        "guillemotright" => '\u{00BB}',
+        "degree" => '\u{00B0}',
+        "plusminus" => '\u{00B1}',
+        "copyright" => '\u{00A9}',
+        "registered" => '\u{00AE}',
+        "paragraph" => '\u{00B6}',
+        "section" => '\u{00A7}',
+        "periodcentered" => '\u{00B7}',
+        "nbspace" | "nonbreakingspace" => '\u{00A0}',
+        "minus" => '\u{2212}',
+        "multiply" => '\u{00D7}',
+        "divide" => '\u{00F7}',
+        "Euro" | "euro" => '\u{20AC}',
+        _ => return None,
+    };
+    Some(ch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winansi_decodes_ascii_and_specials() {
+        let t = winansi_base();
+        assert_eq!(t[b'A' as usize], Some('A'));
+        assert_eq!(t[0x80], Some('\u{20AC}'));
+        assert_eq!(t[0x92], Some('\u{2019}'));
+        assert_eq!(t[0x00], None);
+    }
+
+    #[test]
+    fn glyph_names_resolve() {
+        assert_eq!(glyph_name_to_char("A"), Some('A'));
+        assert_eq!(glyph_name_to_char("space"), Some(' '));
+        assert_eq!(glyph_name_to_char("fi"), Some('\u{FB01}'));
+        assert_eq!(glyph_name_to_char("uni00E9"), Some('é'));
+        assert_eq!(glyph_name_to_char("a.sc"), Some('a'));
+        assert_eq!(glyph_name_to_char(".notdef"), None);
+    }
+
+    #[test]
+    fn cmap_bfchar_and_bfrange() {
+        let src = b"begincodespacerange <00> <FF> endcodespacerange \
+            beginbfchar <41> <0041> endbfchar \
+            beginbfrange <42> <44> <0042> endbfrange";
+        let cmap = parse_cmap(src);
+        assert_eq!(cmap.lookup(0x41).as_deref(), Some("A"));
+        assert_eq!(cmap.lookup(0x42).as_deref(), Some("B"));
+        assert_eq!(cmap.lookup(0x44).as_deref(), Some("D"));
+        assert_eq!(cmap.lookup(0x45), None);
+    }
+
+    #[test]
+    fn cmap_bfrange_list_form() {
+        let src = b"beginbfrange <01> <02> [<0041> <0042>] endbfrange";
+        let cmap = parse_cmap(src);
+        assert_eq!(cmap.lookup(0x01).as_deref(), Some("A"));
+        assert_eq!(cmap.lookup(0x02).as_deref(), Some("B"));
+    }
+}

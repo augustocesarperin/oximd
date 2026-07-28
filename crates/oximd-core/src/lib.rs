@@ -462,6 +462,18 @@ pub struct StructuredLineRecord {
 }
 
 impl StructuredLineRecord {
+    pub fn has_exact_positioned_text(&self) -> bool {
+        !self.spans.is_empty()
+            && self.spans.iter().all(|span| span.bbox.is_some())
+            && self
+                .spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>()
+                .trim()
+                == self.text.trim()
+    }
+
     pub fn to_wire(self) -> StructuredLinePayload {
         (
             self.text,

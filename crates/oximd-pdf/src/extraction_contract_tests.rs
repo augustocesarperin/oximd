@@ -17,11 +17,23 @@ fn extract_stream_pages(stream: &[u8], count: usize) -> Vec<Vec<oximd_core::Stru
         "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(500); 256],
     });
+    let bold_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica-Bold",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(500); 256],
+    });
+    let code_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier-Oblique",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(600); 256],
+    });
     let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
     let page_dictionary = dictionary! {
         "Type" => "Page", "Parent" => pages,
         "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font, "F2" => bold_font, "F3" => code_font }
+        },
         "Contents" => contents,
     };
     let kids: Vec<Object> = (0..count)
@@ -67,6 +79,91 @@ fn audit_snapshot_control_visible_text() {
         text_of(extract_stream(b"BT /F1 12 Tf 40 700 Td (baseline) Tj ET")),
         "baseline"
     );
+}
+
+#[test]
+fn ai_structure_preserves_span_geometry_style_and_spacing() {
+    let pages =
+        extract_stream(b"BT /F1 12 Tf 40 700 Td [(fi) 0 (delity) -500] TJ /F2 12 Tf (word) Tj ET");
+    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    assert_eq!(block.text, "fidelity word");
+    let spans = &block.lines[0].spans;
+    assert_eq!(spans.len(), 3);
+    assert_eq!(spans[0].bbox, Some((40.0, 700.0, 52.0, 712.0)));
+    assert_eq!(spans[1].bbox, Some((52.0, 700.0, 88.0, 712.0)));
+    assert_eq!(spans[2].bbox, Some((94.0, 700.0, 118.0, 712.0)));
+    assert!(spans[2].bold);
+    assert_eq!(
+        spans.iter().map(|s| s.text.as_str()).collect::<String>(),
+        block.text
+    );
+}
+
+#[test]
+fn ai_structure_separates_heading_and_keeps_wrapped_prose() {
+    let pages = extract_stream(
+        b"BT /F2 18 Tf 40 700 Td (Overview) Tj /F1 12 Tf 0 -18 Td (First prose line) Tj 0 -14 Td (continues here.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2);
+    assert_eq!(pages[0][0].1, "Overview");
+    assert_eq!(pages[0][1].1, "First prose line\ncontinues here.");
+}
+
+#[test]
+fn ai_structure_blank_pdf_lines_separate_paragraphs() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 14 TL 40 700 Td (First paragraph.) Tj T* ( ) Tj T* (Second paragraph.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2);
+    assert_eq!(pages[0][0].1, "First paragraph.");
+    assert_eq!(pages[0][1].1, "Second paragraph.");
+}
+
+#[test]
+fn ai_structure_preserves_monospace_and_italic_font() {
+    let pages = extract_stream(b"BT /F3 12 Tf 40 700 Td (let n = 42;) Tj ET");
+    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    assert!(
+        block.lines[0]
+            .spans
+            .iter()
+            .all(|span| span.is_monospace && span.italic)
+    );
+}
+
+#[test]
+fn ai_structure_tables_preserve_surrounding_text_without_duplicates() {
+    let pages = extract_stream(b"BT /F1 12 Tf 40 760 Td (Before table.) Tj 0 -30 Td (Item) Tj 140 0 Td (Value) Tj -140 -14 Td (Alpha) Tj 140 0 Td (10) Tj -140 -14 Td (Beta) Tj 140 0 Td (20) Tj -140 -30 Td (After table.) Tj ET");
+    let tables = crate::detect_tables_on_page(&pages[0]);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        tables[0].cells,
+        vec![
+            vec!["Item", "Value"],
+            vec!["Alpha", "10"],
+            vec!["Beta", "20"]
+        ]
+    );
+    let output = crate::apply_tables_to_page(&pages[0], &tables);
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[0].1, "Before table.");
+    assert!(output[1].6.is_some());
+    assert_eq!(output[2].1, "After table.");
+    assert_eq!(
+        output
+            .iter()
+            .map(|block| block.1.as_str())
+            .collect::<String>()
+            .matches("Alpha")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn ai_structure_indented_paragraphs_are_not_a_page_wide_table() {
+    let pages = extract_stream(b"BT /F1 12 Tf 40 740 Td (Overview) Tj 20 -30 Td (One paragraph.) Tj -20 -30 Td (Details) Tj 20 -30 Td (Another paragraph.) Tj -20 -30 Td (Summary) Tj 20 -30 Td (Final paragraph.) Tj ET");
+    assert!(crate::detect_tables_on_page(&pages[0]).is_empty());
 }
 
 #[test]

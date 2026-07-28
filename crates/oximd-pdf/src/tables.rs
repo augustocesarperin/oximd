@@ -1,11 +1,24 @@
-use oximd_core::StructuredBlockInput;
+use oximd_core::{StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord};
 use rayon::prelude::*;
+
+type Bbox = (f64, f64, f64, f64);
 
 #[derive(Debug, Clone)]
 pub struct NativeTable {
-    pub bbox: Option<(f64, f64, f64, f64)>,
+    pub bbox: Option<Bbox>,
     pub cells: Vec<Vec<String>>,
     pub score: f64,
+}
+
+struct Cell {
+    bbox: Bbox,
+    text: String,
+}
+
+struct Row {
+    cells: Vec<Cell>,
+    bbox: Bbox,
+    size: f64,
 }
 
 pub fn extract_tables_from_pages(
@@ -16,112 +29,139 @@ pub fn extract_tables_from_pages(
         .enumerate()
         .filter_map(|(page_index, page)| {
             let tables = detect_tables_on_page(page);
-            if tables.is_empty() {
-                None
-            } else {
-                Some((page_index, tables))
-            }
+            (!tables.is_empty()).then_some((page_index, tables))
         })
         .collect()
 }
 
 pub fn detect_tables_on_page(page: &[StructuredBlockInput]) -> Vec<NativeTable> {
-    let mut cells: Vec<(f64, f64, f64, f64, String)> = Vec::new();
-    for block in page {
-        let text = block.1.trim();
-        if text.is_empty() || text.chars().count() > 96 {
-            continue;
-        }
-        let Some((x0, y0, x1, y1)) = block.5 else {
-            continue;
-        };
-        if (y1 - y0).abs() > 48.0 {
-            continue;
-        }
-        cells.push((x0, y0, x1, y1, text.to_string()));
-    }
-    if cells.len() < 6 {
-        return Vec::new();
-    }
-    cells.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+    let mut rows: Vec<Row> = page
+        .iter()
+        .filter(|block| block.6.is_none())
+        .flat_map(|block| block.4.iter())
+        .filter_map(|line| positioned_row(&StructuredLineRecord::from_wire(line)))
+        .collect();
+    rows.sort_by(|a, b| {
+        b.bbox
+            .1
+            .total_cmp(&a.bbox.1)
+            .then(a.bbox.0.total_cmp(&b.bbox.0))
     });
-    let mut ys: Vec<f64> = cells.iter().map(|c| c.1).collect();
-    ys.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    let mut row_ys: Vec<f64> = Vec::new();
-    for y in ys {
-        if row_ys
-            .last()
-            .map(|prev| (prev - y).abs() > 6.0)
-            .unwrap_or(true)
-        {
-            row_ys.push(y);
+    let mut tables = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        if rows[start].cells.len() < 2 {
+            start += 1;
+            continue;
         }
-    }
-    if row_ys.len() < 2 {
-        return Vec::new();
-    }
-    let mut xs: Vec<f64> = cells.iter().map(|c| c.0).collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mut col_xs: Vec<f64> = Vec::new();
-    for x in xs {
-        if col_xs
-            .last()
-            .map(|prev| (x - prev).abs() > 18.0)
-            .unwrap_or(true)
-        {
-            col_xs.push(x);
+        let mut end = start + 1;
+        while end < rows.len() && rows_align(&rows[end - 1], &rows[end]) {
+            end += 1;
         }
-    }
-    if col_xs.len() < 2 {
-        return Vec::new();
-    }
-    let mut grid: Vec<Vec<String>> = vec![vec![String::new(); col_xs.len()]; row_ys.len()];
-    let mut bbox: Option<(f64, f64, f64, f64)> = None;
-    let mut filled = 0usize;
-    for (x0, y0, x1, y1, text) in &cells {
-        let row = row_ys
+        let run = &rows[start..end];
+        let numeric_rows = run
             .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (*a - *y0)
-                    .abs()
-                    .partial_cmp(&(*b - *y0).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
+            .filter(|row| {
+                row.cells
+                    .iter()
+                    .skip(1)
+                    .any(|cell| numeric_cell(&cell.text))
             })
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        let col = col_xs
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (*a - *x0)
-                    .abs()
-                    .partial_cmp(&(*b - *x0).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        if grid[row][col].is_empty() {
-            grid[row][col] = text.clone();
-            filled += 1;
+            .count();
+        if run.len() >= 3 && numeric_rows >= run.len() - 1 {
+            tables.push(NativeTable {
+                bbox: run.iter().map(|row| row.bbox).reduce(union_bbox),
+                cells: run
+                    .iter()
+                    .map(|row| {
+                        row.cells
+                            .iter()
+                            .map(|cell| cell.text.trim().to_string())
+                            .collect()
+                    })
+                    .collect(),
+                score: numeric_rows as f64 / run.len() as f64,
+            });
         }
-        bbox = Some(match bbox {
-            Some((a0, b0, a1, b1)) => (a0.min(*x0), b0.min(*y0), a1.max(*x1), b1.max(*y1)),
-            None => (*x0, *y0, *x1, *y1),
+        start = end;
+    }
+    tables
+}
+
+fn positioned_row(line: &StructuredLineRecord) -> Option<Row> {
+    let mut spans: Vec<_> = line.spans.iter().collect();
+    if spans.iter().all(|span| span.text.trim().is_empty())
+        || spans.iter().any(|span| span.bbox.is_none())
+    {
+        return None;
+    }
+    spans.sort_by(|a, b| a.bbox.unwrap().0.total_cmp(&b.bbox.unwrap().0));
+    let size = spans
+        .iter()
+        .map(|span| span.size)
+        .fold(0.0, f64::max)
+        .max(1.0);
+    let mut cells: Vec<Cell> = Vec::new();
+    for span in spans {
+        let bbox = span.bbox?;
+        if ![bbox.0, bbox.1, bbox.2, bbox.3]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        if let Some(cell) = cells.last_mut() {
+            if bbox.0 - cell.bbox.2 <= size * 1.25 {
+                cell.text.push_str(&span.text);
+                cell.bbox = union_bbox(cell.bbox, bbox);
+                continue;
+            }
+        }
+        cells.push(Cell {
+            bbox,
+            text: span.text.clone(),
         });
     }
-    let density = filled as f64 / (row_ys.len() * col_xs.len()) as f64;
-    if density < 0.35 {
-        return Vec::new();
-    }
-    vec![NativeTable {
-        bbox,
-        cells: grid,
-        score: density,
-    }]
+    let bbox = cells.iter().map(|cell| cell.bbox).reduce(union_bbox)?;
+    Some(Row { cells, bbox, size })
+}
+
+fn rows_align(above: &Row, below: &Row) -> bool {
+    let size = above.size.max(below.size);
+    let gap = above.bbox.1 - below.bbox.1;
+    above.cells.len() == below.cells.len()
+        && gap > size * 0.35
+        && gap <= size * 2.0
+        && above.cells.iter().zip(&below.cells).all(|(a, b)| {
+            (a.bbox.0 - b.bbox.0).abs() <= size * 0.6 || (a.bbox.2 - b.bbox.2).abs() <= size * 0.6
+        })
+}
+
+fn numeric_cell(text: &str) -> bool {
+    text.chars().any(|ch| ch.is_ascii_digit())
+        && text.chars().all(|ch| {
+            ch.is_ascii_digit()
+                || ch.is_whitespace()
+                || matches!(ch, '.' | ',' | '-' | '+' | '%' | '(' | ')' | '/' | '$')
+        })
+}
+
+fn union_bbox(a: Bbox, b: Bbox) -> Bbox {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+}
+
+fn line_bbox(line: &StructuredLineRecord) -> Option<Bbox> {
+    line.spans
+        .iter()
+        .filter_map(|span| span.bbox)
+        .reduce(union_bbox)
+}
+
+fn contains(outer: Bbox, inner: Bbox) -> bool {
+    inner.0 >= outer.0 - 0.5
+        && inner.1 >= outer.1 - 0.5
+        && inner.2 <= outer.2 + 0.5
+        && inner.3 <= outer.3 + 0.5
 }
 
 pub fn apply_tables_to_page(
@@ -131,29 +171,77 @@ pub fn apply_tables_to_page(
     if tables.is_empty() {
         return page.to_vec();
     }
-    let mut out = page.to_vec();
-    for table in tables {
-        let text = table
-            .cells
-            .iter()
-            .map(|row| row.join(" | "))
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push(
-            oximd_core::StructuredBlockRecord {
-                index: out.len(),
-                text,
-                raw_lines: table.cells.iter().map(|row| row.join(" | ")).collect(),
-                line_sizes: vec![11.0; table.cells.len()],
-                lines: Vec::new(),
-                bbox: table.bbox,
-                table_grid: Some(table.cells.clone()),
-                table_type: Some("spatial".to_string()),
-                table_score: table.score,
-                semantic_role: Some("table".to_string()),
-            }
-            .to_wire(),
-        );
+    let mut out: Vec<StructuredBlockRecord> = Vec::new();
+    let mut inserted: Vec<Option<usize>> = vec![None; tables.len()];
+    for input in page {
+        let block = StructuredBlockRecord::from_wire(input);
+        if block.table_grid.is_some() || block.lines.is_empty() {
+            out.push(block);
+            continue;
+        }
+        let mut remaining = Vec::new();
+        for line in &block.lines {
+            let table_index = line_bbox(line).and_then(|bbox| {
+                tables
+                    .iter()
+                    .position(|table| table.bbox.is_some_and(|region| contains(region, bbox)))
+            });
+            let Some(table_index) = table_index else {
+                remaining.push(line.clone());
+                continue;
+            };
+            append_text_run(&mut out, &block, &mut remaining);
+            let output_index = *inserted[table_index].get_or_insert_with(|| {
+                let table = &tables[table_index];
+                let raw_lines: Vec<_> = table.cells.iter().map(|row| row.join(" | ")).collect();
+                let index = out.len();
+                out.push(StructuredBlockRecord {
+                    index,
+                    text: raw_lines.join("\n"),
+                    raw_lines,
+                    line_sizes: Vec::new(),
+                    lines: Vec::new(),
+                    bbox: table.bbox,
+                    table_grid: Some(table.cells.clone()),
+                    table_type: Some("spatial".to_string()),
+                    table_score: table.score,
+                    semantic_role: Some("table".to_string()),
+                });
+                index
+            });
+            out[output_index].lines.push(line.clone());
+            out[output_index]
+                .line_sizes
+                .push(line.spans.first().map_or(12.0, |span| span.size));
+        }
+        append_text_run(&mut out, &block, &mut remaining);
     }
-    out
+    out.into_iter()
+        .enumerate()
+        .map(|(index, mut block)| {
+            block.index = index;
+            block.to_wire()
+        })
+        .collect()
+}
+
+fn append_text_run(
+    out: &mut Vec<StructuredBlockRecord>,
+    source: &StructuredBlockRecord,
+    lines: &mut Vec<StructuredLineRecord>,
+) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut block = source.clone();
+    block.lines = std::mem::take(lines);
+    block.raw_lines = block.lines.iter().map(|line| line.text.clone()).collect();
+    block.text = block.raw_lines.join("\n");
+    block.line_sizes = block
+        .lines
+        .iter()
+        .map(|line| line.spans.first().map_or(12.0, |span| span.size))
+        .collect();
+    block.bbox = block.lines.iter().filter_map(line_bbox).reduce(union_bbox);
+    out.push(block);
 }

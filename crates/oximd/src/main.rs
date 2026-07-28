@@ -20,7 +20,7 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "2026-07-18-indd-and-bullet-glyph-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "native-span-fidelity-v1";
 
 #[derive(Parser, Debug)]
 #[command(name = "oximd", about = "oximd - PDF to Markdown Converter")]

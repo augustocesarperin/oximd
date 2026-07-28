@@ -418,7 +418,6 @@ impl<'a> Interpreter<'a> {
                     self.text_matrix =
                         multiply_matrix(self.line_matrix, [1.0, 0.0, 0.0, 1.0, tx, ty]);
                     self.line_matrix = self.text_matrix;
-                    self.seal_previous_span_end();
                 }
             }
             "TD" => {
@@ -429,7 +428,6 @@ impl<'a> Interpreter<'a> {
                     self.text_matrix =
                         multiply_matrix(self.line_matrix, [1.0, 0.0, 0.0, 1.0, tx, ty]);
                     self.line_matrix = self.text_matrix;
-                    self.seal_previous_span_end();
                 }
             }
             "T*" => {
@@ -476,10 +474,6 @@ impl<'a> Interpreter<'a> {
 
     fn apply_tj_offset(&mut self, offset: f64) {
         let adj = -offset / 1000.0 * self.font_size * (self.horizontal_scaling / 100.0);
-        if offset <= -200.0 {
-            let (x, y) = transform_point(self.ctm, self.text_matrix[4], self.text_matrix[5]);
-            self.push_span(" ".to_string(), x, y, x + self.font_size * 0.25);
-        }
         self.text_matrix = multiply_matrix(self.text_matrix, [1.0, 0.0, 0.0, 1.0, adj, 0.0]);
     }
 
@@ -625,37 +619,6 @@ impl<'a> Interpreter<'a> {
         self.form_depth -= 1;
         Ok(())
     }
-
-    fn seal_previous_span_end(&mut self) {
-        let Some(last) = self.spans.last_mut() else {
-            return;
-        };
-        let (nx, ny) = transform_point(self.ctm, self.text_matrix[4], self.text_matrix[5]);
-        if (last.y - ny).abs() > last.size * 0.4 {
-            return;
-        }
-        if nx + 0.01 < last.x {
-            return;
-        }
-        last.end_x = nx;
-    }
-
-    fn push_span(&mut self, text: String, x: f64, y: f64, end_x: f64) {
-        let seq = self.span_seq;
-        self.span_seq += 1;
-        self.spans.push(TextSpanOut {
-            text,
-            x,
-            y,
-            end_x,
-            size: self.font_size,
-            bold: false,
-            italic: false,
-            monospace: false,
-            mcid: self.current_mcid(),
-            seq,
-        });
-    }
 }
 
 fn spans_to_blocks(
@@ -704,7 +667,21 @@ fn spans_to_blocks(
     let mut block_text = String::new();
     let mut block_bbox: Option<(f64, f64, f64, f64)> = None;
     let mut prev_y: Option<f64> = None;
+    let mut prev_style: Option<(f64, bool, bool)> = None;
     for (y, mut line_spans) in lines {
+        if line_spans.iter().all(|span| span.text.trim().is_empty()) {
+            flush_block(
+                &mut raw_lines,
+                &mut line_sizes,
+                &mut structured_lines,
+                &mut block_text,
+                &mut block_bbox,
+                &mut blocks,
+            );
+            prev_y = None;
+            prev_style = None;
+            continue;
+        }
         line_spans.sort_by(|a, b| {
             let x = compare_f64_asc(a.x, b.x);
             if x != std::cmp::Ordering::Equal {
@@ -712,10 +689,15 @@ fn spans_to_blocks(
             }
             a.seq.cmp(&b.seq)
         });
+        let style = dominant_line_style(&line_spans);
         if let Some(prev) = prev_y {
             let gap = (prev - y).abs();
-            let size = line_spans.first().map(|s| s.size).unwrap_or(12.0);
-            if gap > size * 1.8 {
+            let style_changed = prev_style.is_some_and(|previous| {
+                (previous.0 - style.0).abs() > previous.0.min(style.0) * 0.15
+                    || previous.1 != style.1
+                    || previous.2 != style.2
+            });
+            if gap > style.0 * 1.8 || style_changed {
                 flush_block(
                     &mut raw_lines,
                     &mut line_sizes,
@@ -727,15 +709,19 @@ fn spans_to_blocks(
             }
         }
         prev_y = Some(y);
+        prev_style = Some(style);
         let mut line_text = String::new();
-        let mut line_span_records = Vec::new();
+        let mut line_span_records: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
         let mut last_end: Option<f64> = None;
-        let size = line_spans.first().map(|s| s.size).unwrap_or(12.0);
+        let size = style.0;
         for span in &line_spans {
             if let Some(end) = last_end {
                 let gap = span.x - end;
                 if should_insert_space(gap, size, &line_text, &span.text) {
                     line_text.push(' ');
+                    if let Some(previous) = line_span_records.last_mut() {
+                        previous.text.push(' ');
+                    }
                 }
             }
             line_text.push_str(&span.text);
@@ -764,14 +750,9 @@ fn spans_to_blocks(
         block_text.push_str(&line_text);
         raw_lines.push(line_text.clone());
         line_sizes.push(size);
-        let line_bbox = line_span_records
-            .iter()
-            .filter_map(|span| span.bbox)
-            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
-        let collapsed_spans = collapse_render_spans(&line_text, size, line_bbox);
         structured_lines.push(oximd_core::StructuredLineRecord {
             text: line_text,
-            spans: collapsed_spans,
+            spans: line_span_records,
             math_kind: None,
             math_tex: None,
         });
@@ -814,47 +795,15 @@ fn should_insert_space(gap_from_end: f64, size: f64, left: &str, right: &str) ->
     if gap_from_end <= size * 0.08 {
         return false;
     }
-    gap_from_end >= size * 0.22
+    gap_from_end >= size * 0.20
 }
 
-fn collapse_render_spans(
-    line_text: &str,
-    size: f64,
-    line_bbox: Option<(f64, f64, f64, f64)>,
-) -> Vec<oximd_core::StructuredSpanRecord> {
-    let mut spans = Vec::new();
-    let mut cursor = 0usize;
-    for token in line_text.split_inclusive(' ') {
-        if token.is_empty() {
-            continue;
-        }
-        let text = token.to_string();
-        spans.push(oximd_core::StructuredSpanRecord {
-            text,
-            size,
-            bold: false,
-            italic: false,
-            is_monospace: false,
-            bbox: line_bbox.map(|(x0, y0, x1, y1)| {
-                let width = (x1 - x0).max(1.0);
-                let start = cursor as f64 / line_text.len().max(1) as f64;
-                let end = (cursor + token.len()) as f64 / line_text.len().max(1) as f64;
-                (x0 + width * start, y0, x0 + width * end, y1)
-            }),
-        });
-        cursor += token.len();
-    }
-    if spans.is_empty() {
-        spans.push(oximd_core::StructuredSpanRecord {
-            text: line_text.to_string(),
-            size,
-            bold: false,
-            italic: false,
-            is_monospace: false,
-            bbox: line_bbox,
-        });
-    }
+fn dominant_line_style(spans: &[&TextSpanOut]) -> (f64, bool, bool) {
     spans
+        .iter()
+        .max_by_key(|span| span.text.chars().filter(|ch| !ch.is_whitespace()).count())
+        .map(|span| (span.size, span.bold, span.monospace))
+        .unwrap_or((12.0, false, false))
 }
 
 fn flush_block(

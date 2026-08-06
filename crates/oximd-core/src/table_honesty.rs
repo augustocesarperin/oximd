@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const TABLE_HONESTY_SCHEMA_VERSION: &str = "oximd.table_honesty.v1";
+pub const TABLE_HONESTY_SCHEMA_VERSION: &str = "oximd.table_honesty.v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct TableHonestyAuditOut {
@@ -9,8 +9,6 @@ pub struct TableHonestyAuditOut {
     pub grid_rows: usize,
     #[serde(default)]
     pub prose_column_demotions: usize,
-    #[serde(default)]
-    pub code_like_demotions: usize,
     #[serde(default)]
     pub md_pipe_rows: Option<usize>,
     #[serde(default)]
@@ -23,7 +21,6 @@ pub fn empty_table_honesty_audit(large_document_scale: bool) -> TableHonestyAudi
         grid_blocks: 0,
         grid_rows: 0,
         prose_column_demotions: 0,
-        code_like_demotions: 0,
         md_pipe_rows: None,
         large_document_scale,
     }

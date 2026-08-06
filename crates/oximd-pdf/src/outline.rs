@@ -1,6 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId};
+
+use crate::unicode::decode_pdf_text_string;
+
+const MAX_OUTLINE_DEPTH: usize = 32;
+const MAX_OUTLINE_ENTRIES: usize = 50_000;
+const MAX_DESTINATION_HOPS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PdfOutlineEntry {
@@ -9,173 +15,315 @@ pub struct PdfOutlineEntry {
     pub page: Option<usize>,
 }
 
-pub fn extract_document_outline(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-) -> Result<Vec<PdfOutlineEntry>, String> {
-    let doc = crate::load_document(input_pdf, pdf_password)?;
-    Ok(extract_outline_from_document(&doc))
-}
-
 pub fn extract_outline_from_document(doc: &Document) -> Vec<PdfOutlineEntry> {
-    let Ok(catalog) = doc.catalog() else {
+    let Some(first) = doc
+        .catalog()
+        .ok()
+        .and_then(|catalog| catalog.get(b"Outlines").ok())
+        .and_then(|outlines| resolve(doc, outlines).as_dict().ok())
+        .and_then(|outlines| outlines.get(b"First").ok())
+    else {
         return Vec::new();
     };
-    let outlines = match catalog.get(b"Outlines") {
-        Ok(Object::Reference(id)) => match doc.get_object(*id) {
-            Ok(Object::Dictionary(dict)) => dict,
-            _ => return Vec::new(),
-        },
-        Ok(Object::Dictionary(dict)) => dict,
-        _ => return Vec::new(),
-    };
-    let Some(first) = outlines.get(b"First").ok() else {
-        return Vec::new();
-    };
-    let page_index = build_page_object_index(doc);
-    let mut out = Vec::new();
-    walk_outline_siblings(doc, first, 1, &page_index, &mut out);
-    out
-}
-
-fn build_page_object_index(doc: &Document) -> HashMap<ObjectId, usize> {
-    let mut map = HashMap::new();
-    let mut pages: Vec<(u32, ObjectId)> = doc.get_pages().into_iter().collect();
-    pages.sort_by_key(|(num, _)| *num);
-    for (index, (_, page_id)) in pages.into_iter().enumerate() {
-        map.insert(page_id, index + 1);
-    }
-    map
-}
-
-fn walk_outline_siblings(
-    doc: &Document,
-    node: &Object,
-    level: usize,
-    page_index: &HashMap<ObjectId, usize>,
-    out: &mut Vec<PdfOutlineEntry>,
-) {
-    let mut current = Some(node.clone());
-    while let Some(obj) = current {
-        let resolved = resolve_object(doc, &obj);
-        let Object::Dictionary(dict) = resolved else {
+    let destinations = Destinations::new(doc);
+    let mut visited = HashSet::new();
+    let mut entries = Vec::new();
+    let mut pending = vec![(first, 1)];
+    while let Some((node, level)) = pending.pop() {
+        if entries.len() >= MAX_OUTLINE_ENTRIES {
             break;
+        }
+        if let Object::Reference(id) = node {
+            if !visited.insert(*id) {
+                continue;
+            }
+        }
+        let Ok(item) = resolve(doc, node).as_dict() else {
+            continue;
         };
-        let title = dict
-            .get(b"Title")
-            .ok()
-            .map(decode_pdf_text)
-            .unwrap_or_default();
-        let title = sanitize_outline_title(&title);
-        let page = destination_page(doc, dict, page_index);
+        let title = match item.get(b"Title").map(|title| resolve(doc, title)) {
+            Ok(Object::String(bytes, _)) => {
+                sanitize_outline_title(&decode_pdf_text_string(doc, bytes))
+            }
+            _ => String::new(),
+        };
         if !title.is_empty() {
-            out.push(PdfOutlineEntry {
+            entries.push(PdfOutlineEntry {
                 title,
-                level: level.max(1),
-                page,
+                level,
+                page: destinations.page_of(item),
             });
         }
-        if let Ok(first_child) = dict.get(b"First") {
-            walk_outline_siblings(doc, first_child, level + 1, page_index, out);
+        if let Ok(next) = item.get(b"Next") {
+            pending.push((next, level));
         }
-        current = dict.get(b"Next").ok().cloned();
+        if level < MAX_OUTLINE_DEPTH {
+            if let Ok(child) = item.get(b"First") {
+                pending.push((child, level + 1));
+            }
+        }
     }
+    entries
 }
 
-fn destination_page(
-    doc: &Document,
-    dict: &lopdf::Dictionary,
-    page_index: &HashMap<ObjectId, usize>,
-) -> Option<usize> {
-    if let Ok(dest) = dict.get(b"Dest") {
-        if let Some(page) = resolve_destination(doc, dest, page_index) {
-            return Some(page);
-        }
-    }
-    let action = match dict.get(b"A") {
-        Ok(Object::Reference(id)) => doc.get_object(*id).ok(),
-        Ok(other) => Some(other),
-        Err(_) => None,
-    };
-    if let Some(Object::Dictionary(action_dict)) = action {
-        if let Ok(dest) = action_dict.get(b"D") {
-            return resolve_destination(doc, dest, page_index);
-        }
-    }
-    None
+struct Destinations<'a> {
+    doc: &'a Document,
+    pages: HashMap<ObjectId, usize>,
+    named: HashMap<&'a [u8], &'a Object>,
 }
 
-fn resolve_destination(
-    doc: &Document,
-    dest: &Object,
-    page_index: &HashMap<ObjectId, usize>,
-) -> Option<usize> {
-    let resolved = resolve_object(doc, dest);
-    match resolved {
-        Object::Array(items) if !items.is_empty() => match &items[0] {
-            Object::Reference(id) => page_index.get(id).copied(),
-            Object::Integer(n) if *n >= 0 => Some((*n as usize) + 1),
-            _ => None,
-        },
-        Object::Dictionary(dict) => dict
-            .get(b"D")
+impl<'a> Destinations<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let pages = doc
+            .get_pages()
+            .into_iter()
+            .map(|(number, id)| (id, number as usize))
+            .collect();
+        Self {
+            doc,
+            pages,
+            named: named_destinations(doc),
+        }
+    }
+
+    fn page_of(&self, item: &Dictionary) -> Option<usize> {
+        item.get(b"Dest")
             .ok()
-            .and_then(|inner| resolve_destination(doc, inner, page_index)),
-        _ => None,
+            .and_then(|dest| self.page_at(dest, 0))
+            .or_else(|| {
+                let action = resolve(self.doc, item.get(b"A").ok()?).as_dict().ok()?;
+                if !matches!(action.get(b"S"), Ok(Object::Name(kind)) if kind == b"GoTo") {
+                    return None;
+                }
+                self.page_at(action.get(b"D").ok()?, 0)
+            })
+    }
+
+    fn page_at(&self, dest: &Object, hops: usize) -> Option<usize> {
+        if hops > MAX_DESTINATION_HOPS {
+            return None;
+        }
+        match resolve(self.doc, dest) {
+            Object::Array(items) => match items.first()? {
+                Object::Reference(id) => self.pages.get(id).copied(),
+                Object::Integer(index) => usize::try_from(*index).ok().map(|index| index + 1),
+                _ => None,
+            },
+            Object::Dictionary(dict) => self.page_at(dict.get(b"D").ok()?, hops + 1),
+            Object::Name(name) | Object::String(name, _) => {
+                self.page_at(self.named.get(name.as_slice())?, hops + 1)
+            }
+            _ => None,
+        }
     }
 }
 
-fn resolve_object<'a>(doc: &'a Document, obj: &'a Object) -> &'a Object {
-    match obj {
-        Object::Reference(id) => doc.get_object(*id).unwrap_or(obj),
+fn named_destinations(doc: &Document) -> HashMap<&[u8], &Object> {
+    let mut named = HashMap::new();
+    let Ok(catalog) = doc.catalog() else {
+        return named;
+    };
+    if let Ok(Object::Dictionary(dests)) = catalog.get(b"Dests").map(|dests| resolve(doc, dests)) {
+        named.extend(dests.iter().map(|(name, dest)| (name.as_slice(), dest)));
+    }
+    let mut pending: Vec<&Object> = catalog
+        .get(b"Names")
+        .ok()
+        .and_then(|names| resolve(doc, names).as_dict().ok())
+        .and_then(|names| names.get(b"Dests").ok())
+        .into_iter()
+        .collect();
+    let mut visited = HashSet::new();
+    while let Some(node) = pending.pop() {
+        if let Object::Reference(id) = node {
+            if !visited.insert(*id) {
+                continue;
+            }
+        }
+        let Ok(node) = resolve(doc, node).as_dict() else {
+            continue;
+        };
+        if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|pairs| resolve(doc, pairs)) {
+            for [key, dest] in pairs.as_chunks::<2>().0 {
+                if let Object::String(key, _) = resolve(doc, key) {
+                    named.insert(key.as_slice(), dest);
+                }
+            }
+        }
+        if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|kids| resolve(doc, kids)) {
+            pending.extend(kids);
+        }
+    }
+    named
+}
+
+fn resolve<'a>(doc: &'a Document, object: &'a Object) -> &'a Object {
+    match object {
+        Object::Reference(id) => doc.get_object(*id).unwrap_or(object),
         other => other,
     }
 }
 
-fn decode_pdf_text(obj: &Object) -> String {
-    match obj {
-        Object::String(bytes, _) => decode_pdf_bytes(bytes.as_slice()),
-        Object::Name(name) => String::from_utf8_lossy(name).into_owned(),
-        _ => String::new(),
-    }
-}
-
-fn decode_pdf_bytes(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() >= 2 {
-        let units = bytes[2..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        return String::from_utf16_lossy(&units);
-    }
-    if bytes.starts_with(&[0xff, 0xfe]) && bytes.len() >= 2 {
-        let units = bytes[2..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        return String::from_utf16_lossy(&units);
-    }
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 fn sanitize_outline_title(title: &str) -> String {
     title
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect::<String>()
-        .split_whitespace()
+        .split(|ch: char| ch.is_whitespace() || ch.is_control())
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_document_outline, sanitize_outline_title};
+    use super::{PdfOutlineEntry, extract_outline_from_document, sanitize_outline_title};
+    use lopdf::{Document, Object, ObjectId, StringFormat, dictionary};
+
+    fn text(value: &[u8]) -> Object {
+        Object::String(value.to_vec(), StringFormat::Literal)
+    }
+
+    fn document_with_pages(count: usize) -> (Document, ObjectId, Vec<ObjectId>) {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let pages: Vec<ObjectId> = (0..count)
+            .map(|_| doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id }))
+            .collect();
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => pages.iter().map(|id| Object::Reference(*id)).collect::<Vec<_>>(),
+                "Count" => count as i64,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        (doc, pages_id, pages)
+    }
+
+    fn finish(mut doc: Document, pages: ObjectId, mut catalog: lopdf::Dictionary) -> Document {
+        catalog.set("Type", "Catalog");
+        catalog.set("Pages", pages);
+        let root = doc.add_object(catalog);
+        doc.trailer.set("Root", root);
+        doc
+    }
+
+    fn entry(title: &str, level: usize, page: Option<usize>) -> PdfOutlineEntry {
+        PdfOutlineEntry {
+            title: title.to_string(),
+            level,
+            page,
+        }
+    }
 
     #[test]
-    fn sanitize_strips_cr_and_collapses_space() {
+    fn bookmarks_resolve_direct_named_and_action_destinations() {
+        let (mut doc, root, pages) = document_with_pages(3);
+        let outlines = doc.new_object_id();
+        let [intro, setup, usage] = [(); 3].map(|_| doc.new_object_id());
+        doc.objects.insert(
+            intro,
+            Object::Dictionary(dictionary! {
+                "Title" => text(b"1 Introduction"), "Parent" => outlines,
+                "Dest" => vec![pages[0].into(), "Fit".into()],
+                "First" => setup, "Last" => setup, "Next" => usage,
+            }),
+        );
+        doc.objects.insert(
+            setup,
+            Object::Dictionary(dictionary! {
+                "Title" => text(b"1.1 Setup"), "Parent" => intro, "Dest" => text(b"section.1.1"),
+            }),
+        );
+        doc.objects.insert(
+            usage,
+            Object::Dictionary(dictionary! {
+                "Title" => text(b"2 Usage"), "Parent" => outlines,
+                "A" => dictionary! { "S" => "GoTo", "D" => Object::Name(b"chapter.2".to_vec()) },
+            }),
+        );
+        doc.objects.insert(
+            outlines,
+            Object::Dictionary(dictionary! {
+                "Type" => "Outlines", "First" => intro, "Last" => usage,
+            }),
+        );
+        let leaf = doc.add_object(dictionary! {
+            "Names" => vec![text(b"section.1.1"), vec![pages[1].into(), "XYZ".into()].into()],
+        });
+        let tree = doc.add_object(dictionary! { "Kids" => vec![leaf.into()] });
+        let doc = finish(
+            doc,
+            root,
+            dictionary! {
+                "Outlines" => outlines,
+                "Names" => dictionary! { "Dests" => tree },
+                "Dests" => dictionary! { "chapter.2" => dictionary! { "D" => vec![pages[2].into(), "Fit".into()] } },
+            },
+        );
+
         assert_eq!(
-            sanitize_outline_title("1: History and Standards\r"),
+            extract_outline_from_document(&doc),
+            vec![
+                entry("1 Introduction", 1, Some(1)),
+                entry("1.1 Setup", 2, Some(2)),
+                entry("2 Usage", 1, Some(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn cyclic_bookmarks_are_listed_once() {
+        let (mut doc, root, pages) = document_with_pages(1);
+        let outlines = doc.new_object_id();
+        let [first, second] = [(); 2].map(|_| doc.new_object_id());
+        doc.objects.insert(
+            first,
+            Object::Dictionary(dictionary! {
+                "Title" => text(b"First"), "Next" => second, "First" => first,
+                "Dest" => vec![pages[0].into(), "Fit".into()],
+            }),
+        );
+        doc.objects.insert(
+            second,
+            Object::Dictionary(dictionary! {
+                "Title" => text(b"Second"), "Next" => first, "First" => outlines,
+            }),
+        );
+        doc.objects.insert(
+            outlines,
+            Object::Dictionary(dictionary! { "First" => first }),
+        );
+        let doc = finish(doc, root, dictionary! { "Outlines" => outlines });
+
+        assert_eq!(
+            extract_outline_from_document(&doc),
+            vec![entry("First", 1, Some(1)), entry("Second", 1, None)]
+        );
+    }
+
+    #[test]
+    fn remote_jumps_have_no_local_page_and_titles_use_pdf_text_encodings() {
+        let (mut doc, root, _) = document_with_pages(1);
+        let wide = doc.add_object(dictionary! {
+            "Title" => text(b"\xfe\xff\x00R\x00\xe9\x00s\x00u\x00m\x00\xe9"),
+        });
+        let remote = doc.add_object(dictionary! {
+            "Title" => text(b"Caf\xe9"), "Next" => wide,
+            "A" => dictionary! { "S" => "GoToR", "F" => text(b"other.pdf"), "D" => vec![0.into(), "Fit".into()] },
+        });
+        let outlines = doc.add_object(dictionary! { "First" => remote });
+        let doc = finish(doc, root, dictionary! { "Outlines" => outlines });
+
+        assert_eq!(
+            extract_outline_from_document(&doc),
+            vec![entry("Café", 1, None), entry("Résumé", 1, None)]
+        );
+    }
+
+    #[test]
+    fn titles_collapse_control_characters_and_space() {
+        assert_eq!(
+            sanitize_outline_title("1: History\tand  Standards\r"),
             "1: History and Standards"
         );
     }

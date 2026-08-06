@@ -16,6 +16,7 @@ pub const REASON_FORCE_PAGE_UNRESOLVED: &str = "force_page_unresolved";
 
 const BLANK_TEXT_CHARS: usize = 0;
 const SCANNED_MAX_TEXT_CHARS: usize = 80;
+const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
 const GARBLE_REPLACEMENT_RATIO: f64 = 0.02;
 const LOW_DENSITY: f64 = 0.12;
 const LOW_CONFIDENCE: f64 = 0.70;
@@ -60,6 +61,8 @@ pub struct PageRouteSignals {
     pub confidence: f64,
     #[serde(default)]
     pub invisible_text_ratio: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_coverage: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -141,7 +144,7 @@ pub fn classify_page(page: usize, signals: &PageRouteSignals) -> PageRouteOut {
         );
     }
 
-    if signals.text_chars <= SCANNED_MAX_TEXT_CHARS && signals.image_op_count > 0 {
+    if signals.text_chars <= SCANNED_MAX_TEXT_CHARS && shows_page_sized_images(signals) {
         return route(
             page,
             PageClass::Scanned,
@@ -153,17 +156,18 @@ pub fn classify_page(page: usize, signals: &PageRouteSignals) -> PageRouteOut {
 
     if signals.needs_ocr_hint && signals.text_chars <= SCANNED_MAX_TEXT_CHARS {
         let mut reasons = vec![REASON_NEEDS_OCR_HINT.to_string()];
-        if signals.image_op_count > 0 {
+        let scanned = shows_page_sized_images(signals);
+        if scanned {
             reasons.push(REASON_HAS_IMAGES_NO_TEXT.to_string());
         } else if signals.text_chars == BLANK_TEXT_CHARS {
             reasons.push(REASON_BLANK_PAGE.to_string());
         }
-        let class = if signals.image_op_count > 0 {
+        let class = if scanned {
             PageClass::Scanned
         } else {
             PageClass::Garbled
         };
-        let decision = if signals.image_op_count > 0 {
+        let decision = if scanned {
             OcrDecision::ForcePage
         } else {
             OcrDecision::RedoLike
@@ -257,6 +261,13 @@ pub fn classify_pages_from_audits(pages: &[crate::PageAudit]) -> PageRouterAudit
     PageRouterAuditOut::from_routes(routes)
 }
 
+fn shows_page_sized_images(signals: &PageRouteSignals) -> bool {
+    match signals.image_coverage {
+        Some(coverage) => coverage >= SCANNED_IMAGE_COVERAGE,
+        None => signals.image_op_count > 0,
+    }
+}
+
 pub fn signals_from_page_audit(page: &crate::PageAudit) -> PageRouteSignals {
     PageRouteSignals {
         text_chars: page.text_chars,
@@ -268,6 +279,7 @@ pub fn signals_from_page_audit(page: &crate::PageAudit) -> PageRouteSignals {
         suspicious_tables: page.suspicious_tables,
         confidence: page.confidence,
         invisible_text_ratio: page.classifier.invisible_text_ratio,
+        image_coverage: page.classifier.image_coverage,
     }
 }
 
@@ -303,6 +315,7 @@ mod tests {
             suspicious_tables: false,
             confidence: 0.94,
             invisible_text_ratio: 0.0,
+            image_coverage: None,
         };
         let route = classify_page(1, &signals);
         assert_eq!(route.class, PageClass::NativeClean);
@@ -322,6 +335,7 @@ mod tests {
             suspicious_tables: false,
             confidence: 0.40,
             invisible_text_ratio: 0.0,
+            image_coverage: None,
         };
         let route = classify_page(4, &signals);
         assert_eq!(route.class, PageClass::Scanned);
@@ -360,6 +374,7 @@ mod tests {
             suspicious_tables: false,
             confidence: 0.55,
             invisible_text_ratio: 0.0,
+            image_coverage: None,
         };
         let route = classify_page(3, &signals);
         assert_eq!(route.class, PageClass::Garbled);
@@ -379,6 +394,7 @@ mod tests {
             suspicious_tables: true,
             confidence: 0.88,
             invisible_text_ratio: 0.0,
+            image_coverage: None,
         };
         let route = classify_page(7, &signals);
         assert_eq!(route.class, PageClass::Tabley);
@@ -413,5 +429,29 @@ mod tests {
         assert_eq!(audit.skip_count, 1);
         assert_eq!(audit.force_page_count, 1);
         assert_eq!(audit.ocr_page_indexes_zero_based(), vec![1usize]);
+    }
+
+    #[test]
+    fn a_small_logo_beside_little_text_is_not_a_scan() {
+        let signals = PageRouteSignals {
+            text_chars: 30,
+            image_op_count: 1,
+            image_coverage: Some(0.02),
+            confidence: 0.9,
+            ..PageRouteSignals::default()
+        };
+        assert_ne!(classify_page(1, &signals).decision, OcrDecision::ForcePage);
+    }
+
+    #[test]
+    fn a_page_sized_image_with_little_text_is_a_scan() {
+        let signals = PageRouteSignals {
+            text_chars: 12,
+            image_op_count: 1,
+            image_coverage: Some(0.95),
+            confidence: 0.5,
+            ..PageRouteSignals::default()
+        };
+        assert_eq!(classify_page(1, &signals).decision, OcrDecision::ForcePage);
     }
 }

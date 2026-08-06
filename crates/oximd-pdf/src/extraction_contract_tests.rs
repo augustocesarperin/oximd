@@ -2,6 +2,7 @@ use std::fs::OpenOptions;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lopdf::{Document, Object, Stream, dictionary};
+use oximd_core::Error;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
@@ -10,6 +11,20 @@ fn extract_stream(stream: &[u8]) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
 }
 
 fn extract_stream_pages(stream: &[u8], count: usize) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+    extract_stream_with_page_boxes(
+        stream,
+        count,
+        vec![("MediaBox", rect([0, 0, 612, 792]))],
+        Vec::new(),
+    )
+}
+
+fn extract_stream_with_page_boxes(
+    stream: &[u8],
+    count: usize,
+    page_boxes: Vec<(&str, Vec<Object>)>,
+    inherited_boxes: Vec<(&str, Vec<Object>)>,
+) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
     let mut doc = Document::with_version("1.7");
     let pages = doc.new_object_id();
     let font = doc.add_object(dictionary! {
@@ -27,26 +42,51 @@ fn extract_stream_pages(stream: &[u8], count: usize) -> Vec<Vec<oximd_core::Stru
         "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(600); 256],
     });
+    let bold_code_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier-Bold",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(600); 256],
+    });
+    let no_widths_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let no_widths_times_bold = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Times-Bold",
+        "Encoding" => "WinAnsiEncoding",
+    });
     let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
-    let page_dictionary = dictionary! {
+    let mut page_dictionary = dictionary! {
         "Type" => "Page", "Parent" => pages,
-        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
         "Resources" => dictionary! {
-            "Font" => dictionary! { "F1" => font, "F2" => bold_font, "F3" => code_font }
+            "Font" => dictionary! {
+                "F1" => font, "F2" => bold_font, "F3" => code_font,
+                "F4" => no_widths_font, "F5" => no_widths_times_bold,
+                "F6" => bold_code_font,
+            }
         },
         "Contents" => contents,
     };
+    for (key, rect) in page_boxes {
+        page_dictionary.set(key, rect);
+    }
     let kids: Vec<Object> = (0..count)
         .map(|_| Object::Reference(doc.add_object(page_dictionary.clone())))
         .collect();
-    doc.objects.insert(
-        pages,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages", "Count" => count as i64, "Kids" => kids,
-        }),
-    );
+    let mut pages_dictionary = dictionary! {
+        "Type" => "Pages", "Count" => count as i64, "Kids" => kids,
+    };
+    for (key, rect) in inherited_boxes {
+        pages_dictionary.set(key, rect);
+    }
+    doc.objects
+        .insert(pages, Object::Dictionary(pages_dictionary));
     let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
     doc.trailer.set("Root", catalog);
+    extract_saved(doc, count)
+}
+
+fn extract_saved(mut doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
     let path = std::env::temp_dir().join(format!(
         "oximd-contract-audit-{}-{}.pdf",
         std::process::id(),
@@ -73,6 +113,70 @@ fn text_of(pages: Vec<Vec<oximd_core::StructuredBlockInput>>) -> String {
         .join("\n")
 }
 
+fn rect(values: [i64; 4]) -> Vec<Object> {
+    values.into_iter().map(Object::Integer).collect()
+}
+
+fn block_y_extent(block: &oximd_core::StructuredBlockInput) -> (String, f64, f64) {
+    let record = oximd_core::StructuredBlockRecord::from_wire(block);
+    let (_, top, _, bottom) = record.bbox.expect("native blocks carry a bbox");
+    (record.text, top, bottom)
+}
+
+#[test]
+fn a_malformed_operator_does_not_drop_the_rest_of_the_page() {
+    let text = text_of(extract_stream(
+        b"BT /F1 12 Tf 72 700 Td (Before the bad operator.) Tj (x) (y) (z) \" 0 -20 Td (After it.) Tj ET",
+    ));
+    assert!(text.contains("Before the bad operator."), "{text}");
+    assert!(text.contains("After it."), "{text}");
+}
+
+#[test]
+fn block_bboxes_are_screen_down_from_the_page_top() {
+    let pages = extract_stream_with_page_boxes(
+        b"BT /F1 12 Tf 40 500 Td (Top line.) Tj 0 -400 Td (Bottom line.) Tj ET",
+        1,
+        vec![("MediaBox", rect([0, 0, 420, 595]))],
+        Vec::new(),
+    );
+    assert_eq!(
+        pages[0].iter().map(block_y_extent).collect::<Vec<_>>(),
+        vec![
+            ("Top line.".to_string(), 83.0, 95.0),
+            ("Bottom line.".to_string(), 483.0, 495.0),
+        ]
+    );
+}
+
+#[test]
+fn crop_box_and_inherited_media_box_define_the_page_top() {
+    let pages = extract_stream_with_page_boxes(
+        b"BT /F1 10 Tf 50 700 Td (Cropped page.) Tj ET",
+        1,
+        vec![("CropBox", rect([0, 0, 612, 750]))],
+        vec![("MediaBox", rect([0, 0, 612, 792]))],
+    );
+    assert_eq!(
+        block_y_extent(&pages[0][0]),
+        ("Cropped page.".to_string(), 40.0, 50.0)
+    );
+}
+
+#[test]
+fn inherited_media_box_defines_the_page_top() {
+    let pages = extract_stream_with_page_boxes(
+        b"BT /F1 10 Tf 50 700 Td (Inherited box.) Tj ET",
+        1,
+        Vec::new(),
+        vec![("MediaBox", rect([0, 0, 612, 792]))],
+    );
+    assert_eq!(
+        block_y_extent(&pages[0][0]),
+        ("Inherited box.".to_string(), 82.0, 92.0)
+    );
+}
+
 #[test]
 fn audit_snapshot_control_visible_text() {
     assert_eq!(
@@ -89,9 +193,9 @@ fn ai_structure_preserves_span_geometry_style_and_spacing() {
     assert_eq!(block.text, "fidelity word");
     let spans = &block.lines[0].spans;
     assert_eq!(spans.len(), 3);
-    assert_eq!(spans[0].bbox, Some((40.0, 700.0, 52.0, 712.0)));
-    assert_eq!(spans[1].bbox, Some((52.0, 700.0, 88.0, 712.0)));
-    assert_eq!(spans[2].bbox, Some((94.0, 700.0, 118.0, 712.0)));
+    assert_eq!(spans[0].bbox, Some((40.0, 80.0, 52.0, 92.0)));
+    assert_eq!(spans[1].bbox, Some((52.0, 80.0, 88.0, 92.0)));
+    assert_eq!(spans[2].bbox, Some((94.0, 80.0, 118.0, 92.0)));
     assert!(spans[2].bold);
     assert_eq!(
         spans.iter().map(|s| s.text.as_str()).collect::<String>(),
@@ -161,9 +265,182 @@ fn ai_structure_tables_preserve_surrounding_text_without_duplicates() {
 }
 
 #[test]
+fn a_borderless_table_of_measured_values_is_found() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (Tube) Tj 90 0 Td (Water) Tj 90 0 Td (Sugar) Tj           -180 -14 Td (1) Tj 90 0 Td (*8 ml) Tj 90 0 Td (6 ml) Tj           -180 -14 Td (2) Tj 90 0 Td (*12 ml) Tj 90 0 Td (0 ml) Tj           -180 -14 Td (3) Tj 90 0 Td (6 ml) Tj 90 0 Td (*2 ml) Tj ET",
+    );
+    let tables = crate::detect_tables_on_page(&pages[0]);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[2], vec!["2", "*12 ml", "0 ml"]);
+}
+
+#[test]
+fn a_centred_heading_row_joins_the_borderless_table_below() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 64 700 Td (Tube no.) Tj 84 0 Td (Water) Tj 90 0 Td (Sugar) Tj           -166 -14 Td (1) Tj 90 0 Td (8 ml) Tj 90 0 Td (6 ml) Tj           -180 -14 Td (2) Tj 90 0 Td (12 ml) Tj 90 0 Td (0 ml) Tj           -180 -14 Td (3) Tj 90 0 Td (6 ml) Tj 90 0 Td (2 ml) Tj ET",
+    );
+    let tables = crate::detect_tables_on_page(&pages[0]);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[0], vec!["Tube no.", "Water", "Sugar"]);
+    assert_eq!(tables[0].cells.len(), 4);
+}
+
+#[test]
+fn spaced_out_phrases_are_not_values() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (First) Tj 90 0 Td (a longer phrase of words) Tj           -90 -14 Td (Second) Tj 90 0 Td (another phrase of words) Tj           -90 -14 Td (Third) Tj 90 0 Td (one more phrase of words) Tj ET",
+    );
+    assert!(crate::detect_tables_on_page(&pages[0]).is_empty());
+}
+
+#[test]
 fn ai_structure_indented_paragraphs_are_not_a_page_wide_table() {
     let pages = extract_stream(b"BT /F1 12 Tf 40 740 Td (Overview) Tj 20 -30 Td (One paragraph.) Tj -20 -30 Td (Details) Tj 20 -30 Td (Another paragraph.) Tj -20 -30 Td (Summary) Tj 20 -30 Td (Final paragraph.) Tj ET");
     assert!(crate::detect_tables_on_page(&pages[0]).is_empty());
+}
+
+#[test]
+fn standard_14_font_without_widths_uses_builtin_metrics() {
+    let pages =
+        extract_stream(b"BT /F4 10 Tf 40 700 Td (Hello) Tj ET BT /F5 10 Tf 40 600 Td (Wide) Tj ET");
+    let first = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let second = oximd_core::StructuredBlockRecord::from_wire(&pages[0][1]);
+    let end_x = |block: &oximd_core::StructuredBlockRecord| block.lines[0].spans[0].bbox.unwrap().2;
+    assert!(
+        (end_x(&first) - 62.78).abs() < 0.01,
+        "{:?}",
+        first.lines[0].spans
+    );
+    assert!(
+        (end_x(&second) - 62.78).abs() < 0.01,
+        "{:?}",
+        second.lines[0].spans
+    );
+}
+
+#[test]
+fn two_column_rows_become_column_blocks_in_reading_order() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf \
+          40 740 Td (Intro sentence that runs across the full width of this page here.) Tj \
+          0 -30 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj \
+          -280 -100 Td (Outro.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Intro sentence that runs across the full width of this page here.",
+            "The left column opens and\nkeeps the sentence going on\nuntil it stops right here.",
+            "The right column opens and\nkeeps its own sentence going\nuntil it also stops here.",
+            "Outro.",
+        ]
+    );
+    let right = oximd_core::StructuredBlockRecord::from_wire(&pages[0][2]);
+    assert_eq!(right.bbox.unwrap().0, 320.0);
+}
+
+#[test]
+fn headings_side_by_side_over_two_columns_stay_with_their_column() {
+    let pages = extract_stream(
+        b"BT /F1 16 Tf 40 740 Td (1. Left Topic) Tj 280 0 Td (2. Right Topic) Tj ET \
+          BT /F1 12 Tf 40 712 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "1. Left Topic",
+            "The left column opens and\nkeeps the sentence going on\nuntil it stops right here.",
+            "2. Right Topic",
+            "The right column opens and\nkeeps its own sentence going\nuntil it also stops here.",
+        ]
+    );
+}
+
+#[test]
+fn a_narrow_gutter_still_separates_columns() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 740 Td (A heading line that crosses the gutter of the page) Tj \
+          0 -24 Td (Left one alpha words here) Tj 131 0 Td (Right one alpha words here) Tj \
+          -131 -12 Td (Left two betas words here) Tj 131 0 Td (Right two betas words here) Tj \
+          -131 -12 Td (Left six gamma words here) Tj 131 0 Td (Right six gamma words here) Tj \
+          -131 -12 Td (Left ten delta words here) Tj 131 0 Td (Right ten delta words) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "A heading line that crosses the gutter of the page",
+            "Left one alpha words here\nLeft two betas words here\nLeft six gamma words here\nLeft ten delta words here",
+            "Right one alpha words here\nRight two betas words here\nRight six gamma words here\nRight ten delta words",
+        ]
+    );
+}
+
+#[test]
+fn justified_word_gaps_that_line_up_are_not_a_gutter() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td (Left one alpha words here) Tj 131 0 Td (and then more words here) Tj \
+          -131 -12 Td (Left two betas words here) Tj 136 0 Td (and then more words here) Tj \
+          -136 -12 Td (Left six gamma words here) Tj 141 0 Td (and then more words here) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(
+        text.contains("Left one alpha words here and then more words here"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Left six gamma words here and then more words here"),
+        "{text}"
+    );
+}
+
+#[test]
+fn table_rows_are_not_mistaken_for_columns() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td (Planning and design) Tj 191 0 Td (Extensive up-front planning here) Tj \
+          -191 -12 Td (Testing done by developers) Tj 191 0 Td (Developers test their own code) Tj \
+          -191 -12 Td (Deployment of builds) Tj 191 0 Td (Formal deployment procedure) Tj \
+          -191 -12 Td (Change control for the team) Tj 191 0 Td (Informal change control) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(
+        text.contains("Planning and design Extensive up-front planning here"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Change control for the team Informal change control"),
+        "{text}"
+    );
+}
+
+#[test]
+fn tightly_tracked_words_keep_their_spaces() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td \
+          [(I)12.9 (t)-209 (ma)23.2 (y)-197.2 (of)-197.2 (c)14.1 (ou)23.6 (r)13.7 (se)-195.4 (b)11.4 (e)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "It may of course be");
+}
+
+#[test]
+fn single_wide_gap_line_is_not_split_into_columns() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (Some words on the left.) Tj 280 0 Td (Some words on the right.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+    assert_eq!(
+        pages[0][0].1,
+        "Some words on the left. Some words on the right."
+    );
 }
 
 #[test]
@@ -222,13 +499,799 @@ fn encrypted_pdf_reports_unsupported_scheme() {
         "/../../fixtures/pdf-regression/dummy-encrypted.pdf"
     );
     let error = crate::probe_page_signals(path, None, 1).unwrap_err();
-    assert!(
-        error.contains("encryption scheme that is not supported"),
-        "{error}"
-    );
+    assert!(matches!(error, Error::UnsupportedEncryption), "{error}");
     let error = crate::extract_document_bundle(path, Some("123456"), 1).unwrap_err();
-    assert!(
-        error.contains("encryption scheme that is not supported"),
-        "{error}"
+    assert!(matches!(error, Error::UnsupportedEncryption), "{error}");
+}
+
+#[test]
+fn open_errors_say_what_went_wrong() {
+    let dir = std::env::temp_dir().join(format!("oximd-open-errors-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("missing.pdf");
+    assert!(matches!(
+        crate::open_document(missing.to_str().unwrap(), None),
+        Err(Error::NotFound(_))
+    ));
+    let not_pdf = dir.join("notes.pdf");
+    std::fs::write(&not_pdf, b"PK a zip archive renamed to pdf").unwrap();
+    assert!(matches!(
+        crate::open_document(not_pdf.to_str().unwrap(), None),
+        Err(Error::NotPdf)
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn text_after_an_inline_image_is_extracted() {
+    let mut stream = b"BT /F1 12 Tf 40 700 Td (Before the image.) Tj ET\n".to_vec();
+    stream.extend_from_slice(b"q 100 0 0 2 40 650 cm BI /IM true /W 1 /H 1 /BPC 1 ID ");
+    stream.extend_from_slice(&[0x00, 0xff, b'E', b'I', 0x0a, b')']);
+    stream.extend_from_slice(b"\nEI Q\nBT /F1 12 Tf 40 600 Td (After the image.) Tj ET");
+    assert_eq!(
+        text_of(extract_stream(&stream)),
+        "Before the image.\nAfter the image."
+    );
+}
+
+#[test]
+fn inline_image_markers_inside_strings_are_text() {
+    assert_eq!(
+        text_of(extract_stream(
+            b"BT /F1 12 Tf 40 700 Td (BI ID EI) Tj 0 -20 Td (Next line.) Tj ET"
+        )),
+        "BI ID EI\nNext line."
+    );
+}
+
+fn table_grids(pages: &[Vec<oximd_core::StructuredBlockInput>]) -> Vec<Vec<Vec<String>>> {
+    pages
+        .iter()
+        .flatten()
+        .filter_map(|block| oximd_core::StructuredBlockRecord::from_wire(block).table_grid)
+        .collect()
+}
+
+const RULED_TABLE: &[u8] = b"BT /F1 10 Tf 72 730 Td (Prices this week.) Tj ET
+0.5 w 72 640 300 60 re S
+72 680 m 372 680 l 72 660 m 372 660 l S
+171.75 640 0.5 60 re f 271.75 640 0.5 60 re f
+BT /F1 10 Tf 76 686 Td (Name) Tj 100 0 Td (Qty) Tj 100 0 Td (Price) Tj ET
+BT /F1 10 Tf 76 666 Td (Apple) Tj 100 0 Td (3) Tj 100 0 Td (1.20) Tj ET
+BT /F1 10 Tf 76 646 Td (Pear) Tj 100 0 Td (5) Tj 100 0 Td (0.80) Tj ET
+BT /F1 10 Tf 72 610 Td (Prices change daily.) Tj ET";
+
+#[test]
+fn ruled_grid_becomes_a_table_in_reading_order() {
+    let pages = extract_stream(RULED_TABLE);
+    let grid = |rows: &[[&str; 3]]| -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+            .collect()
+    };
+    assert_eq!(
+        table_grids(&pages),
+        vec![grid(&[
+            ["Name", "Qty", "Price"],
+            ["Apple", "3", "1.20"],
+            ["Pear", "5", "0.80"],
+        ])]
+    );
+    let texts: Vec<String> = pages[0]
+        .iter()
+        .map(|block| oximd_core::StructuredBlockRecord::from_wire(block).text)
+        .collect();
+    assert_eq!(texts.first().map(String::as_str), Some("Prices this week."));
+    assert_eq!(
+        texts.last().map(String::as_str),
+        Some("Prices change daily.")
+    );
+    assert_eq!(texts.len(), 3);
+}
+
+#[test]
+fn framed_text_box_is_not_a_table() {
+    let pages = extract_stream(
+        b"0.5 w 72 600 300 100 re S 72 680 m 372 680 l S
+BT /F1 10 Tf 80 686 Td (Note) Tj ET
+BT /F1 10 Tf 80 660 Td (Keep the receipt until the warranty ends.) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn bar_chart_is_not_a_table() {
+    let pages = extract_stream(
+        b"72 600 m 372 600 l S 72 600 m 72 700 l S
+100 600 30 80 re f 160 600 30 40 re f 220 600 30 60 re f
+BT /F1 10 Tf 105 685 Td (80) Tj 60 -40 Td (40) Tj 60 20 Td (60) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn shaded_rows_and_column_rules_form_a_table() {
+    let pages = extract_stream(
+        b"0.9 g 72 680 300 20 re f 72 640 300 20 re f 0 g
+0.25 w 172 700 m 172 620 l S 272 700 m 272 620 l S
+BT /F1 10 Tf 76 686 Td (Region) Tj 100 0 Td (Sites) Tj 100 0 Td (Staff) Tj ET
+BT /F1 10 Tf 76 666 Td (North) Tj 100 0 Td (12) Tj 100 0 Td (340) Tj ET
+BT /F1 10 Tf 76 646 Td (South) Tj 100 0 Td (9) Tj 100 0 Td (215) Tj ET
+BT /F1 10 Tf 76 626 Td (East) Tj 100 0 Td (4) Tj 100 0 Td (88) Tj ET",
+    );
+    let grids = table_grids(&pages);
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0].len(), 4);
+    assert_eq!(grids[0][3], vec!["East", "4", "88"]);
+}
+
+#[test]
+fn bar_chart_with_value_labels_inside_the_plot_is_not_a_table() {
+    let pages = extract_stream(
+        b"72 600 m 372 600 l S 72 600 m 72 700 l S
+100 600 30 80 re f 130 600 30 40 re f 160 600 30 60 re f 190 600 30 20 re f
+BT /F1 8 Tf 105 683 Td (80) Tj 30 -40 Td (40) Tj 30 20 Td (60) Tj 30 -40 Td (20) Tj ET
+BT /F1 8 Tf 100 590 Td (Q1) Tj 30 0 Td (Q2) Tj 30 0 Td (Q3) Tj 30 0 Td (Q4) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+fn single_page_document(
+    resources: impl FnOnce(&mut Document) -> lopdf::Dictionary,
+    content: &[u8],
+) -> (Document, lopdf::ObjectId) {
+    let mut doc = Document::with_version("1.7");
+    let resources = resources(&mut doc);
+    let pages = doc.new_object_id();
+    let contents = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "Contents" => contents,
+        "Resources" => resources, "MediaBox" => rect([0, 0, 612, 792]),
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(
+            dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] },
+        ),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    (doc, page)
+}
+
+fn extract_page_with_resources(
+    resources: impl FnOnce(&mut Document) -> lopdf::Dictionary,
+    content: &[u8],
+) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+    extract_saved(single_page_document(resources, content).0, 1)
+}
+
+fn signals_of(
+    resources: impl FnOnce(&mut Document) -> lopdf::Dictionary,
+    content: &[u8],
+) -> crate::PageExtractSignals {
+    let (doc, page) = single_page_document(resources, content);
+    crate::extract::measure_page_signals(&doc, page).unwrap()
+}
+
+fn image_resources(doc: &mut Document) -> lopdf::Dictionary {
+    let image = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![0],
+    ));
+    dictionary! {
+        "Font" => dictionary! { "F1" => helvetica() },
+        "XObject" => dictionary! { "Im1" => image },
+    }
+}
+
+fn helvetica() -> lopdf::Dictionary {
+    dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    }
+}
+
+#[test]
+fn form_xobject_uses_its_own_fonts_and_matrix() {
+    let form = Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => rect([0, 0, 300, 100]),
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 100.into(), 0.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F9" => helvetica() } },
+        },
+        b"BT /F9 12 Tf 0 700 Td (Inside the form.) Tj ET".to_vec(),
+    );
+    let pages = extract_page_with_resources(
+        |doc| dictionary! { "XObject" => dictionary! { "Fm1" => doc.add_object(form) } },
+        b"q /Fm1 Do Q",
+    );
+    let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    assert_eq!(record.text, "Inside the form.");
+    assert_eq!(record.bbox.map(|bbox| bbox.0), Some(100.0));
+}
+
+#[test]
+fn missing_xobject_does_not_lose_the_page() {
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! { "F1" => helvetica() },
+                "XObject" => dictionary! { "Gone" => Object::Reference((999, 0)) },
+            }
+        },
+        b"/Gone Do BT /F1 12 Tf 72 700 Td (Still here.) Tj ET",
+    );
+    assert_eq!(text_of(pages), "Still here.");
+}
+
+#[test]
+fn text_matrix_scale_sets_the_font_size() {
+    let pages =
+        extract_stream(b"BT /F1 1 Tf 12 0 0 12 72 700 Tm [(Ker)-30(ning)-250(works)] TJ ET");
+    let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    assert_eq!(record.text, "Kerning works");
+    assert_eq!(record.line_sizes, vec![12.0]);
+}
+
+#[test]
+fn current_transformation_scale_sets_the_font_size() {
+    let pages = extract_stream(b"q 2 0 0 2 0 0 cm BT /F1 5 Tf 36 350 Td (Scaled) Tj ET Q");
+    let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    assert_eq!(record.line_sizes, vec![10.0]);
+    assert_eq!(record.bbox.map(|bbox| bbox.3 - bbox.1), Some(10.0));
+}
+
+#[test]
+fn word_gaps_follow_glyph_geometry_not_space_characters() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (b) Tj 3 Tc (y) Tj 0 Tc -5 Tw (cal ling) Tj 0 Tw ( the) Tj ET",
+    );
+    assert_eq!(text_of(pages), "by calling the");
+}
+
+#[test]
+fn char_spacing_wide_enough_for_a_word_gap_separates_words() {
+    let pages = extract_stream(b"BT /F1 10 Tf 72 700 Td 2.5 Tc (go) Tj ET");
+    assert_eq!(text_of(pages), "g o");
+}
+
+#[test]
+fn type3_widths_are_scaled_by_the_font_matrix() {
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F3" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type3",
+                        "FontMatrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+                        "FontBBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+                        "FirstChar" => 97,
+                        "LastChar" => 99,
+                        "Widths" => vec![0.5.into(), 0.5.into(), 0.5.into()],
+                        "Encoding" => dictionary! {
+                            "Type" => "Encoding",
+                            "Differences" => vec![97.into(), "a".into(), "b".into(), "c".into()],
+                        },
+                        "CharProcs" => dictionary! {},
+                        "Resources" => dictionary! {},
+                    },
+                },
+            }
+        },
+        b"BT /F3 1 Tf 12 0 0 12 72 700 Tm [(a) 30 (b) 30 (c) -400 (a)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "abc a");
+}
+
+#[test]
+fn sampled_pages_spread_across_the_document() {
+    assert_eq!(crate::extract::sample_page_indexes(120, 3), vec![0, 40, 80]);
+    assert_eq!(crate::extract::sample_page_indexes(2, 3), vec![0, 1]);
+    assert_eq!(crate::extract::sample_page_indexes(1, 3), vec![0]);
+    assert!(crate::extract::sample_page_indexes(0, 3).is_empty());
+}
+
+fn page_signals(text_chars: usize, image_coverage: f64) -> crate::PageExtractSignals {
+    crate::PageExtractSignals {
+        text_op_count: text_chars / 40,
+        image_op_count: usize::from(image_coverage > 0.0),
+        inline_images: 0,
+        image_coverage,
+        invisible_show_count: 0,
+        show_count: text_chars / 40,
+        text_chars,
+        replacement_chars: 0,
+    }
+}
+
+#[test]
+fn one_cover_page_does_not_make_the_sample_scanned() {
+    let cover_then_text = [
+        page_signals(28, 0.9),
+        page_signals(2400, 0.0),
+        page_signals(3100, 0.0),
+    ];
+    assert!(!crate::sample_needs_ocr(&cover_then_text));
+    let mostly_images = [
+        page_signals(0, 1.0),
+        page_signals(12, 0.9),
+        page_signals(2400, 0.0),
+    ];
+    assert!(crate::sample_needs_ocr(&mostly_images));
+    assert!(crate::sample_needs_ocr(&[page_signals(0, 1.0)]));
+    assert!(crate::sample_needs_ocr(&[]));
+}
+
+#[test]
+fn a_blank_page_does_not_need_ocr() {
+    let signals = signals_of(|_| dictionary! {}, b"");
+    assert!(!signals.likely_needs_ocr());
+}
+
+#[test]
+fn a_page_covered_by_an_image_without_text_needs_ocr() {
+    let signals = signals_of(image_resources, b"q 612 0 0 792 0 0 cm /Im1 Do Q");
+    assert!(signals.image_coverage > 0.99);
+    assert!(signals.likely_needs_ocr());
+}
+
+#[test]
+fn a_small_logo_beside_a_short_title_does_not_need_ocr() {
+    let signals = signals_of(
+        image_resources,
+        b"q 60 0 0 60 72 700 cm /Im1 Do Q BT /F1 18 Tf 150 720 Td (Annual Report) Tj ET",
+    );
+    assert!(signals.image_coverage < 0.02);
+    assert!(!signals.likely_needs_ocr());
+}
+
+#[test]
+fn text_drawn_inside_a_form_counts_as_native_text() {
+    let signals = signals_of(
+        |doc| {
+            let form = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form", "BBox" => rect([0, 0, 612, 792]),
+                    "Resources" => dictionary! { "Font" => dictionary! { "F9" => helvetica() } },
+                },
+                b"BT /F9 11 Tf 72 700 Td (A full paragraph of real text drawn by a form XObject.) Tj ET"
+                    .to_vec(),
+            ));
+            dictionary! { "XObject" => dictionary! { "Fm1" => form } }
+        },
+        b"/Fm1 Do",
+    );
+    assert!(signals.text_chars > 40);
+    assert!(!signals.likely_needs_ocr());
+}
+
+#[test]
+fn a_page_sized_inline_image_without_text_needs_ocr() {
+    let signals = signals_of(
+        |_| dictionary! {},
+        b"q 612 0 0 792 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI Q",
+    );
+    assert_eq!(signals.inline_images, 1);
+    assert!(signals.image_coverage > 0.99);
+    assert!(signals.likely_needs_ocr());
+}
+
+#[test]
+fn tab_and_no_break_space_glyphs_become_plain_spaces() {
+    let pages = extract_stream(b"BT /F1 10 Tf 72 700 Td (if\tx\t\tx\xa0=\xa01;) Tj ET");
+    assert_eq!(text_of(pages), "if x x = 1;");
+}
+
+#[test]
+fn ligature_glyphs_decode_to_plain_letters() {
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Times-Roman",
+                        "Encoding" => dictionary! {
+                            "Type" => "Encoding",
+                            "BaseEncoding" => "WinAnsiEncoding",
+                            "Differences" => vec![
+                                128.into(),
+                                Object::Name(b"fi".to_vec()),
+                                Object::Name(b"fl".to_vec()),
+                                Object::Name(b"uniFB00".to_vec()),
+                            ],
+                        },
+                    },
+                },
+            }
+        },
+        b"BT /F1 10 Tf 72 700 Td (\x80nd the \x81ow of e\x82ort) Tj ET",
+    );
+    assert_eq!(text_of(pages), "find the flow of effort");
+}
+
+fn embedded_font(base_font: &str, widths: Vec<Object>) -> lopdf::Dictionary {
+    dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base_font,
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 32,
+        "Widths" => widths,
+    }
+}
+
+fn monospace_flags(font: lopdf::Dictionary, text: &[u8]) -> Vec<bool> {
+    let mut content = b"BT /F1 9 Tf 72 700 Td (".to_vec();
+    content.extend_from_slice(text);
+    content.extend_from_slice(b") Tj ET");
+    let pages = extract_page_with_resources(
+        move |_| dictionary! { "Font" => dictionary! { "F1" => font } },
+        &content,
+    );
+    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    block.lines[0]
+        .spans
+        .iter()
+        .map(|span| span.is_monospace)
+        .collect()
+}
+
+#[test]
+fn a_font_whose_glyphs_share_one_width_is_monospace() {
+    let widths = (32..127).map(|_| Object::Integer(600)).collect();
+    let flags = monospace_flags(embedded_font("ABCDEF+Lexicon", widths), b"def f(x):");
+    assert!(!flags.is_empty() && flags.iter().all(|&mono| mono));
+}
+
+#[test]
+fn a_proportional_font_is_not_monospace() {
+    let widths = (32..127)
+        .map(|code| Object::Integer(if code == 105 || code == 108 { 278 } else { 556 }))
+        .collect();
+    let flags = monospace_flags(embedded_font("ABCDEF+Lexicon", widths), b"little");
+    assert!(flags.iter().all(|&mono| !mono));
+}
+
+#[test]
+fn monospace_runs_of_spaces_keep_code_indentation() {
+    let pages = extract_stream(
+        b"BT /F3 10 Tf 12 TL 72 700 Td (fn main() {) Tj T* (    let x = 1;) Tj T* (}) Tj ET",
+    );
+    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    assert_eq!(block.raw_lines, ["fn main() {", "    let x = 1;", "}"]);
+}
+
+#[test]
+fn proportional_runs_of_spaces_collapse() {
+    let pages = extract_stream(b"BT /F4 10 Tf 72 700 Td (wide    gap) Tj ET");
+    assert_eq!(pages[0][0].1, "wide gap");
+}
+
+fn block_texts(pages: &[Vec<oximd_core::StructuredBlockInput>]) -> Vec<String> {
+    pages[0].iter().map(|block| block.1.clone()).collect()
+}
+
+#[test]
+fn a_first_line_indent_starts_a_new_paragraph() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (The first paragraph runs on) Tj 0 -12 Td (and ends here.) Tj \
+          15 -12 Td (A second paragraph starts) Tj -15 -12 Td (on the next line.) Tj ET",
+    );
+    assert_eq!(
+        block_texts(&pages),
+        [
+            "The first paragraph runs on\nand ends here.",
+            "A second paragraph starts\non the next line."
+        ]
+    );
+}
+
+#[test]
+fn a_hanging_list_indent_stays_in_its_item() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (- An item that wraps) Tj 15 -12 Td (onto a second line) Tj \
+          -15 -12 Td (- Another item) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+}
+
+#[test]
+fn indented_code_lines_stay_in_one_block() {
+    let pages = extract_stream(
+        b"BT /F3 10 Tf 72 700 Td (fn main() {) Tj 24 -12 Td (let x = 1;) Tj -24 -12 Td (}) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+}
+
+#[test]
+fn syntax_highlighted_bold_code_lines_stay_in_one_block() {
+    let pages = extract_stream(
+        b"BT /F6 10 Tf 72 700 Td ($ cargo run) Tj /F3 10 Tf 0 -12 Td (   Updating index) Tj           /F6 10 Tf 0 -12 Td (fn main_loop() {) Tj /F3 10 Tf 0 -12 Td (}) Tj ET",
+    );
+    assert_eq!(block_texts(&pages).len(), 1, "{:?}", block_texts(&pages));
+}
+
+#[test]
+fn a_wider_gap_after_a_finished_sentence_starts_a_paragraph() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (One line of prose) Tj 0 -12 Td (and another line) Tj \
+          0 -12 Td (ends the paragraph.) Tj 0 -17 Td (The next one begins) Tj \
+          0 -12 Td (after a little space) Tj 0 -12 Td (and goes on) Tj 0 -12 Td (to the end.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2);
+    assert!(pages[0][1].1.starts_with("The next one begins"));
+}
+
+#[test]
+fn a_wider_gap_inside_a_sentence_keeps_the_paragraph() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (One line of prose) Tj 0 -12 Td (and another line) Tj \
+          0 -12 Td (that keeps going) Tj 0 -17 Td (past a taller line) Tj \
+          0 -12 Td (and goes on) Tj 0 -12 Td (to the end.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+}
+
+#[test]
+fn a_table_with_a_wrapped_header_is_not_mistaken_for_columns() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td (Observed returns on the firm's) Tj 240 0 Td (Observed returns on a new investment) Tj \
+          -240 -12 Td (portfolio over time) Tj 240 0 Td (for the firm in question) Tj \
+          -240 -20 Td (2012 10%) Tj 240 0 Td (7%) Tj \
+          -240 -20 Td (2013 6%) Tj 240 0 Td (8%) Tj \
+          -240 -20 Td (2014 7%) Tj 240 0 Td (5%) Tj \
+          -240 -20 Td (2015 3%) Tj 240 0 Td (2%) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(text.contains("2013 6% 8%"), "{text}");
+}
+
+#[test]
+fn a_listing_keeps_its_blank_lines_in_one_block() {
+    let pages = extract_stream(
+        b"BT /F3 10 Tf 72 700 Td (int total;) Tj 0 -12 Td (int count;) Tj \
+          0 -24 Td (total = 0;) Tj 0 -12 Td (count = 0;) Tj ET",
+    );
+    let blocks = &pages[0];
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(
+        blocks[0].2,
+        vec!["int total;", "int count;", "", "total = 0;", "count = 0;"]
+    );
+}
+
+#[test]
+fn a_wide_break_still_ends_a_listing() {
+    let pages = extract_stream(
+        b"BT /F3 10 Tf 72 700 Td (int total;) Tj 0 -12 Td (int count;) Tj \
+          0 -60 Td (total = 0;) Tj 0 -12 Td (count = 0;) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2);
+}
+
+fn expected_grid(rows: &[[&str; 3]]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+        .collect()
+}
+
+#[test]
+fn cell_shading_inset_from_the_borders_adds_no_columns() {
+    let pages = extract_stream(
+        b"0.9 g 77 662 90 13 re f* 177 662 90 13 re f* 277 662 90 13 re f*
+0 g 72 640 300 0.5 re f* 72 660 300 0.5 re f* 72 680 300 0.5 re f* 72 700 300 0.5 re f*
+72 640 0.5 60 re f* 172 640 0.5 60 re f* 272 640 0.5 60 re f* 372 640 0.5 60 re f*
+BT /F1 10 Tf 80 686 Td (Name) Tj 100 0 Td (Qty) Tj 100 0 Td (Price) Tj ET
+BT /F1 10 Tf 80 666 Td (Apple) Tj 100 0 Td (3) Tj 100 0 Td (1.20) Tj ET
+BT /F1 10 Tf 80 646 Td (Pear) Tj 100 0 Td (5) Tj 100 0 Td (0.80) Tj ET",
+    );
+    assert_eq!(
+        table_grids(&pages),
+        vec![expected_grid(&[
+            ["Name", "Qty", "Price"],
+            ["Apple", "3", "1.20"],
+            ["Pear", "5", "0.80"],
+        ])]
+    );
+}
+
+#[test]
+fn a_table_drawn_only_with_shaded_cells_is_still_found() {
+    let pages = extract_stream(
+        b"0.8 g 72 680 100 20 re f 172 680 100 20 re f 272 680 100 20 re f
+0.95 g 72 660 100 20 re f 172 660 100 20 re f 272 660 100 20 re f
+0.8 g 72 640 100 20 re f 172 640 100 20 re f 272 640 100 20 re f 0 g
+BT /F1 10 Tf 80 686 Td (Name) Tj 100 0 Td (Qty) Tj 100 0 Td (Price) Tj ET
+BT /F1 10 Tf 80 666 Td (Apple) Tj 100 0 Td (3) Tj 100 0 Td (1.20) Tj ET
+BT /F1 10 Tf 80 646 Td (Pear) Tj 100 0 Td (5) Tj 100 0 Td (0.80) Tj ET",
+    );
+    assert_eq!(table_grids(&pages).len(), 1);
+}
+
+#[test]
+fn shaded_panels_holding_running_text_are_not_a_table() {
+    let pages = extract_stream(
+        b"0.9 g 72 600 140 100 re f 222 600 140 100 re f 72 490 140 100 re f 222 490 140 100 re f 0 g
+BT /F1 6 Tf 76 690 Td (A thumbnail of a page holds a paragraph of running text that keeps going on) Tj ET
+BT /F1 6 Tf 226 690 Td (Another thumbnail shows its own paragraph of running text set very small) Tj ET
+BT /F1 6 Tf 76 580 Td (A third panel carries yet another long sentence of ordinary page text) Tj ET
+BT /F1 6 Tf 226 580 Td (The last panel ends the figure with one more long run of body text) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn a_framed_miniature_of_a_page_is_not_a_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 740 Td (The figure below shows sample pages from the collection.) Tj ET
+BT /F1 10 Tf 72 726 Td (Each sample is drawn at a small scale inside a thin frame.) Tj ET
+0.5 w 72 600 300 100 re S 172 600 m 172 700 l S 272 600 m 272 700 l S 72 650 m 372 650 l S
+BT /F1 3 Tf 76 680 Td (tiny page text) Tj 100 0 Td (more tiny text) Tj 100 0 Td (and more) Tj ET
+BT /F1 3 Tf 76 630 Td (tiny page text) Tj 100 0 Td (more tiny text) Tj 100 0 Td (and more) Tj ET
+BT /F1 10 Tf 72 580 Td (The text continues after the figure at the normal size.) Tj ET
+BT /F1 10 Tf 72 566 Td (It keeps going for one more line of ordinary prose.) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn a_grid_reaching_far_off_the_page_is_not_a_table() {
+    let pages = extract_stream(
+        b"0.5 w -20000 640 m 372 640 l S -20000 660 m 372 660 l S -20000 680 m 372 680 l S
+-20000 640 m -20000 680 l S 172 640 m 172 680 l S 372 640 m 372 680 l S
+BT /F1 10 Tf 76 666 Td (Body text runs here) Tj 100 0 Td (and keeps going) Tj ET
+BT /F1 10 Tf 76 646 Td (over two lines) Tj 100 0 Td (of ordinary prose.) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn prose_lines_running_across_a_frame_are_not_a_table() {
+    let pages = extract_stream(
+        b"0.5 w 72 600 300 100 re S 222 600 m 222 700 l S 72 650 m 372 650 l S
+BT /F1 10 Tf 76 680 Td (This sentence runs straight across the middle line of the frame.) Tj ET
+BT /F1 10 Tf 76 666 Td (So does this one, as body text set under a decorative box.) Tj ET
+BT /F1 10 Tf 76 630 Td (A third line of prose also crosses from one side to the other.) Tj ET
+BT /F1 10 Tf 76 616 Td (And the last line keeps running across the divider as well.) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn tagged_elements_split_blocks_and_carry_their_role_through_the_role_map() {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let page = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(500); 256],
+    });
+    let stream = b"/Title <</MCID 0>> BDC BT /F1 10 Tf 72 700 Td (Getting started) Tj ET EMC \
+        /P <</MCID 1>> BDC BT /F1 10 Tf 72 688 Td (Install the tool and run it once.) Tj ET EMC";
+    let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
+    doc.objects.insert(
+        page,
+        Object::Dictionary(dictionary! {
+            "Type" => "Page", "Parent" => pages, "MediaBox" => rect([0, 0, 612, 792]),
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "Contents" => contents,
+        }),
+    );
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)],
+        }),
+    );
+    let title = doc
+        .add_object(dictionary! { "Type" => "StructElem", "S" => "Title", "Pg" => page, "K" => 0 });
+    let body =
+        doc.add_object(dictionary! { "Type" => "StructElem", "S" => "P", "Pg" => page, "K" => 1 });
+    let root = doc.add_object(dictionary! {
+        "Type" => "StructTreeRoot",
+        "K" => vec![Object::Reference(title), Object::Reference(body)],
+        "RoleMap" => dictionary! { "Title" => "H1" },
+    });
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root,
+        "MarkInfo" => dictionary! { "Marked" => true },
+    });
+    doc.trailer.set("Root", catalog);
+
+    let blocks: Vec<(String, Option<String>)> = extract_saved(doc, 1)
+        .into_iter()
+        .flatten()
+        .map(|block| (block.1, block.9))
+        .collect();
+    assert_eq!(
+        blocks,
+        vec![
+            ("Getting started".to_string(), Some("heading:1".to_string())),
+            (
+                "Install the tool and run it once.".to_string(),
+                Some("paragraph".to_string())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn stripes_that_split_one_listing_into_alternating_columns_are_not_a_table() {
+    let pages = extract_stream(
+        b"0.5 w 72 600 300 100 re S 162 600 m 162 700 l S
+0.95 g 72 680 300 20 re f 72 640 300 20 re f 72 600 300 20 re f 0 g
+BT /F1 10 Tf 76 686 Td (def total items:) Tj ET
+BT /F1 10 Tf 170 666 Td (count = 0) Tj ET
+BT /F1 10 Tf 76 646 Td (for item in items:) Tj ET
+BT /F1 10 Tf 170 626 Td (count += item) Tj ET
+BT /F1 10 Tf 76 606 Td (return count) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
+}
+
+#[test]
+fn a_ruled_form_with_an_empty_answer_column_is_a_table() {
+    let pages = extract_stream(
+        b"0.5 w 72 600 300 100 re S 172 600 m 172 700 l S
+72 680 m 372 680 l 72 660 m 372 660 l 72 640 m 372 640 l 72 620 m 372 620 l S
+BT /F1 10 Tf 176 686 Td (Answer) Tj ET
+BT /F1 10 Tf 76 666 Td (Name) Tj ET
+BT /F1 10 Tf 76 646 Td (Date) Tj ET
+BT /F1 10 Tf 76 626 Td (Signature) Tj ET
+BT /F1 10 Tf 76 606 Td (Witness) Tj ET",
+    );
+    assert_eq!(table_grids(&pages).len(), 1);
+}
+
+#[test]
+fn a_contents_page_is_not_a_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (Getting Started) Tj 300 0 Td (1) Tj           -300 -14 Td (Ownership and Borrowing) Tj 300 0 Td (17) Tj           -300 -14 Td (Error Handling) Tj 300 0 Td (42) Tj           -300 -14 Td (Concurrency) Tj 300 0 Td (63) Tj ET",
+    );
+    assert!(crate::detect_tables_on_page(&pages[0]).is_empty());
+}
+
+#[test]
+fn index_columns_are_not_a_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (heap 36) Tj 150 0 Td (literal 82, 84) Tj           -150 -14 Td (iterator 12-14) Tj 150 0 Td (macro 90) Tj           -150 -14 Td (lifetime 51, 58) Tj 150 0 Td (module 7) Tj ET",
+    );
+    assert!(crate::detect_tables_on_page(&pages[0]).is_empty());
+}
+
+#[test]
+fn index_letter_headings_do_not_make_it_a_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (G) Tj 150 0 Td (hash map, 88) Tj           -150 -14 Td (generics, 120) Tj 150 0 Td (heap, 36) Tj           -150 -14 Td (glob imports, 75) Tj 150 0 Td (hygiene, 301) Tj           -150 -14 Td (graph, 64) Tj 150 0 Td (hyper, 210) Tj ET",
+    );
+    assert!(crate::detect_tables_on_page(&pages[0]).is_empty());
+}
+
+#[test]
+fn text_parked_off_the_page_is_dropped() {
+    let pages = extract_stream(
+        b"BT /F1 20 Tf -500 740 Td (Left Half Of The Spread) Tj ET           BT /F1 20 Tf 160 740 Td (2. Section Title) Tj ET",
+    );
+    assert_eq!(text_of(pages), "2. Section Title");
+}
+
+#[test]
+fn a_heading_in_small_capitals_is_not_merged_into_the_paragraph_below() {
+    let pages = extract_stream(
+        b"BT /F1 14 Tf 72 740 Td (3. R) Tj /F1 11 Tf (ESULTS AND ) Tj /F1 14 Tf (F) Tj /F1 11 Tf (INDINGS) Tj ET \
+          BT /F1 11 Tf 72 716 Td (Partners were asked to describe what changed.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "3. RESULTS AND FINDINGS",
+            "Partners were asked to describe what changed.",
+        ]
     );
 }

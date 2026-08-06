@@ -1,21 +1,21 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use oximd_core::Error;
+
 pub fn render_pages_png(
     input_pdf: &str,
     pdf_password: Option<&str>,
     page_indexes: &[usize],
     dpi: i32,
     tmpdir: &Path,
-) -> Result<Vec<(usize, String)>, String> {
-    let pdftoppm = find_pdftoppm().ok_or_else(|| {
-        "pdftoppm not found (install Poppler/MiKTeX) for native OCR raster".to_string()
-    })?;
-    let _ = pdf_password;
+) -> Result<Vec<(usize, String)>, Error> {
+    let pdftoppm = find_pdftoppm().ok_or(Error::MissingTool("pdftoppm"))?;
+    let password = pdf_password.filter(|password| !password.is_empty());
     let dpi = dpi.max(36);
     let mut out = Vec::new();
     let pages: Vec<usize> = if page_indexes.is_empty() {
-        let count = pdf_page_count(input_pdf)?;
+        let count = pdf_page_count(input_pdf, password)?;
         (0..count).collect()
     } else {
         let mut pages = page_indexes.to_vec();
@@ -25,7 +25,11 @@ pub fn render_pages_png(
     };
     for page_index in pages {
         let prefix = tmpdir.join(format!("native_ocr_{page_index}"));
-        let status = Command::new(&pdftoppm)
+        let mut command = Command::new(&pdftoppm);
+        if let Some(password) = password {
+            command.args(["-upw", password]);
+        }
+        let status = command
             .args([
                 "-png",
                 "-r",
@@ -38,28 +42,33 @@ pub fn render_pages_png(
                 input_pdf,
                 prefix.to_string_lossy().as_ref(),
             ])
-            .status()
-            .map_err(|err| err.to_string())?;
+            .status()?;
         if !status.success() {
-            return Err(format!("pdftoppm failed for page {}", page_index + 1));
+            return Err(Error::Ocr(format!(
+                "pdftoppm failed on page {}",
+                page_index + 1
+            )));
         }
         let image_path = PathBuf::from(format!("{}.png", prefix.to_string_lossy()));
         if !image_path.is_file() {
-            return Err(format!("missing raster {}", image_path.display()));
+            return Err(Error::Ocr(format!(
+                "pdftoppm wrote no image for page {}",
+                page_index + 1
+            )));
         }
         out.push((page_index, image_path.to_string_lossy().to_string()));
     }
     Ok(out)
 }
 
-pub fn prepare_ocr_input_copy(input_pdf: &str, tmpdir: &Path) -> Result<String, String> {
+pub fn prepare_ocr_input_copy(input_pdf: &str, tmpdir: &Path) -> Result<String, Error> {
     let dest = tmpdir.join("ocr_input.pdf");
-    std::fs::copy(input_pdf, &dest).map_err(|err| err.to_string())?;
+    std::fs::copy(input_pdf, &dest)?;
     Ok(dest.to_string_lossy().to_string())
 }
 
-fn pdf_page_count(input_pdf: &str) -> Result<usize, String> {
-    let doc = lopdf::Document::load(input_pdf).map_err(|err| err.to_string())?;
+fn pdf_page_count(input_pdf: &str, password: Option<&str>) -> Result<usize, Error> {
+    let doc = crate::open_document(input_pdf, password)?;
     Ok(doc.get_pages().len().max(1))
 }
 

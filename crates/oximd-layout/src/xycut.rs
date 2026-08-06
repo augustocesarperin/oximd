@@ -5,8 +5,6 @@ const MAX_PROJECTION_SIZE: usize = 100_000;
 pub struct XYCutStrategy {
     pub min_spans_for_split: usize,
 
-    pub valley_threshold: f32,
-
     pub min_valley_width: f32,
 }
 
@@ -14,7 +12,6 @@ impl Default for XYCutStrategy {
     fn default() -> Self {
         Self {
             min_spans_for_split: 5,
-            valley_threshold: 0.3,
             min_valley_width: 15.0,
         }
     }
@@ -173,18 +170,12 @@ impl XYCutStrategy {
             return None;
         }
 
-        let peak = profile.density.iter().copied().fold(0.0f32, f32::max);
-        if peak == 0.0 {
-            return None;
-        }
-
-        let threshold = peak * self.valley_threshold;
         let mut valleys = Vec::new();
         let mut in_valley = false;
         let mut valley_start = 0;
 
         for (i, &density) in profile.density.iter().enumerate() {
-            if density < threshold {
+            if density == 0.0 {
                 if !in_valley {
                     valley_start = i;
                     in_valley = true;
@@ -302,6 +293,27 @@ mod tests {
         ];
         let groups = strategy.partition_region(&spans);
         assert_eq!(groups.len(), 1);
+    }
+
+    #[test]
+    fn ragged_lines_of_one_column_keep_their_order() {
+        let strategy = XYCutStrategy::new();
+        let spans = vec![
+            span(0, 148.0, 42.0, 259.0, 61.0),
+            span(1, 148.0, 116.0, 191.0, 8.0),
+            span(2, 148.0, 137.0, 242.0, 61.0),
+            span(3, 148.0, 231.0, 302.0, 51.0),
+            span(4, 148.0, 294.0, 132.0, 51.0),
+            span(5, 148.0, 357.0, 259.0, 9.0),
+            span(6, 395.0, 628.0, 114.0, 9.0),
+        ];
+        let order: Vec<usize> = strategy
+            .partition_region(&spans)
+            .into_iter()
+            .flatten()
+            .map(|span| span.sequence)
+            .collect();
+        assert_eq!(order, vec![0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

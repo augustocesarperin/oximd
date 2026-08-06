@@ -7,6 +7,8 @@ license = "AGPL-3.0-only"
 description = "Owned PDF L1-L2 extract for OxiMD (lopdf + content interpreter)"
 
 [dependencies]
+flate2 = "1.1"
+weezl = "0.1"
 lopdf = "0.34.0"
 rayon = "1.11"
 oximd-core = { path = "../oximd-core" }

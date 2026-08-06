@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod block_kind;
+mod error;
+pub use block_kind::BlockKind;
+pub use error::Error;
+
 mod page_router;
 pub use page_router::{
     OcrDecision, PAGE_ROUTER_SCHEMA_VERSION, PageClass, PageRouteOut, PageRouteSignals,
@@ -116,6 +121,16 @@ pub struct PageClassifierSignals {
     pub invisible_text_ratio: f64,
     #[serde(default)]
     pub replacement_char_ratio: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_coverage: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PageSignals {
+    pub image_count: usize,
+    pub image_coverage: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -140,7 +155,14 @@ pub struct PageAudit {
     pub recommendations: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TextCoverageAudit {
+    pub recall: f64,
+    pub precision: f64,
+    pub pages_with_loss: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DocumentAudit {
     pub confidence: f64,
     #[serde(default)]
@@ -164,6 +186,8 @@ pub struct DocumentAudit {
     pub outline_applied: bool,
     #[serde(default)]
     pub struct_tree_used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_coverage: Option<TextCoverageAudit>,
 }
 
 pub fn compute_readiness_score(audit: &DocumentAudit) -> f64 {
@@ -325,8 +349,6 @@ pub struct ReadRequest {
 pub struct Options {
     pub ocr_mode: String,
     pub ocr_backend: String,
-    #[serde(default = "default_pdf_backend")]
-    pub pdf_backend: String,
     #[serde(default)]
     pub ocr_language: Option<String>,
     #[serde(default)]
@@ -361,10 +383,6 @@ fn default_chunk_merge_peers() -> bool {
     true
 }
 
-fn default_pdf_backend() -> String {
-    "native".to_string()
-}
-
 pub type RenderSpanInput = (String, f64, bool, bool, bool, Option<(f64, f64, f64, f64)>);
 pub type TransformSpanInput = (String, f64);
 pub type TransformLineInput = Vec<TransformSpanInput>;
@@ -395,7 +413,7 @@ pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;
 pub type StructuredPlanItem = (
     usize,
-    String,
+    BlockKind,
     Option<usize>,
     Option<String>,
     usize,
@@ -635,7 +653,11 @@ pub struct StructuredSpanOut {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_coords"
+    )]
     pub bbox: Option<Vec<f64>>,
 }
 
@@ -643,7 +665,9 @@ pub struct StructuredSpanOut {
 pub struct StructuredLineOut {
     pub text: String,
     pub spans: Vec<StructuredSpanOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub math_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub math_tex: Option<String>,
 }
 
@@ -663,12 +687,18 @@ pub struct StructuredBlockOut {
     pub kind: String,
     pub text: String,
     pub lines: Vec<StructuredLineOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading_level: Option<usize>,
     pub heading_line_count: usize,
+    #[serde(serialize_with = "serialize_coords")]
     pub bbox: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<StructuredTableOut>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_path: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_level: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_role: Option<String>,
@@ -708,7 +738,10 @@ pub struct DocumentAstNode {
     pub level: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_coords"
+    )]
     pub bbox: Option<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<StructuredTableOut>,
@@ -725,18 +758,26 @@ pub struct StructuredOutlineEntryOut {
     pub heading_level: usize,
     pub page: usize,
     pub block: usize,
+    #[serde(serialize_with = "serialize_coords")]
     pub bbox: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredMetadataOut {
     pub page_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<String>,
     pub profile: String,
     pub ocr_mode: String,
     pub ocr_backend: String,
     pub preview_only: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_audit_summary"
+    )]
     pub audit: Option<DocumentAudit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_routing: Option<DocumentRoutingProfileOut>,
@@ -754,7 +795,54 @@ pub struct StructuredDocumentOut {
     pub pages: Vec<StructuredPageOut>,
 }
 
-pub const STRUCTURED_DOCUMENT_SCHEMA_VERSION: &str = "oximd.structured.v1";
+fn serialize_coords<S: serde::Serializer>(
+    coords: &Option<Vec<f64>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let rounded = coords.as_ref().map(|values| {
+        values
+            .iter()
+            .map(|value| (value * 1_000_000.0).round() / 1_000_000.0)
+            .collect::<Vec<_>>()
+    });
+    rounded.serialize(serializer)
+}
+
+#[derive(Serialize)]
+struct AuditSummary<'a> {
+    #[serde(flatten)]
+    audit: &'a DocumentAudit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    average_page_confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reliable_page_confidence: Option<f64>,
+    low_confidence_pages: Vec<usize>,
+    confidence_is_adjusted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence_adjustment_reason: Option<&'static str>,
+}
+
+fn serialize_audit_summary<S: serde::Serializer>(
+    audit: &Option<DocumentAudit>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    audit
+        .as_ref()
+        .map(|audit| {
+            let reason = audit_confidence_adjustment_reason(audit);
+            AuditSummary {
+                audit,
+                average_page_confidence: audit_average_page_confidence(audit),
+                reliable_page_confidence: audit_reliable_page_confidence(audit),
+                low_confidence_pages: audit_low_confidence_pages(audit),
+                confidence_is_adjusted: reason.is_some(),
+                confidence_adjustment_reason: reason,
+            }
+        })
+        .serialize(serializer)
+}
+
+pub const STRUCTURED_DOCUMENT_SCHEMA_VERSION: &str = "oximd.structured.v2";
 pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v2";
 pub const AI_RAG_SCHEMA_VERSION: &str = "oximd.ai_rag.v2";
 pub const EMBED_READY_THRESHOLD: f64 = 0.70;
@@ -800,7 +888,11 @@ pub struct AiChunkOut {
     pub heading_source: Option<String>,
     #[serde(default = "default_chunk_region")]
     pub region: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_coords"
+    )]
     pub bbox: Option<Vec<f64>>,
     pub confidence: f64,
     pub warnings: Vec<String>,
@@ -874,7 +966,11 @@ pub struct AiRagChunkOut {
     pub heading_source: Option<String>,
     #[serde(default = "default_chunk_region")]
     pub region: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_coords"
+    )]
     pub bbox: Option<Vec<f64>>,
     pub confidence: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -903,6 +999,7 @@ pub struct LayoutInspectBlock {
     pub lines: Vec<StructuredLineOut>,
     pub heading_level: Option<usize>,
     pub heading_line_count: usize,
+    #[serde(serialize_with = "serialize_coords")]
     pub bbox: Option<Vec<f64>>,
     pub table: Option<StructuredTableOut>,
     pub section_path: Option<Vec<String>>,
@@ -1209,7 +1306,6 @@ impl Default for Options {
         Self {
             ocr_mode: "off".to_string(),
             ocr_backend: "auto".to_string(),
-            pdf_backend: default_pdf_backend(),
             ocr_language: None,
             tesseract_data_dir: None,
             profile: "quality".to_string(),
@@ -1240,7 +1336,6 @@ impl Options {
         let payload = serde_json::json!({
             "ocr_mode": self.ocr_mode,
             "ocr_backend": self.ocr_backend,
-            "pdf_backend": self.pdf_backend,
             "ocr_language": self.ocr_language,
             "tesseract_data_dir": self.tesseract_data_dir,
             "profile": self.profile,
@@ -1328,18 +1423,6 @@ fn normalize_ocr_backend(ocr_backend: Option<&str>) -> Result<String, String> {
     match normalized.as_str() {
         "auto" | "tesseract" => Ok(normalized),
         _ => Err(ocr_backend.unwrap_or_default().to_string()),
-    }
-}
-
-pub fn normalize_pdf_backend(pdf_backend: Option<&str>) -> Result<String, String> {
-    let normalized = match pdf_backend.map(|value| value.trim().to_ascii_lowercase()) {
-        None => default_pdf_backend(),
-        Some(value) if value.is_empty() => default_pdf_backend(),
-        Some(value) => value,
-    };
-    match normalized.as_str() {
-        "native" => Ok(normalized),
-        _ => Err(pdf_backend.unwrap_or_default().to_string()),
     }
 }
 

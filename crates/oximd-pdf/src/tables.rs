@@ -8,6 +8,7 @@ pub struct NativeTable {
     pub bbox: Option<Bbox>,
     pub cells: Vec<Vec<String>>,
     pub score: f64,
+    pub table_type: &'static str,
 }
 
 struct Cell {
@@ -42,13 +43,14 @@ pub fn detect_tables_on_page(page: &[StructuredBlockInput]) -> Vec<NativeTable> 
         .filter_map(|line| positioned_row(&StructuredLineRecord::from_wire(line)))
         .collect();
     rows.sort_by(|a, b| {
-        b.bbox
+        a.bbox
             .1
-            .total_cmp(&a.bbox.1)
+            .total_cmp(&b.bbox.1)
             .then(a.bbox.0.total_cmp(&b.bbox.0))
     });
     let mut tables = Vec::new();
     let mut start = 0;
+    let mut claimed = 0;
     while start < rows.len() {
         if rows[start].cells.len() < 2 {
             start += 1;
@@ -61,14 +63,14 @@ pub fn detect_tables_on_page(page: &[StructuredBlockInput]) -> Vec<NativeTable> 
         let run = &rows[start..end];
         let numeric_rows = run
             .iter()
-            .filter(|row| {
-                row.cells
-                    .iter()
-                    .skip(1)
-                    .any(|cell| numeric_cell(&cell.text))
-            })
+            .filter(|row| row.cells.iter().skip(1).any(|cell| value_cell(&cell.text)))
             .count();
-        if run.len() >= 3 && numeric_rows >= run.len() - 1 {
+        if run.len() >= 3 && numeric_rows >= run.len() - 1 && !lists_page_references(run) {
+            let first = match start.checked_sub(1) {
+                Some(above) if above >= claimed && heads_columns(&rows[above], run) => above,
+                _ => start,
+            };
+            let run = &rows[first..end];
             tables.push(NativeTable {
                 bbox: run.iter().map(|row| row.bbox).reduce(union_bbox),
                 cells: run
@@ -81,7 +83,9 @@ pub fn detect_tables_on_page(page: &[StructuredBlockInput]) -> Vec<NativeTable> 
                     })
                     .collect(),
                 score: numeric_rows as f64 / run.len() as f64,
+                table_type: "spatial",
             });
+            claimed = end;
         }
         start = end;
     }
@@ -126,9 +130,34 @@ fn positioned_row(line: &StructuredLineRecord) -> Option<Row> {
     Some(Row { cells, bbox, size })
 }
 
+fn heads_columns(header: &Row, run: &[Row]) -> bool {
+    let Some(first) = run.first() else {
+        return false;
+    };
+    let gap = first.bbox.1 - header.bbox.1;
+    let extent = |column: usize| {
+        run.iter()
+            .map(|row| row.cells[column].bbox)
+            .fold((f64::MAX, f64::MIN), |(left, right), bbox| {
+                (left.min(bbox.0), right.max(bbox.2))
+            })
+    };
+    header.cells.len() == first.cells.len()
+        && gap > 0.0
+        && gap <= header.size.max(first.size) * 2.5
+        && header.cells.iter().enumerate().all(|(column, cell)| {
+            let after_previous = column
+                .checked_sub(1)
+                .is_none_or(|previous| cell.bbox.0 >= extent(previous).1);
+            let before_next =
+                column + 1 >= first.cells.len() || cell.bbox.2 <= extent(column + 1).0;
+            after_previous && before_next
+        })
+}
+
 fn rows_align(above: &Row, below: &Row) -> bool {
     let size = above.size.max(below.size);
-    let gap = above.bbox.1 - below.bbox.1;
+    let gap = below.bbox.1 - above.bbox.1;
     above.cells.len() == below.cells.len()
         && gap > size * 0.35
         && gap <= size * 2.0
@@ -137,13 +166,43 @@ fn rows_align(above: &Row, below: &Row) -> bool {
         })
 }
 
-fn numeric_cell(text: &str) -> bool {
+fn lists_page_references(run: &[Row]) -> bool {
+    let contents = run.iter().all(|row| row.cells.len() == 2)
+        && run
+            .iter()
+            .map(|row| row.cells[1].text.trim().parse::<u32>().ok())
+            .collect::<Option<Vec<_>>>()
+            .is_some_and(|pages| pages.windows(2).all(|pair| pair[0] <= pair[1]));
+    let cells = run.iter().map(|row| row.cells.len()).sum::<usize>();
+    let entries = run
+        .iter()
+        .flat_map(|row| &row.cells)
+        .filter(|cell| ends_with_page_references(&cell.text))
+        .count();
+    let index = entries * 4 >= cells * 3;
+    contents || index
+}
+
+fn ends_with_page_references(text: &str) -> bool {
+    let text = text.trim();
+    let pages_start = text
+        .char_indices()
+        .rev()
+        .take_while(|&(_, ch)| ch.is_ascii_digit() || matches!(ch, ',' | ' ' | '-' | '\u{2013}'))
+        .last()
+        .map_or(text.len(), |(index, _)| index);
+    let (term, pages) = text.split_at(pages_start);
+    term.chars().any(char::is_alphabetic) && pages.chars().any(|ch| ch.is_ascii_digit())
+}
+
+const MAX_VALUE_CELL_WORDS: usize = 3;
+const MAX_VALUE_CELL_CHARS: usize = 24;
+
+fn value_cell(text: &str) -> bool {
+    let text = text.trim();
     text.chars().any(|ch| ch.is_ascii_digit())
-        && text.chars().all(|ch| {
-            ch.is_ascii_digit()
-                || ch.is_whitespace()
-                || matches!(ch, '.' | ',' | '-' | '+' | '%' | '(' | ')' | '/' | '$')
-        })
+        && text.split_whitespace().count() <= MAX_VALUE_CELL_WORDS
+        && text.chars().count() <= MAX_VALUE_CELL_CHARS
 }
 
 fn union_bbox(a: Bbox, b: Bbox) -> Bbox {
@@ -203,7 +262,7 @@ pub fn apply_tables_to_page(
                     lines: Vec::new(),
                     bbox: table.bbox,
                     table_grid: Some(table.cells.clone()),
-                    table_type: Some("spatial".to_string()),
+                    table_type: Some(table.table_type.to_string()),
                     table_score: table.score,
                     semantic_role: Some("table".to_string()),
                 });

@@ -16,7 +16,7 @@ fn font_page(encoding: Object) -> (Document, ObjectId) {
 
 fn decode(encoding: Object, bytes: &[u8]) -> String {
     let (doc, page) = font_page(encoding);
-    let fonts = unicode::FontMaps::from_page(&doc, page).unwrap();
+    let fonts = unicode::FontMaps::from_page(&doc, page);
     unicode::resolve_show_string(&fonts, "F1", bytes)
 }
 
@@ -83,7 +83,7 @@ fn page_two_order(first_page_order: [i64; 2]) -> Vec<u32> {
     let orders = structure::mcid_reading_order(&doc).unwrap();
     let ranks = &orders[&page2];
     let mut page_two = vec![0, 1];
-    page_two.sort_by_key(|mcid| ranks[mcid]);
+    page_two.sort_by_key(|mcid| ranks[mcid].position);
     page_two
 }
 

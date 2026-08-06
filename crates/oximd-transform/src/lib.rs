@@ -1,6 +1,6 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
-use once_cell::sync::Lazy;
 use oximd_core::{
     StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
     StructuredSpanRecord, TransformBlockInput, TransformBulletBlockPlan, TransformDropBlockPlan,
@@ -10,34 +10,11 @@ use oximd_markdown::is_footer_noise;
 use regex::Regex;
 use strsim::normalized_levenshtein;
 
-static EDGE_PAGE_NUM_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b(?:page|p\.)\s*\d+\b").unwrap());
-static EDGE_NUMBER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\b").unwrap());
-static EDGE_ROMAN_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b[ivxlcdm]{1,8}\b").unwrap());
-static EDGE_ANNUAL_REPORT_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\bannual\s+report\b.*\b20\d{2}\b(?:\s*[-/]\s*(?:20)?\d{2})?").unwrap()
-});
-static EDGE_COMPANY_FOOTER_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(
-        r"(?i)^(?:[A-Za-z][A-Za-z&'./-]*\s+){1,8}(?:Ltd\.?|Limited|Pvt\.?\s+Ltd\.?|Private\s+Limited|LLP|PLC|Inc\.?|Corp\.?|Corporation)$",
-    )
-    .unwrap()
-});
-static STRUCT_ISBN_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\bisbn(?:-1[03])?:?\s*(?:97[89][\s-]?)?[\dXx][\dXx\s-]*").unwrap()
-});
-static STRUCT_URLISH_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?:https?://|www\.|[\w.+-]+@[\w.-]+\.\w+)").unwrap());
-static STRUCT_PRICE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?:US|CAN|EUR|GBP|R\\$)?\s*[$€£]\s*\d").unwrap());
-static STRUCT_COPYRIGHT_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\b(?:copyright|all rights reserved|printed in(?: the)? [a-z ]+)\b").unwrap()
-});
-static STRUCT_PROMO_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\b(?:visit|follow|connect|contact|sales|community|newsletter)\b").unwrap()
-});
-static STRUCT_HANDLE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?:^|[^\w])@[A-Za-z0-9_][A-Za-z0-9_.-]*").unwrap());
+static EDGE_PAGE_NUM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:page|p\.)\s*\d+\b").unwrap());
+static EDGE_NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").unwrap());
+static EDGE_ROMAN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[ivxlcdm]{1,8}\b").unwrap());
 
 const EDGE_FUZZY_CLUSTER_MAX_CANDIDATES: usize = 400;
 
@@ -59,7 +36,6 @@ const LLM_NOISE_PHRASES: &[&str] = &[
 ];
 const EDGE_MATCH_THRESHOLD_NATIVE: f64 = 0.9;
 const EDGE_STRICT_MATCH_NATIVE: f64 = 0.93;
-const EDGE_LOOSE_MATCH_NATIVE: f64 = 0.9;
 const EDGE_TOP_RATIO_SMART_NATIVE: f64 = 0.08;
 const EDGE_BOTTOM_RATIO_SMART_NATIVE: f64 = 0.08;
 const EDGE_TOP_RATIO_LLM_NATIVE: f64 = 0.14;
@@ -72,15 +48,6 @@ struct PreparedTransformBlock {
     bullet_plan: TransformBulletBlockPlan,
     merged_lines: Vec<String>,
     bbox: Option<(f64, f64, f64, f64)>,
-    is_structural_table: bool,
-}
-
-struct FilteredTransformBlock {
-    text: String,
-    line_count: usize,
-    tabular_line_count: usize,
-    bbox: Option<(f64, f64, f64, f64)>,
-    is_structural_table: bool,
 }
 
 pub fn find_common_edge_texts(candidates: &[String], similarity_threshold: f64) -> Vec<String> {
@@ -529,8 +496,6 @@ fn plan_document_transform_prepared(
 
     let mut line_keep_pages: Vec<Vec<TransformLineKeepBlockPlan>> =
         Vec::with_capacity(prepared_pages.len());
-    let mut filtered_pages: Vec<Vec<FilteredTransformBlock>> =
-        Vec::with_capacity(prepared_pages.len());
 
     for page in &prepared_pages {
         let top_ratio = if cleanup_mode == "llm" {
@@ -545,7 +510,6 @@ fn plan_document_transform_prepared(
         };
         let page_span = page_vertical_span_from_prepared(page);
         let mut page_line_keep = Vec::with_capacity(page.len());
-        let mut filtered_page = Vec::with_capacity(page.len());
 
         for block in page {
             let mut keep_lines = Vec::with_capacity(block.merged_lines.len());
@@ -573,136 +537,16 @@ fn plan_document_transform_prepared(
                 keep_lines.push(line_index);
             }
 
-            let mut filtered_text = String::new();
-            let mut line_count = 0usize;
-            let mut tabular_line_count = 0usize;
-            for line_index in &keep_lines {
-                let Some(line) = block.merged_lines.get(*line_index) else {
-                    continue;
-                };
-                if !filtered_text.is_empty() {
-                    filtered_text.push('\n');
-                }
-                filtered_text.push_str(line);
-                line_count += 1;
-                if looks_tabular(line) {
-                    tabular_line_count += 1;
-                }
-            }
-
             page_line_keep.push(keep_lines);
-            filtered_page.push(FilteredTransformBlock {
-                text: filtered_text,
-                line_count,
-                tabular_line_count,
-                bbox: block.bbox,
-                is_structural_table: block.is_structural_table,
-            });
         }
 
         line_keep_pages.push(page_line_keep);
-        filtered_pages.push(filtered_page);
     }
 
-    let block_keep_pages: Vec<Vec<usize>> = if cleanup_mode == "preserve" {
-        filtered_pages
-            .iter()
-            .map(|page| (0..page.len()).collect())
-            .collect()
-    } else {
-        let top_candidates: Vec<String> = filtered_pages
-            .iter()
-            .skip(EDGE_SKIP_INITIAL_PAGES_NATIVE)
-            .filter_map(|page| first_nonempty_filtered_block_text(page))
-            .collect();
-        let bottom_candidates: Vec<String> = filtered_pages
-            .iter()
-            .skip(EDGE_SKIP_INITIAL_PAGES_NATIVE)
-            .filter_map(|page| last_nonempty_filtered_block_text(page))
-            .collect();
-        let common_top_edges = find_common_edge_texts(&top_candidates, EDGE_MATCH_THRESHOLD_NATIVE);
-        let common_bottom_edges =
-            find_common_edge_texts(&bottom_candidates, EDGE_MATCH_THRESHOLD_NATIVE);
-        let top_ratio = if cleanup_mode == "llm" {
-            EDGE_TOP_RATIO_LLM_NATIVE
-        } else {
-            EDGE_TOP_RATIO_SMART_NATIVE
-        };
-        let bottom_ratio = if cleanup_mode == "llm" {
-            EDGE_BOTTOM_RATIO_LLM_NATIVE
-        } else {
-            EDGE_BOTTOM_RATIO_SMART_NATIVE
-        };
-        let edge_match_threshold = if cleanup_mode == "llm" {
-            EDGE_LOOSE_MATCH_NATIVE
-        } else {
-            EDGE_STRICT_MATCH_NATIVE
-        };
-
-        filtered_pages
-            .iter()
-            .enumerate()
-            .map(|(page_index, page)| {
-                let page_span = page_vertical_span_from_filtered(page);
-                let last_block_idx = page.len().saturating_sub(1);
-                let mut keep_blocks = Vec::with_capacity(page.len());
-
-                for (block_index, block) in page.iter().enumerate() {
-                    if block.is_structural_table
-                        || block_looks_tabular_native(block.tabular_line_count)
-                    {
-                        keep_blocks.push(block_index);
-                        continue;
-                    }
-                    if is_furniture_like_native(
-                        &block.text,
-                        block.line_count,
-                        page_index,
-                        block_index,
-                    ) {
-                        continue;
-                    }
-
-                    let trimmed = block.text.trim();
-                    if !trimmed.is_empty() {
-                        let (in_top_band, in_bottom_band) =
-                            edge_band_flags_native(block.bbox, page_span, top_ratio, bottom_ratio);
-                        let top_zone = block_index <= 1 || in_top_band;
-                        let bottom_zone =
-                            block_index >= last_block_idx.saturating_sub(1) || in_bottom_band;
-
-                        if page_index >= EDGE_SKIP_INITIAL_PAGES_NATIVE
-                            && top_zone
-                            && common_top_edges.iter().any(|edge| {
-                                similarity_ratio(trimmed, edge, true) >= edge_match_threshold
-                            })
-                        {
-                            continue;
-                        }
-                        if page_index >= EDGE_SKIP_INITIAL_PAGES_NATIVE
-                            && bottom_zone
-                            && common_bottom_edges.iter().any(|edge| {
-                                similarity_ratio(trimmed, edge, true) >= edge_match_threshold
-                            })
-                        {
-                            continue;
-                        }
-                        if cleanup_mode == "llm"
-                            && page_index <= 8
-                            && (in_top_band || block_index <= 2)
-                            && contains_llm_noise_phrase(trimmed)
-                        {
-                            continue;
-                        }
-                    }
-
-                    keep_blocks.push(block_index);
-                }
-
-                keep_blocks
-            })
-            .collect()
-    };
+    let block_keep_pages: Vec<Vec<usize>> = prepared_pages
+        .iter()
+        .map(|page| (0..page.len()).collect())
+        .collect();
 
     let page_plans = prepared_pages
         .into_iter()
@@ -752,7 +596,6 @@ fn structured_line_text_from_keep_indexes(
 fn prepared_transform_block_from_lines(
     lines: &[TransformLineInput],
     bbox: Option<(f64, f64, f64, f64)>,
-    is_structural_table: bool,
     apply_drop_caps: bool,
 ) -> PreparedTransformBlock {
     let drop_plan: TransformDropBlockPlan = lines
@@ -778,7 +621,6 @@ fn prepared_transform_block_from_lines(
         bullet_plan,
         merged_lines,
         bbox,
-        is_structural_table,
     }
 }
 
@@ -816,7 +658,6 @@ fn prepared_transform_block_from_structured(
         bullet_plan,
         merged_lines,
         bbox: block.bbox,
-        is_structural_table: block.table_grid.is_some(),
     }
 }
 
@@ -828,13 +669,8 @@ fn prepared_transform_pages_from_payload(
         .into_iter()
         .map(|page| {
             page.into_iter()
-                .map(|(lines, bbox, is_structural_table)| {
-                    prepared_transform_block_from_lines(
-                        &lines,
-                        bbox,
-                        is_structural_table,
-                        apply_drop_caps,
-                    )
+                .map(|(lines, bbox, _)| {
+                    prepared_transform_block_from_lines(&lines, bbox, apply_drop_caps)
                 })
                 .collect()
         })
@@ -897,20 +733,6 @@ fn last_nonblank_line_from_prepared(page: &[PreparedTransformBlock]) -> Option<S
         })
 }
 
-fn first_nonempty_filtered_block_text(page: &[FilteredTransformBlock]) -> Option<String> {
-    page.iter().find_map(|block| {
-        let trimmed = block.text.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
-    })
-}
-
-fn last_nonempty_filtered_block_text(page: &[FilteredTransformBlock]) -> Option<String> {
-    page.iter().rev().find_map(|block| {
-        let trimmed = block.text.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
-    })
-}
-
 fn page_vertical_span_from_prepared(page: &[PreparedTransformBlock]) -> Option<(f64, f64)> {
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
@@ -927,29 +749,8 @@ fn page_vertical_span_from_prepared(page: &[PreparedTransformBlock]) -> Option<(
     }
 }
 
-fn page_vertical_span_from_filtered(page: &[FilteredTransformBlock]) -> Option<(f64, f64)> {
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for block in page {
-        if let Some((_, y0, _, y1)) = block.bbox {
-            min_y = min_y.min(y0);
-            max_y = max_y.max(y1);
-        }
-    }
-    if min_y.is_finite() && max_y.is_finite() {
-        Some((min_y, max_y))
-    } else {
-        None
-    }
-}
-
 fn is_edge_footer_noise_native(text: &str) -> bool {
-    let trimmed = text.trim();
-    is_footer_noise(trimmed)
-        || (EDGE_ANNUAL_REPORT_RE.is_match(trimmed)
-            && trimmed.split_whitespace().count() >= 5
-            && !trimmed.starts_with('#'))
-        || EDGE_COMPANY_FOOTER_RE.is_match(trimmed)
+    is_footer_noise(text.trim())
 }
 
 fn edge_band_flags_native(
@@ -968,10 +769,6 @@ fn edge_band_flags_native(
     let top_limit = page_y0 + page_h * top_ratio.clamp(0.0, 0.45);
     let bottom_limit = page_y1 - page_h * bottom_ratio.clamp(0.0, 0.45);
     (block_y0 <= top_limit, block_y1 >= bottom_limit)
-}
-
-fn block_looks_tabular_native(tabular_line_count: usize) -> bool {
-    tabular_line_count >= 2
 }
 
 fn rebuild_structured_line(
@@ -1147,7 +944,7 @@ fn rebuild_transformed_block(
         table_grid: block.table_grid.clone(),
         table_type: block.table_type.clone(),
         table_score: block.table_score,
-        semantic_role: None,
+        semantic_role: block.semantic_role.clone(),
     })
 }
 
@@ -1330,143 +1127,6 @@ fn normalize_spaces(text: &str) -> String {
     normalized
 }
 
-fn looks_like_sentence_native(text: &str) -> bool {
-    text.split_whitespace().count() >= 8 && text.chars().any(|ch| ".!?;:".contains(ch))
-}
-
-fn early_noise_score_native(text: &str) -> i32 {
-    let mut score = 0i32;
-    if STRUCT_ISBN_RE.is_match(text) {
-        score += 3;
-    }
-    if STRUCT_COPYRIGHT_RE.is_match(text) {
-        score += 3;
-    }
-    if STRUCT_PRICE_RE.is_match(text) {
-        score += 1;
-    }
-    if STRUCT_URLISH_RE.is_match(text) {
-        score += 1;
-    }
-    if STRUCT_HANDLE_RE.is_match(text) {
-        score += 1;
-    }
-    if STRUCT_PROMO_RE.is_match(text) {
-        score += 1;
-    }
-    score
-}
-
-fn is_furniture_like_native(
-    text: &str,
-    line_count: usize,
-    page_index: usize,
-    block_index: usize,
-) -> bool {
-    if text.trim().is_empty() {
-        return false;
-    }
-    let norm = normalize_spaces(text).to_lowercase();
-    if norm.is_empty() || page_index >= 4 || block_index >= 6 {
-        return false;
-    }
-    if line_count > 4 || norm.chars().count() > 180 {
-        return false;
-    }
-    if page_index > 0 && line_count > 2 && looks_like_sentence_native(text) {
-        return false;
-    }
-    if page_index > 0 && norm.chars().count() > 72 && looks_like_sentence_native(text) {
-        return false;
-    }
-    let score = early_noise_score_native(text);
-    if score <= 0 {
-        return false;
-    }
-    let has_urlish = STRUCT_URLISH_RE.is_match(text) || STRUCT_HANDLE_RE.is_match(text);
-    let has_promo = STRUCT_PROMO_RE.is_match(text);
-    if page_index == 0 && has_urlish && has_promo {
-        return true;
-    }
-    if looks_like_sentence_native(text) && score < 3 {
-        return false;
-    }
-    if page_index == 0 && score >= 2 {
-        return true;
-    }
-    score >= 3
-}
-
-fn looks_tabular(text: &str) -> bool {
-    let stripped = text.trim();
-    if stripped.is_empty() {
-        return false;
-    }
-    if stripped.contains('|') || stripped.contains('¦') || text.contains('\t') {
-        return true;
-    }
-    if stripped.chars().count() > 140 || !has_table_gap(text) {
-        return false;
-    }
-    let tokens: Vec<&str> = stripped.split_whitespace().collect();
-    if tokens.len() < 2 {
-        return false;
-    }
-    let numericish = tokens
-        .iter()
-        .filter(|token| token.chars().count() <= 18)
-        .filter(|token| is_numericish(token.trim_matches(|c| "()[]".contains(c))))
-        .count();
-    let shortish = tokens
-        .iter()
-        .filter(|token| token.chars().count() <= 18)
-        .count();
-    numericish >= 1 || (shortish as f64 / tokens.len() as f64) >= 0.8
-}
-
-fn has_table_gap(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 4 {
-        return false;
-    }
-    for i in 0..chars.len() {
-        if chars[i].is_whitespace() {
-            continue;
-        }
-        let mut gap = 0usize;
-        let mut j = i + 1;
-        while j < chars.len() && chars[j].is_whitespace() {
-            gap += 1;
-            j += 1;
-        }
-        if gap >= 2 && j < chars.len() && !chars[j].is_whitespace() {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_numericish(token: &str) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-    let mut chars = token.chars();
-    let first = chars.next().unwrap();
-    let mut rest = token;
-    if matches!(first, '$' | '€' | '£' | '+' | '-') {
-        rest = chars.as_str();
-    }
-    let mut rest_chars = rest.chars();
-    let first_rest = match rest_chars.next() {
-        Some(ch) => ch,
-        None => return false,
-    };
-    if !first_rest.is_ascii_digit() {
-        return false;
-    }
-    rest_chars.all(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '%' | ':' | '/' | '-'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1494,129 +1154,6 @@ mod tests {
             0.0
         );
         assert!(similarity_ratio("Report Header 1", "Report Header 2", true) >= 0.9);
-    }
-
-    #[test]
-    fn apply_transform_records_drops_annual_report_footer_in_bottom_band() {
-        let body = StructuredBlockRecord {
-            index: 0,
-            text: "Meaningful body text".to_string(),
-            raw_lines: vec!["Meaningful body text".to_string()],
-            line_sizes: vec![11.0],
-            lines: vec![StructuredLineRecord {
-                text: "Meaningful body text".to_string(),
-                spans: vec![StructuredSpanRecord {
-                    text: "Meaningful body text".to_string(),
-                    size: 11.0,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            }],
-            bbox: Some((40.0, 320.0, 280.0, 350.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
-        };
-        let footer = StructuredBlockRecord {
-            index: 1,
-            text: "Patel Integrated Logistics Ltd. 55th Annual Report 2016 - 2017".to_string(),
-            raw_lines: vec![
-                "Patel Integrated Logistics Ltd. 55th Annual Report 2016 - 2017".to_string(),
-            ],
-            line_sizes: vec![10.0],
-            lines: vec![StructuredLineRecord {
-                text: "Patel Integrated Logistics Ltd. 55th Annual Report 2016 - 2017".to_string(),
-                spans: vec![StructuredSpanRecord {
-                    text: "Patel Integrated Logistics Ltd. 55th Annual Report 2016 - 2017"
-                        .to_string(),
-                    size: 10.0,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            }],
-            bbox: Some((40.0, 760.0, 560.0, 790.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
-        };
-
-        let (pages, _, _) =
-            apply_document_transform_records(&[vec![body, footer]], false, "smart", true)
-                .expect("transform");
-
-        assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].len(), 1);
-        assert_eq!(pages[0][0].text, "Meaningful body text");
-    }
-
-    #[test]
-    fn apply_transform_records_drops_company_name_footer_in_bottom_band() {
-        let body = StructuredBlockRecord {
-            index: 0,
-            text: "Meaningful body text".to_string(),
-            raw_lines: vec!["Meaningful body text".to_string()],
-            line_sizes: vec![11.0],
-            lines: vec![StructuredLineRecord {
-                text: "Meaningful body text".to_string(),
-                spans: vec![StructuredSpanRecord {
-                    text: "Meaningful body text".to_string(),
-                    size: 11.0,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            }],
-            bbox: Some((40.0, 320.0, 280.0, 350.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
-        };
-        let footer = StructuredBlockRecord {
-            index: 1,
-            text: "Patel Integrated Logistics Ltd.".to_string(),
-            raw_lines: vec!["Patel Integrated Logistics Ltd.".to_string()],
-            line_sizes: vec![10.0],
-            lines: vec![StructuredLineRecord {
-                text: "Patel Integrated Logistics Ltd.".to_string(),
-                spans: vec![StructuredSpanRecord {
-                    text: "Patel Integrated Logistics Ltd.".to_string(),
-                    size: 10.0,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            }],
-            bbox: Some((40.0, 760.0, 280.0, 790.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
-        };
-
-        let (pages, _, _) =
-            apply_document_transform_records(&[vec![body, footer]], false, "smart", true)
-                .expect("transform");
-
-        assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].len(), 1);
-        assert_eq!(pages[0][0].text, "Meaningful body text");
     }
 
     #[test]

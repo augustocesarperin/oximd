@@ -1,91 +1,133 @@
-use lopdf::content::{Content, Operation};
+use std::panic::{self, AssertUnwindSafe};
+
+use lopdf::content::Operation;
 use lopdf::{Document, Object, ObjectId};
+use oximd_core::PageSignals;
 use rayon::prelude::*;
 
-use crate::structure::mcid_reading_order;
-use crate::unicode::{
-    FontMaps, decode_pdf_text_string, resolve_show_string, resolve_show_string_with_codes,
-};
+use crate::content_stream;
+use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
+use crate::ruled_tables::{self, PathCollector, TextPiece};
+use crate::structure::{TagRole, TaggedContent, TaggedElement, mcid_reading_order};
+use crate::unicode::{FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
 
+const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
+const SMALL_CAPS_MIN_LETTERS: usize = 4;
 const PARALLEL_EXTRACT_MIN_PAGES: usize = 24;
+const MAX_FORM_DEPTH: usize = 8;
+const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+const INVISIBLE_RENDER_MODE: i32 = 3;
+const LETTER_PAGE_AREA: f64 = 612.0 * 792.0;
+const MIN_NATIVE_TEXT_CHARS: usize = 40;
+const GARBLED_TEXT_RATIO: f64 = 0.20;
+const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
+const WORD_GAP_EM: f64 = 0.2;
+const MIN_WORD_GAP_EM: f64 = 0.08;
+const TRACKED_WORD_GAP_EM: f64 = 0.12;
+const MIN_LETTER_GAPS: usize = 3;
+
+pub struct ExtractedPage {
+    pub blocks: Vec<oximd_core::StructuredBlockInput>,
+    pub signals: PageSignals,
+}
+
+impl ExtractedPage {
+    fn failed(error: String) -> Self {
+        Self {
+            blocks: Vec::new(),
+            signals: PageSignals {
+                extraction_error: Some(error),
+                ..PageSignals::default()
+            },
+        }
+    }
+}
+
+fn isolated<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
+        let reason = payload
+            .downcast_ref::<&str>()
+            .map(|reason| reason.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(format!("page extraction panicked: {reason}"))
+    })
+}
 
 pub fn extract_document_bundle(
     input_pdf: &str,
     pdf_password: Option<&str>,
     limit: usize,
-) -> Result<Vec<Vec<oximd_core::StructuredBlockInput>>, String> {
-    let doc = crate::load_document(input_pdf, pdf_password)?;
-    let pages = doc.get_pages();
-    let mut page_ids: Vec<(u32, ObjectId)> = pages.into_iter().collect();
-    page_ids.sort_by_key(|(num, _)| *num);
-    let limit = limit.min(page_ids.len());
-    page_ids.truncate(limit);
-    if page_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+) -> Result<Vec<Vec<oximd_core::StructuredBlockInput>>, oximd_core::Error> {
+    Ok(extract_document(input_pdf, pdf_password, limit)?
+        .pages
+        .into_iter()
+        .map(|page| page.blocks)
+        .collect())
+}
 
-    let workers = rayon::current_num_threads().clamp(1, 8);
+pub struct ExtractedDocument {
+    pub pages: Vec<ExtractedPage>,
+    pub outline: Vec<PdfOutlineEntry>,
+    pub struct_tree_used: bool,
+}
+
+pub fn extract_document(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    limit: usize,
+) -> Result<ExtractedDocument, oximd_core::Error> {
+    let doc = crate::open_document(input_pdf, pdf_password)?;
+    let page_ids: Vec<ObjectId> = doc.get_pages().into_values().take(limit).collect();
     let mcid_order = mcid_reading_order(&doc);
-    if page_ids.len() < PARALLEL_EXTRACT_MIN_PAGES || workers <= 1 {
-        let mut out = Vec::with_capacity(page_ids.len());
-        for (_, page_id) in page_ids {
-            out.push(extract_page(
-                &doc,
-                page_id,
-                mcid_order.as_ref().and_then(|order| order.get(&page_id)),
-            )?);
-        }
-        return Ok(out);
-    }
-
-    let chunk_size = page_ids.len().div_ceil(workers);
-    let ranges: Vec<(usize, usize)> = (0..page_ids.len())
-        .step_by(chunk_size)
-        .map(|start| (start, (start + chunk_size).min(page_ids.len())))
-        .collect();
-    let chunks: Vec<Result<Vec<Vec<oximd_core::StructuredBlockInput>>, String>> = ranges
-        .into_par_iter()
-        .map(|(start, end)| {
-            let mut pages = Vec::with_capacity(end - start);
-            for (_, page_id) in page_ids[start..end].iter().copied() {
-                pages.push(extract_page(
-                    &doc,
-                    page_id,
-                    mcid_order.as_ref().and_then(|order| order.get(&page_id)),
-                )?);
-            }
-            Ok(pages)
-        })
-        .collect();
-
-    let mut out = Vec::with_capacity(limit);
-    for chunk in chunks {
-        out.extend(chunk?);
-    }
-    Ok(out)
+    let extract = |page_id: &ObjectId| {
+        let order = mcid_order.as_ref().and_then(|order| order.get(page_id));
+        isolated(|| extract_page(&doc, *page_id, order)).unwrap_or_else(ExtractedPage::failed)
+    };
+    let pages = if page_ids.len() < PARALLEL_EXTRACT_MIN_PAGES {
+        page_ids.iter().map(extract).collect()
+    } else {
+        page_ids.par_iter().map(extract).collect()
+    };
+    Ok(ExtractedDocument {
+        pages,
+        outline: isolated(|| Ok(extract_outline_from_document(&doc))).unwrap_or_default(),
+        struct_tree_used: mcid_order.is_some(),
+    })
 }
 
 pub fn probe_page_signals(
     input_pdf: &str,
     pdf_password: Option<&str>,
     pages_to_check: usize,
-) -> Result<Vec<PageExtractSignals>, String> {
-    let doc = crate::load_document(input_pdf, pdf_password)?;
-    let pages = doc.get_pages();
-    let mut page_ids: Vec<(u32, ObjectId)> = pages.into_iter().collect();
-    page_ids.sort_by_key(|(num, _)| *num);
-    let limit = pages_to_check.min(page_ids.len()).max(1);
-    let mut out = Vec::with_capacity(limit);
-    for (_, page_id) in page_ids.into_iter().take(limit) {
-        out.push(measure_page_signals(&doc, page_id)?);
-    }
-    Ok(out)
+) -> Result<Vec<PageExtractSignals>, oximd_core::Error> {
+    let doc = crate::open_document(input_pdf, pdf_password)?;
+    let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    Ok(sample_page_indexes(page_ids.len(), pages_to_check.max(1))
+        .into_iter()
+        .filter_map(|index| isolated(|| measure_page_signals(&doc, page_ids[index])).ok())
+        .collect())
+}
+
+pub(crate) fn sample_page_indexes(page_count: usize, samples: usize) -> Vec<usize> {
+    let samples = samples.min(page_count);
+    (0..samples).map(|i| i * page_count / samples).collect()
+}
+
+pub fn sample_needs_ocr(signals: &[PageExtractSignals]) -> bool {
+    let needing = signals
+        .iter()
+        .filter(|page| page.likely_needs_ocr())
+        .count();
+    signals.is_empty() || needing * 2 > signals.len()
 }
 
 #[derive(Debug, Clone)]
 pub struct PageExtractSignals {
     pub text_op_count: usize,
     pub image_op_count: usize,
+    pub inline_images: usize,
+    pub image_coverage: f64,
     pub invisible_show_count: usize,
     pub show_count: usize,
     pub text_chars: usize,
@@ -113,142 +155,165 @@ impl PageExtractSignals {
     }
 
     pub fn likely_needs_ocr(&self) -> bool {
-        self.text_chars < 40
-            || self.replacement_char_ratio() >= 0.20
-            || (self.text_op_density() < 0.15 && self.image_op_count > 0)
+        let little_text = self.text_chars < MIN_NATIVE_TEXT_CHARS;
+        self.replacement_char_ratio() >= GARBLED_TEXT_RATIO
+            || little_text && self.image_coverage >= SCANNED_IMAGE_COVERAGE
     }
 }
 
 fn extract_page(
     doc: &Document,
     page_id: ObjectId,
-    mcid_order: Option<&std::collections::BTreeMap<u32, usize>>,
-) -> Result<Vec<oximd_core::StructuredBlockInput>, String> {
-    let content_data = doc
-        .get_page_content(page_id)
-        .map_err(|err| err.to_string())?;
-    let content = Content::decode(&content_data).map_err(|err| err.to_string())?;
-    let fonts = FontMaps::from_page(doc, page_id)?;
-    let mut interpreter = Interpreter {
-        doc,
-        page_id,
-        fonts,
-        font_name: None,
-        in_text: false,
-        text_matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        line_matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        font_size: 12.0,
-        char_spacing: 0.0,
-        word_spacing: 0.0,
-        horizontal_scaling: 100.0,
-        leading: 0.0,
-        render_mode: 0,
-        rise: 0.0,
-        spans: Vec::new(),
-        graphics_stack: Vec::new(),
-        ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        marked_content: Vec::new(),
-        span_seq: 0,
-        form_depth: 0,
-    };
-    for op in content.operations {
-        interpreter.handle(&op)?;
+    mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
+) -> Result<ExtractedPage, String> {
+    let (mut interpreter, _) = interpret_page(doc, page_id)?;
+    if let Some([x0, y0, x1, y1]) = page_box(doc, page_id) {
+        let (left, right) = (x0.min(x1), x0.max(x1));
+        let (bottom, top) = (y0.min(y1), y0.max(y1));
+        interpreter.spans.retain(|span| {
+            span_end(span) > left && span.x < right && span.y + span.size > bottom && span.y < top
+        });
     }
-    Ok(spans_to_blocks(&interpreter.spans, mcid_order))
+    let images = image_signals(&interpreter, doc, page_id);
+    let page_top =
+        page_box_top(doc, page_id).unwrap_or_else(|| highest_span_top(&interpreter.spans));
+    let blocks = spans_to_blocks(&interpreter.spans, mcid_order, page_top);
+    let pieces: Vec<TextPiece> = interpreter
+        .spans
+        .iter()
+        .map(|span| TextPiece {
+            bbox: screen_down_bbox(span, page_top),
+            text: &span.text,
+            size: span.size,
+        })
+        .collect();
+    let page_area = page_box(doc, page_id).map(|[x0, y0, x1, y1]| {
+        (
+            x0.min(x1),
+            page_top - y0.max(y1),
+            x0.max(x1),
+            page_top - y0.min(y1),
+        )
+    });
+    let tables = ruled_tables::detect(&interpreter.paths, page_top, page_area, &pieces);
+    let blocks = if tables.is_empty() {
+        blocks
+    } else {
+        crate::tables::apply_tables_to_page(&blocks, &tables)
+    };
+    Ok(ExtractedPage {
+        blocks,
+        signals: images,
+    })
 }
 
-fn measure_page_signals(doc: &Document, page_id: ObjectId) -> Result<PageExtractSignals, String> {
-    let content_data = doc
-        .get_page_content(page_id)
-        .map_err(|err| err.to_string())?;
-    let content = Content::decode(&content_data).map_err(|err| err.to_string())?;
-    let fonts = FontMaps::from_page(doc, page_id)?;
-    let mut text_op_count = 0usize;
-    let mut image_op_count = 0usize;
-    let mut invisible_show_count = 0usize;
-    let mut show_count = 0usize;
-    let mut text_chars = 0usize;
-    let mut replacement_chars = 0usize;
-    let mut font_name: Option<String> = None;
-    let mut render_mode = 0i32;
-    let mut in_text = false;
-    for op in content.operations {
-        match op.operator.as_str() {
-            "BT" => {
-                in_text = true;
-                text_op_count += 1;
-            }
-            "ET" => {
-                in_text = false;
-                text_op_count += 1;
-            }
-            "Tf" | "Tm" | "Td" | "TD" | "T*" | "Tc" | "Tw" | "Tz" | "TL" => text_op_count += 1,
-            "Tr" => {
-                text_op_count += 1;
-                if let Some(v) = op.operands.first().and_then(|o| as_f64(o).ok()) {
-                    render_mode = v as i32;
-                }
-            }
-            "Do" => image_op_count += 1,
-            "Tj" | "'" | "\"" | "TJ" => {
-                text_op_count += 1;
-                show_count += 1;
-                if render_mode == 3 {
-                    invisible_show_count += 1;
-                }
-                if !in_text {
-                    continue;
-                }
-                let font = font_name.as_deref().unwrap_or("");
-                let texts = collect_show_texts(&op);
-                for raw in texts {
-                    let decoded = resolve_show_string(&fonts, font, &raw);
-                    text_chars += decoded.chars().count();
-                    replacement_chars += decoded.chars().filter(|ch| *ch == '\u{FFFD}').count();
-                }
-            }
-            _ => {}
-        }
-        if op.operator == "Tf" {
-            if let Some(Object::Name(name)) = op.operands.first() {
-                font_name = Some(String::from_utf8_lossy(name).into_owned());
-            }
-        }
+fn image_signals(interpreter: &Interpreter<'_>, doc: &Document, page_id: ObjectId) -> PageSignals {
+    PageSignals {
+        image_count: interpreter.images_drawn,
+        image_coverage: (interpreter.image_area / page_area(doc, page_id)).min(1.0),
+        extraction_error: None,
     }
+}
+
+const MAX_PAGE_TREE_DEPTH: usize = 32;
+
+fn page_box(doc: &Document, page_id: ObjectId) -> Option<[f64; 4]> {
+    [b"CropBox".as_slice(), b"MediaBox".as_slice()]
+        .into_iter()
+        .find_map(|key| inherited_page_rect(doc, page_id, key))
+}
+
+fn page_box_top(doc: &Document, page_id: ObjectId) -> Option<f64> {
+    page_box(doc, page_id).map(|[_, y0, _, y1]| y0.max(y1))
+}
+
+fn inherited_page_rect(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
+    let mut node = doc.get_dictionary(page_id).ok()?;
+    for _ in 0..MAX_PAGE_TREE_DEPTH {
+        if let Some(rect) = node
+            .get(key)
+            .ok()
+            .and_then(|value| doc.dereference(value).ok())
+            .and_then(|(_, value)| rect_from_object(value))
+        {
+            return Some(rect);
+        }
+        let parent = node.get(b"Parent").ok()?.as_reference().ok()?;
+        node = doc.get_dictionary(parent).ok()?;
+    }
+    None
+}
+
+fn rect_from_object(value: &Object) -> Option<[f64; 4]> {
+    let values = value.as_array().ok()?;
+    if values.len() != 4 {
+        return None;
+    }
+    let mut rect = [0.0; 4];
+    for (slot, value) in rect.iter_mut().zip(values) {
+        *slot = as_f64(value).ok().filter(|number| number.is_finite())?;
+    }
+    Some(rect)
+}
+
+fn highest_span_top(spans: &[TextSpanOut]) -> f64 {
+    spans
+        .iter()
+        .map(|span| span.y + span.size)
+        .filter(|top| top.is_finite())
+        .fold(0.0, f64::max)
+}
+
+pub(crate) fn measure_page_signals(
+    doc: &Document,
+    page_id: ObjectId,
+) -> Result<PageExtractSignals, String> {
+    let (interpreter, inline_images) = interpret_page(doc, page_id)?;
+    let images = image_signals(&interpreter, doc, page_id);
+    let (text_chars, replacement_chars) = interpreter
+        .spans
+        .iter()
+        .flat_map(|span| span.text.chars())
+        .filter(|ch| !ch.is_whitespace())
+        .fold((0, 0), |(chars, bad), ch| {
+            (chars + 1, bad + usize::from(ch == '\u{FFFD}'))
+        });
     Ok(PageExtractSignals {
-        text_op_count,
-        image_op_count,
-        invisible_show_count,
-        show_count,
+        text_op_count: interpreter.spans.len(),
+        image_op_count: images.image_count,
+        inline_images,
+        image_coverage: images.image_coverage,
+        invisible_show_count: interpreter.invisible_shows,
+        show_count: interpreter.shows,
         text_chars,
         replacement_chars,
     })
 }
 
-fn collect_show_texts(op: &Operation) -> Vec<Vec<u8>> {
-    match op.operator.as_str() {
-        "TJ" => {
-            if let Some(Object::Array(items)) = op.operands.first() {
-                items
-                    .iter()
-                    .filter_map(|item| match item {
-                        Object::String(bytes, _) => Some(bytes.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        }
-        _ => op
-            .operands
-            .last()
-            .and_then(|obj| match obj {
-                Object::String(bytes, _) => Some(vec![bytes.clone()]),
-                _ => None,
-            })
-            .unwrap_or_default(),
+fn interpret_page(doc: &Document, page_id: ObjectId) -> Result<(Interpreter<'_>, usize), String> {
+    let content_data = crate::stream::page_content(doc, page_id);
+    let page = content_stream::decode(&content_data)?;
+    let mut interpreter = Interpreter::new(doc, page_id);
+    for op in &page.operations {
+        let _ = interpreter.handle(op);
     }
+    Ok((interpreter, page.inline_images))
+}
+
+fn page_area(doc: &Document, page_id: ObjectId) -> f64 {
+    [b"CropBox".as_slice(), b"MediaBox".as_slice()]
+        .into_iter()
+        .find_map(|key| inherited_page_rect(doc, page_id, key))
+        .map(|[x0, y0, x1, y1]| ((x1 - x0) * (y1 - y0)).abs())
+        .filter(|area| *area > 1.0)
+        .unwrap_or(LETTER_PAGE_AREA)
+}
+
+#[derive(Default)]
+struct GlyphLayout {
+    text: String,
+    advance: f64,
+    ink_end: f64,
 }
 
 struct TextSpanOut {
@@ -266,7 +331,7 @@ struct TextSpanOut {
 
 struct Interpreter<'a> {
     doc: &'a Document,
-    page_id: ObjectId,
+    resources: Option<&'a lopdf::Dictionary>,
     fonts: FontMaps,
     font_name: Option<String>,
     in_text: bool,
@@ -285,6 +350,11 @@ struct Interpreter<'a> {
     marked_content: Vec<MarkedContent>,
     span_seq: usize,
     form_depth: usize,
+    paths: PathCollector,
+    images_drawn: usize,
+    image_area: f64,
+    shows: usize,
+    invisible_shows: usize,
 }
 
 struct GraphicsState {
@@ -307,6 +377,36 @@ struct MarkedContent {
 }
 
 impl<'a> Interpreter<'a> {
+    fn new(doc: &'a Document, page_id: ObjectId) -> Self {
+        Self {
+            doc,
+            resources: page_resources(doc, page_id),
+            fonts: FontMaps::from_page(doc, page_id),
+            font_name: None,
+            in_text: false,
+            text_matrix: IDENTITY,
+            line_matrix: IDENTITY,
+            font_size: 12.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            horizontal_scaling: 100.0,
+            leading: 0.0,
+            render_mode: 0,
+            rise: 0.0,
+            spans: Vec::new(),
+            graphics_stack: Vec::new(),
+            ctm: IDENTITY,
+            marked_content: Vec::new(),
+            span_seq: 0,
+            form_depth: 0,
+            paths: PathCollector::default(),
+            images_drawn: 0,
+            image_area: 0.0,
+            shows: 0,
+            invisible_shows: 0,
+        }
+    }
+
     fn save_graphics_state(&self) -> GraphicsState {
         GraphicsState {
             ctm: self.ctm,
@@ -357,6 +457,7 @@ impl<'a> Interpreter<'a> {
                 }
             }
             "Do" => self.handle_do(&op.operands)?,
+            "EI" => self.record_image(),
             "BT" => {
                 self.in_text = true;
                 self.text_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -464,12 +565,55 @@ impl<'a> Interpreter<'a> {
             "BDC" | "BMC" => {
                 self.capture_marked_content(&op.operands);
             }
+            "m" | "l" | "c" | "v" | "y" | "re" | "h" => self.build_path(op),
+            "S" | "B" | "B*" => self.paths.stroke(),
+            "s" | "b" | "b*" => {
+                self.paths.close();
+                self.paths.stroke();
+            }
+            "f" | "F" | "f*" => self.paths.fill(),
+            "n" => self.paths.discard(),
             "EMC" => {
                 self.marked_content.pop();
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn build_path(&mut self, op: &Operation) {
+        let numbers: Vec<f64> = op.operands.iter().filter_map(|o| as_f64(o).ok()).collect();
+        let at = |index: usize| -> Option<(f64, f64)> {
+            Some(transform_point(
+                self.ctm,
+                *numbers.get(index)?,
+                *numbers.get(index + 1)?,
+            ))
+        };
+        match op.operator.as_str() {
+            "m" => at(0).into_iter().for_each(|p| self.paths.move_to(p)),
+            "l" => at(0).into_iter().for_each(|p| self.paths.line_to(p)),
+            "c" => at(4).into_iter().for_each(|p| self.paths.curve_to(p)),
+            "v" | "y" => at(2).into_iter().for_each(|p| self.paths.curve_to(p)),
+            "h" => self.paths.close(),
+            "re" if numbers.len() >= 4 => {
+                let (x, y, w, h) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+                let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+                    .map(|(px, py)| transform_point(self.ctm, px, py));
+                self.paths.rectangle(corners);
+            }
+            _ => {}
+        }
+    }
+
+    fn rendered_font_size(&self) -> f64 {
+        let rendering = multiply_matrix(self.ctm, self.text_matrix);
+        let size = (self.font_size * rendering[2].hypot(rendering[3])).abs();
+        if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            self.font_size.abs()
+        }
     }
 
     fn apply_tj_offset(&mut self, offset: f64) {
@@ -499,44 +643,37 @@ impl<'a> Interpreter<'a> {
         let Object::String(raw, _) = obj else {
             return Ok(());
         };
-        let font = self.font_name.as_deref().unwrap_or("");
-        let (decoded, codes) = resolve_show_string_with_codes(&self.fonts, font, raw);
-        let text = if let Some(scope) = self
+        self.shows += 1;
+        if self.render_mode == INVISIBLE_RENDER_MODE {
+            self.invisible_shows += 1;
+        }
+        let font = self.font_name.clone().unwrap_or_default();
+        let glyphs = self.fonts.glyphs(&font, raw);
+        let actual_text = self
             .marked_content
             .iter_mut()
             .rev()
             .find(|scope| scope.actual_text.is_some())
-        {
-            if scope.consumed {
-                String::new()
-            } else {
-                scope.consumed = true;
-                scope.actual_text.clone().unwrap_or_default()
-            }
-        } else {
-            decoded.clone()
-        };
+            .map(|scope| {
+                if std::mem::replace(&mut scope.consumed, true) {
+                    String::new()
+                } else {
+                    scope.actual_text.clone().unwrap_or_default()
+                }
+            });
         let (tx, ty) = transform_point(self.text_matrix, 0.0, self.rise);
         let (x, y) = transform_point(self.ctm, tx, ty);
-        let mut advance = if codes.is_empty() {
-            estimate_advance(&decoded, self.font_size, self.horizontal_scaling)
-        } else {
-            codes.iter().fold(0.0, |acc, code| {
-                acc + self.fonts.advance_units(font, *code) / 1000.0
-                    * self.font_size
-                    * (self.horizontal_scaling / 100.0)
-            })
-        };
-        advance += (self.char_spacing * codes.len() as f64
-            + self.word_spacing * self.fonts.word_space_count(font, raw) as f64)
-            * (self.horizontal_scaling / 100.0);
-        self.text_matrix = multiply_matrix(self.text_matrix, [1.0, 0.0, 0.0, 1.0, advance, 0.0]);
+        let size = self.rendered_font_size();
+        let layout = self.lay_out_glyphs(&font, &glyphs);
+        let start_matrix = self.text_matrix;
+        self.text_matrix = translate_x(start_matrix, layout.advance);
+        let text = actual_text.unwrap_or(layout.text);
         if text.is_empty() {
             return Ok(());
         }
-        let (tx, ty) = transform_point(self.text_matrix, 0.0, self.rise);
+        let (tx, ty) = transform_point(translate_x(start_matrix, layout.ink_end), 0.0, self.rise);
         let (end_x, _) = transform_point(self.ctm, tx, ty);
-        let style = self.fonts.style(font);
+        let style = self.fonts.style(&font);
         let seq = self.span_seq;
         self.span_seq += 1;
         self.spans.push(TextSpanOut {
@@ -544,7 +681,7 @@ impl<'a> Interpreter<'a> {
             x,
             y,
             end_x,
-            size: self.font_size,
+            size,
             bold: style.bold,
             italic: style.italic,
             monospace: style.monospace,
@@ -554,76 +691,126 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
+    fn lay_out_glyphs(&self, font: &str, glyphs: &[(u32, String)]) -> GlyphLayout {
+        let scale = self.horizontal_scaling / 100.0;
+        let em = self.font_size.abs();
+        let word_spacing = if self.fonts.applies_word_spacing(font) {
+            self.word_spacing
+        } else {
+            0.0
+        };
+        let spaces_are_columns = self.fonts.style(font).monospace;
+        let mut layout = GlyphLayout::default();
+        let mut gap_after_previous = false;
+        for (code, glyph) in glyphs {
+            let width = self.fonts.advance_units(font, *code) / 1000.0 * self.font_size;
+            let spacing = self.char_spacing + if *code == 32 { word_spacing } else { 0.0 };
+            if glyph == " " {
+                if width + spacing > MIN_WORD_GAP_EM * em
+                    && (spaces_are_columns || !layout.text.ends_with(' '))
+                {
+                    layout.text.push(' ');
+                }
+                gap_after_previous = false;
+            } else if !glyph.is_empty() && glyph.chars().all(char::is_whitespace) {
+                if !layout.text.ends_with(' ') {
+                    layout.text.push(' ');
+                }
+                gap_after_previous = false;
+            } else {
+                if gap_after_previous && !layout.text.is_empty() && !layout.text.ends_with(' ') {
+                    layout.text.push(' ');
+                }
+                layout.text.push_str(glyph);
+                gap_after_previous = self.char_spacing >= WORD_GAP_EM * em;
+            }
+            layout.ink_end = layout.advance + width * scale;
+            layout.advance += (width + spacing) * scale;
+        }
+        layout
+    }
+
+    fn record_image(&mut self) {
+        self.images_drawn += 1;
+        self.image_area += (self.ctm[0] * self.ctm[3] - self.ctm[1] * self.ctm[2]).abs();
+    }
+
     fn handle_do(&mut self, operands: &[Object]) -> Result<(), String> {
-        if self.form_depth >= 8 {
+        if self.form_depth >= MAX_FORM_DEPTH {
             return Ok(());
         }
         let Some(Object::Name(name)) = operands.first() else {
             return Ok(());
         };
-        let page = self
-            .doc
-            .get_dictionary(self.page_id)
-            .map_err(|err| err.to_string())?;
-        let resources = match page.get(b"Resources") {
-            Ok(Object::Dictionary(dict)) => dict.clone(),
-            Ok(Object::Reference(id)) => self
-                .doc
-                .get_dictionary(*id)
-                .map_err(|err| err.to_string())?
-                .clone(),
-            _ => return Ok(()),
-        };
-        let xobject = match resources.get(b"XObject") {
-            Ok(Object::Dictionary(dict)) => dict.clone(),
-            Ok(Object::Reference(id)) => self
-                .doc
-                .get_dictionary(*id)
-                .map_err(|err| err.to_string())?
-                .clone(),
-            _ => return Ok(()),
-        };
-        let obj = match xobject.get(name.as_slice()) {
-            Ok(Object::Reference(id)) => self.doc.get_object(*id).map_err(|err| err.to_string())?,
-            Ok(other) => other,
-            Err(_) => return Ok(()),
-        };
-        let Object::Stream(stream) = obj else {
+        let Some(stream) = self.xobject(name) else {
             return Ok(());
         };
-        let subtype = stream
+        match stream.dict.get(b"Subtype") {
+            Ok(Object::Name(n)) if n == b"Form" => {}
+            Ok(Object::Name(n)) if n == b"Image" => {
+                self.record_image();
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+        let data = crate::stream::decoded_stream_bytes(stream);
+        let form = content_stream::decode(&data)?;
+        let form_resources = stream
             .dict
-            .get(b"Subtype")
+            .get(b"Resources")
             .ok()
-            .and_then(|s| match s {
-                Object::Name(n) => Some(String::from_utf8_lossy(n).into_owned()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        if subtype != "Form" {
-            return Ok(());
-        }
-        let data = stream
-            .decompressed_content()
-            .or_else(|_| Ok(stream.content.clone()))
-            .map_err(|err: lopdf::Error| err.to_string())?;
-        let content = Content::decode(&data).map_err(|err| err.to_string())?;
+            .and_then(|o| resolve_dict(self.doc, o));
+        let page_resources = self.resources;
+        let page_fonts = form_resources
+            .filter(|resources| resources.has(b"Font"))
+            .map(|resources| {
+                std::mem::replace(
+                    &mut self.fonts,
+                    FontMaps::from_resources(self.doc, resources),
+                )
+            });
+        self.resources = form_resources.or(page_resources);
         self.form_depth += 1;
+        let depth = self.graphics_stack.len();
         self.graphics_stack.push(self.save_graphics_state());
-        for nested in content.operations {
-            self.handle(&nested)?;
+        if let Some(matrix) = stream
+            .dict
+            .get(b"Matrix")
+            .ok()
+            .and_then(|m| m.as_array().ok())
+            .and_then(|m| matrix_from_operands(m))
+        {
+            self.ctm = multiply_matrix(self.ctm, matrix);
         }
-        if let Some(m) = self.graphics_stack.pop() {
-            self.restore_graphics_state(m);
+        for op in &form.operations {
+            let _ = self.handle(op);
+        }
+        self.graphics_stack.truncate(depth + 1);
+        if let Some(state) = self.graphics_stack.pop() {
+            self.restore_graphics_state(state);
         }
         self.form_depth -= 1;
+        self.resources = page_resources;
+        if let Some(fonts) = page_fonts {
+            self.fonts = fonts;
+        }
         Ok(())
+    }
+
+    fn xobject(&self, name: &[u8]) -> Option<&'a lopdf::Stream> {
+        let xobjects = resolve_dict(self.doc, self.resources?.get(b"XObject").ok()?)?;
+        match xobjects.get(name).ok()? {
+            Object::Reference(id) => self.doc.get_object(*id).ok()?.as_stream().ok(),
+            Object::Stream(stream) => Some(stream),
+            _ => None,
+        }
     }
 }
 
 fn spans_to_blocks(
     spans: &[TextSpanOut],
-    mcid_order: Option<&std::collections::BTreeMap<u32, usize>>,
+    mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
+    page_top: f64,
 ) -> Vec<oximd_core::StructuredBlockInput> {
     if spans.is_empty() {
         return Vec::new();
@@ -631,8 +818,8 @@ fn spans_to_blocks(
     let mut ordered: Vec<&TextSpanOut> = spans.iter().collect();
     ordered.sort_by(|a, b| {
         if let Some(order) = mcid_order {
-            let ao = a.mcid.and_then(|m| order.get(&m)).copied();
-            let bo = b.mcid.and_then(|m| order.get(&m)).copied();
+            let ao = a.mcid.and_then(|m| order.get(&m)).map(|tag| tag.position);
+            let bo = b.mcid.and_then(|m| order.get(&m)).map(|tag| tag.position);
             match (ao, bo) {
                 (Some(ai), Some(bi)) if ai != bi => return ai.cmp(&bi),
                 (Some(_), None) => return std::cmp::Ordering::Less,
@@ -660,28 +847,7 @@ fn spans_to_blocks(
         }
         lines.push((span.y, vec![span]));
     }
-    let mut blocks = Vec::new();
-    let mut raw_lines = Vec::new();
-    let mut line_sizes = Vec::new();
-    let mut structured_lines = Vec::new();
-    let mut block_text = String::new();
-    let mut block_bbox: Option<(f64, f64, f64, f64)> = None;
-    let mut prev_y: Option<f64> = None;
-    let mut prev_style: Option<(f64, bool, bool)> = None;
-    for (y, mut line_spans) in lines {
-        if line_spans.iter().all(|span| span.text.trim().is_empty()) {
-            flush_block(
-                &mut raw_lines,
-                &mut line_sizes,
-                &mut structured_lines,
-                &mut block_text,
-                &mut block_bbox,
-                &mut blocks,
-            );
-            prev_y = None;
-            prev_style = None;
-            continue;
-        }
+    for (_, line_spans) in &mut lines {
         line_spans.sort_by(|a, b| {
             let x = compare_f64_asc(a.x, b.x);
             if x != std::cmp::Ordering::Equal {
@@ -689,154 +855,658 @@ fn spans_to_blocks(
             }
             a.seq.cmp(&b.seq)
         });
-        let style = dominant_line_style(&line_spans);
-        if let Some(prev) = prev_y {
-            let gap = (prev - y).abs();
-            let style_changed = prev_style.is_some_and(|previous| {
-                (previous.0 - style.0).abs() > previous.0.min(style.0) * 0.15
-                    || previous.1 != style.1
-                    || previous.2 != style.2
-            });
-            if gap > style.0 * 1.8 || style_changed {
-                flush_block(
-                    &mut raw_lines,
-                    &mut line_sizes,
-                    &mut structured_lines,
-                    &mut block_text,
-                    &mut block_bbox,
-                    &mut blocks,
-                );
+    }
+
+    let mut builder = BlockBuilder {
+        page_top,
+        prose_pitch_em: typical_prose_pitch_em(&lines),
+        tags: mcid_order,
+        ..BlockBuilder::default()
+    };
+    let mut index = 0;
+    let mut next_run: Option<(usize, Option<ColumnRun>)> = None;
+    while index < lines.len() {
+        let here = match next_run.take() {
+            Some((at, run)) if at == index => run,
+            _ => detect_column_run(&lines, index),
+        };
+        let run = here.or_else(|| {
+            let below = detect_column_run(&lines, index + 1);
+            let joined = below
+                .as_ref()
+                .and_then(|run| run.with_line_above(&lines[index].1));
+            if joined.is_none() {
+                next_run = Some((index + 1, below));
+            }
+            joined
+        });
+        if let Some(run) = run {
+            let run_lines = &lines[run.start..run.end];
+            builder.flush();
+            for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
+                builder.push_line(*y, &line_spans[..split]);
+            }
+            builder.flush();
+            for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
+                builder.push_line(*y, &line_spans[split..]);
+            }
+            builder.flush();
+            index = run.end;
+        } else {
+            let (y, line_spans) = &lines[index];
+            builder.push_line(*y, line_spans);
+            index += 1;
+        }
+    }
+    builder.finish()
+}
+
+const GUTTER_MIN_EM: f64 = 0.4;
+const COLUMN_MARGIN_TOLERANCE_EM: f64 = 0.25;
+const COLUMN_MIN_WORDS: usize = 3;
+const COLUMN_MIN_SPLIT_LINES: usize = 3;
+const COLUMN_MIN_PROSE_LINES: usize = 2;
+const COLUMN_MAX_LINE_GAP_EM: f64 = 4.0;
+const COLUMN_FILL_TOLERANCE_EM: f64 = 0.5;
+
+struct ColumnRun {
+    start: usize,
+    end: usize,
+    splits: Vec<usize>,
+    gutter: f64,
+}
+
+impl ColumnRun {
+    fn with_line_above(&self, spans: &[&TextSpanOut]) -> Option<Self> {
+        let split = spans.partition_point(|span| span.x < self.gutter);
+        let clean = split > 0
+            && split < spans.len()
+            && spans[..split]
+                .iter()
+                .all(|span| span_end(span) <= self.gutter);
+        clean.then(|| Self {
+            start: self.start - 1,
+            end: self.end,
+            splits: std::iter::once(split)
+                .chain(self.splits.iter().copied())
+                .collect(),
+            gutter: self.gutter,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Band {
+    left: f64,
+    right: f64,
+}
+
+impl Band {
+    fn width(self) -> f64 {
+        self.right - self.left
+    }
+
+    fn center(self) -> f64 {
+        (self.left + self.right) * 0.5
+    }
+}
+
+fn detect_column_run(lines: &[(f64, Vec<&TextSpanOut>)], start: usize) -> Option<ColumnRun> {
+    let spans = &lines.get(start)?.1;
+    let size = dominant_line_style(spans).size;
+    gaps_between_spans(spans, size * GUTTER_MIN_EM)
+        .filter(|&(split, _)| is_prose_split(spans, split, size))
+        .find_map(|(_, band)| grow_column_run(lines, start, band, size))
+}
+
+fn gaps_between_spans<'a>(
+    spans: &'a [&TextSpanOut],
+    min_gap: f64,
+) -> impl Iterator<Item = (usize, Band)> + 'a {
+    let mut reach = spans
+        .first()
+        .map_or(f64::NEG_INFINITY, |span| span_end(span));
+    spans
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(move |(index, span)| {
+            let band = Band {
+                left: reach,
+                right: span.x,
+            };
+            reach = reach.max(span_end(span));
+            (band.width() >= min_gap).then_some((index, band))
+        })
+}
+
+fn is_prose_split(spans: &[&TextSpanOut], split: usize, size: f64) -> bool {
+    let (left, right) = spans.split_at(split);
+    let all_monospace = |side: &[&TextSpanOut]| side.iter().all(|span| span.monospace);
+    word_count(left, size) >= COLUMN_MIN_WORDS
+        && word_count(right, size) >= COLUMN_MIN_WORDS
+        && !(all_monospace(left) && all_monospace(right))
+}
+
+fn grow_column_run(
+    lines: &[(f64, Vec<&TextSpanOut>)],
+    start: usize,
+    mut band: Band,
+    size: f64,
+) -> Option<ColumnRun> {
+    let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut parts: Vec<(&[&TextSpanOut], &[&TextSpanOut])> = Vec::new();
+    let mut prev_y = lines[start].0;
+    for (y, spans) in &lines[start..] {
+        if !parts.is_empty()
+            && (spans.iter().all(|span| span.text.trim().is_empty())
+                || (prev_y - y).abs() > size * COLUMN_MAX_LINE_GAP_EM)
+        {
+            break;
+        }
+        let (left, right) = spans.split_at(spans.partition_point(|span| span.x < band.center()));
+        let narrowed = Band {
+            left: left
+                .iter()
+                .map(|span| span_end(span))
+                .fold(band.left, f64::max),
+            right: right
+                .first()
+                .map_or(band.right, |span| span.x.min(band.right)),
+        };
+        if narrowed.width() < size * GUTTER_MIN_EM {
+            break;
+        }
+        band = narrowed;
+        let (x0, x1) = side_extent(spans);
+        x_min = x_min.min(x0);
+        x_max = x_max.max(x1);
+        parts.push((left, right));
+        prev_y = *y;
+    }
+
+    let both_sides = || {
+        parts
+            .iter()
+            .filter(|(left, right)| !left.is_empty() && !right.is_empty())
+    };
+    let right_margins: Vec<f64> = both_sides().map(|(_, right)| right[0].x).collect();
+    let prose_lines = both_sides()
+        .filter(|(left, right)| {
+            word_count(left, size) >= COLUMN_MIN_WORDS
+                && word_count(right, size) >= COLUMN_MIN_WORDS
+        })
+        .count();
+    let left_lines: Vec<&[&TextSpanOut]> = parts
+        .iter()
+        .map(|(left, _)| *left)
+        .filter(|left| !left.is_empty())
+        .collect();
+    let right_lines: Vec<&[&TextSpanOut]> = parts
+        .iter()
+        .map(|(_, right)| *right)
+        .filter(|right| !right.is_empty())
+        .collect();
+    let width = x_max - x_min;
+    let looks_like_columns =
+        largest_aligned_group(&right_margins, size * COLUMN_MARGIN_TOLERANCE_EM)
+            >= COLUMN_MIN_SPLIT_LINES
+            && prose_lines >= COLUMN_MIN_PROSE_LINES
+            && prose_lines * 2 >= both_sides().count()
+            && width > 0.0
+            && (0.3..=0.7).contains(&((band.center() - x_min) / width))
+            && band.left - x_min >= width * 0.25
+            && x_max - band.right >= width * 0.25
+            && reads_as_running_text(&left_lines, band.left, size)
+            && reads_as_running_text(&right_lines, x_max, size);
+    looks_like_columns.then(|| ColumnRun {
+        start,
+        end: start + parts.len(),
+        splits: parts.iter().map(|(left, _)| left.len()).collect(),
+        gutter: band.center(),
+    })
+}
+
+fn reads_as_running_text(lines: &[&[&TextSpanOut]], column_right: f64, size: f64) -> bool {
+    let text_of = |spans: &[&TextSpanOut]| -> String {
+        spans.iter().map(|span| span.text.as_str()).collect()
+    };
+    let opens_lowercase = |spans: &[&TextSpanOut]| {
+        text_of(spans)
+            .chars()
+            .find(|ch| ch.is_alphabetic())
+            .is_some_and(char::is_lowercase)
+    };
+    let flowing = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, spans)| {
+            side_extent(spans).1 >= column_right - size * COLUMN_FILL_TOLERANCE_EM
+                || ends_sentence(&text_of(spans))
+                || lines
+                    .get(index + 1)
+                    .is_some_and(|next| opens_lowercase(next))
+        })
+        .count();
+    lines.len() >= COLUMN_MIN_SPLIT_LINES && flowing * 5 >= lines.len() * 3
+}
+
+fn largest_aligned_group(positions: &[f64], tolerance: f64) -> usize {
+    positions
+        .iter()
+        .map(|anchor| {
+            positions
+                .iter()
+                .filter(|x| (*x - anchor).abs() <= tolerance)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn word_count(spans: &[&TextSpanOut], size: f64) -> usize {
+    let mut text = String::new();
+    let mut reach: Option<f64> = None;
+    for span in spans {
+        if reach.is_some_and(|reach| span.x - reach >= size * 0.2) {
+            text.push(' ');
+        }
+        text.push_str(&span.text);
+        reach = Some(reach.map_or(span_end(span), |reach| reach.max(span_end(span))));
+    }
+    text.split_whitespace()
+        .filter(|word| word.chars().filter(|ch| ch.is_alphabetic()).count() >= 2)
+        .count()
+}
+
+fn span_end(span: &TextSpanOut) -> f64 {
+    span.end_x.max(span.x)
+}
+
+fn side_extent(spans: &[&TextSpanOut]) -> (f64, f64) {
+    spans
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(x0, x1), span| {
+            (x0.min(span.x), x1.max(span_end(span)))
+        })
+}
+
+#[derive(Clone)]
+struct BuiltLine {
+    record: oximd_core::StructuredLineRecord,
+    size: f64,
+    bbox: (f64, f64, f64, f64),
+    monospace: bool,
+    element: Option<TaggedElement>,
+}
+
+#[derive(Default)]
+struct BlockBuilder<'a> {
+    tags: Option<&'a std::collections::BTreeMap<u32, TaggedContent>>,
+    blocks: Vec<oximd_core::StructuredBlockInput>,
+    lines: Vec<BuiltLine>,
+    prev_y: Option<f64>,
+    prev_style: Option<LineStyle>,
+    page_top: f64,
+    prose_pitch_em: Option<f64>,
+    code_pitch: Option<f64>,
+}
+
+fn screen_down_bbox(span: &TextSpanOut, page_top: f64) -> (f64, f64, f64, f64) {
+    (
+        span.x,
+        page_top - (span.y + span.size),
+        span.end_x,
+        page_top - span.y,
+    )
+}
+
+fn union_bbox(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+}
+
+impl BlockBuilder<'_> {
+    fn line_element(&self, line_spans: &[&TextSpanOut]) -> Option<TaggedElement> {
+        let tags = self.tags?;
+        let mut weights: Vec<(TaggedElement, usize)> = Vec::new();
+        for span in line_spans {
+            let Some(element) = span.mcid.and_then(|m| tags.get(&m)).and_then(|t| t.element) else {
+                continue;
+            };
+            let chars = span.text.chars().filter(|c| !c.is_whitespace()).count();
+            match weights.iter_mut().find(|(e, _)| *e == element) {
+                Some((_, weight)) => *weight += chars,
+                None => weights.push((element, chars)),
             }
         }
-        prev_y = Some(y);
-        prev_style = Some(style);
-        let mut line_text = String::new();
-        let mut line_span_records: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
+        weights
+            .into_iter()
+            .max_by_key(|(_, weight)| *weight)
+            .map(|(element, _)| element)
+    }
+
+    fn push_line(&mut self, y: f64, line_spans: &[&TextSpanOut]) {
+        if line_spans.is_empty() {
+            return;
+        }
+        if line_spans.iter().all(|span| span.text.trim().is_empty()) {
+            self.flush();
+            return;
+        }
+        let style = dominant_line_style(line_spans);
+        let element = self.line_element(line_spans);
+        let element_changed = self
+            .lines
+            .last()
+            .is_some_and(|line| match (line.element, element) {
+                (Some(previous), Some(current)) => {
+                    previous != current
+                        && !(previous.role == TagRole::TableCell
+                            && current.role == TagRole::TableCell)
+                }
+                _ => false,
+            });
+        if element_changed {
+            self.flush();
+        }
+        if let Some(prev) = self.prev_y {
+            let gap = (prev - y).abs();
+            let style_changed = self.prev_style.is_some_and(|previous| {
+                let both_code = previous.monospace && style.monospace;
+                (previous.size - style.size).abs() > previous.size.min(style.size) * 0.15
+                    || (previous.bold != style.bold && !both_code)
+                    || previous.monospace != style.monospace
+                    || previous.small_caps != style.small_caps
+            });
+            let paragraph_gap = !style.monospace
+                && self
+                    .prose_pitch_em
+                    .is_some_and(|pitch| gap / style.size > pitch * PARAGRAPH_GAP_RATIO)
+                && self
+                    .lines
+                    .last()
+                    .is_some_and(|line| ends_sentence(&line.record.text));
+            let same_listing = style.monospace && !style_changed;
+            if same_listing && gap <= style.size * 1.8 {
+                self.code_pitch = Some(gap);
+            }
+            match self.blank_lines_within_listing(gap, style.size) {
+                Some(blank) if same_listing => self.push_blank_lines(blank, style.size),
+                _ if gap > style.size * 1.8 || style_changed || paragraph_gap => self.flush(),
+                _ => {}
+            }
+        }
+        self.prev_y = Some(y);
+        self.prev_style = Some(style);
+        let size = style.size;
+        let word_gaps = WordGaps::new(
+            size,
+            line_spans
+                .windows(2)
+                .map(|pair| pair[1].x - span_end(pair[0])),
+        );
+        let mut text = String::new();
+        let mut spans: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
+        let mut bbox: Option<(f64, f64, f64, f64)> = None;
         let mut last_end: Option<f64> = None;
-        let size = style.0;
-        for span in &line_spans {
+        for span in line_spans {
             if let Some(end) = last_end {
-                let gap = span.x - end;
-                if should_insert_space(gap, size, &line_text, &span.text) {
-                    line_text.push(' ');
-                    if let Some(previous) = line_span_records.last_mut() {
+                if word_gaps.separates(span.x - end, &text, &span.text) {
+                    text.push(' ');
+                    if let Some(previous) = spans.last_mut() {
                         previous.text.push(' ');
                     }
                 }
             }
-            line_text.push_str(&span.text);
-            last_end = Some(span.end_x.max(span.x));
-            block_bbox = Some(match block_bbox {
-                Some((x0, y0, x1, y1)) => (
-                    x0.min(span.x),
-                    y0.min(span.y),
-                    x1.max(span.end_x),
-                    y1.max(span.y + span.size),
-                ),
-                None => (span.x, span.y, span.end_x, span.y + span.size),
-            });
-            line_span_records.push(oximd_core::StructuredSpanRecord {
+            text.push_str(&span.text);
+            last_end = Some(span_end(span));
+            let span_bbox = screen_down_bbox(span, self.page_top);
+            bbox = Some(bbox.map_or(span_bbox, |line| union_bbox(line, span_bbox)));
+            spans.push(oximd_core::StructuredSpanRecord {
                 text: span.text.clone(),
                 size: span.size,
                 bold: span.bold,
                 italic: span.italic,
                 is_monospace: span.monospace,
-                bbox: Some((span.x, span.y, span.end_x, span.y + span.size)),
+                bbox: Some(span_bbox),
             });
         }
-        if !block_text.is_empty() {
-            block_text.push('\n');
-        }
-        block_text.push_str(&line_text);
-        raw_lines.push(line_text.clone());
-        line_sizes.push(size);
-        structured_lines.push(oximd_core::StructuredLineRecord {
-            text: line_text,
-            spans: line_span_records,
-            math_kind: None,
-            math_tex: None,
+        let Some(bbox) = bbox else {
+            return;
+        };
+        self.lines.push(BuiltLine {
+            record: oximd_core::StructuredLineRecord {
+                text,
+                spans,
+                math_kind: None,
+                math_tex: None,
+            },
+            size,
+            bbox,
+            monospace: style.monospace,
+            element,
         });
     }
-    flush_block(
-        &mut raw_lines,
-        &mut line_sizes,
-        &mut structured_lines,
-        &mut block_text,
-        &mut block_bbox,
-        &mut blocks,
-    );
-    blocks
-}
 
-fn estimate_advance(text: &str, font_size: f64, horizontal_scaling: f64) -> f64 {
-    let mut units = 0.0;
-    for ch in text.chars() {
-        units += match ch {
-            'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '.' | ',' | '\'' | '!' | '|' | ':' | ';' => {
-                0.30
-            }
-            'm' | 'w' | 'M' | 'W' | '@' => 0.92,
-            ' ' => 0.28,
-            _ if ch.is_ascii_uppercase() => 0.72,
-            _ if ch.is_ascii_digit() => 0.56,
-            _ => 0.56,
+    fn blank_lines_within_listing(&self, gap: f64, size: f64) -> Option<usize> {
+        if gap <= size * 1.8 {
+            return None;
+        }
+        let pitch = self.code_pitch.unwrap_or(size * DEFAULT_CODE_PITCH_EM);
+        let steps = (gap / pitch).round();
+        let whole = (gap - steps * pitch).abs() <= pitch * LISTING_PITCH_TOLERANCE;
+        let blank = steps as usize - 1;
+        (whole && (1..=MAX_LISTING_BLANK_LINES).contains(&blank)).then_some(blank)
+    }
+
+    fn push_blank_lines(&mut self, count: usize, size: f64) {
+        let Some(last) = self.lines.last() else {
+            return;
         };
+        let (x, _, _, bottom) = last.bbox;
+        let element = last.element;
+        let blank = BuiltLine {
+            record: oximd_core::StructuredLineRecord {
+                text: String::new(),
+                spans: Vec::new(),
+                math_kind: None,
+                math_tex: None,
+            },
+            size,
+            bbox: (x, bottom, x, bottom),
+            monospace: true,
+            element,
+        };
+        self.lines.extend(std::iter::repeat_n(blank, count));
     }
-    units * font_size * (horizontal_scaling / 100.0)
-}
 
-fn should_insert_space(gap_from_end: f64, size: f64, left: &str, right: &str) -> bool {
-    if left.ends_with(' ') || right.starts_with(' ') {
-        return false;
+    fn flush(&mut self) {
+        let starts = paragraph_starts(&self.lines);
+        let line_count = self.lines.len();
+        let mut lines = std::mem::take(&mut self.lines).into_iter();
+        let mut taken = 0;
+        for end in starts.into_iter().chain(std::iter::once(line_count)) {
+            let paragraph: Vec<BuiltLine> = lines.by_ref().take(end - taken).collect();
+            taken = end;
+            self.push_block(paragraph);
+        }
+        self.prev_y = None;
+        self.prev_style = None;
+        self.code_pitch = None;
     }
-    if left.ends_with('-') || right.starts_with('-') {
-        return false;
-    }
-    if gap_from_end <= size * 0.08 {
-        return false;
-    }
-    gap_from_end >= size * 0.20
-}
 
-fn dominant_line_style(spans: &[&TextSpanOut]) -> (f64, bool, bool) {
-    spans
-        .iter()
-        .max_by_key(|span| span.text.chars().filter(|ch| !ch.is_whitespace()).count())
-        .map(|span| (span.size, span.bold, span.monospace))
-        .unwrap_or((12.0, false, false))
-}
-
-fn flush_block(
-    raw_lines: &mut Vec<String>,
-    line_sizes: &mut Vec<f64>,
-    structured_lines: &mut Vec<oximd_core::StructuredLineRecord>,
-    block_text: &mut String,
-    block_bbox: &mut Option<(f64, f64, f64, f64)>,
-    blocks: &mut Vec<oximd_core::StructuredBlockInput>,
-) {
-    if raw_lines.is_empty() {
-        return;
-    }
-    blocks.push(
-        oximd_core::StructuredBlockRecord {
-            index: blocks.len(),
-            text: block_text.clone(),
-            raw_lines: raw_lines.clone(),
-            line_sizes: line_sizes.clone(),
-            lines: structured_lines.clone(),
-            bbox: *block_bbox,
+    fn push_block(&mut self, lines: Vec<BuiltLine>) {
+        let Some(bbox) = lines.iter().map(|line| line.bbox).reduce(union_bbox) else {
+            return;
+        };
+        let raw_lines: Vec<String> = lines.iter().map(|line| line.record.text.clone()).collect();
+        let semantic_role = lines
+            .first()
+            .and_then(|line| line.element)
+            .filter(|element| lines.iter().all(|line| line.element == Some(*element)))
+            .map(|element| element.role.semantic_role());
+        let block = oximd_core::StructuredBlockRecord {
+            index: 0,
+            text: raw_lines.join("\n"),
+            line_sizes: lines.iter().map(|line| line.size).collect(),
+            raw_lines,
+            lines: lines.into_iter().map(|line| line.record).collect(),
+            bbox: Some(bbox),
             table_grid: None,
             table_type: None,
             table_score: 0.0,
-            semantic_role: None,
+            semantic_role,
+        };
+        self.blocks.push(block.to_wire());
+    }
+
+    fn finish(mut self) -> Vec<oximd_core::StructuredBlockInput> {
+        self.flush();
+        for (index, block) in self.blocks.iter_mut().enumerate() {
+            block.0 = index;
         }
-        .to_wire(),
-    );
-    raw_lines.clear();
-    line_sizes.clear();
-    structured_lines.clear();
-    block_text.clear();
-    *block_bbox = None;
+        self.blocks
+    }
+}
+
+const PARAGRAPH_GAP_RATIO: f64 = 1.25;
+const DEFAULT_CODE_PITCH_EM: f64 = 1.2;
+const LISTING_PITCH_TOLERANCE: f64 = 0.3;
+const MAX_LISTING_BLANK_LINES: usize = 2;
+const MIN_PITCH_SAMPLES: usize = 4;
+
+fn typical_prose_pitch_em(lines: &[(f64, Vec<&TextSpanOut>)]) -> Option<f64> {
+    let mut pitches: Vec<f64> = lines
+        .windows(2)
+        .filter_map(|pair| {
+            let (above_y, above) = &pair[0];
+            let (y, spans) = &pair[1];
+            let above = dominant_line_style(above);
+            let line = dominant_line_style(spans);
+            let same_size = (above.size - line.size).abs() <= line.size * 0.15;
+            let pitch = (above_y - y).abs() / line.size.max(1.0);
+            let prose = !above.monospace && !line.monospace;
+            (prose && same_size && (0.8..=3.0).contains(&pitch)).then_some(pitch)
+        })
+        .collect();
+    if pitches.len() < MIN_PITCH_SAMPLES {
+        return None;
+    }
+    let middle = pitches.len() / 2;
+    let (_, median, _) = pitches.select_nth_unstable_by(middle, |a, b| compare_f64_asc(*a, *b));
+    Some(*median)
+}
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end()
+        .trim_end_matches(['"', '\'', '\u{201D}', '\u{2019}', ')'])
+        .ends_with(['.', '!', '?', ':'])
+}
+
+const PARAGRAPH_INDENT_MIN_EM: f64 = 0.8;
+const PARAGRAPH_INDENT_MAX_EM: f64 = 4.0;
+const MARGIN_TOLERANCE_EM: f64 = 0.3;
+
+fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
+    if lines.len() < 2 || lines.iter().any(|line| line.monospace) {
+        return Vec::new();
+    }
+    let left = lines
+        .iter()
+        .map(|line| line.bbox.0)
+        .fold(f64::INFINITY, f64::min);
+    let indent = |line: &BuiltLine| (line.bbox.0 - left) / line.size.max(1.0);
+    let at_margin = |line: &BuiltLine| indent(line) < MARGIN_TOLERANCE_EM;
+    let lines_at_margin = lines.iter().filter(|line| at_margin(line)).count();
+    (1..lines.len())
+        .filter(|&index| {
+            let line = &lines[index];
+            let previous = &lines[index - 1];
+            let next_returns = lines.get(index + 1).map_or(lines_at_margin >= 2, at_margin);
+            (PARAGRAPH_INDENT_MIN_EM..=PARAGRAPH_INDENT_MAX_EM).contains(&indent(line))
+                && at_margin(previous)
+                && next_returns
+                && !starts_with_list_marker(&previous.record.text)
+        })
+        .collect()
+}
+
+fn starts_with_list_marker(text: &str) -> bool {
+    let text = text.trim_start();
+    if text.starts_with(['\u{2022}', '\u{25e6}', '\u{2013}', '-', '*', '\u{25aa}']) {
+        return true;
+    }
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    (1..=3).contains(&digits) && text[digits..].starts_with(['.', ')'])
+}
+
+pub(crate) struct WordGaps {
+    size: f64,
+    letter_gap: Option<f64>,
+}
+
+impl WordGaps {
+    pub(crate) fn new(size: f64, gaps: impl IntoIterator<Item = f64>) -> Self {
+        let mut tight: Vec<f64> = gaps
+            .into_iter()
+            .filter(|gap| gap.abs() < size * MIN_WORD_GAP_EM)
+            .collect();
+        tight.sort_by(f64::total_cmp);
+        let letter_gap = (tight.len() >= MIN_LETTER_GAPS).then(|| tight[tight.len() / 2]);
+        Self { size, letter_gap }
+    }
+
+    pub(crate) fn separates(&self, gap: f64, left: &str, right: &str) -> bool {
+        if left.ends_with([' ', '-']) || right.starts_with([' ', '-']) {
+            return false;
+        }
+        gap > self.size * MIN_WORD_GAP_EM
+            && (gap >= self.size * WORD_GAP_EM
+                || self
+                    .letter_gap
+                    .is_some_and(|letters| gap - letters >= self.size * TRACKED_WORD_GAP_EM))
+    }
+}
+
+fn visible_chars(span: &TextSpanOut) -> usize {
+    span.text.chars().filter(|ch| !ch.is_whitespace()).count()
+}
+
+#[derive(Clone, Copy)]
+struct LineStyle {
+    size: f64,
+    bold: bool,
+    monospace: bool,
+    small_caps: bool,
+}
+
+fn dominant_line_style(spans: &[&TextSpanOut]) -> LineStyle {
+    let Some(main) = spans.iter().copied().max_by_key(|span| visible_chars(span)) else {
+        return LineStyle {
+            size: 12.0,
+            bold: false,
+            monospace: false,
+            small_caps: false,
+        };
+    };
+    let full = spans
+        .iter()
+        .filter(|span| visible_chars(span) > 0)
+        .map(|span| span.size)
+        .fold(main.size, f64::max);
+    let letters: Vec<char> = spans
+        .iter()
+        .flat_map(|span| span.text.chars())
+        .filter(|ch| ch.is_alphabetic())
+        .collect();
+    LineStyle {
+        size: main.size,
+        bold: main.bold,
+        monospace: main.monospace,
+        small_caps: full > main.size * SMALL_CAPS_MIN_RATIO
+            && letters.len() >= SMALL_CAPS_MIN_LETTERS
+            && letters.iter().all(|ch| ch.is_uppercase()),
+    }
 }
 
 fn compare_f64_asc(a: f64, b: f64) -> std::cmp::Ordering {
@@ -878,6 +1548,10 @@ fn multiply_matrix(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
         a[0] * b[4] + a[2] * b[5] + a[4],
         a[1] * b[4] + a[3] * b[5] + a[5],
     ]
+}
+
+fn translate_x(matrix: [f64; 6], dx: f64) -> [f64; 6] {
+    multiply_matrix(matrix, [1.0, 0.0, 0.0, 1.0, dx, 0.0])
 }
 
 fn transform_point(ctm: [f64; 6], x: f64, y: f64) -> (f64, f64) {

@@ -2,38 +2,51 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use epub::doc::EpubDoc;
-use once_cell::sync::Lazy;
+use oximd_core::Error;
 use regex::Regex;
 
-static HTML_NOISE_BLOCK_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_NOISE_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)<style\b[^>]*>.*?</style>|<script\b[^>]*>.*?</script>")
         .expect("valid html noise regex")
 });
 
-static HTML_PRE_BLOCK_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").expect("valid pre regex"));
+static HTML_TABLE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<table\b[^>]*>.*?</table>").expect("valid table regex"));
 
-static HTML_INNER_TAG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid tag regex"));
+static HTML_TABLE_STRUCTURE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)</?(?:table|thead|tbody|tfoot|tr|td|th|colgroup|col|caption)\b[^>]*>")
+        .expect("valid table structure regex")
+});
 
-static HTML_BR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<br\b[^>]*>").expect("valid br regex"));
+static HTML_ANCHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<a\b([^>]*)>((?:[^<]|<[^a/]|</[^a])*?)</a>").expect("valid anchor regex")
+});
 
-static EMPTY_DOUBLE_ANCHOR_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\[\[([^\[\]]*)\]\]\(\s*\)").expect("valid double anchor regex"));
+static HTML_PRE_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").expect("valid pre regex"));
 
-static EMPTY_TARGET_REF_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"!?\[([^\[\]]*)\]\(\s*\)").expect("valid empty ref regex"));
+static HTML_INNER_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid tag regex"));
 
-static ORPHAN_EMPTY_REF_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r" ?\]\(\s*\)").expect("valid orphan ref regex"));
+static HTML_BR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<br\b[^>]*>").expect("valid br regex"));
 
-static BARE_EMPTY_REF_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r" ?\[\]([^A-Za-z0-9_]|$)").expect("valid bare empty ref regex"));
+static EMPTY_DOUBLE_ANCHOR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[([^\[\]]*)\]\]\(\s*\)").expect("valid double anchor regex"));
 
-static GLUED_EMPHASIS_RE: Lazy<Regex> = Lazy::new(|| {
+static EMPTY_TARGET_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!?\[([^\[\]]*)\]\(\s*\)").expect("valid empty ref regex"));
+
+static ORPHAN_EMPTY_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r" ?\]\(\s*\)").expect("valid orphan ref regex"));
+
+static BARE_EMPTY_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r" ?\[\]([^A-Za-z0-9_]|$)").expect("valid bare empty ref regex"));
+
+static GLUED_EMPHASIS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"([A-Za-z,;:)])\*([A-Za-z][^*
 ]{1,80}?)\*",
@@ -41,51 +54,51 @@ static GLUED_EMPHASIS_RE: Lazy<Regex> = Lazy::new(|| {
     .expect("valid glued emphasis regex")
 });
 
-static ORPHAN_INTERNAL_TAIL_RE: Lazy<Regex> = Lazy::new(|| {
+static ORPHAN_INTERNAL_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[\s\(\{\[])\]\((?:[A-Za-z0-9_./\\-]*\.x?html?)?#[^)\s]*\)")
         .expect("valid orphan tail regex")
 });
 
-static ESCAPED_HEAD_TAG_RE: Lazy<Regex> = Lazy::new(|| {
+static ESCAPED_HEAD_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"\\<(?:link\b[^\n<>{}]*?rel="stylesheet"[^\n<>{}]*?\.css"[^\n<>{}]*?|meta\b[^\n<>{}]*?(?:charset=|name="(?:generator|viewport)")[^\n<>{}]*?)/?\\>"#,
     )
     .expect("valid escaped head tag regex")
 });
 
-static HTML_FOOTNOTE_REF_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_FOOTNOTE_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<a\b([^>]*data-type=["']noteref["'][^>]*)>(.*?)</a>|<sup\b[^>]*>(.*?)</sup>"#,
     )
     .expect("valid footnote regex")
 });
 
-static HTML_FOOTNOTE_DEF_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_FOOTNOTE_DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<(?:aside|div|section)\b[^>]*(?:data-type=["']footnote["']|epub:type=["']footnote["']|class=["'][^"']*footnote[^"']*["'])[^>]*>(.*?)</(?:aside|div|section)>"#,
     )
     .expect("valid footnote def regex")
 });
 
-static HTML_TAG_STRIP_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid html tag strip regex"));
+static HTML_TAG_STRIP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("valid html tag strip regex"));
 
-static HTML_CODELINK_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_CODELINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<p\b[^>]*class="[^"]*codelink[^"]*"[^>]*>.*?</p>|<a\b[^>]*>\s*Click here to view code image\s*</a>"#,
     )
     .expect("valid codelink regex")
 });
 
-static HTML_XML_PROLOG_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_XML_PROLOG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)<\?xml\b[^>]*\?>|<!DOCTYPE[^>]*>").expect("valid xml prolog regex")
 });
 
-static HTML_XMLNS_ATTR_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_XMLNS_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\s+xmlns(:[a-z0-9]+)?\s*=\s*"[^"]*""#).expect("valid xmlns regex")
 });
 
-static HTML_INDEXTERM_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_INDEXTERM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<a\b[^>]*?(?:data-type="indexterm"|class="[^"]*indexterm[^"]*"|id="_idIndexMarker[0-9]+")[^>]*?(?:/>|>\s*</a>)"#,
     )
@@ -95,19 +108,26 @@ static HTML_INDEXTERM_RE: Lazy<Regex> = Lazy::new(|| {
 fn normalize_xhtml_for_html2md(html: &str) -> String {
     let without_prolog = HTML_XML_PROLOG_RE.replace_all(html, " ");
     let without_xmlns = HTML_XMLNS_ATTR_RE.replace_all(without_prolog.as_ref(), "");
+    let closed = XHTML_SELF_CLOSED_RE.replace_all(without_xmlns.as_ref(), "<$1$2></$1>");
     HTML_INDEXTERM_RE
-        .replace_all(without_xmlns.as_ref(), " ")
+        .replace_all(closed.as_ref(), " ")
         .into_owned()
 }
 
-static DOUBLE_SPACE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"  +").expect("valid space regex"));
+static XHTML_SELF_CLOSED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<(a|span|div|p|i|b|em|strong|code|sup|sub|section|aside)\b([^<>]*?)\s*/>")
+        .expect("valid self-closed element regex")
+});
+
+static DOUBLE_SPACE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"  +").expect("valid space regex"));
 
 fn collapse_double_spaces_in_prose(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -129,16 +149,26 @@ fn collapse_double_spaces_in_prose(markdown: &str) -> String {
 
 const LEAKED_TAG_NAMES: &str = r"(?:p|span|div|a|body|html|head|code|pre|br|hr|img|image|ul|ol|li|dl|dt|dd|h[1-6]|table|tr|td|th|thead|tbody|tfoot|em|strong|sup|sub|section|article|nav|header|footer|figure|figcaption|blockquote|small|mark|cite|abbr)";
 
-static LEAKED_HTML_TAG_RE: Lazy<Regex> = Lazy::new(|| {
+static LEAKED_HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)</?{LEAKED_TAG_NAMES}\b[^<>]*?>")).expect("valid leaked tag regex")
 });
 
-static ESCAPED_HTML_TAG_RE: Lazy<Regex> = Lazy::new(|| {
+static ESCAPED_HTML_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)\\<\\?/?{LEAKED_TAG_NAMES}\b[^<>]*?\\?>"))
         .expect("valid escaped tag regex")
 });
 
+fn without_quote_marks(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
+}
+
+fn toggles_fence(line: &str) -> bool {
+    let line = without_quote_marks(line);
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
 fn is_pure_fence_marker(trimmed: &str) -> bool {
+    let trimmed = without_quote_marks(trimmed);
     for prefix in ["```", "~~~"] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             if rest.chars().all(|c| c.is_alphanumeric()) {
@@ -175,7 +205,7 @@ fn strip_leaked_html_tags(markdown: &str) -> String {
     out
 }
 
-static HTML_PRE_PARA_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_PRE_PARA_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<p\b[^>]*class="[^"]*\bpre\b[^"]*"[^>]*>(.*?)</p>"#)
         .expect("valid pre-para regex")
 });
@@ -222,18 +252,18 @@ fn lift_pre_paragraphs(html: &str, base: usize) -> (String, Vec<String>) {
     (rewritten, fences)
 }
 
-static HTML_CODE_TABLE_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_CODE_TABLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?is)<table\b[^>]*class="[^"]*(?:processedcode|sourcecode|codelisting|programlisting|code[- _]?listing|listing)[^"]*"[^>]*>.*?</table>"#,
     )
     .expect("valid code table regex")
 });
 
-static HTML_TABLE_CELL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>").expect("valid cell regex"));
+static HTML_TABLE_CELL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>").expect("valid cell regex"));
 
-static HTML_TABLE_ROW_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<tr\b[^>]*>(.*?)</tr>").expect("valid row regex"));
+static HTML_TABLE_ROW_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<tr\b[^>]*>(.*?)</tr>").expect("valid row regex"));
 
 fn lift_all_code_blocks(html: &str) -> (String, Vec<String>) {
     let (after_tables, mut fences) = lift_code_tables(html, 0);
@@ -293,15 +323,15 @@ fn lift_code_tables(html: &str, base: usize) -> (String, Vec<String>) {
     (rewritten, fences)
 }
 
-static HTML_CODEISH_RUN_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_CODEISH_RUN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?is)(?:<p\b[^>]*class="[^"]*(?:consolas|courier|monospace|sourcecode|programlisting|listing|code[- _a-z0-9]*)[^"]*"[^>]*>.*?</p>\s*){2,}"#,
+        r#"(?is)(?:<p\b[^>]*class="[^"]*(?:consolas|courier|monospace|sourcecode|programlisting|listing|code[- _a-z0-9]*)[^"]*"[^>]*>(?:[^<]|<[^ph/]|</[^ph])*?</p>\s*){2,}"#,
     )
     .expect("valid codeish run regex")
 });
 
-static HTML_PARA_INNER_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").expect("valid para regex"));
+static HTML_PARA_INNER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").expect("valid para regex"));
 
 fn pre_placeholder(index: usize) -> String {
     format!("OXIMDPREBLOCK{index}X")
@@ -412,10 +442,10 @@ fn restore_codeish_runs(markdown: &str, fences: &[String]) -> String {
     restored
 }
 
-static NUMERIC_ENTITY_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("valid numeric entity regex"));
+static NUMERIC_ENTITY_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&#(x?[0-9a-fA-F]+);").expect("valid numeric entity regex"));
 
-static ANY_ENTITY_RE: Lazy<Regex> = Lazy::new(|| {
+static ANY_ENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]{1,10});").expect("valid entity regex")
 });
 
@@ -524,15 +554,17 @@ fn restore_pre_blocks(markdown: &str, fences: &[String]) -> String {
     restored
 }
 
-static HTML_IMG_TAG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<img\b[^>]*>").expect("valid img regex"));
-static HTML_SVG_IMAGE_TAG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<image\b[^>]*>").expect("valid svg image regex"));
-static HTML_ATTR_SRC_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)\bsrc\s*=\s*("([^"]*)"|'([^']*)')"#).expect("valid src regex"));
-static HTML_ATTR_ALT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?is)\balt\s*=\s*("([^"]*)"|'([^']*)')"#).expect("valid alt regex"));
-static HTML_ATTR_HREF_RE: Lazy<Regex> = Lazy::new(|| {
+static HTML_IMG_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<img\b[^>]*>").expect("valid img regex"));
+static HTML_SVG_IMAGE_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<image\b[^>]*>").expect("valid svg image regex"));
+static HTML_ATTR_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bsrc\s*=\s*("([^"]*)"|'([^']*)')"#).expect("valid src regex")
+});
+static HTML_ATTR_ALT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\balt\s*=\s*("([^"]*)"|'([^']*)')"#).expect("valid alt regex")
+});
+static HTML_ATTR_HREF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\b(?:xlink:)?href\s*=\s*("([^"]*)"|'([^']*)')"#).expect("valid href regex")
 });
 
@@ -833,8 +865,8 @@ fn restore_img_blocks(markdown: &str, refs: &[String]) -> String {
     restored
 }
 
-static MD_LINK_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?s)(!?)\[([^\]]*)\]\(([^)]*)\)").expect("valid md link regex"));
+static MD_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)(!?)\[([^\]]*)\]\(([^)]*)\)").expect("valid md link regex"));
 
 fn rewrite_internal_epub_links(markdown: &str) -> String {
     MD_LINK_RE
@@ -954,7 +986,65 @@ fn apply_shared_book_markdown_repairs(markdown: &str) -> String {
     let flattened = straighten_quotes_in_code_fences(flattened.as_str());
     let flattened = decode_leftover_entities(flattened.as_str());
     let flattened = collapse_double_spaces_in_prose(flattened.as_str());
+    let flattened = compact_lists_and_tables(flattened.as_str());
     collapse_blank_runs(flattened.as_str())
+}
+
+fn compact_lists_and_tables(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if toggles_fence(trimmed) {
+            in_fence = !in_fence;
+        }
+        if in_fence {
+            out.push_str(line);
+        } else if let Some(item) = trimmed.strip_prefix("* ") {
+            out.push_str(&line[..line.len() - trimmed.len()]);
+            out.push_str("- ");
+            out.push_str(item);
+        } else if trimmed.len() > 1 && trimmed.starts_with('|') && trimmed.ends_with('|') {
+            out.push_str(&compact_table_row(trimmed));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn compact_table_row(row: &str) -> String {
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut escaped = false;
+    for ch in row[1..row.len() - 1].chars() {
+        if ch == '|' && !escaped {
+            cells.push(std::mem::take(&mut cell));
+        } else {
+            cell.push(ch);
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    cells.push(cell);
+    let cells: Vec<String> = cells
+        .iter()
+        .map(|cell| {
+            let cell = cell.trim();
+            if !cell.is_empty() && cell.chars().all(|ch| ch == '-' || ch == ':') {
+                let left = if cell.starts_with(':') { ":" } else { "" };
+                let right = if cell.len() > 1 && cell.ends_with(':') {
+                    ":"
+                } else {
+                    ""
+                };
+                format!("{left}---{right}")
+            } else {
+                cell.to_string()
+            }
+        })
+        .collect();
+    format!("| {} |", cells.join(" | "))
 }
 
 fn strip_empty_target_refs(markdown: &str) -> String {
@@ -962,7 +1052,7 @@ fn strip_empty_target_refs(markdown: &str) -> String {
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1050,7 +1140,7 @@ pub fn convert_epub_to_markdown(
     input_path: &str,
     output_md: &str,
     export_images: bool,
-) -> Result<String, String> {
+) -> Result<String, Error> {
     let mut doc = EpubDoc::new(input_path).map_err(|err| {
         let detail = err.to_string();
         if detail.contains("EOCD") || detail.contains("invalid Zip") {
@@ -1087,7 +1177,7 @@ pub fn convert_epub_to_markdown(
 
     let spine_ids: Vec<String> = doc.spine.iter().map(|item| item.idref.clone()).collect();
     if spine_ids.is_empty() {
-        return Err("EPUB has an empty spine (no readable chapters).".to_string());
+        return Err("EPUB has an empty spine (no readable chapters).".into());
     }
 
     let mut toc_headings: HashMap<String, (usize, String)> = HashMap::new();
@@ -1113,11 +1203,8 @@ pub fn convert_epub_to_markdown(
         if !mime.contains("html") && !mime.contains("xml") {
             continue;
         }
-        let cleaned = normalize_xhtml_for_html2md(content.as_str());
-        let cleaned = HTML_NOISE_BLOCK_RE.replace_all(cleaned.as_str(), " ");
-        let (cleaned, footnote_defs) = convert_html_footnotes(cleaned.as_ref());
-        let cleaned = HTML_CODELINK_RE.replace_all(cleaned.as_str(), " ");
-        let (pre_lifted, pre_fences) = lift_pre_blocks(cleaned.as_ref());
+        let (cleaned, footnote_defs) = clean_html_body(content.as_str());
+        let (pre_lifted, pre_fences) = lift_pre_blocks(cleaned.as_str());
         let (code_lifted, code_fences) = lift_all_code_blocks(pre_lifted.as_str());
         let (img_lifted, img_refs) = lift_img_blocks(
             code_lifted.as_str(),
@@ -1148,13 +1235,13 @@ pub fn convert_epub_to_markdown(
     }
 
     if converted_chapters == 0 {
-        return Err("EPUB spine contained no convertible XHTML chapters.".to_string());
+        return Err("EPUB spine contained no convertible XHTML chapters.".into());
     }
 
     Ok(apply_shared_book_markdown_repairs(markdown.as_str()))
 }
 
-static INDENTED_FENCE_RE: Lazy<Regex> = Lazy::new(|| {
+static INDENTED_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t]+(```+|~~~+)([A-Za-z0-9]*)[ \t]*$").expect("valid indented fence regex")
 });
 
@@ -1181,7 +1268,7 @@ fn straighten_quotes_in_code_fences(markdown: &str) -> String {
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1207,19 +1294,19 @@ fn straighten_quotes_in_code_fences(markdown: &str) -> String {
     result
 }
 
-static ESCAPED_INTRAWORD_UNDERSCORE_RE: Lazy<Regex> = Lazy::new(|| {
+static ESCAPED_INTRAWORD_UNDERSCORE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"([\p{L}\p{N}])\\_([\p{L}\p{N}])").expect("valid escaped underscore regex")
 });
 
-static ESCAPED_HASH_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\\#(?P<a>[^\s#])").expect("valid escaped hash regex"));
+static ESCAPED_HASH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\#(?P<a>[^\s#])").expect("valid escaped hash regex"));
 
 fn unescape_intraword_underscores(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1401,10 +1488,10 @@ fn prose_word_count(lower_line: &str) -> usize {
         .count()
 }
 
-static CALLISH_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*\([^)]*\)").expect("valid callish regex"));
+static CALLISH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*\([^)]*\)").expect("valid callish regex"));
 
-static DOTTED_SELECTOR_RE: Lazy<Regex> = Lazy::new(|| {
+static DOTTED_SELECTOR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*").expect("valid selector regex")
 });
 
@@ -1416,8 +1503,8 @@ fn is_code_bracket_line(line: &str) -> bool {
             .all(|c| matches!(c, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ','))
 }
 
-static CODE_MD_ESCAPE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\\([<>_*#\[\]`~|])").expect("valid code escape regex"));
+static CODE_MD_ESCAPE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\([<>_*#\[\]`~|])").expect("valid code escape regex"));
 
 fn unescape_markdown_in_code(line: &str) -> String {
     if line.contains('\\') {
@@ -1488,7 +1575,7 @@ fn fence_blockquoted_code_runs(markdown: &str) -> String {
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1550,7 +1637,7 @@ fn unflatten_fused_inline_code(markdown: &str) -> String {
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1628,7 +1715,7 @@ fn fence_unmarked_code_runs(markdown: &str) -> String {
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1685,7 +1772,7 @@ fn space_before_inline_emphasis(markdown: &str) -> String {
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1718,7 +1805,7 @@ fn space_before_inline_code(markdown: &str) -> String {
     let mut in_fence = false;
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1770,8 +1857,8 @@ fn space_before_inline_code(markdown: &str) -> String {
     result
 }
 
-static SETEXT_RULE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\s*(=+|-+)\s*$").expect("valid setext rule regex"));
+static SETEXT_RULE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(=+|-+)\s*$").expect("valid setext rule regex"));
 
 fn normalize_setext_headings_to_atx(markdown: &str) -> String {
     let lines: Vec<&str> = markdown.lines().collect();
@@ -1781,7 +1868,7 @@ fn normalize_setext_headings_to_atx(markdown: &str) -> String {
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if toggles_fence(trimmed) {
             in_fence = !in_fence;
             out.push_str(line);
             out.push('\n');
@@ -1834,7 +1921,7 @@ fn setext_title_line_is_eligible(line: &str) -> bool {
     trimmed.chars().any(|c| c.is_alphanumeric())
 }
 
-static SCANNED_PAGE_MARKER_RE: Lazy<Regex> = Lazy::new(|| {
+static SCANNED_PAGE_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:#+\s*|\*\*)?Page \d+\**\s*$").expect("valid page marker regex")
 });
 
@@ -1883,8 +1970,8 @@ fn collapse_blank_runs(markdown: &str) -> String {
     result
 }
 
-static HTML_HEAD_BLOCK_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<head\b[^>]*>.*?</head>").expect("valid head regex"));
+static HTML_HEAD_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<head\b[^>]*>.*?</head>").expect("valid head regex"));
 
 pub fn file_looks_like_html(input_path: &str) -> bool {
     let path = Path::new(input_path);
@@ -2020,23 +2107,134 @@ fn build_html_disk_image_placeholder(
     placeholder
 }
 
+fn clean_html_body(html: &str) -> (String, Vec<(String, String)>) {
+    let without_head = HTML_HEAD_BLOCK_RE.replace(html, " ");
+    let cleaned = normalize_xhtml_for_html2md(without_head.as_ref());
+    let cleaned = HTML_NOISE_BLOCK_RE.replace_all(cleaned.as_str(), " ");
+    let cleaned = unwrap_layout_tables(cleaned.as_ref());
+    let cleaned = unwrap_anchors_without_target(cleaned.as_str());
+    let cleaned = unlink_headings(cleaned.as_str());
+    let (cleaned, footnote_defs) = convert_html_footnotes(cleaned.as_str());
+    let cleaned = HTML_CODELINK_RE
+        .replace_all(cleaned.as_str(), " ")
+        .into_owned();
+    (cleaned, footnote_defs)
+}
+
+fn unwrap_layout_tables(html: &str) -> String {
+    HTML_TABLE_RE
+        .replace_all(html, |caps: &regex::Captures| {
+            let table = &caps[0];
+            if table.to_ascii_lowercase().contains("<pre") {
+                HTML_TABLE_STRUCTURE_RE.replace_all(table, " ").into_owned()
+            } else {
+                table.to_string()
+            }
+        })
+        .into_owned()
+}
+
+fn unwrap_anchors_without_target(html: &str) -> String {
+    HTML_ANCHOR_RE
+        .replace_all(html, |caps: &regex::Captures| {
+            let attributes = &caps[1];
+            if attributes.trim_end().ends_with('/')
+                || attributes.to_ascii_lowercase().contains("href")
+            {
+                caps[0].to_string()
+            } else {
+                caps[2].to_string()
+            }
+        })
+        .into_owned()
+}
+
+fn main_content(html: &str) -> &str {
+    let lower = html.to_ascii_lowercase();
+    let landmark = |pattern: &str| {
+        let mut starts = lower.match_indices(pattern).map(|(at, _)| at);
+        match (starts.next(), starts.next()) {
+            (Some(at), None) => Some(at),
+            _ => None,
+        }
+    };
+    let start = landmark("<main")
+        .or_else(|| landmark("role=\"main\"").and_then(|attribute| lower[..attribute].rfind('<')))
+        .or_else(|| landmark("<article"));
+    start
+        .and_then(|start| element_extent(&lower, start))
+        .map_or(html, |(start, end)| &html[start..end])
+}
+
+fn element_extent(lower: &str, start: usize) -> Option<(usize, usize)> {
+    let name: String = lower[start + 1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    let open = format!("<{name}");
+    let close = format!("</{name}");
+    let mut depth = 0usize;
+    let mut at = start;
+    while at < lower.len() {
+        let next_open = lower[at..].find(open.as_str()).map(|i| i + at);
+        let next_close = lower[at..].find(close.as_str()).map(|i| i + at);
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                at = o + open.len();
+            }
+            (_, Some(c)) => {
+                depth = depth.saturating_sub(1);
+                at = c + close.len();
+                if depth == 0 {
+                    let end = lower[at..].find('>').map_or(lower.len(), |i| at + i + 1);
+                    return Some((start, end));
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn unlink_headings(html: &str) -> String {
+    HTML_HEADING_RE
+        .replace_all(html, |caps: &regex::Captures| {
+            let without_marks = HTML_PERMALINK_MARK_RE.replace_all(&caps[2], "");
+            let unlinked = HTML_ANCHOR_TAG_RE.replace_all(without_marks.as_ref(), "");
+            format!("{}{}{}", &caps[1], unlinked, &caps[3])
+        })
+        .into_owned()
+}
+
+static HTML_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)(<h[1-6]\b[^>]*>)(.*?)(</h[1-6]>)").expect("valid heading regex")
+});
+
+static HTML_PERMALINK_MARK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<a\b[^>]*>\s*(?:\u{b6}|#|\u{a7}|\u{1f517})\s*</a>")
+        .expect("valid permalink regex")
+});
+
+static HTML_ANCHOR_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)</?a\b[^>]*>").expect("valid anchor tag regex"));
+
 pub fn convert_html_to_markdown(
     input_path: &str,
     output_md: &str,
     export_images: bool,
-) -> Result<String, String> {
+) -> Result<String, Error> {
     let raw = fs::read(input_path).map_err(|err| format!("Failed to read HTML file: {err}"))?;
     let content = String::from_utf8_lossy(&raw).into_owned();
 
     let mut exporter = HtmlDiskImageExporter::new(input_path, output_md, export_images);
     exporter.clear_stale();
 
-    let without_head = HTML_HEAD_BLOCK_RE.replace(content.as_str(), " ");
-    let cleaned = normalize_xhtml_for_html2md(without_head.as_ref());
-    let cleaned = HTML_NOISE_BLOCK_RE.replace_all(cleaned.as_str(), " ");
-    let (cleaned, footnote_defs) = convert_html_footnotes(cleaned.as_ref());
-    let cleaned = HTML_CODELINK_RE.replace_all(cleaned.as_str(), " ");
-    let (pre_lifted, pre_fences) = lift_pre_blocks(cleaned.as_ref());
+    let (cleaned, footnote_defs) = clean_html_body(main_content(content.as_str()));
+    let (pre_lifted, pre_fences) = lift_pre_blocks(cleaned.as_str());
     let (code_lifted, code_fences) = lift_all_code_blocks(pre_lifted.as_str());
     let (img_lifted, img_refs) = lift_html_disk_img_blocks(code_lifted.as_str(), &mut exporter);
     let body = html2md::parse_html(img_lifted.as_str());
@@ -2047,7 +2245,7 @@ pub fn convert_html_to_markdown(
 
     let trimmed = body.trim();
     if trimmed.is_empty() {
-        return Err("HTML document contained no convertible content.".to_string());
+        return Err("HTML document contained no convertible content.".into());
     }
 
     Ok(apply_shared_book_markdown_repairs(trimmed))
@@ -2667,60 +2865,213 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn html_footnotes_and_cross_refs_golden() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/foa-goldens/footnotes.html"
-        );
-        let out = std::env::temp_dir().join("foa_footnotes.md");
-        let md = convert_html_to_markdown(path, out.to_str().unwrap(), false).unwrap();
-        assert!(md.contains("[^fn1]"), "footnote ref: {md}");
-        assert!(md.contains("[^fn1]:"), "footnote def: {md}");
-        assert!(
-            md.contains("Footnote body one") || md.contains("next section"),
-            "body retained: {md}"
-        );
-        assert!(
-            md.contains("[next section](#sec)"),
-            "internal cross-ref must survive as #slug: {md}"
-        );
+    fn convert_html_source(name: &str, html: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("tp_{name}_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("page.html");
+        fs::write(&input, html).unwrap();
+        let md = convert_html_to_markdown(
+            input.to_str().unwrap(),
+            dir.join("page.md").to_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        md
     }
 
     #[test]
-    fn html_codeish_golden() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/foa-goldens/codeish.html"
+    fn html_footnotes_become_markdown_footnotes_and_anchors_survive() {
+        let md = convert_html_source(
+            "footnotes",
+            r##"<html><body>
+<p>The claim needs support<a data-type="noteref" href="#n1">1</a>, see the <a href="#sec">next section</a>.</p>
+<h2 id="sec">Next</h2><p>More text.</p>
+<aside data-type="footnote" id="n1"><p>Footnote body one.</p></aside>
+</body></html>"##,
         );
-        let out = std::env::temp_dir().join("foa_codeish.md");
-        let md = convert_html_to_markdown(path, out.to_str().unwrap(), false).unwrap();
-        assert!(md.contains("Hello world"), "prose: {md}");
+        assert!(md.contains("support[^fn1]"), "{md}");
+        assert!(md.contains("[^fn1]: Footnote body one."), "{md}");
+        assert!(md.contains("[next section](#sec)"), "{md}");
+    }
+
+    #[test]
+    fn a_web_page_keeps_its_main_content_with_plain_headings() {
+        let md = convert_html_source(
+            "landmarks",
+            r##"<html><body>
+<nav><h2>Keyboard shortcuts</h2><ul><li><a href="/a">Home</a></li></ul></nav>
+<div class="body" role="main"><div class="section">
+<h1>Classes<a class="headerlink" href="#classes">¶</a></h1>
+<h2 id="scopes"><a class="header" href="#scopes">Scopes and Namespaces</a></h2>
+<p>A namespace maps names to objects.</p>
+</div></div>
+<footer><p>Copyright notice</p></footer>
+</body></html>"##,
+        );
+        assert!(md.contains("# Classes\n"), "{md}");
+        assert!(md.contains("## Scopes and Namespaces\n"), "{md}");
+        assert!(md.contains("A namespace maps names to objects."), "{md}");
+        assert!(!md.contains("Keyboard shortcuts"), "{md}");
+        assert!(!md.contains("Copyright notice"), "{md}");
+    }
+
+    #[test]
+    fn html_code_image_links_are_dropped_and_listings_kept() {
+        let md = convert_html_source(
+            "codeish",
+            r##"<html><body>
+<p>Hello world, the program below prints a greeting.</p>
+<p class="codelink"><a href="images/listing.png">Click here to view code image</a></p>
+<pre><code>fn main() {
+    println!("hi");
+}</code></pre>
+</body></html>"##,
+        );
+        assert!(md.contains("Hello world"), "{md}");
+        assert!(md.contains("    println!(\"hi\");"), "{md}");
         assert!(
             !md.to_ascii_lowercase()
-                .contains("click here to view code image")
+                .contains("click here to view code image"),
+            "{md}"
         );
     }
 
     #[test]
-    fn epub_sample_goldens_convert() {
-        for name in ["sample1.epub", "sample2.epub", "sample3.epub"] {
-            let path = format!(
-                "{}/../../fixtures/foa-goldens/{name}",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let out = std::env::temp_dir().join(format!("foa_{name}.md"));
-            let md = convert_epub_to_markdown(&path, out.to_str().unwrap(), false)
-                .unwrap_or_else(|err| panic!("{name}: {err}"));
-            assert!(
-                md.contains("FOA Sample") || md.contains("Chapter"),
-                "title/body: {md}"
-            );
-            assert!(
-                md.contains("[^fn") || md.contains("cross ref") || md.contains("Chapter"),
-                "content: {md}"
-            );
+    fn a_listing_laid_out_in_a_table_stays_a_plain_listing() {
+        let md = convert_html_source(
+            "layout_table",
+            r##"<html><body>
+<p>Call the method:</p>
+<table><tr><td><pre>perim := Path{
+    {1, 1},
+}
+fmt.Println(perim.Distance())</pre></td><td><img src="callout.png" alt=""/></td></tr></table>
+<p><a id="x1">In the call above</a> the compiler picks the method.</p>
+<h2><a id="x2"/>Method Values</h2><p>See <a href="#x2">method values</a>.</p>
+<h4 id="s5"><a id="page_16"/>Moving the Amount</h4><p>Next step.</p>
+<p class="programlisting">first();</p><h4>Rental</h4><p>The rental class.</p>
+<p class="programlisting">second();</p><p class="programlisting">third();</p>
+<table><tr><th>Kind</th><th>Size</th></tr><tr><td>int</td><td>8</td></tr></table>
+</body></html>"##,
+        );
+        assert!(
+            md.contains(
+                "```
+perim := Path{
+    {1, 1},
+}"
+            ),
+            "{md}"
+        );
+        assert!(!md.contains("|```"), "{md}");
+        assert!(md.contains("In the call above the compiler"), "{md}");
+        assert!(md.contains("## Method Values"), "{md}");
+        assert!(md.contains("#### Moving the Amount"), "{md}");
+        assert!(md.contains("#### Rental"), "{md}");
+        assert!(md.contains("The rental class."), "{md}");
+        assert!(md.contains("[method values](#x2)"), "{md}");
+        assert!(md.contains("| Kind | Size |"), "{md}");
+    }
+
+    fn write_epub(path: &Path, chapters: &[(&str, &str)]) {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("mimetype", stored).unwrap();
+        zip.write_all(b"application/epub+zip").unwrap();
+        zip.start_file("META-INF/container.xml", stored).unwrap();
+        zip.write_all(br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#).unwrap();
+        let manifest: String = (0..chapters.len())
+            .map(|i| {
+                format!(r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#)
+            })
+            .collect();
+        let spine: String = (0..chapters.len())
+            .map(|i| format!(r#"<itemref idref="c{i}"/>"#))
+            .collect();
+        zip.start_file("OEBPS/content.opf", stored).unwrap();
+        write!(zip, r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">sample</dc:identifier><dc:title>Sample Book</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#).unwrap();
+        for (i, (title, body)) in chapters.iter().enumerate() {
+            zip.start_file(format!("OEBPS/c{i}.xhtml"), stored).unwrap();
+            write!(zip, r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{title}</title></head><body><h1>{title}</h1>{body}</body></html>"#).unwrap();
         }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn epub_chapters_convert_in_spine_order_with_their_structure() {
+        let dir = std::env::temp_dir().join(format!("tp_epub_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("sample.epub");
+        write_epub(
+            &book,
+            &[
+                (
+                    "Chapter One",
+                    "<p>Opening words.</p><ul><li>first point</li><li>second point</li></ul>",
+                ),
+                (
+                    "Chapter Two",
+                    "<p>Use <code>cargo build</code> here.</p><pre><code>let x = 1;\nlet y = 2;</code></pre><table><tr><th>Name</th><th>Qty</th></tr><tr><td>Apple</td><td>3</td></tr></table>",
+                ),
+            ],
+        );
+        let md = convert_epub_to_markdown(
+            book.to_str().unwrap(),
+            dir.join("sample.md").to_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let one = md.find("# Chapter One").expect(&md);
+        let two = md.find("# Chapter Two").expect(&md);
+        assert!(one < two, "{md}");
+        assert!(
+            !md.contains(
+                "Chapter One
+
+# Chapter One"
+            ),
+            "{md}"
+        );
+        assert!(md.contains("- first point"), "{md}");
+        assert!(md.contains("`cargo build`"), "{md}");
+        assert!(md.contains("let x = 1;\nlet y = 2;"), "{md}");
+        assert!(
+            md.contains(
+                "| Name | Qty |
+| --- | --- |
+| Apple | 3 |"
+            ),
+            "{md}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod quoted_listing_tests {
+    use super::apply_shared_book_markdown_repairs;
+
+    #[test]
+    fn a_listing_inside_a_blockquote_is_left_untouched() {
+        let md = "> Note:
+>
+> ```
+const items = [];
+ /*
+ * Collect every row.
+ */
+```
+
+* a real bullet
+";
+        let out = apply_shared_book_markdown_repairs(md);
+        assert!(out.contains("const items = [];"), "{out}");
+        assert!(out.contains(" * Collect every row."), "{out}");
+        assert!(out.contains("- a real bullet"), "{out}");
     }
 }
 

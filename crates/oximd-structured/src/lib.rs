@@ -1,20 +1,18 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write as _;
 
 pub mod ast;
 
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
-    AiRagDocumentOut, AiRagSourceOut, AuditSeverity, AuditWarning, DEFAULT_CHUNK_MAX_CHARS,
-    DEFAULT_CHUNK_MAX_TOKENS, DocumentAudit, DocumentRoutingProfileOut, EMBED_READY_THRESHOLD,
-    EMBED_REFUSE_THRESHOLD, EmbedGateOut, PageAudit, PageRoutingKindOut, PageRoutingProfileOut,
+    AiRagDocumentOut, AiRagSourceOut, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS,
+    EMBED_READY_THRESHOLD, EMBED_REFUSE_THRESHOLD, EmbedGateOut,
     STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut, StructuredDocumentOut,
-    StructuredLineOut, StructuredOutlineEntryOut, StructuredPageRecord, StructuredTableOut,
-    TextSpacingAudit, audit_average_page_confidence, audit_confidence_adjustment_reason,
-    audit_low_confidence_pages, audit_reliable_page_confidence,
+    StructuredPageRecord, StructuredTableOut,
 };
+use oximd_core::{DocumentAstNode, StructuredMetadataOut, StructuredPageOut};
 use oximd_markdown::{estimate_table_row_capacity, render_markdown_table};
+use serde::Serialize;
 
 pub fn export_structured_document(
     document: &StructuredDocumentOut,
@@ -55,6 +53,16 @@ pub fn export_structured_document_with_chunk_options(
     )
 }
 
+#[derive(Serialize)]
+struct StructuredJson<'a> {
+    schema_version: &'static str,
+    document_type: &'static str,
+    metadata: &'a StructuredMetadataOut,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_node: Option<DocumentAstNode>,
+    pages: &'a [StructuredPageOut],
+}
+
 pub fn export_structured_document_with_chunk_controls(
     document: &StructuredDocumentOut,
     chunk_max_chars: usize,
@@ -62,90 +70,14 @@ pub fn export_structured_document_with_chunk_controls(
     ai_rag: bool,
     merge_peers: bool,
 ) -> Result<(String, String), String> {
-    let mut json_bytes = Vec::new();
-
-    json_bytes.extend_from_slice(b"{\"schema_version\":");
-    write_json_str(&mut json_bytes, STRUCTURED_DOCUMENT_SCHEMA_VERSION)?;
-    json_bytes.extend_from_slice(b",\"document_type\":");
-    write_json_str(&mut json_bytes, "structured_document")?;
-    json_bytes.extend_from_slice(b",\"metadata\":{");
-    json_bytes.extend_from_slice(b"\"page_count\":");
-    write_json_usize(&mut json_bytes, document.metadata.page_count)?;
-    if let Some(value) = document.metadata.header.as_deref() {
-        json_bytes.extend_from_slice(b",\"header\":");
-        write_json_str(&mut json_bytes, value)?;
-    }
-    if let Some(value) = document.metadata.footer.as_deref() {
-        json_bytes.extend_from_slice(b",\"footer\":");
-        write_json_str(&mut json_bytes, value)?;
-    }
-    json_bytes.extend_from_slice(b",\"profile\":");
-    write_json_str(&mut json_bytes, document.metadata.profile.as_str())?;
-    json_bytes.extend_from_slice(b",\"ocr_mode\":");
-    write_json_str(&mut json_bytes, document.metadata.ocr_mode.as_str())?;
-    json_bytes.extend_from_slice(b",\"ocr_backend\":");
-    write_json_str(&mut json_bytes, document.metadata.ocr_backend.as_str())?;
-    json_bytes.extend_from_slice(b",\"preview_only\":");
-    json_bytes.extend_from_slice(if document.metadata.preview_only {
-        b"true"
-    } else {
-        b"false"
-    });
-    if let Some(audit) = document.metadata.audit.as_ref() {
-        json_bytes.extend_from_slice(b",\"audit\":");
-        write_document_audit_json(&mut json_bytes, audit)?;
-    }
-    if let Some(routing) = document.metadata.document_routing.as_ref() {
-        json_bytes.extend_from_slice(b",\"document_routing\":");
-        write_document_routing_json(&mut json_bytes, routing)?;
-    }
-    if !document.metadata.table_of_contents.is_empty() {
-        json_bytes.extend_from_slice(b",\"table_of_contents\":");
-        write_document_outline_json(
-            &mut json_bytes,
-            document.metadata.table_of_contents.as_slice(),
-        )?;
-    }
-    if !document.metadata.page_routing.is_empty() {
-        json_bytes.extend_from_slice(b",\"page_routing\":");
-        write_page_routing_json(&mut json_bytes, document.metadata.page_routing.as_slice())?;
-    }
-    json_bytes.push(b'}');
-
-    if let Some(ast_node) = crate::ast::build_document_ast(document) {
-        json_bytes.extend_from_slice(b",\"document_node\":");
-        let serialized_node = serde_json::to_vec(&ast_node).map_err(|e| e.to_string())?;
-        json_bytes.extend_from_slice(&serialized_node);
-    }
-
-    json_bytes.extend_from_slice(b",\"pages\":[");
-
-    for (page_idx, page) in document.pages.iter().enumerate() {
-        if page_idx > 0 {
-            json_bytes.push(b',');
-        }
-        json_bytes.extend_from_slice(b"{\"page\":");
-        write_json_usize(&mut json_bytes, page.page)?;
-        json_bytes.extend_from_slice(b",\"body_size\":");
-        write_json_f64(&mut json_bytes, page.body_size)?;
-        json_bytes.extend_from_slice(b",\"text\":");
-        write_json_str(&mut json_bytes, page.text.as_str())?;
-        json_bytes.extend_from_slice(b",\"blocks\":[");
-
-        for (block_idx, block) in page.blocks.iter().enumerate() {
-            if block_idx > 0 {
-                json_bytes.push(b',');
-            }
-            let mut block_json = Vec::new();
-            write_block_json(&mut block_json, block)?;
-            json_bytes.extend_from_slice(&block_json);
-        }
-
-        json_bytes.extend_from_slice(b"]}");
-    }
-
-    json_bytes.extend_from_slice(b"]}");
-    let json_text = String::from_utf8(json_bytes).map_err(|err| err.to_string())?;
+    let json_text = serde_json::to_string(&StructuredJson {
+        schema_version: STRUCTURED_DOCUMENT_SCHEMA_VERSION,
+        document_type: "structured_document",
+        metadata: &document.metadata,
+        document_node: crate::ast::build_document_ast(document),
+        pages: &document.pages,
+    })
+    .map_err(|err| err.to_string())?;
     let chunk_document =
         build_ai_chunk_document(document, chunk_max_chars, chunk_max_tokens, merge_peers);
     let chunks_text = if ai_rag {
@@ -861,12 +793,11 @@ fn append_chunk_into(previous: &mut AiChunkOut, chunk: AiChunkOut) {
         }
     }
     previous.bbox = merge_bbox_option(previous.bbox.take(), chunk.bbox);
-    if previous.heading_source.as_deref() != Some("bookmark") {
-        if chunk.heading_source.as_deref() == Some("bookmark") {
-            previous.heading_source = chunk.heading_source;
-        } else if previous.heading_source.is_none() {
-            previous.heading_source = chunk.heading_source;
-        }
+    if previous.heading_source.as_deref() != Some("bookmark")
+        && (chunk.heading_source.as_deref() == Some("bookmark")
+            || previous.heading_source.is_none())
+    {
+        previous.heading_source = chunk.heading_source;
     }
 }
 
@@ -1177,21 +1108,19 @@ fn build_textual_chunk_pieces(
         return Vec::new();
     }
 
-    let markdown = block_markdown_for_chunk(block);
-    let heading_source = block.heading_source.clone();
-    let bbox = block.bbox.clone();
+    let piece = |text: String, markdown: String| BlockChunkPiece {
+        block_id: block.id.clone(),
+        page: block.page,
+        kind: kind.clone(),
+        heading_path: heading_path.clone(),
+        text,
+        markdown,
+        heading_source: block.heading_source.clone(),
+        bbox: block.bbox.clone(),
+    };
     if block.kind == "heading" || text_within_chunk_budget(&text, chunk_max_chars, chunk_max_tokens)
     {
-        return vec![BlockChunkPiece::new(
-            block.id.clone(),
-            block.page,
-            kind,
-            heading_path,
-            text,
-            markdown,
-            heading_source,
-            bbox,
-        )];
+        return vec![piece(text.clone(), block_markdown_for_chunk(block))];
     }
 
     let segments = if block.kind == "list" {
@@ -1203,18 +1132,7 @@ fn build_textual_chunk_pieces(
     segments
         .into_iter()
         .filter(|segment| !segment.trim().is_empty())
-        .map(|segment| {
-            BlockChunkPiece::new(
-                block.id.clone(),
-                block.page,
-                kind.clone(),
-                heading_path.clone(),
-                segment.clone(),
-                segment,
-                heading_source.clone(),
-                bbox.clone(),
-            )
-        })
+        .map(|segment| piece(segment.clone(), segment))
         .collect()
 }
 
@@ -1544,30 +1462,6 @@ struct BlockChunkPiece {
     bbox: Option<Vec<f64>>,
 }
 
-impl BlockChunkPiece {
-    fn new(
-        block_id: String,
-        page: usize,
-        kind: String,
-        heading_path: Vec<String>,
-        text: String,
-        markdown: String,
-        heading_source: Option<String>,
-        bbox: Option<Vec<f64>>,
-    ) -> Self {
-        Self {
-            block_id,
-            page,
-            kind,
-            heading_path,
-            text,
-            markdown,
-            heading_source,
-            bbox,
-        }
-    }
-}
-
 pub fn estimate_document_output_capacities_records(
     pages: &[StructuredPageRecord],
 ) -> (usize, usize, usize) {
@@ -1686,401 +1580,6 @@ pub fn build_document_profile_from_structured_records(
     (body_size, heading_sizes)
 }
 
-fn write_block_json(out: &mut Vec<u8>, block: &StructuredBlockOut) -> Result<(), String> {
-    out.extend_from_slice(b"{\"id\":");
-    write_json_str(out, block.id.as_str())?;
-    out.extend_from_slice(b",\"page\":");
-    write_json_usize(out, block.page)?;
-    out.extend_from_slice(b",\"block\":");
-    write_json_usize(out, block.block)?;
-    out.extend_from_slice(b",\"kind\":");
-    write_json_str(out, block.kind.as_str())?;
-    if let Some(role) = block.semantic_role.as_deref() {
-        out.extend_from_slice(b",\"semantic_role\":");
-        write_json_str(out, role)?;
-    }
-    out.extend_from_slice(b",\"text\":");
-    write_json_str(out, block.text.as_str())?;
-    out.extend_from_slice(b",\"lines\":");
-    write_lines_json(out, block.lines.as_slice())?;
-    if let Some(level) = block.heading_level {
-        out.extend_from_slice(b",\"heading_level\":");
-        write_json_usize(out, level)?;
-    }
-    out.extend_from_slice(b",\"heading_line_count\":");
-    write_json_usize(out, block.heading_line_count)?;
-    if let Some(bbox) = block.bbox.as_ref() {
-        out.extend_from_slice(b",\"bbox\":[");
-        for (idx, value) in bbox.iter().enumerate() {
-            if idx > 0 {
-                out.push(b',');
-            }
-            write_json_f64(out, *value)?;
-        }
-        out.push(b']');
-    }
-    if let Some(table) = block.table.as_ref() {
-        out.extend_from_slice(b",\"table\":");
-        write_table_json(out, table)?;
-    }
-    if let Some(section_path) = block.section_path.as_ref() {
-        out.extend_from_slice(b",\"section_path\":[");
-        for (idx, title) in section_path.iter().enumerate() {
-            if idx > 0 {
-                out.push(b',');
-            }
-            write_json_str(out, title.as_str())?;
-        }
-        out.push(b']');
-    }
-    if let Some(title) = block.section_title.as_deref() {
-        out.extend_from_slice(b",\"section_title\":");
-        write_json_str(out, title)?;
-    }
-    if let Some(level) = block.section_level {
-        out.extend_from_slice(b",\"section_level\":");
-        write_json_usize(out, level)?;
-    }
-    if let Some(source) = block.heading_source.as_deref() {
-        out.extend_from_slice(b",\"heading_source\":");
-        write_json_str(out, source)?;
-    }
-    if let Some(region) = block.region.as_deref() {
-        out.extend_from_slice(b",\"region\":");
-        write_json_str(out, region)?;
-    }
-    out.push(b'}');
-    Ok(())
-}
-
-fn write_document_audit_json(out: &mut Vec<u8>, audit: &DocumentAudit) -> Result<(), String> {
-    out.extend_from_slice(b"{\"confidence\":");
-    write_json_f64(out, audit.confidence)?;
-    if let Some(average) = audit_average_page_confidence(audit) {
-        out.extend_from_slice(b",\"average_page_confidence\":");
-        write_json_f64(out, average)?;
-    }
-    if let Some(reliable) = audit_reliable_page_confidence(audit) {
-        out.extend_from_slice(b",\"reliable_page_confidence\":");
-        write_json_f64(out, reliable)?;
-    }
-    out.extend_from_slice(b",\"low_confidence_pages\":[");
-    for (idx, page) in audit_low_confidence_pages(audit).iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        write_json_usize(out, *page)?;
-    }
-    out.extend_from_slice(b"],\"confidence_is_adjusted\":");
-    let adjustment_reason = audit_confidence_adjustment_reason(audit);
-    out.extend_from_slice(if adjustment_reason.is_some() {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"confidence_is_capped\":false");
-    if let Some(reason) = adjustment_reason {
-        out.extend_from_slice(b",\"confidence_adjustment_reason\":");
-        write_json_str(out, reason)?;
-    }
-    out.extend_from_slice(b",\"pages_requiring_attention\":[");
-    for (idx, page) in audit.pages_requiring_attention.iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        write_json_usize(out, *page)?;
-    }
-    out.extend_from_slice(b"],\"suspicious_encoding\":");
-    out.extend_from_slice(if audit.suspicious_encoding {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"suspicious_reading_order\":");
-    out.extend_from_slice(if audit.suspicious_reading_order {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"suspicious_tables\":");
-    out.extend_from_slice(if audit.suspicious_tables {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"suspicious_math\":");
-    out.extend_from_slice(if audit.suspicious_math {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"ocr_recommended\":");
-    out.extend_from_slice(if audit.ocr_recommended {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"warnings\":");
-    write_audit_warnings_json(out, audit.warnings.as_slice())?;
-    out.extend_from_slice(b",\"recommendations\":[");
-    for (idx, recommendation) in audit.recommendations.iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        write_json_str(out, recommendation)?;
-    }
-    out.extend_from_slice(b"],\"pages\":");
-    write_page_audits_json(out, audit.pages.as_slice())?;
-    out.push(b'}');
-    Ok(())
-}
-
-fn write_document_routing_json(
-    out: &mut Vec<u8>,
-    routing: &DocumentRoutingProfileOut,
-) -> Result<(), String> {
-    out.extend_from_slice(b"{\"document_kind\":");
-    write_json_str(out, routing.document_kind.as_str())?;
-    out.extend_from_slice(b",\"front_matter_likely\":");
-    out.extend_from_slice(if routing.front_matter_likely {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"back_matter_likely\":");
-    out.extend_from_slice(if routing.back_matter_likely {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"multi_column\":");
-    out.extend_from_slice(if routing.multi_column {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"table_heavy\":");
-    out.extend_from_slice(if routing.table_heavy {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"code_heavy\":");
-    out.extend_from_slice(if routing.code_heavy {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.extend_from_slice(b",\"aggressive_cleanup\":");
-    out.extend_from_slice(if routing.aggressive_cleanup {
-        b"true"
-    } else {
-        b"false"
-    });
-    out.push(b'}');
-    Ok(())
-}
-
-fn write_document_outline_json(
-    out: &mut Vec<u8>,
-    outline: &[StructuredOutlineEntryOut],
-) -> Result<(), String> {
-    out.push(b'[');
-    for (idx, item) in outline.iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(b"{\"id\":");
-        write_json_str(out, item.id.as_str())?;
-        out.extend_from_slice(b",\"title\":");
-        write_json_str(out, item.title.as_str())?;
-        out.extend_from_slice(b",\"heading_level\":");
-        write_json_usize(out, item.heading_level)?;
-        out.extend_from_slice(b",\"page\":");
-        write_json_usize(out, item.page)?;
-        out.extend_from_slice(b",\"block\":");
-        write_json_usize(out, item.block)?;
-        if let Some(bbox) = item.bbox.as_ref() {
-            out.extend_from_slice(b",\"bbox\":[");
-            for (coord_idx, value) in bbox.iter().enumerate() {
-                if coord_idx > 0 {
-                    out.push(b',');
-                }
-                write_json_f64(out, *value)?;
-            }
-            out.push(b']');
-        }
-        out.push(b'}');
-    }
-    out.push(b']');
-    Ok(())
-}
-
-fn write_page_routing_json(
-    out: &mut Vec<u8>,
-    page_routing: &[PageRoutingProfileOut],
-) -> Result<(), String> {
-    out.push(b'[');
-    for (idx, page) in page_routing.iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(b"{\"page\":");
-        write_json_usize(out, page.page)?;
-        out.extend_from_slice(b",\"kind\":");
-        let kind = match page.kind {
-            PageRoutingKindOut::NativeText => "native_text",
-            PageRoutingKindOut::ScannedPage => "scanned_page",
-            PageRoutingKindOut::HybridPage => "hybrid_page",
-        };
-        write_json_str(out, kind)?;
-        out.extend_from_slice(b",\"garbled_text\":");
-        out.extend_from_slice(if page.garbled_text { b"true" } else { b"false" });
-        out.extend_from_slice(b",\"multi_column\":");
-        out.extend_from_slice(if page.multi_column { b"true" } else { b"false" });
-        out.extend_from_slice(b",\"table_heavy\":");
-        out.extend_from_slice(if page.table_heavy { b"true" } else { b"false" });
-        out.extend_from_slice(b",\"code_heavy\":");
-        out.extend_from_slice(if page.code_heavy { b"true" } else { b"false" });
-        out.extend_from_slice(b",\"likely_needs_ocr\":");
-        out.extend_from_slice(if page.likely_needs_ocr {
-            b"true"
-        } else {
-            b"false"
-        });
-        out.push(b'}');
-    }
-    out.push(b']');
-    Ok(())
-}
-
-fn write_page_audits_json(out: &mut Vec<u8>, pages: &[PageAudit]) -> Result<(), String> {
-    out.push(b'[');
-    for (idx, page) in pages.iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(b"{\"page\":");
-        write_json_usize(out, page.page)?;
-        out.extend_from_slice(b",\"confidence\":");
-        write_json_f64(out, page.confidence)?;
-        out.extend_from_slice(b",\"text_chars\":");
-        write_json_usize(out, page.text_chars)?;
-        out.extend_from_slice(b",\"text_density\":");
-        write_json_f64(out, page.text_density)?;
-        out.extend_from_slice(b",\"alpha_ratio\":");
-        write_json_f64(out, page.alpha_ratio)?;
-        out.extend_from_slice(b",\"whitespace_ratio\":");
-        write_json_f64(out, page.whitespace_ratio)?;
-        out.extend_from_slice(b",\"suspicious_encoding\":");
-        out.extend_from_slice(if page.suspicious_encoding {
-            b"true"
-        } else {
-            b"false"
-        });
-        out.extend_from_slice(b",\"suspicious_reading_order\":");
-        out.extend_from_slice(if page.suspicious_reading_order {
-            b"true"
-        } else {
-            b"false"
-        });
-        out.extend_from_slice(b",\"suspicious_tables\":");
-        out.extend_from_slice(if page.suspicious_tables {
-            b"true"
-        } else {
-            b"false"
-        });
-        out.extend_from_slice(b",\"suspicious_math\":");
-        out.extend_from_slice(if page.suspicious_math {
-            b"true"
-        } else {
-            b"false"
-        });
-        out.extend_from_slice(b",\"suspicious_columns\":");
-        out.extend_from_slice(if page.suspicious_columns {
-            b"true"
-        } else {
-            b"false"
-        });
-        out.extend_from_slice(b",\"needs_ocr\":");
-        out.extend_from_slice(if page.needs_ocr { b"true" } else { b"false" });
-        out.extend_from_slice(b",\"spacing\":");
-        write_text_spacing_audit_json(out, &page.spacing)?;
-        out.extend_from_slice(b",\"warnings\":");
-        write_audit_warnings_json(out, page.warnings.as_slice())?;
-        out.extend_from_slice(b",\"recommendations\":[");
-        for (rec_idx, recommendation) in page.recommendations.iter().enumerate() {
-            if rec_idx > 0 {
-                out.push(b',');
-            }
-            write_json_str(out, recommendation)?;
-        }
-        out.push(b']');
-        out.push(b'}');
-    }
-    out.push(b']');
-    Ok(())
-}
-
-fn write_text_spacing_audit_json(
-    out: &mut Vec<u8>,
-    spacing: &TextSpacingAudit,
-) -> Result<(), String> {
-    out.extend_from_slice(b"{\"line_count\":");
-    write_json_usize(out, spacing.line_count)?;
-    out.extend_from_slice(b",\"boundary_count\":");
-    write_json_usize(out, spacing.boundary_count)?;
-    out.extend_from_slice(b",\"inserted_space_count\":");
-    write_json_usize(out, spacing.inserted_space_count)?;
-    out.extend_from_slice(b",\"tight_join_count\":");
-    write_json_usize(out, spacing.tight_join_count)?;
-    out.extend_from_slice(b",\"suspicious_split_count\":");
-    write_json_usize(out, spacing.suspicious_split_count)?;
-    out.extend_from_slice(b",\"suspicious_fused_count\":");
-    write_json_usize(out, spacing.suspicious_fused_count)?;
-    out.extend_from_slice(b",\"confidence\":");
-    write_json_f64(out, spacing.confidence)?;
-    if !spacing.samples.is_empty() {
-        out.extend_from_slice(b",\"samples\":[");
-        for (idx, sample) in spacing.samples.iter().enumerate() {
-            if idx > 0 {
-                out.push(b',');
-            }
-            write_json_str(out, sample)?;
-        }
-        out.push(b']');
-    }
-    out.push(b'}');
-    Ok(())
-}
-
-fn write_audit_warnings_json(out: &mut Vec<u8>, warnings: &[AuditWarning]) -> Result<(), String> {
-    out.push(b'[');
-    for (idx, warning) in warnings.iter().enumerate() {
-        if idx > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(b"{\"code\":");
-        write_json_str(out, warning.code.as_str())?;
-        out.extend_from_slice(b",\"severity\":");
-        let severity = match warning.severity {
-            AuditSeverity::Info => "info",
-            AuditSeverity::Warning => "warning",
-            AuditSeverity::Critical => "critical",
-        };
-        write_json_str(out, severity)?;
-        out.extend_from_slice(b",\"message\":");
-        write_json_str(out, warning.message.as_str())?;
-        if let Some(page) = warning.page {
-            out.extend_from_slice(b",\"page\":");
-            write_json_usize(out, page)?;
-        }
-        out.push(b'}');
-    }
-    out.push(b']');
-    Ok(())
-}
-
 #[cfg(test)]
 mod capacity_tests {
     use super::{
@@ -2156,123 +1655,6 @@ mod capacity_tests {
     }
 }
 
-fn write_lines_json(out: &mut Vec<u8>, lines: &[StructuredLineOut]) -> Result<(), String> {
-    out.push(b'[');
-    for (line_idx, line) in lines.iter().enumerate() {
-        if line_idx > 0 {
-            out.push(b',');
-        }
-        out.extend_from_slice(b"{\"text\":");
-        write_json_str(out, line.text.as_str())?;
-        out.extend_from_slice(b",\"spans\":[");
-        for (span_idx, span) in line.spans.iter().enumerate() {
-            if span_idx > 0 {
-                out.push(b',');
-            }
-            out.extend_from_slice(b"{\"text\":");
-            write_json_str(out, span.text.as_str())?;
-            out.extend_from_slice(b",\"size\":");
-            write_json_f64(out, span.size)?;
-            out.extend_from_slice(b",\"bold\":");
-            out.extend_from_slice(if span.bold { b"true" } else { b"false" });
-            out.extend_from_slice(b",\"italic\":");
-            out.extend_from_slice(if span.italic { b"true" } else { b"false" });
-            out.push(b'}');
-        }
-        out.push(b']');
-        if let Some(value) = line.math_kind.as_deref() {
-            out.extend_from_slice(b",\"math_kind\":");
-            write_json_str(out, value)?;
-        }
-        if let Some(value) = line.math_tex.as_deref() {
-            out.extend_from_slice(b",\"math_tex\":");
-            write_json_str(out, value)?;
-        }
-        out.push(b'}');
-    }
-    out.push(b']');
-    Ok(())
-}
-
-fn write_table_json(out: &mut Vec<u8>, table: &StructuredTableOut) -> Result<(), String> {
-    out.extend_from_slice(b"{\"grid\":[");
-    for (row_idx, row) in table.grid.iter().enumerate() {
-        if row_idx > 0 {
-            out.push(b',');
-        }
-        out.push(b'[');
-        for (cell_idx, cell) in row.iter().enumerate() {
-            if cell_idx > 0 {
-                out.push(b',');
-            }
-            write_json_str(out, cell)?;
-        }
-        out.push(b']');
-    }
-    out.push(b']');
-    if let Some(value) = table.table_type.as_deref() {
-        out.extend_from_slice(b",\"type\":");
-        write_json_str(out, value)?;
-    }
-    out.extend_from_slice(b",\"score\":");
-    write_json_f64(out, table.score)?;
-    out.push(b'}');
-    Ok(())
-}
-
-fn write_json_str(buf: &mut Vec<u8>, value: &str) -> Result<(), String> {
-    let raw = value.as_bytes();
-    if raw
-        .iter()
-        .all(|byte| *byte >= 0x20 && *byte != b'"' && *byte != b'\\')
-    {
-        buf.push(b'"');
-        buf.extend_from_slice(raw);
-        buf.push(b'"');
-        return Ok(());
-    }
-    buf.push(b'"');
-    for ch in value.chars() {
-        match ch {
-            '"' => buf.extend_from_slice(br#"\""#),
-            '\\' => buf.extend_from_slice(br#"\\"#),
-            '\n' => buf.extend_from_slice(br#"\n"#),
-            '\r' => buf.extend_from_slice(br#"\r"#),
-            '\t' => buf.extend_from_slice(br#"\t"#),
-            '\u{08}' => buf.extend_from_slice(br#"\b"#),
-            '\u{0c}' => buf.extend_from_slice(br#"\f"#),
-            ch if ch <= '\u{1f}' => {
-                write!(buf, "\\u{:04x}", ch as u32).map_err(|err| err.to_string())?;
-            }
-            ch => {
-                let mut tmp = [0u8; 4];
-                buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
-            }
-        }
-    }
-    buf.push(b'"');
-    Ok(())
-}
-
-fn write_json_usize(buf: &mut Vec<u8>, value: usize) -> Result<(), String> {
-    write!(buf, "{value}").map_err(|err| err.to_string())
-}
-
-fn write_json_f64(buf: &mut Vec<u8>, value: f64) -> Result<(), String> {
-    if value.is_finite() {
-        let rounded = (value * 1_000_000.0).round() / 1_000_000.0;
-        let canonical = if rounded == -0.0 { 0.0 } else { rounded };
-        if canonical.fract() == 0.0 {
-            write!(buf, "{canonical:.1}").map_err(|err| err.to_string())
-        } else {
-            write!(buf, "{canonical}").map_err(|err| err.to_string())
-        }
-    } else {
-        buf.extend_from_slice(b"0.0");
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2280,6 +1662,7 @@ mod tests {
         AuditSeverity, AuditWarning, DocumentAudit, PageAudit, PageRoutingKindOut,
         PageRoutingProfileOut, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut,
         StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredSpanOut,
+        TextSpacingAudit,
     };
     use serde_json::Value;
 
@@ -2393,6 +1776,7 @@ mod tests {
                     table_honesty: None,
                     outline_applied: false,
                     struct_tree_used: false,
+                    text_coverage: None,
                 }),
                 document_routing: None,
                 table_of_contents: vec![StructuredOutlineEntryOut {
@@ -2561,6 +1945,7 @@ mod tests {
                     table_honesty: None,
                     outline_applied: false,
                     struct_tree_used: false,
+                    text_coverage: None,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
@@ -2656,6 +2041,7 @@ mod tests {
                     table_honesty: None,
                     outline_applied: false,
                     struct_tree_used: false,
+                    text_coverage: None,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
@@ -2734,6 +2120,7 @@ mod tests {
                     table_honesty: None,
                     outline_applied: false,
                     struct_tree_used: false,
+                    text_coverage: None,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
@@ -3321,6 +2708,7 @@ mod tests {
                     table_honesty: None,
                     outline_applied: false,
                     struct_tree_used: false,
+                    text_coverage: None,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),
@@ -3486,6 +2874,7 @@ mod tests {
                     table_honesty: None,
                     outline_applied: false,
                     struct_tree_used: false,
+                    text_coverage: None,
                 }),
                 document_routing: None,
                 table_of_contents: Vec::new(),

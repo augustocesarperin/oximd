@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use oximd_core::{
-    StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord,
+    Error, StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord,
 };
 use oximd_document::{
     render_pdf_pages_to_png_for_ocr as render_pdf_pages_to_png_for_ocr_crate,
@@ -51,12 +51,13 @@ pub(crate) fn run_tesseract_tsv_cli(
     image_path: &str,
     language: Option<&str>,
     tessdata_dir: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, Error> {
     let args = build_tesseract_tsv_args(image_path, language, tessdata_dir);
     let output = Command::new("tesseract")
         .args(args)
+        .env("OMP_THREAD_LIMIT", "1")
         .output()
-        .map_err(|err| format!("tesseract executable launch failed: {err}"))?;
+        .map_err(|err| Error::launching("tesseract", err))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).to_string());
     }
@@ -68,11 +69,10 @@ pub(crate) fn run_tesseract_tsv_cli(
         .filter(|line| !line.trim().is_empty())
         .or_else(|| stdout.lines().next().filter(|line| !line.trim().is_empty()))
         .unwrap_or("tesseract failed");
-    Err(format!(
-        "tesseract failed with status {:?}: {}",
-        output.status.code(),
-        detail
-    ))
+    Err(Error::Ocr(format!(
+        "tesseract exited with status {:?}: {detail}",
+        output.status.code()
+    )))
 }
 
 pub(crate) fn extract_tesseract_document_from_pdf_path(
@@ -80,7 +80,7 @@ pub(crate) fn extract_tesseract_document_from_pdf_path(
     pdf_password: Option<&str>,
     tmpdir: &Path,
     options: TesseractExtractionOptions<'_>,
-) -> Result<Vec<Vec<StructuredBlockInput>>, String> {
+) -> Result<Vec<Vec<StructuredBlockInput>>, Error> {
     let limit = if options.preview_only { 3 } else { usize::MAX };
     let dpi = if options.preview_only { 200 } else { 300 };
     let image_jobs =
@@ -91,9 +91,9 @@ pub(crate) fn extract_tesseract_document_from_pdf_path(
         .map(|(page_index, image_path)| {
             let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
             let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
-            Ok::<(usize, Vec<StructuredBlockInput>), String>((page_index, page_struct))
+            Ok::<(usize, Vec<StructuredBlockInput>), Error>((page_index, page_struct))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     page_results.sort_by_key(|(page_index, _)| *page_index);
     Ok(page_results
         .into_iter()
@@ -107,7 +107,7 @@ pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
     page_indexes: &[usize],
     tmpdir: &Path,
     options: TesseractExtractionOptions<'_>,
-) -> Result<Vec<(usize, Vec<StructuredBlockInput>)>, String> {
+) -> Result<Vec<(usize, Vec<StructuredBlockInput>)>, Error> {
     let dpi = if options.preview_only { 200 } else { 300 };
     let image_jobs = render_pdf_selected_pages_to_png_for_ocr_crate(
         input_pdf,
@@ -122,9 +122,9 @@ pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
         .map(|(page_index, image_path)| {
             let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
             let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
-            Ok::<(usize, Vec<StructuredBlockInput>), String>((page_index, page_struct))
+            Ok::<(usize, Vec<StructuredBlockInput>), Error>((page_index, page_struct))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     page_results.sort_by_key(|(page_index, _)| *page_index);
     Ok(page_results)
 }

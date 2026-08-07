@@ -1,0 +1,514 @@
+use super::*;
+
+#[derive(Clone)]
+struct LayoutBlock {
+    index: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+impl LayoutBlock {
+    fn x_center(&self) -> f64 {
+        (self.x0 + self.x1) * 0.5
+    }
+
+    fn y_center(&self) -> f64 {
+        (self.y0 + self.y1) * 0.5
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct TwoColumnPlan {
+    pub(super) ordered_indices: Vec<usize>,
+    pub(super) has_columns: bool,
+    pub(super) reordered: bool,
+    pub(super) band_count: usize,
+}
+
+fn sort_by_reading_position(blocks: &mut [LayoutBlock]) {
+    blocks.sort_by(|left, right| {
+        left.y0
+            .total_cmp(&right.y0)
+            .then_with(|| left.x0.total_cmp(&right.x0))
+            .then_with(|| left.index.cmp(&right.index))
+    });
+}
+
+pub(super) fn build_two_column_plan(
+    blocks: &[(usize, f64, f64, f64, f64)],
+) -> Option<TwoColumnPlan> {
+    if blocks.len() < 4 {
+        return None;
+    }
+
+    let mut layout_blocks: Vec<LayoutBlock> = blocks
+        .iter()
+        .copied()
+        .map(|(index, x0, y0, x1, y1)| LayoutBlock {
+            index,
+            x0,
+            y0,
+            x1,
+            y1,
+        })
+        .collect();
+    let current_order: Vec<usize> = layout_blocks.iter().map(|block| block.index).collect();
+
+    let page_x0 = layout_blocks
+        .iter()
+        .map(|block| block.x0)
+        .fold(f64::INFINITY, f64::min);
+    let page_x1 = layout_blocks
+        .iter()
+        .map(|block| block.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let page_width = page_x1 - page_x0;
+    if page_width <= 1e-6 {
+        return None;
+    }
+
+    let mut x_centers: Vec<f64> = layout_blocks
+        .iter()
+        .filter(|block| block.x1 - block.x0 < page_width * 0.52)
+        .map(LayoutBlock::x_center)
+        .collect();
+    x_centers.sort_by(|a, b| a.total_cmp(b));
+
+    let mut left_edges: Vec<f64> = layout_blocks.iter().map(|block| block.x0).collect();
+    left_edges.sort_by(|a, b| a.total_cmp(b));
+    let largest_left_edge_gap = left_edges
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(0.0, f64::max);
+    if largest_left_edge_gap < page_width * 0.16 {
+        return None;
+    }
+
+    let mut largest_gap = 0.0;
+    let mut split_x = None;
+    for pair in x_centers.windows(2) {
+        let gap = pair[1] - pair[0];
+        if gap > largest_gap {
+            largest_gap = gap;
+            split_x = Some((pair[0] + pair[1]) / 2.0);
+        }
+    }
+    let split_x = split_x?;
+    if largest_gap < page_width * 0.12 {
+        return None;
+    }
+
+    let tolerance = page_width * 0.03;
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut full_width = Vec::new();
+    for block in layout_blocks.drain(..) {
+        let block_width = block.x1 - block.x0;
+        let is_wide_full_width = block_width >= page_width * 0.52 && block.x0 < split_x - tolerance;
+        if is_wide_full_width {
+            full_width.push(block);
+        } else if block.x1 <= split_x + tolerance {
+            left.push(block);
+        } else if block.x0 >= split_x - tolerance {
+            right.push(block);
+        } else {
+            full_width.push(block);
+        }
+    }
+
+    if left.len() < 2 || right.len() < 2 {
+        return None;
+    }
+
+    sort_by_reading_position(&mut left);
+    sort_by_reading_position(&mut right);
+    sort_by_reading_position(&mut full_width);
+
+    let left_top = left.first()?.y0;
+    let left_bottom = left.last()?.y1;
+    let right_top = right.first()?.y0;
+    let right_bottom = right.last()?.y1;
+    let overlap = left_bottom.min(right_bottom) - left_top.max(right_top);
+    let min_span = (left_bottom - left_top).min(right_bottom - right_top);
+    if min_span <= 1e-6 || overlap < min_span * 0.25 {
+        return None;
+    }
+
+    let mut ordered = Vec::with_capacity(blocks.len());
+    let mut left_pos = 0usize;
+    let mut right_pos = 0usize;
+    let mut previous_separator_bottom = f64::NEG_INFINITY;
+    let mut band_count = 0usize;
+
+    for separator in full_width {
+        let band_top = previous_separator_bottom;
+        let band_bottom = separator.y0;
+        let mut left_band = Vec::new();
+        while let Some(block) = left.get(left_pos) {
+            let center = block.y_center();
+            if center < band_top {
+                return None;
+            }
+            if center < band_bottom {
+                left_band.push((*block).clone());
+                left_pos += 1;
+            } else {
+                break;
+            }
+        }
+        let mut right_band = Vec::new();
+        while let Some(block) = right.get(right_pos) {
+            let center = block.y_center();
+            if center < band_top {
+                return None;
+            }
+            if center < band_bottom {
+                right_band.push((*block).clone());
+                right_pos += 1;
+            } else {
+                break;
+            }
+        }
+
+        if !left_band.is_empty() || !right_band.is_empty() {
+            band_count += 1;
+            ordered.extend(order_column_band(left_band, right_band));
+        }
+        ordered.push(separator.index);
+        previous_separator_bottom = separator.y1;
+    }
+
+    let mut left_band = Vec::new();
+    while let Some(block) = left.get(left_pos) {
+        if block.y_center() < previous_separator_bottom {
+            return None;
+        }
+        left_band.push((*block).clone());
+        left_pos += 1;
+    }
+    let mut right_band = Vec::new();
+    while let Some(block) = right.get(right_pos) {
+        if block.y_center() < previous_separator_bottom {
+            return None;
+        }
+        right_band.push((*block).clone());
+        right_pos += 1;
+    }
+    if !left_band.is_empty() || !right_band.is_empty() {
+        band_count += 1;
+        ordered.extend(order_column_band(left_band, right_band));
+    }
+
+    if ordered.len() != blocks.len() {
+        return None;
+    }
+
+    Some(TwoColumnPlan {
+        reordered: ordered != current_order,
+        ordered_indices: ordered,
+        has_columns: true,
+        band_count,
+    })
+}
+
+fn order_column_band(
+    mut left_band: Vec<LayoutBlock>,
+    mut right_band: Vec<LayoutBlock>,
+) -> Vec<usize> {
+    sort_by_reading_position(&mut left_band);
+    sort_by_reading_position(&mut right_band);
+
+    if left_band.is_empty() || right_band.is_empty() {
+        let mut merged = left_band;
+        merged.extend(right_band);
+        sort_by_reading_position(&mut merged);
+        return merged.into_iter().map(|block| block.index).collect();
+    }
+
+    left_band
+        .into_iter()
+        .chain(right_band)
+        .map(|block| block.index)
+        .collect()
+}
+
+fn build_xycut_reading_order(blocks: &[(usize, f64, f64, f64, f64)]) -> Option<Vec<usize>> {
+    if blocks.len() < 4 {
+        return None;
+    }
+
+    let spans: Vec<LayoutSpan> = blocks
+        .iter()
+        .copied()
+        .map(|(index, x0, y0, x1, y1)| {
+            layout_span_from_points(index, x0 as f32, y0 as f32, x1 as f32, y1 as f32)
+        })
+        .collect();
+    let groups = XYCutStrategy::new().partition_region(spans.as_slice());
+    if groups.is_empty() {
+        return None;
+    }
+
+    let mut ordered = Vec::with_capacity(blocks.len());
+    for group in groups {
+        ordered.extend(group.into_iter().map(|span| span.sequence));
+    }
+
+    if ordered.len() != blocks.len() {
+        return None;
+    }
+
+    let mut seen = vec![false; blocks.len()];
+    for &index in &ordered {
+        if index >= blocks.len() || seen[index] {
+            return None;
+        }
+        seen[index] = true;
+    }
+
+    Some(ordered)
+}
+
+pub(super) fn layout_supports_xycut_reorder(blocks: &[(usize, f64, f64, f64, f64)]) -> bool {
+    if blocks.len() < 6 {
+        return false;
+    }
+
+    let mut layout_blocks: Vec<LayoutBlock> = blocks
+        .iter()
+        .copied()
+        .map(|(index, x0, y0, x1, y1)| LayoutBlock {
+            index,
+            x0,
+            y0,
+            x1,
+            y1,
+        })
+        .collect();
+    sort_by_reading_position(&mut layout_blocks);
+
+    let page_x0 = layout_blocks
+        .iter()
+        .map(|block| block.x0)
+        .fold(f64::INFINITY, f64::min);
+    let page_x1 = layout_blocks
+        .iter()
+        .map(|block| block.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let page_width = page_x1 - page_x0;
+    if page_width <= 1e-6 {
+        return false;
+    }
+
+    let row_fragment_limit = max_same_row_fragment_count(layout_blocks.as_slice());
+    if row_fragment_limit > 3 {
+        return false;
+    }
+
+    let mut column_centers: Vec<f64> = Vec::new();
+    let merge_distance = (page_width * 0.08).max(24.0);
+    for block in &layout_blocks {
+        let center = block.x_center();
+        if let Some(existing) = column_centers
+            .iter_mut()
+            .find(|existing| (center - **existing).abs() <= merge_distance)
+        {
+            *existing = (*existing + center) * 0.5;
+        } else {
+            column_centers.push(center);
+        }
+    }
+
+    column_centers.len() >= 3
+}
+
+fn max_same_row_fragment_count(blocks: &[LayoutBlock]) -> usize {
+    let mut max_count = 0usize;
+    let mut index = 0usize;
+    while index < blocks.len() {
+        let row_center = blocks[index].y_center();
+        let row_height = (blocks[index].y1 - blocks[index].y0).abs().max(8.0);
+        let row_tolerance = (row_height * 0.75).max(6.0);
+        let mut count = 1usize;
+        let mut cursor = index + 1;
+        while cursor < blocks.len()
+            && (blocks[cursor].y_center() - row_center).abs() <= row_tolerance
+        {
+            count += 1;
+            cursor += 1;
+        }
+        max_count = max_count.max(count);
+        index = cursor;
+    }
+    max_count
+}
+
+fn build_single_column_visual_order(
+    records: &[StructuredBlockRecord],
+    blocks: &[(usize, f64, f64, f64, f64)],
+) -> Option<Vec<usize>> {
+    if blocks.len() < 4 || records.len() != blocks.len() {
+        return None;
+    }
+    if build_two_column_plan(blocks).is_some() {
+        return None;
+    }
+    let mut layout_blocks: Vec<LayoutBlock> = blocks
+        .iter()
+        .copied()
+        .map(|(index, x0, y0, x1, y1)| LayoutBlock {
+            index,
+            x0,
+            y0,
+            x1,
+            y1,
+        })
+        .collect();
+    let current_order: Vec<usize> = (0..blocks.len()).collect();
+
+    let page_x0 = layout_blocks
+        .iter()
+        .map(|block| block.x0)
+        .fold(f64::INFINITY, f64::min);
+    let page_x1 = layout_blocks
+        .iter()
+        .map(|block| block.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let page_width = page_x1 - page_x0;
+    if page_width <= 1e-6 {
+        return None;
+    }
+
+    let indent_limit = (page_width * 0.28).clamp(56.0, 160.0);
+    let mut far_from_left_edge_count = 0usize;
+    for block in &layout_blocks {
+        if block.x0 <= page_x0 + indent_limit {
+            continue;
+        }
+        far_from_left_edge_count += 1;
+
+        let row_height = (block.y1 - block.y0).abs().max(8.0);
+        let row_tolerance = (row_height * 0.85).max(7.0);
+        let has_left_row_anchor = layout_blocks.iter().any(|other| {
+            other.index != block.index
+                && other.x0 <= page_x0 + indent_limit
+                && (other.y_center() - block.y_center()).abs() <= row_tolerance
+        });
+        if !has_left_row_anchor {
+            return None;
+        }
+    }
+    if far_from_left_edge_count > 2 {
+        return None;
+    }
+
+    sort_by_reading_position(&mut layout_blocks);
+    let ordered: Vec<usize> = layout_blocks.into_iter().map(|block| block.index).collect();
+    (ordered != current_order).then_some(ordered)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn reorder_native_page_for_reading(
+    native_page: &[StructuredBlockInput],
+) -> Vec<StructuredBlockInput> {
+    let records = structured_page_from_wire(native_page);
+    structured_page_to_wire(reorder_structured_page_for_reading(records).as_slice())
+}
+
+pub(super) fn reorder_structured_page_for_reading(
+    records: StructuredPageRecord,
+) -> StructuredPageRecord {
+    if records.len() < 4 {
+        return records;
+    }
+    if records
+        .iter()
+        .any(|block| block.bbox.is_none() || block.text.trim().is_empty())
+    {
+        return records;
+    }
+    let layout: Vec<(usize, f64, f64, f64, f64)> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            block
+                .bbox
+                .map(|bbox| (index, bbox.0, bbox.1, bbox.2, bbox.3))
+        })
+        .collect();
+    let ordered_indices = if let Some(visual_order) =
+        build_single_column_visual_order(records.as_slice(), layout.as_slice())
+    {
+        Some(visual_order)
+    } else if let Some(plan) = build_two_column_plan(&layout) {
+        if plan.reordered {
+            Some(plan.ordered_indices)
+        } else {
+            None
+        }
+    } else if !layout_supports_xycut_reorder(layout.as_slice()) {
+        None
+    } else {
+        build_xycut_reading_order(layout.as_slice())
+            .filter(|order| order.iter().enumerate().any(|(idx, &value)| idx != value))
+    };
+    let Some(ordered_indices) = ordered_indices else {
+        return records;
+    };
+
+    if ordered_indices.len() != records.len() {
+        return records;
+    }
+    let mut seen = vec![false; records.len()];
+    for &index in &ordered_indices {
+        if index >= records.len() || seen[index] {
+            return records;
+        }
+        seen[index] = true;
+    }
+
+    let mut slots: Vec<Option<StructuredBlockRecord>> = records.into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(slots.len());
+    for index in ordered_indices {
+        ordered.extend(slots[index].take());
+    }
+    for (index, block) in ordered.iter_mut().enumerate() {
+        block.index = index;
+    }
+    ordered
+}
+
+pub(super) fn reorder_structured_document_for_reading(
+    pages: StructuredDocumentRecord,
+) -> StructuredDocumentRecord {
+    pages
+        .into_par_iter()
+        .map(reorder_structured_page_for_reading)
+        .collect()
+}
+
+pub(super) fn extract_native_document_from_pdf_path(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    preview_only: bool,
+) -> Result<NativeDocument, Error> {
+    let limit = if preview_only { 3 } else { usize::MAX };
+    let phase = std::time::Instant::now();
+    let mut document = oximd_document::extract_native_document(input_pdf, pdf_password, limit)?;
+    log_phase_timing("extract.native_pages", phase);
+    let mut pages: StructuredDocumentRecord = std::mem::take(&mut document.pages)
+        .into_iter()
+        .map(|page| reorder_structured_page_for_reading(structured_page_from_wire_owned(page)))
+        .collect();
+    pages = page_furniture::remove_repeated_page_furniture(pages);
+    let phase = std::time::Instant::now();
+    pages = augment_document_with_engine_tables_from_path(input_pdf, pdf_password, pages)?;
+    log_phase_timing("extract.engine_tables", phase);
+    document.pages = pages
+        .into_iter()
+        .map(|page| structured_page_to_wire(page.as_slice()))
+        .collect();
+    Ok(document)
+}

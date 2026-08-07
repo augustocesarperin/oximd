@@ -1,0 +1,521 @@
+use super::*;
+
+const MIN_PAGES_FOR_DETECTION: usize = 4;
+const BAND_FRACTION: f64 = 0.12;
+const MAX_FURNITURE_CHARS: usize = 120;
+const MAX_FURNITURE_LINES: usize = 3;
+const MIN_FURNITURE_LETTERS: usize = 3;
+const RUNNING_HEAD_MIN_PAGES: usize = 3;
+const BODY_FURNITURE_MIN_PAGES: usize = 6;
+const BODY_FURNITURE_MIN_WORDS: usize = 5;
+const RUNNING_HEAD_HEIGHT_TOLERANCE_EM: f64 = 0.5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PageBand {
+    Top,
+    Bottom,
+    Body,
+    BodyDisplay,
+    Mark,
+}
+
+type FurnitureKey = (PageBand, String);
+
+struct FurnitureCandidate {
+    key: FurnitureKey,
+    top: f64,
+    size: f64,
+}
+
+#[derive(Clone, Copy)]
+enum FurnitureReach {
+    Everywhere,
+    AtHeight { top: f64, tolerance: f64 },
+}
+
+impl FurnitureReach {
+    fn covers(self, candidate: &FurnitureCandidate) -> bool {
+        match self {
+            Self::Everywhere => true,
+            Self::AtHeight { top, tolerance } => (candidate.top - top).abs() <= tolerance,
+        }
+    }
+}
+
+pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -> usize {
+    if pages.len() < MIN_PAGES_FOR_DETECTION {
+        return 0;
+    }
+
+    let geometries: Vec<Option<PageBandGeometry>> =
+        pages.iter().map(|page| page_band_geometry(page)).collect();
+
+    let mut sightings: HashMap<FurnitureKey, Vec<(usize, f64, f64)>> = HashMap::new();
+    for (page_index, (page, geometry)) in pages.iter().zip(&geometries).enumerate() {
+        let Some(geometry) = geometry else {
+            continue;
+        };
+        for candidate in page
+            .iter()
+            .filter_map(|block| furniture_candidate(block, geometry))
+        {
+            let seen = sightings.entry(candidate.key).or_default();
+            if seen.last().map(|sighting| sighting.0) != Some(page_index) {
+                seen.push((page_index, candidate.top, candidate.size));
+            }
+        }
+    }
+
+    let everywhere = (pages.len() / 8).max(RUNNING_HEAD_MIN_PAGES);
+    let body_repeats = (pages.len() / 20).max(BODY_FURNITURE_MIN_PAGES);
+    let furniture: HashMap<FurnitureKey, FurnitureReach> = sightings
+        .into_iter()
+        .filter_map(|(key, seen)| {
+            match key.0 {
+                PageBand::Body => {
+                    return (seen.len() >= body_repeats)
+                        .then_some((key, FurnitureReach::Everywhere));
+                }
+                PageBand::Mark => {
+                    return steady_height(&seen, (pages.len() / 2).max(BODY_FURNITURE_MIN_PAGES))
+                        .map(|reach| (key, reach));
+                }
+                PageBand::BodyDisplay => {
+                    let reach = steady_height(&seen, RUNNING_HEAD_MIN_PAGES)?;
+                    return (seen.len() >= BODY_FURNITURE_MIN_PAGES).then_some((key, reach));
+                }
+                PageBand::Top | PageBand::Bottom => {}
+            }
+            if seen.len() >= everywhere {
+                return Some((key, FurnitureReach::Everywhere));
+            }
+            let reach = steady_height(&seen, RUNNING_HEAD_MIN_PAGES)?;
+            Some((key, reach))
+        })
+        .collect();
+    if furniture.is_empty() {
+        return 0;
+    }
+
+    let mut marked = 0usize;
+    for (page, geometry) in pages.iter_mut().zip(&geometries) {
+        let Some(geometry) = geometry else {
+            continue;
+        };
+        for block in page.iter_mut() {
+            let is_furniture = furniture_candidate(block, geometry).is_some_and(|candidate| {
+                furniture
+                    .get(&candidate.key)
+                    .is_some_and(|reach| reach.covers(&candidate))
+            });
+            if is_furniture {
+                mark_block_furniture(block);
+                marked += 1;
+            }
+        }
+    }
+    marked
+}
+
+fn steady_height(seen: &[(usize, f64, f64)], min_pages: usize) -> Option<FurnitureReach> {
+    if seen.len() < min_pages {
+        return None;
+    }
+    let mut tops: Vec<f64> = seen.iter().map(|sighting| sighting.1).collect();
+    tops.sort_by(f64::total_cmp);
+    let top = tops[tops.len() / 2];
+    let size = seen.iter().map(|sighting| sighting.2).fold(0.0, f64::max);
+    let tolerance = size.max(1.0) * RUNNING_HEAD_HEIGHT_TOLERANCE_EM;
+    let steady = tops
+        .iter()
+        .filter(|candidate| (**candidate - top).abs() <= tolerance)
+        .count();
+    (steady >= min_pages).then_some(FurnitureReach::AtHeight { top, tolerance })
+}
+
+pub(super) fn remove_repeated_page_furniture(
+    pages: StructuredDocumentRecord,
+) -> StructuredDocumentRecord {
+    let mut pages = pages;
+    mark_repeated_page_furniture(pages.as_mut_slice());
+    pages
+}
+
+pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageRecord]) -> usize {
+    let mut marked = 0usize;
+    for page in pages.iter_mut() {
+        let Some(geometry) = page_band_geometry(page) else {
+            continue;
+        };
+        for block in page.iter_mut() {
+            if block.semantic_role.as_deref() == Some("furniture") {
+                continue;
+            }
+            if !looks_standalone_page_number_block(block) {
+                continue;
+            }
+            if let Some((_, y0, _, y1)) = block.bbox {
+                let in_band = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
+                if !in_band && block.raw_lines.len() > 1 {
+                    continue;
+                }
+            }
+            mark_block_furniture(block);
+            marked += 1;
+        }
+    }
+    marked
+}
+
+fn mark_block_furniture(block: &mut StructuredBlockRecord) {
+    block.semantic_role = Some("furniture".to_string());
+}
+
+fn looks_standalone_page_number_block(block: &StructuredBlockRecord) -> bool {
+    let text = normalize_spaces(block.text.as_str());
+    if text.is_empty() || text.chars().count() > 12 {
+        return false;
+    }
+    if looks_page_edge_marker_block(text.as_str()) {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("page ") {
+        let rest = lower.trim_start_matches("page ").trim();
+        return !rest.is_empty()
+            && rest
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || ch == '-' || ch.is_whitespace());
+    }
+    text.chars().all(|ch| {
+        ch.is_ascii_digit()
+            || matches!(
+                ch,
+                'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C' | '-' | '–'
+            )
+            || ch.is_whitespace()
+    }) && text.chars().any(|ch| ch.is_ascii_alphanumeric())
+        && !text.chars().any(|ch| {
+            ch.is_ascii_alphabetic()
+                && !matches!(
+                    ch,
+                    'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'
+                )
+        })
+}
+
+struct PageBandGeometry {
+    top_limit: f64,
+    bottom_limit: f64,
+    median_size: f64,
+}
+
+fn page_band_geometry(page: &[StructuredBlockRecord]) -> Option<PageBandGeometry> {
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut sizes: Vec<f64> = Vec::new();
+    for block in page {
+        let Some((_, y0, _, y1)) = block.bbox else {
+            continue;
+        };
+        min_y = min_y.min(y0);
+        max_y = max_y.max(y1);
+        sizes.extend(
+            block
+                .line_sizes
+                .iter()
+                .copied()
+                .filter(|size| size.is_finite() && *size > 0.0),
+        );
+    }
+    let span = max_y - min_y;
+    if !span.is_finite() || span <= 1.0 {
+        return None;
+    }
+    let band = (span * BAND_FRACTION).clamp(18.0, 110.0);
+    sizes.sort_by(|a, b| a.total_cmp(b));
+    let median_size = if sizes.is_empty() {
+        10.0
+    } else {
+        sizes[sizes.len() / 2]
+    };
+    Some(PageBandGeometry {
+        top_limit: min_y + band,
+        bottom_limit: max_y - band,
+        median_size,
+    })
+}
+
+fn furniture_candidate(
+    block: &StructuredBlockRecord,
+    geometry: &PageBandGeometry,
+) -> Option<FurnitureCandidate> {
+    let (_, y0, _, y1) = block.bbox?;
+    let band = if y1 <= geometry.top_limit {
+        PageBand::Top
+    } else if y0 >= geometry.bottom_limit {
+        PageBand::Bottom
+    } else {
+        PageBand::Body
+    };
+
+    let text = block.text.trim();
+    if text.is_empty() || text.chars().count() > MAX_FURNITURE_CHARS {
+        return None;
+    }
+    if block.raw_lines.len() > MAX_FURNITURE_LINES {
+        return None;
+    }
+
+    let block_max_size = block
+        .line_sizes
+        .iter()
+        .copied()
+        .filter(|size| size.is_finite())
+        .fold(0.0_f64, f64::max);
+    let sentence = text.split_whitespace().count() >= BODY_FURNITURE_MIN_WORDS;
+    let large = block_max_size > geometry.median_size * 1.35;
+    let band = match band {
+        PageBand::Body if !sentence => PageBand::Mark,
+        _ if large && !sentence => PageBand::Mark,
+        PageBand::Body if block_max_size > geometry.median_size * 1.1 => PageBand::BodyDisplay,
+        _ if large => PageBand::BodyDisplay,
+        band => band,
+    };
+    if block.table_grid.is_some() || oximd_markdown::set_in_code_font(&block.lines) {
+        return None;
+    }
+    if text.chars().filter(|ch| ch.is_alphabetic()).count() < MIN_FURNITURE_LETTERS {
+        return None;
+    }
+
+    let key = normalize_furniture_text(text);
+    Some(FurnitureCandidate {
+        key: (band, key),
+        top: y0,
+        size: block_max_size,
+    })
+}
+
+fn normalize_furniture_text(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut in_digits = false;
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            if !in_digits {
+                normalized.push('#');
+                in_digits = true;
+            }
+            continue;
+        }
+        in_digits = false;
+        if ch.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        pending_space = false;
+        for lower in ch.to_lowercase() {
+            normalized.push(lower);
+        }
+    }
+    normalized
+}
+
+pub(in crate::pipeline) fn looks_page_edge_marker_block(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().any(|ch| ch.is_ascii_digit())
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch.is_whitespace() || ch == '|')
+}
+
+#[cfg(test)]
+mod running_head_tests {
+    use super::*;
+
+    fn line_block(text: &str, top: f64, size: f64, monospace: bool) -> StructuredBlockRecord {
+        StructuredBlockRecord {
+            index: 0,
+            text: text.to_string(),
+            raw_lines: vec![text.to_string()],
+            line_sizes: vec![size],
+            lines: vec![StructuredLineRecord {
+                text: text.to_string(),
+                spans: vec![StructuredSpanRecord {
+                    text: text.to_string(),
+                    size,
+                    bold: false,
+                    italic: false,
+                    is_monospace: monospace,
+                    bbox: Some((72.0, top, 400.0, top + size)),
+                }],
+                math_kind: None,
+                math_tex: None,
+            }],
+            bbox: Some((72.0, top, 400.0, top + size)),
+            table_grid: None,
+            table_type: None,
+            table_score: 0.0,
+            semantic_role: None,
+        }
+    }
+
+    fn page(head: StructuredBlockRecord) -> StructuredPageRecord {
+        vec![
+            head,
+            line_block(
+                "Body text runs down the page in ordinary sentences.",
+                120.0,
+                10.0,
+                false,
+            ),
+            line_block("More body text closes the page.", 700.0, 10.0, false),
+        ]
+    }
+
+    fn roles(pages: &[StructuredPageRecord]) -> Vec<bool> {
+        pages
+            .iter()
+            .map(|page| page[0].semantic_role.as_deref() == Some("furniture"))
+            .collect()
+    }
+
+    #[test]
+    fn a_section_running_head_on_a_few_pages_is_furniture() {
+        let mut pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|number| {
+                let head = if (10..13).contains(&number) {
+                    format!("Item 3: Tell Bytes From Text {}", 2 * number + 1)
+                } else {
+                    format!("Other Running Head {number}")
+                };
+                page(line_block(&head, 40.0, 9.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages[10..13]).iter().all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_line_repeated_at_different_heights_is_kept() {
+        let mut pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|number| {
+                let top = if number < 3 {
+                    30.0 + 20.0 * number as f64
+                } else {
+                    40.0
+                };
+                let text = if number < 3 {
+                    "Source: survey of owners".to_string()
+                } else {
+                    format!("Distinct head {number}")
+                };
+                page(line_block(&text, top, 9.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages[..3]).iter().all(|marked| !*marked));
+    }
+
+    #[test]
+    fn code_at_the_top_of_pages_is_never_furniture() {
+        let mut pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|_| page(line_block("return result;", 40.0, 9.0, true)))
+            .collect();
+        pages.extend((0..40).map(|_| page(line_block("}", 40.0, 9.0, false))));
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
+    }
+
+    fn distinct_line(index: usize) -> String {
+        let colors = ["red", "green", "blue", "gold", "gray", "pink"];
+        let animals = ["fox", "owl", "elk", "bee", "cod", "yak"];
+        format!("The {} {}", colors[index % 6], animals[index / 6 % 6])
+    }
+
+    fn body_pages(insert: &str, size: f64, count: usize) -> Vec<StructuredPageRecord> {
+        (0..count)
+            .map(|index| {
+                let text = if index % 2 == 0 {
+                    insert.to_string()
+                } else {
+                    distinct_line(index)
+                };
+                page(line_block(&text, 400.0, size, false))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sentence_inserted_mid_page_throughout_the_document_is_furniture() {
+        let mut pages = body_pages("Download the companion app to keep reading", 10.0, 16);
+        mark_repeated_page_furniture(&mut pages);
+        let marked = roles(&pages);
+        assert!(marked.iter().step_by(2).all(|marked| *marked));
+        assert!(!marked.iter().skip(1).step_by(2).any(|marked| *marked));
+    }
+
+    #[test]
+    fn a_short_heading_repeated_in_every_chapter_stays() {
+        let mut pages: Vec<StructuredPageRecord> = (0..24)
+            .map(|index| {
+                let text = if index % 4 == 0 {
+                    "Exercises".to_string()
+                } else {
+                    distinct_line(index)
+                };
+                page(line_block(&text, 400.0, 10.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
+    }
+
+    #[test]
+    fn a_short_stamp_on_every_page_is_furniture() {
+        let mut pages: Vec<StructuredPageRecord> = (0..12)
+            .map(|_| page(line_block("Review Copy", 400.0, 24.0, false)))
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_sentence_repeated_on_a_few_pages_stays() {
+        let mut pages = body_pages("Download the companion app to keep reading", 10.0, 8);
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
+    }
+
+    #[test]
+    fn a_large_insert_at_the_same_height_is_furniture() {
+        let mut pages = body_pages(
+            "Install the companion app to unlock the full text",
+            24.0,
+            16,
+        );
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().step_by(2).all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_large_line_repeated_at_varying_heights_stays() {
+        let mut pages: Vec<StructuredPageRecord> = (0..16)
+            .map(|index| {
+                page(line_block(
+                    "Putting the pieces of this chapter together",
+                    200.0 + index as f64 * 30.0,
+                    24.0,
+                    false,
+                ))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
+    }
+}

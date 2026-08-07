@@ -1,10 +1,11 @@
 use std::io::{self, BufRead, Write};
+use std::panic::{self, AssertUnwindSafe};
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::Path;
 
-use oximd_convert::{convert_path, inspect_path, read_path};
+use oximd_convert::{Error, convert_path, inspect_path, read_path};
 use oximd_core::build_options;
 use serde_json::{Value, json};
 
@@ -20,7 +21,12 @@ fn main() {
             continue;
         }
         let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => handle_request(&request),
+            Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request)))
+                .unwrap_or_else(|_| {
+                    request.get("id").cloned().map(|id| {
+                        error_response(id, -32603, "internal error while handling the request")
+                    })
+                }),
             Err(err) => Some(error_response(Value::Null, -32700, &err.to_string())),
         };
         if let Some(response) = response {
@@ -158,10 +164,17 @@ fn handle_tool_call(params: &Value) -> Result<Value, (i64, String)> {
     }
 }
 
+fn tool_error(err: &Error) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": format!("[{}] {err}", err.kind()) }],
+        "isError": true
+    })
+}
+
 fn tool_read_pdf(args: &Value) -> Result<Value, (i64, String)> {
     let path = get_required_string(args, "path")?;
     if !Path::new(&path).exists() {
-        return Err((-32602, format!("File not found: {path}")));
+        return Ok(tool_error(&Error::NotFound(path.into())));
     }
     let options = build_options(
         None,
@@ -174,8 +187,10 @@ fn tool_read_pdf(args: &Value) -> Result<Value, (i64, String)> {
         false,
     )
     .map_err(|err| (-32602, err))?;
-    let markdown = read_path(&path, args.get("password").and_then(Value::as_str), options)
-        .map_err(|err| (-32603, err))?;
+    let markdown = match read_path(&path, args.get("password").and_then(Value::as_str), options) {
+        Ok(markdown) => markdown,
+        Err(err) => return Ok(tool_error(&err)),
+    };
     Ok(json!({
         "content": [{ "type": "text", "text": markdown }],
         "isError": false
@@ -185,7 +200,7 @@ fn tool_read_pdf(args: &Value) -> Result<Value, (i64, String)> {
 fn tool_convert_pdf(args: &Value) -> Result<Value, (i64, String)> {
     let path = get_required_string(args, "path")?;
     if !Path::new(&path).exists() {
-        return Err((-32602, format!("File not found: {path}")));
+        return Ok(tool_error(&Error::NotFound(path.into())));
     }
     let output = args
         .get("output")
@@ -206,13 +221,15 @@ fn tool_convert_pdf(args: &Value) -> Result<Value, (i64, String)> {
         false,
     )
     .map_err(|err| (-32602, err))?;
-    let markdown = convert_path(
+    let markdown = match convert_path(
         &path,
         &output,
         args.get("password").and_then(Value::as_str),
         options,
-    )
-    .map_err(|err| (-32603, err))?;
+    ) {
+        Ok(markdown) => markdown,
+        Err(err) => return Ok(tool_error(&err)),
+    };
     Ok(json!({
         "content": [{
             "type": "text",
@@ -225,19 +242,21 @@ fn tool_convert_pdf(args: &Value) -> Result<Value, (i64, String)> {
 fn tool_analyze_pdf(args: &Value) -> Result<Value, (i64, String)> {
     let path = get_required_string(args, "path")?;
     if !Path::new(&path).exists() {
-        return Err((-32602, format!("File not found: {path}")));
+        return Ok(tool_error(&Error::NotFound(path.into())));
     }
     let sample_pages = args
         .get("sample_pages")
         .and_then(Value::as_u64)
         .map(|value| value as usize)
         .unwrap_or(5);
-    let info = inspect_path(
+    let info = match inspect_path(
         &path,
         args.get("password").and_then(Value::as_str),
         sample_pages,
-    )
-    .map_err(|err| (-32603, err))?;
+    ) {
+        Ok(info) => info,
+        Err(err) => return Ok(tool_error(&err)),
+    };
     let summary = summarize_audit(&info);
     Ok(json!({
         "content": [{ "type": "text", "text": summary }],
@@ -249,10 +268,12 @@ fn tool_analyze_pdf(args: &Value) -> Result<Value, (i64, String)> {
 fn tool_get_document_info(args: &Value) -> Result<Value, (i64, String)> {
     let path = get_required_string(args, "path")?;
     if !Path::new(&path).exists() {
-        return Err((-32602, format!("File not found: {path}")));
+        return Ok(tool_error(&Error::NotFound(path.into())));
     }
-    let info = inspect_path(&path, args.get("password").and_then(Value::as_str), 3)
-        .map_err(|err| (-32603, err))?;
+    let info = match inspect_path(&path, args.get("password").and_then(Value::as_str), 3) {
+        Ok(info) => info,
+        Err(err) => return Ok(tool_error(&err)),
+    };
     let payload = serde_json::to_string_pretty(&info).map_err(|err| (-32603, err.to_string()))?;
     Ok(json!({
         "content": [{ "type": "text", "text": payload }],
@@ -358,7 +379,6 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("benchmarks")
             .join("fixtures")
             .join(name)
             .to_string_lossy()
@@ -417,7 +437,7 @@ mod tests {
 
         let response = tool_analyze_pdf(&args).expect("analyze tool");
         let text = response["content"][0]["text"].as_str().unwrap_or_default();
-        assert!(text.contains("Confidence:"));
+        assert!(text.contains("Confidence:"), "{text}");
         assert!(text.contains("Recommended processing:"));
         assert_eq!(
             response["analysis"]["analysis"]["audit"]["pages"][0]["page"].as_u64(),
@@ -434,7 +454,7 @@ mod tests {
         });
 
         let response = tool_convert_pdf(&args).expect("convert tool");
-        assert!(output.exists());
+        assert!(output.exists(), "{response}");
         let markdown = fs::read_to_string(&output).expect("markdown");
         assert!(!markdown.trim().is_empty());
         assert!(markdown.contains("Dummy"));

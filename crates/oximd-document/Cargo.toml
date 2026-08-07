@@ -3,7 +3,12 @@ name = "oximd-document"
 version = "0.1.0"
 edition = "2021"
 
+publish = false
+
 [dependencies]
-mupdf = { version = "0.6", default-features = false, features = ["serde"] }
+image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
+lopdf = "0.34.0"
+rayon = "1.11"
+oximd-pdf = { path = "../oximd-pdf" }
 oximd-cache = { path = "../oximd-cache" }
 oximd-core = { path = "../oximd-core" }

@@ -78,10 +78,7 @@ fn has_pdf_header(data: &[u8]) -> bool {
 mod smoke {
     #[test]
     fn dummy_pdf_line_has_no_false_spaces() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/pdf-regression/dummy.pdf"
-        );
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/dummy.pdf");
         let pages = crate::extract_document_bundle(path, None, 1).expect("extract");
         let text = &pages[0][0].1;
         assert_eq!(text, "Dummy PDF file");

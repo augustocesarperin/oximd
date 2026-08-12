@@ -1,9 +1,12 @@
 [package]
 name = "oximd-transform"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Block filtering and span merging for OxiMD"
 
 publish = false
+
 [dependencies]
 regex = "1.12"
 strsim = "0.11"

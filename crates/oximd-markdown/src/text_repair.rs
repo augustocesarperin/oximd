@@ -1,0 +1,805 @@
+use oximd_core::BlockKind;
+use std::borrow::Cow;
+
+use super::{
+    ALPHA_PREFIX_RE, BULLET_PREFIX_RE, HYHENATION_RE, INLINE_HYPHENATION_RE,
+    MARKDOWN_HEADING_PAGE_PREFIX_RE, MARKDOWN_LIST_RE, NUMBERED_PREFIX_RE, SENTENCE_END_RE,
+    STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_LIST_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE,
+    is_footer_noise, line_has_hard_code_signal_for_reflow,
+};
+use oximd_core::StructuredLineRecord;
+
+use crate::heading_markdown::{parse_markdown_heading_line, repair_heading_prefix_text};
+
+pub(crate) fn escape_markdown_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if "\\`*{[]}<>|".contains(ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn normalize_punctuation_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\u{2018}' | '\u{2019}' => out.push('\''),
+            '\u{201c}' | '\u{201d}' => out.push('"'),
+            '\u{2026}' => out.push_str("..."),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn linkify_urls_text(text: &str) -> String {
+    URL_RE
+        .replace_all(text, |caps: &regex::Captures| {
+            let url = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
+            if url.starts_with('<') && url.ends_with('>') {
+                url.to_string()
+            } else if url.to_lowercase().starts_with("www.") {
+                format!("<https://{}>", url)
+            } else {
+                format!("<{}>", url)
+            }
+        })
+        .to_string()
+}
+
+pub(crate) fn wrap_inline_text(text: &str, bold: bool, italic: bool) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    if bold && italic {
+        format!("***{}***", text)
+    } else if bold {
+        format!("**{}**", text)
+    } else if italic {
+        format!("*{}*", text)
+    } else {
+        text.to_string()
+    }
+}
+
+fn wrap_inline_code(code: &str) -> String {
+    let fence = if code.contains('`') { "``" } else { "`" };
+    let pad = if code.starts_with('`') || code.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{code}{pad}{fence}")
+}
+
+pub(crate) fn safe_join_texts(parts: &[String]) -> String {
+    if parts.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        if out.is_empty() || out.ends_with(' ') || part.starts_with(' ') {
+            out.push_str(part);
+        } else {
+            out.push(' ');
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+pub(crate) fn fix_hyphenation_text(text: &str) -> String {
+    let repaired = HYHENATION_RE
+        .replace_all(text, |caps: &regex::Captures| {
+            let (left, hyphen, right) = (&caps[1], &caps[2], &caps[3]);
+            join_hyphenated_parts(left, hyphen, right).unwrap_or_else(|| format!("{left}-{right}"))
+        })
+        .to_string();
+    INLINE_HYPHENATION_RE
+        .replace_all(repaired.as_str(), |caps: &regex::Captures| {
+            let (left, hyphen, right) = (&caps[1], &caps[2], &caps[3]);
+            join_hyphenated_parts(left, hyphen, right).unwrap_or_else(|| {
+                if SUSPENDED_HYPHEN_CONJUNCTIONS.contains(&right.to_lowercase().as_str()) {
+                    caps[0].to_string()
+                } else {
+                    format!("{left}-{right}")
+                }
+            })
+        })
+        .to_string()
+}
+
+const SUSPENDED_HYPHEN_CONJUNCTIONS: [&str; 10] =
+    ["and", "or", "nor", "to", "e", "ou", "y", "o", "und", "et"];
+
+fn join_hyphenated_parts(left: &str, hyphen: &str, right: &str) -> Option<String> {
+    (hyphen == "\u{AD}").then(|| format!("{left}{right}"))
+}
+
+pub(crate) fn is_list_line_text(text: &str) -> bool {
+    MARKDOWN_LIST_RE.is_match(text.trim())
+}
+
+pub(crate) fn normalize_list_line_text(line: &str) -> String {
+    let s = line.trim_start();
+    if BULLET_PREFIX_RE.is_match(s) {
+        return BULLET_PREFIX_RE.replace(s, "- ").to_string();
+    }
+    if let Some(caps) = NUMBERED_PREFIX_RE.captures(s) {
+        let num = caps.get(1).map(|m| m.as_str()).unwrap_or("1");
+        return NUMBERED_PREFIX_RE
+            .replace(s, format!("{}. ", num))
+            .to_string();
+    }
+    if ALPHA_PREFIX_RE.is_match(s) {
+        return ALPHA_PREFIX_RE.replace(s, "- ").to_string();
+    }
+    line.trim().to_string()
+}
+
+pub(crate) fn tighten_space_before_punctuation(line: &str) -> Cow<'_, str> {
+    let body_start = line.len() - line.trim_start().len();
+    let bytes = line.as_bytes();
+    let mut out: Option<String> = None;
+    let mut in_inline_code = false;
+    let mut index = body_start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'`' {
+            in_inline_code = !in_inline_code;
+        } else if !in_inline_code && matches!(byte, b' ' | b'\t') {
+            let run_end = index
+                + bytes[index..]
+                    .iter()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count();
+            if run_end > index && punctuation_closes_word(&line[run_end..]) {
+                let kept = out.get_or_insert_with(|| line[..index].to_string());
+                index = run_end;
+                kept.push(char::from(bytes[index]));
+                index += 1;
+                continue;
+            }
+        }
+        if let Some(kept) = out.as_mut() {
+            let ch = line[index..].chars().next().unwrap_or_default();
+            kept.push(ch);
+            index += ch.len_utf8();
+        } else {
+            index += 1;
+        }
+    }
+    out.map_or(Cow::Borrowed(line), Cow::Owned)
+}
+
+fn punctuation_closes_word(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    matches!(chars.next(), Some(',' | '.' | ';' | ':' | '?' | '!'))
+        && chars.next().is_none_or(|next| {
+            next.is_whitespace() || matches!(next, ')' | ']' | '"' | '\u{2019}' | '\u{201D}')
+        })
+}
+
+pub(crate) fn strip_markdown_probe_chars(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !matches!(ch, '*' | '_' | '`' | '\\' | '[' | ']'))
+        .collect()
+}
+
+pub(crate) fn collapse_markdown_blank_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut newline_run = 0usize;
+    for ch in text.chars() {
+        if ch == '\n' {
+            newline_run += 1;
+            if newline_run <= 2 {
+                out.push(ch);
+            }
+            continue;
+        }
+        newline_run = 0;
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0usize;
+    let is_page_break = |line: &str| line.trim() == "---";
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if i > 0
+            && i + 1 < lines.len()
+            && lines[i - 1].trim().is_empty()
+            && lines[i + 1].trim().is_empty()
+            && !trimmed.is_empty()
+            && trimmed.chars().count() <= max_len
+            && !trimmed.starts_with('#')
+            && !is_page_break(trimmed)
+            && !is_list_line_text(trimmed)
+            && !STRUCT_LIST_RE.is_match(trimmed)
+        {
+            let mut j = out.len();
+            while j > 0 && out[j - 1].trim().is_empty() {
+                j -= 1;
+            }
+            if j > 0 {
+                let prev = out[j - 1].trim();
+                let current = trimmed;
+                let probe = strip_markdown_probe_chars(current);
+                let continues_sentence = !prev
+                    .ends_with(['.', '!', '?', ':', ';', '"', '\u{201D}', ')', ']'])
+                    && !current.starts_with(char::is_uppercase);
+                if continues_sentence
+                    && !(prev.starts_with('#')
+                        || is_list_line_text(prev)
+                        || prev.starts_with('|')
+                        || STRUCT_ISBN_RE.is_match(prev)
+                        || STRUCT_ISBN_RE.is_match(current)
+                        || STRUCT_URLISH_RE.is_match(prev)
+                        || STRUCT_URLISH_RE.is_match(current)
+                        || STRUCT_PRICE_RE.is_match(prev)
+                        || STRUCT_PRICE_RE.is_match(current)
+                        || line_has_hard_code_signal_for_reflow(prev)
+                        || line_has_hard_code_signal_for_reflow(current)
+                        || codeish_orphan_fragment_boundary(prev)
+                        || codeish_orphan_fragment_boundary(current)
+                        || matches!(
+                            current.chars().next(),
+                            Some('"') | Some('\'') | Some('“') | Some('‘')
+                        )
+                        || is_page_break(current)
+                        || is_list_line_text(current)
+                        || STRUCT_LIST_RE.is_match(current)
+                        || looks_headingish_line(probe.as_str()))
+                {
+                    out[j - 1] = format!("{} {}", out[j - 1].trim_end(), current)
+                        .trim()
+                        .to_string();
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+
+        out.push(line.to_string());
+        i += 1;
+    }
+
+    out.join("\n")
+}
+
+fn codeish_orphan_fragment_boundary(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 180 {
+        return false;
+    }
+    quoted_code_literal_run(trimmed)
+        || short_spaced_dotted_call_fragment(trimmed)
+        || short_raw_literal_or_assignment_fragment(trimmed)
+}
+
+fn quoted_code_literal_run(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    !tokens.is_empty()
+        && tokens.len() <= 12
+        && tokens
+            .iter()
+            .all(|token| quoted_code_literal_token(token.trim_matches(',')))
+}
+
+fn quoted_code_literal_token(token: &str) -> bool {
+    let Some(inner) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    !inner.is_empty()
+        && inner
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '.'))
+}
+
+fn short_spaced_dotted_call_fragment(line: &str) -> bool {
+    if line.split_whitespace().count() > 8 || !line.contains('.') || !line.contains('(') {
+        return false;
+    }
+    let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+    line_has_hard_code_signal_for_reflow(compact.as_str())
+}
+
+fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
+    line.split_whitespace().count() <= 8
+        && (line.contains(":=")
+            || line.contains('`')
+            || line.starts_with(')')
+            || line.starts_with('}'))
+}
+
+pub(crate) fn may_have_markdown_heading_page_prefix(text: &str) -> bool {
+    text.contains("Page ")
+        && text
+            .lines()
+            .any(|line| MARKDOWN_HEADING_PAGE_PREFIX_RE.is_match(line.trim()))
+}
+
+pub(crate) fn may_have_markdown_heading_word_continuation(text: &str) -> bool {
+    text.contains("\n\n#")
+        || text
+            .lines()
+            .any(|line| parse_markdown_heading_line(line).is_some())
+}
+
+pub(crate) fn unwrap_hard_breaks_text(lines: &[String]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut buf: Vec<String> = Vec::new();
+
+    let flush = |out: &mut Vec<String>, buf: &mut Vec<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        let joined = normalize_joined_parts(buf);
+        if !joined.is_empty() {
+            out.push(joined);
+        }
+        buf.clear();
+    };
+
+    for (i, raw) in lines.iter().enumerate() {
+        let line = raw.trim_end_matches('\n');
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            flush(&mut out, &mut buf);
+            out.push(String::new());
+            continue;
+        }
+
+        if is_list_line_text(trimmed) {
+            flush(&mut out, &mut buf);
+            out.push(trimmed.to_string());
+            continue;
+        }
+
+        if line.ends_with("  ") {
+            buf.push(line.trim_end().to_string());
+            flush(&mut out, &mut buf);
+            continue;
+        }
+
+        buf.push(trimmed.to_string());
+
+        if SENTENCE_END_RE.is_match(trimmed) {
+            if let Some(next_line) = lines.get(i + 1).map(|line| line.trim()) {
+                if !next_line.is_empty()
+                    && next_line
+                        .chars()
+                        .next()
+                        .map(|ch| !ch.is_uppercase())
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+            }
+            flush(&mut out, &mut buf);
+        }
+    }
+
+    flush(&mut out, &mut buf);
+    out.join("\n")
+}
+
+pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: BlockKind) -> String {
+    let para_text = fix_hyphenation_text(&rendered_lines.join("\n"));
+    let mut lines: Vec<String> = Vec::new();
+
+    for line in para_text.lines() {
+        if line.trim().is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        if is_footer_noise(line) {
+            continue;
+        }
+        if kind == BlockKind::List {
+            lines.push(normalize_list_line_text(line));
+        } else {
+            lines.push(normalize_spaces(&tighten_punctuation_spacing(line.trim())));
+        }
+    }
+
+    let para = unwrap_hard_breaks_text(&lines);
+    if kind == BlockKind::List {
+        return para
+            .lines()
+            .map(|line| {
+                if line.trim().is_empty() {
+                    String::new()
+                } else {
+                    linkify_urls_text(&normalize_punctuation_text(line.trim()))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let para = normalize_spaces(&para);
+    let para = normalize_punctuation_text(&para);
+    linkify_urls_text(&para)
+}
+
+pub(crate) fn heading_markdown_from_text(text: &str) -> String {
+    finish_heading(&escape_markdown_text(&prepare_heading(text)))
+}
+
+pub(crate) fn normalize_heading_markdown(markdown: &str) -> String {
+    finish_heading(&prepare_heading(markdown))
+}
+
+fn prepare_heading(text: &str) -> String {
+    repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)))
+}
+
+fn finish_heading(text: &str) -> String {
+    let collapsed = normalize_spaces(text);
+    let trimmed = collapsed.trim_matches(|ch| matches!(ch, ' ' | '-' | ':' | '–' | '—'));
+    normalize_punctuation_text(trimmed)
+}
+
+pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> String {
+    if let Some(kind) = line.math_kind.as_deref() {
+        let tex = line
+            .math_tex
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if kind == "display" {
+            if tex.starts_with("$$") && tex.ends_with("$$") {
+                return tex;
+            }
+            return format!("$$\n{}\n$$", tex);
+        }
+        return tex;
+    }
+
+    let exact_spacing = line
+        .spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>()
+        .trim()
+        == line.text.trim();
+    let has_prose_text = line
+        .spans
+        .iter()
+        .any(|span| !span.is_monospace && span.text.chars().any(char::is_alphabetic));
+    let mut parts: Vec<String> = Vec::new();
+    let mut pending_text: Vec<String> = Vec::new();
+    let mut pending_style: Option<(bool, bool, bool)> = None;
+
+    let flush_pending = |parts: &mut Vec<String>,
+                         pending_text: &mut Vec<String>,
+                         pending_style: &mut Option<(bool, bool, bool)>| {
+        let Some((bold, italic, code)) = *pending_style else {
+            return;
+        };
+        let decorate = |body: &str| {
+            if code {
+                wrap_inline_code(body)
+            } else {
+                wrap_inline_text(body, bold, italic)
+            }
+        };
+        let merged = if exact_spacing {
+            pending_text.concat()
+        } else {
+            safe_join_texts(pending_text)
+        };
+        if !merged.is_empty() {
+            if exact_spacing && (bold || italic || code) {
+                let body = merged.trim();
+                let leading = merged.len() - merged.trim_start().len();
+                let trailing = merged.trim_end().len();
+                if body.is_empty() {
+                    parts.push(merged);
+                } else {
+                    parts.push(format!(
+                        "{}{}{}",
+                        &merged[..leading],
+                        decorate(body),
+                        &merged[trailing..],
+                    ));
+                }
+            } else if code {
+                parts.push(decorate(merged.trim()));
+            } else {
+                parts.push(decorate(&merged));
+            }
+        }
+        pending_text.clear();
+        *pending_style = None;
+    };
+
+    for span in &line.spans {
+        let code = span.is_monospace && has_prose_text;
+        let escaped = if code {
+            span.text.clone()
+        } else {
+            escape_markdown_text(&span.text)
+        };
+        let style = if code {
+            (false, false, true)
+        } else {
+            (span.bold, span.italic, false)
+        };
+        match pending_style {
+            Some(active_style) if active_style == style => pending_text.push(escaped),
+            Some(_) => {
+                flush_pending(&mut parts, &mut pending_text, &mut pending_style);
+                pending_style = Some(style);
+                pending_text.push(escaped);
+            }
+            None => {
+                pending_style = Some(style);
+                pending_text.push(escaped);
+            }
+        }
+    }
+    flush_pending(&mut parts, &mut pending_text, &mut pending_style);
+    if exact_spacing {
+        parts.concat()
+    } else {
+        safe_join_texts(&parts)
+    }
+}
+
+pub(crate) fn is_plain_line_record(line: &StructuredLineRecord) -> bool {
+    if line.math_kind.is_some() || line.math_tex.is_some() || line.spans.len() != 1 {
+        return false;
+    }
+    let span = &line.spans[0];
+    !span.bold && !span.italic && line.text.trim() == span.text.trim()
+}
+
+pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_footer_noise(trimmed) || STRAY_QUOTE_RE.is_match(trimmed) {
+        return String::new();
+    }
+    if kind == BlockKind::List {
+        return normalize_list_line_text(trimmed);
+    }
+    let para = normalize_spaces(&tighten_punctuation_spacing(trimmed));
+    let para = normalize_punctuation_text(&para);
+    linkify_urls_text(&para)
+}
+
+pub(crate) fn heading_text_from_structured_line_records(
+    lines: &[StructuredLineRecord],
+    heading_line_count: usize,
+) -> String {
+    let count = if heading_line_count > 0 {
+        heading_line_count.min(lines.len())
+    } else {
+        lines.len()
+    };
+    let line_texts: Vec<String> = lines
+        .iter()
+        .take(count)
+        .map(|line| line.text.clone())
+        .collect();
+    let raw = line_texts
+        .iter()
+        .map(|line_text| line_text.as_str())
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<&str>>()
+        .join(" ");
+    heading_markdown_from_text(&raw)
+}
+
+pub(crate) fn normalize_spaces(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut normalized = String::with_capacity(trimmed.len());
+    push_normalized_fragment(&mut normalized, trimmed);
+    crate::tidy_prose_spacing(normalize_punctuation_text(&normalized))
+}
+
+pub(crate) fn looks_numbered_heading(text: &str) -> bool {
+    let text = repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)));
+    if !NUMBERED_PREFIX_RE.is_match(&text) {
+        return false;
+    }
+    if text.contains('|') || STRUCT_URLISH_RE.is_match(&text) || STRUCT_ISBN_RE.is_match(&text) {
+        return false;
+    }
+    if text.chars().count() > 90 || text.split_whitespace().count() > 10 {
+        return false;
+    }
+    if matches!(
+        text.chars().last(),
+        Some('.') | Some('!') | Some('?') | Some(';') | Some(':')
+    ) {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn looks_headingish_line(text: &str) -> bool {
+    let text = repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)));
+    if text.is_empty() {
+        return false;
+    }
+    if looks_numbered_heading(&text) {
+        return true;
+    }
+    if matches!(
+        text.chars().next(),
+        Some('"') | Some('\'') | Some('“') | Some('‘')
+    ) {
+        return false;
+    }
+    if STRUCT_LIST_RE.is_match(&text) || text.contains('|') {
+        return false;
+    }
+    if STRUCT_ISBN_RE.is_match(&text) || STRUCT_URLISH_RE.is_match(&text) {
+        return false;
+    }
+    if STRUCT_PRICE_RE.is_match(&text) {
+        return false;
+    }
+    if text.chars().count() > 120 {
+        return false;
+    }
+    if text.split_whitespace().count() > 14 {
+        return false;
+    }
+    !matches!(
+        text.chars().last(),
+        Some('.') | Some('!') | Some('?') | Some(';')
+    )
+}
+
+pub(crate) fn fused_alpha_boundary_stopword(text: &str) -> bool {
+    matches!(
+        text,
+        "a" | "an"
+            | "and"
+            | "as"
+            | "at"
+            | "by"
+            | "go"
+            | "for"
+            | "from"
+            | "if"
+            | "in"
+            | "into"
+            | "is"
+            | "it"
+            | "of"
+            | "on"
+            | "or"
+            | "so"
+            | "that"
+            | "the"
+            | "then"
+            | "they"
+            | "to"
+            | "used"
+            | "we"
+            | "what"
+            | "with"
+            | "you"
+    )
+}
+
+pub(crate) fn normalize_joined_parts(parts: &[String]) -> String {
+    let mut normalized = String::new();
+    for part in parts {
+        if part.trim().is_empty() {
+            continue;
+        }
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        push_normalized_fragment(&mut normalized, part);
+    }
+    normalized
+}
+
+pub(crate) fn tighten_punctuation_spacing(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    const CLOSING: &[char] = &[')', ']', '}', ',', '.', ';', ':'];
+    const TRAILING: &[char] = &[
+        ')', ']', '}', ',', '.', ';', ':', '\'', '"', '\u{2019}', '\u{201D}',
+    ];
+    for token in text.split_whitespace() {
+        let mut chars = token.chars();
+        let closes_previous = chars.next().is_some_and(|first| CLOSING.contains(&first))
+            && chars.all(|ch| TRAILING.contains(&ch));
+        if !out.is_empty() && !closes_previous && !out.ends_with(['(', '[', '{']) {
+            out.push(' ');
+        }
+        out.push_str(token);
+    }
+    out
+}
+
+pub(crate) fn normalize_repair_connector_spacing(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut normalized = String::with_capacity(text.len() + 8);
+
+    for (index, ch) in chars.iter().enumerate() {
+        if matches!(ch, '/' | '-') {
+            let prev_alpha = index > 0 && chars[index - 1].is_ascii_alphabetic();
+            let next_alpha = index + 1 < chars.len() && chars[index + 1].is_ascii_alphabetic();
+            if prev_alpha && next_alpha {
+                if !normalized.ends_with(' ') {
+                    normalized.push(' ');
+                }
+                normalized.push(*ch);
+                normalized.push(' ');
+                continue;
+            }
+        }
+        normalized.push(*ch);
+    }
+
+    normalized
+}
+
+pub(crate) fn push_normalized_fragment(out: &mut String, text: &str) {
+    let mut last_was_space = out.ends_with(' ');
+    for ch in text.trim().chars() {
+        if ch.is_whitespace() {
+            if !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            out.push(ch);
+            last_was_space = false;
+        }
+    }
+}
+
+pub(crate) fn split_token_affixes(token: &str) -> (&str, &str, &str) {
+    let mut start = None;
+    let mut end = None;
+    for (index, ch) in token.char_indices() {
+        if ch.is_ascii_alphabetic() {
+            start.get_or_insert(index);
+            end = Some(index + ch.len_utf8());
+        }
+    }
+
+    let Some(start) = start else {
+        return ("", "", token);
+    };
+    let Some(end) = end else {
+        return ("", "", token);
+    };
+    (&token[..start], &token[start..end], &token[end..])
+}
+
+pub(crate) fn is_leader_dot(ch: char) -> bool {
+    matches!(ch, '.' | '·' | '․' | '‥' | '…')
+}
+
+pub(crate) fn is_special_spacing_character(ch: char) -> bool {
+    ('\u{0370}'..='\u{03FF}').contains(&ch)
+        || ('\u{2200}'..='\u{22FF}').contains(&ch)
+        || ('\u{2000}'..='\u{206F}').contains(&ch)
+}

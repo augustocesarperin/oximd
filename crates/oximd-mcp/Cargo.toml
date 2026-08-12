@@ -1,9 +1,12 @@
 [package]
 name = "oximd-mcp"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MCP server for OxiMD"
 
 publish = false
+
 [dependencies]
 mimalloc = "0.1"
 serde = { version = "1.0", features = ["derive"] }

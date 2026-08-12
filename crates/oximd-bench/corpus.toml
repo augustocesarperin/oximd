@@ -1,0 +1,141 @@
+profile_intent = "hard_case_regression"
+
+[[cases]]
+id = "dummy"
+category = "simple_digital"
+input_pdf = "../fixtures/dummy.pdf"
+expect_high_confidence = true
+expect_ocr_recommended = false
+expect_warnings = []
+notes = "Short clean digital PDF. Baseline sanity case."
+
+[[cases]]
+id = "dummy_encrypted"
+category = "encrypted_simple"
+input_pdf = "../fixtures/dummy-encrypted.pdf"
+password = "123456"
+expect_high_confidence = true
+expect_ocr_recommended = false
+expect_warnings = []
+notes = "Password-protected simple PDF. Confirms encrypted path is still stable."
+
+[[cases]]
+id = "multiple_images"
+category = "ocr_needed"
+input_pdf = "../fixtures/multiple-images.pdf"
+expect_high_confidence = false
+expect_ocr_recommended = true
+expect_warnings = ["document_ocr_recommended"]
+notes = "Image-heavy file. Good first OCR triage case."
+
+[[cases]]
+id = "utf8_error"
+category = "math_scientific"
+input_pdf = "../fixtures/utf8-error-on-this-file.pdf"
+expect_high_confidence = false
+expect_ocr_recommended = false
+expect_warnings = ["document_math_review", "math_dense"]
+notes = "Math-heavy academic page. Useful for checking that math review stays visible without false table/OCR noise."
+
+[[cases]]
+id = "i32_box"
+category = "mixed_long"
+input_pdf = "../fixtures/i32-box.pdf"
+expect_high_confidence = false
+expect_ocr_recommended = false
+expect_warnings = ["document_tables"]
+notes = "Large mixed-quality document with fragmented annual-report tables. The product should keep it in manual review for table risk, not OCR."
+
+[[cases]]
+id = "multi_column_interleaved"
+category = "multi_column"
+input_pdf = "../fixtures/multi-column-interleaved.pdf"
+expect_high_confidence = true
+expect_ocr_recommended = false
+expect_warnings = []
+expect_markdown_contains = [
+  "OxiMD Interleaved Multi Column Fixture",
+  "LEFT_F zeta ends the lower left band.",
+  "RIGHT_F zeta ends the lower right band.",
+]
+expect_markdown_ordered = [
+  ["INTRO_MARKER", "LEFT_A"],
+  ["LEFT_C", "RIGHT_A"],
+  ["RIGHT_C", "MIDDLE_BREAK"],
+  ["MIDDLE_BREAK", "LEFT_D"],
+  ["LEFT_F", "RIGHT_D"],
+  ["RIGHT_F", "OUTRO_MARKER"],
+]
+expect_markdown_max_count = [{ text = "INTRO_MARKER", max = 1 }]
+notes = "Interleaved drawing-order fixture with two short balanced column bands and full-width separators. Checks reorder behavior without over-penalizing low-risk snippet layouts."
+
+[[cases]]
+id = "scientific_math_mixed"
+category = "math_scientific"
+input_pdf = "../fixtures/scientific-math-mixed.pdf"
+expect_high_confidence = false
+expect_ocr_recommended = false
+expect_warnings = ["document_math_review", "math_dense"]
+expect_markdown_contains = [
+  '$E = mc^2$',
+  '$$\\int_0^1 x^2 \\, dx = 1/3$$',
+  '$$\\sum_\{i=1\}^\{n\} i = n(n+1)/2$$',
+]
+expect_markdown_ordered = [
+  ["inline math", "display result"],
+  ['$E = mc^2$', '$$\\int_0^1 x^2 \\, dx = 1/3$$'],
+]
+notes = "Inline math plus display math. The output should preserve formulas but still recommend manual review."
+
+[[cases]]
+id = "table_borderless_whitespace"
+category = "table_heavy"
+input_pdf = "../fixtures/table-borderless-whitespace.pdf"
+expect_high_confidence = true
+expect_ocr_recommended = false
+expect_warnings = ["document_tables", "table_signal"]
+expect_markdown_contains = [
+  "| Quarter | Revenue | Margin | Notes |",
+  "| Q1-2025 | 1200.50 | 0.41 | baseline |",
+  "| Q3-2025 | 1344.75 | 0.44 | recovery |",
+  "| Q4-2025 | 1410.25 | 0.46 | holiday push |",
+]
+expect_markdown_max_count = [{ text = "| Quarter | Revenue | Margin | Notes |", max = 1 }]
+notes = "Borderless whitespace-aligned table that should reconstruct cleanly."
+
+[[cases]]
+id = "table_numeric_misaligned"
+category = "table_heavy"
+input_pdf = "../fixtures/table-numeric-misaligned.pdf"
+expect_high_confidence = false
+expect_ocr_recommended = false
+expect_warnings = ["document_tables", "table_signal"]
+expect_markdown_contains = [
+  "| Region | Units | Delta | Rate | Comment |",
+  "| North | 1200.5 | +18.2 | 0.412 | stable |",
+  "| Central | 42100 | +205.0 | 1.208 | surge |",
+  "| South | 8.75 | -0.4 | 0.009 | tiny base |",
+]
+expect_markdown_ordered = [
+  ["| North | 1200.5 | +18.2 | 0.412 | stable |", "| West | 95 | -3.8 | 0.071 | watch |"],
+  ["| West | 95 | -3.8 | 0.071 | watch |", "| Central | 42100 | +205.0 | 1.208 | surge |"],
+]
+notes = "Positioned numeric columns. The missing Units values should now be recovered while the page stays low-confidence for manual review."
+
+[[cases]]
+id = "table_ambiguous_review"
+category = "table_review"
+input_pdf = "../fixtures/table-ambiguous-review.pdf"
+expect_high_confidence = false
+expect_ocr_recommended = false
+expect_warnings = ["document_tables", "table_signal"]
+expect_markdown_contains = [
+  "| Queue | Owner | ETA | Status note |",
+  "| beta-run | Leon |  | waiting on upstream ack |",
+  "| delta-run | Nora | 18:00 | hold until numeric fix |",
+]
+expect_markdown_ordered = [
+  ["| alpha-run | Maya | 12:30 | manual review needed |", "| beta-run | Leon |  | waiting on upstream ack |"],
+  ["| gamma-run | Priya | 16:45 | ready if table aligns |", "| delta-run | Nora | 18:00 | hold until numeric fix |"],
+]
+notes = "Whitespace-heavy review matrix with a missing ETA cell. The sparse table should reconstruct, but the audit should keep warning and confidence should stay low."

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -9,10 +10,9 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use clap::Parser;
 use oximd_convert::{
-    DEFAULT_MAX_CACHE_SIZE_MB, OcrEnvironmentStatus, cache_clear_all, cache_get_markdown,
+    DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, cache_clear_all, cache_get_markdown,
     cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
-    inspect_ocr_environment, inspect_path, normalize_runtime_error_message,
-    summarize_runtime_error,
+    inspect_ocr_environment, inspect_path,
 };
 use oximd_core::{
     DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, PUBLIC_MODE_CHOICES, build_options,
@@ -20,86 +20,123 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "native-span-fidelity-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "small-caps-v1";
 
 #[derive(Parser, Debug)]
-#[command(name = "oximd", about = "oximd - PDF to Markdown Converter")]
+#[command(
+    name = "oximd",
+    version,
+    about = "Convert PDF, EPUB and HTML to clean Markdown, structured JSON and RAG chunks"
+)]
 struct Args {
+    /// PDF, EPUB or HTML file, or a folder with --batch
     input: Option<String>,
+    /// Markdown output path [default: the input path with a .md extension]
     #[arg(short, long)]
     output: Option<String>,
+    /// Convert every PDF, EPUB and HTML file in the input folder
     #[arg(long)]
     batch: bool,
+    /// Files converted at once with --batch
     #[arg(long, default_value_t = 1)]
     workers: usize,
+    /// Convert again instead of reusing a cached result
     #[arg(long)]
     no_cache: bool,
+    /// OCR no pages, only pages without usable text, or every page
     #[arg(long, default_value = "off", value_parser = ["off", "auto", "force"])]
     ocr: String,
+    /// OCR engine; tesseract needs the tesseract command on PATH
     #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "tesseract"])]
     ocr_backend: String,
-    #[arg(long = "backend", default_value = "native", value_parser = ["native"])]
-    backend: String,
+    /// Tesseract languages, such as eng+por
     #[arg(long = "ocr-lang", alias = "ocr-language")]
     ocr_language: Option<String>,
+    /// Folder holding the Tesseract language data
     #[arg(long = "tessdata-dir", alias = "tesseract-data-dir")]
     tesseract_data_dir: Option<String>,
+    /// Output preset: standard, clean (alias ai) or fast
     #[arg(long)]
     mode: Option<String>,
+    /// fast skips the slower repairs; quality runs all of them
     #[arg(long, value_parser = ["fast", "quality"])]
     profile: Option<String>,
+    /// preserve keeps the text as extracted, smart tidies it, llm also trims it for language models
     #[arg(long = "content-mode", value_parser = ["preserve", "smart", "llm"])]
     content_mode: Option<String>,
+    /// Convert only the first three pages
     #[arg(long)]
     preview_only: bool,
+    /// Treat short lines set in capitals as headings
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     caps_to_headings: bool,
-    #[arg(long = "no-caps-to-headings", action = clap::ArgAction::SetFalse, overrides_with = "caps_to_headings")]
+    #[arg(long = "no-caps-to-headings", action = clap::ArgAction::SetFalse, overrides_with = "caps_to_headings", hide = true)]
     _no_caps_to_headings: bool,
+    /// Join short fragments back into their paragraph
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     defragment_short: bool,
-    #[arg(long = "no-defragment-short", action = clap::ArgAction::SetFalse, overrides_with = "defragment_short")]
+    #[arg(long = "no-defragment-short", action = clap::ArgAction::SetFalse, overrides_with = "defragment_short", hide = true)]
     _no_defragment_short: bool,
+    /// How much larger than body text a line must be to count as a heading
     #[arg(long, default_value_t = 1.15)]
     heading_size_ratio: f64,
+    /// Longest stray line, in characters, that is joined to the text around it
     #[arg(long, default_value_t = 45)]
     orphan_max_len: usize,
+    /// Drop running headers, footers and page numbers
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     remove_headers_footers: bool,
-    #[arg(long = "no-remove-headers-footers", action = clap::ArgAction::SetFalse, overrides_with = "remove_headers_footers")]
+    #[arg(long = "no-remove-headers-footers", action = clap::ArgAction::SetFalse, overrides_with = "remove_headers_footers", hide = true)]
     _no_remove_headers_footers: bool,
+    /// Mark where each page starts
     #[arg(long)]
     insert_page_breaks: bool,
+    /// Save embedded images next to the Markdown and link them
     #[arg(long)]
     export_images: bool,
+    /// Also write the structured document as JSON
     #[arg(long)]
     export_json: bool,
+    /// Also write retrieval chunks with their heading paths as JSON
     #[arg(long)]
     export_chunks: bool,
+    /// Also write the quality audit as JSON
     #[arg(long)]
     export_audit: bool,
+    /// Fail when the audit says the result needs review
     #[arg(long)]
     strict_quality: bool,
+    /// Fail when the chunks are not ready to embed
     #[arg(long)]
     strict_embed: bool,
+    /// Preset for retrieval: llm content plus JSON, chunks and audit
     #[arg(long)]
     ai_rag: bool,
+    /// Largest chunk, in characters
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
     chunk_max_chars: usize,
+    /// Largest chunk, in estimated tokens
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
     chunk_max_tokens: usize,
+    /// Keep small neighbouring chunks apart
     #[arg(long = "no-chunk-merge-peers", action = clap::ArgAction::SetTrue)]
     no_chunk_merge_peers: bool,
+    /// Password of an encrypted PDF
     #[arg(long)]
     password: Option<String>,
+    /// Delete the conversion cache and exit
     #[arg(long)]
     clear_cache: bool,
+    /// Print an MCP client entry for oximd-mcp and exit
     #[arg(long)]
     setup: bool,
-    #[arg(long = "ocr-doctor", help = "Print OCR backend availability and exit")]
+    /// Report which OCR engines are available and exit
+    #[arg(long = "ocr-doctor")]
     ocr_doctor: bool,
+    /// Print a quick quality audit of the input and exit
     #[arg(long, conflicts_with = "layout_inspect")]
     audit: bool,
+    /// Print the detected page layout and exit
     #[arg(long, conflicts_with = "audit")]
     layout_inspect: bool,
 }
@@ -124,7 +161,7 @@ fn run() -> Result<ExitCode, String> {
 
     if args.clear_cache {
         let cache_dir = default_cache_dir();
-        cache_clear_all(&cache_dir)?;
+        cache_clear_all(&cache_dir).map_err(|err| err.to_string())?;
         println!("Cleared cache at {}", cache_dir.display());
         return Ok(ExitCode::SUCCESS);
     }
@@ -269,8 +306,6 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         args.export_chunks,
     )
     .map(|mut options| {
-        options.pdf_backend = oximd_core::normalize_pdf_backend(Some(args.backend.as_str()))
-            .unwrap_or_else(|_| "engine".to_string());
         options.ocr_language = non_empty_option(args.ocr_language.as_deref());
         options.tesseract_data_dir = non_empty_option(args.tesseract_data_dir.as_deref());
         options.preview_only = args.preview_only;
@@ -343,22 +378,20 @@ fn output_for_single(input_path: &Path, output: Option<&str>) -> PathBuf {
         .unwrap_or_else(|| input_path.with_extension("md"))
 }
 
-fn format_typed_runtime_error(path: &Path, err: &str) -> String {
-    let summary = summarize_runtime_error(err);
-    format!("[{}] {}: {}", summary.kind, path.display(), summary.message)
+fn format_typed_runtime_error(path: &Path, err: &Error) -> String {
+    format!("[{}] {}: {err}", err.kind(), path.display())
 }
 
-fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, String)]) -> Option<String> {
+fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, Error)]) -> Option<String> {
     if failures.is_empty() {
         return None;
     }
-    let mut counts = BTreeMap::<String, usize>::new();
+    let mut counts = BTreeMap::<&str, usize>::new();
     for (_, err) in failures {
-        let kind = summarize_runtime_error(err).kind.to_string();
-        *counts.entry(kind).or_default() += 1;
+        *counts.entry(err.kind()).or_default() += 1;
     }
-    let mut ordered: Vec<(String, usize)> = counts.into_iter().collect();
-    ordered.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    let mut ordered: Vec<(&str, usize)> = counts.into_iter().collect();
+    ordered.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
     let kinds = ordered
         .into_iter()
         .map(|(kind, count)| format!("{kind}={count}"))
@@ -376,15 +409,14 @@ fn convert_one(
     output_path: &Path,
     options: &Options,
     args: &Args,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let timings = cli_timings_enabled();
     let total_started = Instant::now();
     if !input_path.exists() {
-        return Err("File not found".to_string());
+        return Err(Error::NotFound(input_path.to_path_buf()));
     }
     if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| normalize_runtime_error_message(err.to_string()))?;
+        fs::create_dir_all(parent)?;
     }
 
     let cache_dir = default_cache_dir();
@@ -407,8 +439,7 @@ fn convert_one(
                 cache_lookup_started,
             );
             let write_started = Instant::now();
-            fs::write(output_path, markdown.as_bytes())
-                .map_err(|err| normalize_runtime_error_message(err.to_string()))?;
+            fs::write(output_path, markdown.as_bytes())?;
             log_cli_timing(timings, input_path, "write_cached_markdown", write_started);
             log_cli_timing(timings, input_path, "total", total_started);
             println!("Cached -> {}", output_path.display());
@@ -505,39 +536,30 @@ fn run_batch(
         .unwrap_or_else(|| folder.to_path_buf());
     fs::create_dir_all(&output_dir).map_err(|err| err.to_string())?;
 
-    let work = || {
-        pdfs.par_iter()
-            .map(|pdf| {
-                let output_path = output_dir.join(
-                    pdf.file_stem()
-                        .map(|value| format!("{}.md", value.to_string_lossy()))
-                        .unwrap_or_else(|| "out.md".to_string()),
-                );
-                (pdf.clone(), convert_one(pdf, &output_path, options, args))
-            })
-            .collect::<Vec<_>>()
+    let convert = |pdf: &PathBuf| {
+        let output_path = output_dir.join(
+            pdf.file_stem()
+                .map(|value| format!("{}.md", value.to_string_lossy()))
+                .unwrap_or_else(|| "out.md".to_string()),
+        );
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            convert_one(pdf, &output_path, options, args)
+        }))
+        .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())));
+        (pdf.clone(), result)
     };
 
-    let results = if args.workers > 1 {
+    let results: Vec<_> = if args.workers > 1 {
         rayon::ThreadPoolBuilder::new()
             .num_threads(args.workers)
             .build()
             .map_err(|err| err.to_string())?
-            .install(work)
+            .install(|| pdfs.par_iter().map(convert).collect())
     } else {
-        pdfs.iter()
-            .map(|pdf| {
-                let output_path = output_dir.join(
-                    pdf.file_stem()
-                        .map(|value| format!("{}.md", value.to_string_lossy()))
-                        .unwrap_or_else(|| "out.md".to_string()),
-                );
-                (pdf.clone(), convert_one(pdf, &output_path, options, args))
-            })
-            .collect()
+        pdfs.iter().map(convert).collect()
     };
 
-    let failures: Vec<(PathBuf, String)> = results
+    let failures: Vec<(PathBuf, Error)> = results
         .into_iter()
         .filter_map(|(pdf, result)| result.err().map(|err| (pdf, err)))
         .collect();
@@ -565,7 +587,6 @@ mod tests {
             .join("..")
             .join("..")
             .join("fixtures")
-            .join("pdf-regression")
             .join(name)
     }
 
@@ -588,7 +609,6 @@ mod tests {
             no_cache: false,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -631,14 +651,11 @@ mod tests {
 
     #[test]
     fn format_typed_runtime_error_prefixes_kind_and_path() {
-        let formatted = format_typed_runtime_error(
-            Path::new("secure.pdf"),
-            "Password required to decrypt this PDF.",
-        );
-
+        let formatted =
+            format_typed_runtime_error(Path::new("secure.pdf"), &Error::PasswordRequired);
         assert_eq!(
             formatted,
-            "[encrypted_pdf] secure.pdf: Password required to open encrypted PDF."
+            "[encrypted_pdf] secure.pdf: the PDF is encrypted and needs a password"
         );
     }
 
@@ -647,23 +664,12 @@ mod tests {
         let summary = format_batch_failure_summary(
             4,
             &[
-                (
-                    PathBuf::from("a.pdf"),
-                    "Password required to decrypt this PDF.".to_string(),
-                ),
-                (
-                    PathBuf::from("b.pdf"),
-                    "Password required to open this PDF.".to_string(),
-                ),
-                (
-                    PathBuf::from("c.pdf"),
-                    "tesseract executable launch failed: The system cannot find the file specified. (os error 2)"
-                        .to_string(),
-                ),
+                (PathBuf::from("a.pdf"), Error::PasswordRequired),
+                (PathBuf::from("b.pdf"), Error::WrongPassword),
+                (PathBuf::from("c.pdf"), Error::MissingTool("tesseract")),
             ],
         )
         .expect("summary");
-
         assert_eq!(
             summary,
             "[SUMMARY] total=4 ok=1 failed=3 kinds: encrypted_pdf=2, external_tool_missing=1"
@@ -680,7 +686,6 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: Some("clean".to_string()),
@@ -728,7 +733,6 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -776,7 +780,6 @@ mod tests {
             no_cache: false,
             ocr: "force".to_string(),
             ocr_backend: "tesseract".to_string(),
-            backend: "engine".to_string(),
             ocr_language: Some(" chi_sim+eng ".to_string()),
             tesseract_data_dir: Some(" D:\\tessdata ".to_string()),
             mode: None,
@@ -824,7 +827,6 @@ mod tests {
             no_cache: false,
             ocr: "auto".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -876,7 +878,6 @@ mod tests {
             no_cache: false,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -931,7 +932,6 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -991,7 +991,6 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,
@@ -1058,7 +1057,6 @@ mod tests {
             no_cache: true,
             ocr: "off".to_string(),
             ocr_backend: "auto".to_string(),
-            backend: "engine".to_string(),
             ocr_language: None,
             tesseract_data_dir: None,
             mode: None,

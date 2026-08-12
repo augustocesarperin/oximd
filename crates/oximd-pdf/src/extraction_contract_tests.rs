@@ -496,7 +496,7 @@ fn parallel_and_serial_extraction_preserve_all_pages() {
 fn encrypted_pdf_reports_unsupported_scheme() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/pdf-regression/dummy-encrypted.pdf"
+        "/../../fixtures/dummy-encrypted.pdf"
     );
     let error = crate::probe_page_signals(path, None, 1).unwrap_err();
     assert!(matches!(error, Error::UnsupportedEncryption), "{error}");

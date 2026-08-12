@@ -1,0 +1,31 @@
+[package]
+name = "oximd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oximd-core = { path = "../crates/oximd-core" }
+oximd-pdf = { path = "../crates/oximd-pdf" }
+oximd-convert = { path = "../crates/oximd-convert" }
+
+[[bin]]
+name = "extract"
+path = "fuzz_targets/extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "convert"
+path = "fuzz_targets/convert.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

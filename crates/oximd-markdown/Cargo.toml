@@ -1,9 +1,13 @@
 [package]
 name = "oximd-markdown"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markdown rendering for OxiMD"
+
+publish = false
 
 [dependencies]
-once_cell = "1.21"
+aho-corasick = "1"
 regex = "1.12"
 oximd-core = { path = "../oximd-core" }

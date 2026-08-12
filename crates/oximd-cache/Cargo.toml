@@ -1,9 +1,12 @@
 [package]
 name = "oximd-cache"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "On-disk conversion cache for OxiMD"
 
 publish = false
+
 [dependencies]
 flate2 = "1.1"
 serde = { version = "1.0", features = ["derive"] }

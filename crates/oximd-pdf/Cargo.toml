@@ -1,10 +1,10 @@
 [package]
 name = "oximd-pdf"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native PDF text, font and table extraction for OxiMD"
 publish = false
-license = "AGPL-3.0-only"
-description = "Owned PDF L1-L2 extract for OxiMD (lopdf + content interpreter)"
 
 [dependencies]
 flate2 = "1.1"

@@ -1,9 +1,9 @@
 [package]
 name = "oximd-layout"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "XY-cut reading order for OxiMD"
 publish = false
-license = "AGPL-3.0-only"
-description = "Owned layout strategies (XY-Cut) for OxiMD"
 
 [dependencies]

@@ -1,9 +1,12 @@
 [package]
 name = "oximd-convert"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Conversion pipeline for OxiMD"
 
 publish = false
+
 [dependencies]
 aho-corasick = "1"
 epub = "2.1"

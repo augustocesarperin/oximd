@@ -13,9 +13,7 @@ mod tables;
 mod unicode;
 
 #[cfg(test)]
-mod contract_tests;
-#[cfg(test)]
-mod extraction_contract_tests;
+mod tests;
 
 pub use extract::{
     ExtractedDocument, ExtractedPage, PageExtractSignals, extract_document,
@@ -27,6 +25,7 @@ pub use stream::decoded_stream_bytes;
 pub use tables::{
     NativeTable, apply_tables_to_page, detect_tables_on_page, extract_tables_from_pages,
 };
+pub use unicode::is_monospace_font_name;
 
 pub fn load_document_repairing(input_pdf: &str) -> Result<lopdf::Document, Error> {
     let data = std::fs::read(input_pdf).map_err(|err| Error::opening(input_pdf, err))?;

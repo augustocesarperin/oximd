@@ -472,10 +472,7 @@ fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
         if bare.contains("italic") || bare.contains("oblique") {
             style.italic = true;
         }
-        if ["mono", "courier", "consol", "typewriter"]
-            .iter()
-            .any(|hint| bare.contains(hint))
-        {
+        if is_monospace_font_name(&bare) {
             style.monospace = true;
         }
     }
@@ -1007,6 +1004,30 @@ fn standard_glyph(name: &str) -> Option<char> {
         _ => return None,
     };
     Some(ch)
+}
+
+const MONOSPACE_FAMILIES: [&str; 9] = [
+    "mono",
+    "courier",
+    "consol",
+    "typewriter",
+    "menlo",
+    "monaco",
+    "sourcecode",
+    "firacode",
+    "cascadia",
+];
+
+pub fn is_monospace_font_name(name: &str) -> bool {
+    let bare: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    let bare = bare.replace("monotype", "");
+    MONOSPACE_FAMILIES
+        .iter()
+        .any(|family| bare.contains(family))
 }
 
 #[cfg(test)]

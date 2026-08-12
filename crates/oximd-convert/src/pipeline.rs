@@ -267,8 +267,8 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         return Ok(markdown);
     }
 
-    if crate::extraction::epub::file_looks_like_html(request.input_pdf.as_str()) {
-        let markdown = crate::extraction::epub::convert_html_to_markdown(
+    if crate::extraction::html::file_looks_like_html(request.input_pdf.as_str()) {
+        let markdown = crate::extraction::html::convert_html_to_markdown(
             request.input_pdf.as_str(),
             request.paths.output_md.as_str(),
             request.options.export_images,

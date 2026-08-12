@@ -20,7 +20,7 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "small-caps-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "markup-dom-v1";
 
 #[derive(Parser, Debug)]
 #[command(

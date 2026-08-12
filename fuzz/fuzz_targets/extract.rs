@@ -11,8 +11,8 @@ fuzz_target!(|data: &[u8]| {
     if fs::write(&path, data).is_err() {
         return;
     }
-    if let Ok(pages) = oximd_pdf::extract_document_pages(&path.to_string_lossy(), None, 64) {
-        for page in pages {
+    if let Ok(document) = oximd_pdf::extract_document(&path.to_string_lossy(), None, 64) {
+        for page in document.pages {
             if let Some(error) = page.signals.extraction_error {
                 assert!(!error.contains("panicked"), "{error}");
             }

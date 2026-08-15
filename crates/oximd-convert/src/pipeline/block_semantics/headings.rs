@@ -1,0 +1,1000 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::pipeline) struct HeadingStyleSignatureNative {
+    pub(in crate::pipeline) half_point_size: i32,
+    pub(in crate::pipeline) boldish: bool,
+}
+
+pub(in crate::pipeline) fn caps_counts_lines_native(raw_lines: &[String]) -> (usize, usize) {
+    let mut letters = 0usize;
+    let mut upper = 0usize;
+    for line in raw_lines {
+        for ch in line.trim().chars() {
+            if ch.is_alphabetic() {
+                letters += 1;
+                if ch.is_uppercase() {
+                    upper += 1;
+                }
+            }
+        }
+    }
+    (letters, upper)
+}
+
+pub(in crate::pipeline) fn caps_look_headingish(letters: usize, upper: usize) -> bool {
+    letters > 0 && (letters == upper || (upper as f64 / letters as f64) >= 0.7)
+}
+
+pub(in crate::pipeline) fn looks_numbered_heading_normalized_native(text: &str) -> bool {
+    if !NUMBERED_PREFIX_RE.is_match(text) {
+        return false;
+    }
+    if text.contains('|') || STRUCT_URLISH_RE.is_match(text) || STRUCT_ISBN_RE.is_match(text) {
+        return false;
+    }
+    if text.chars().count() > 90 || text.split_whitespace().count() > 10 {
+        return false;
+    }
+    if matches!(
+        text.chars().last(),
+        Some('.') | Some('!') | Some('?') | Some(';') | Some(':')
+    ) {
+        return false;
+    }
+    let tail = NUMBERED_PREFIX_RE.replace(text, "").trim().to_string();
+    !(tail.is_empty() || looks_like_sentence_native(&tail))
+}
+
+pub(in crate::pipeline) fn looks_headingish_line_normalized_native(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if looks_numbered_heading_normalized_native(text) {
+        return true;
+    }
+    if matches!(
+        text.chars().next(),
+        Some('"') | Some('\'') | Some('“') | Some('‘')
+    ) {
+        return false;
+    }
+    if STRUCT_LIST_RE.is_match(text) || text.contains('|') {
+        return false;
+    }
+    if STRUCT_ISBN_RE.is_match(text) || STRUCT_URLISH_RE.is_match(text) {
+        return false;
+    }
+    if STRUCT_DATE_LINE_RE.is_match(text) {
+        return false;
+    }
+    if STRUCT_PRICE_RE.is_match(text) {
+        return false;
+    }
+    if text.chars().count() > 120 {
+        return false;
+    }
+    if text.split_whitespace().count() > 14 {
+        return false;
+    }
+    !matches!(
+        text.chars().last(),
+        Some('.') | Some('!') | Some('?') | Some(';')
+    )
+}
+
+fn looks_roman_page_label_heading_native(text: &str) -> bool {
+    let compact: String = text
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    !compact.is_empty()
+        && compact.chars().count() <= 8
+        && compact
+            .chars()
+            .all(|ch| matches!(ch, 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'))
+}
+
+fn looks_sparse_heading_fragment_native(text: &str) -> bool {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    if tokens.len() == 1 {
+        let token = tokens[0];
+        return token.chars().count() <= 2
+            || (token.chars().count() <= 10
+                && token.chars().all(|ch| ch.is_ascii_alphanumeric())
+                && token.starts_with(|ch: char| ch.is_ascii_lowercase()));
+    }
+    tokens.len() <= 4
+        && text.chars().count() <= 16
+        && tokens
+            .iter()
+            .all(|token| token.chars().all(|ch| ch.is_ascii_alphanumeric()) && token.len() <= 2)
+}
+
+fn looks_captionish_heading_native(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if matches!(
+        compact_heading_signal_text_native(lower.as_str()).as_str(),
+        "tableofcontents" | "listoffigures" | "listoftables"
+    ) {
+        return false;
+    }
+    lower.starts_with("figure ")
+        || lower.starts_with("table ")
+        || lower.starts_with("listing ")
+        || lower.starts_with("diagram ")
+}
+
+fn looks_codeish_heading_native(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let words = text.split_whitespace().count();
+    if words == 0 || words > 10 {
+        return false;
+    }
+    if lower.starts_with("chapter ")
+        || lower.starts_with("part ")
+        || lower.starts_with("appendix ")
+        || lower.starts_with("section ")
+    {
+        return false;
+    }
+
+    let explicit_code_marker = text.contains("()")
+        || text.contains("::")
+        || text.contains("->")
+        || text.contains("#include")
+        || text.contains('/')
+        || text.contains('\\')
+        || text.contains('_')
+        || text.contains(".c")
+        || text.contains(".h")
+        || text.contains(".so")
+        || text.contains(".o")
+        || text.contains('|');
+    if explicit_code_marker {
+        return true;
+    }
+
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    tokens.len() == 1
+        && tokens[0].chars().any(|ch| ch.is_ascii_lowercase())
+        && tokens[0].chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '_' | '-' | '(' | ')' | '[' | ']' | '.' | '/' | '\\')
+        })
+}
+
+fn looks_early_front_matter_heading_noise_native(text: &str, page_index: usize) -> bool {
+    if page_index > 16 {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower == "about the author"
+        || lower == "brief contents"
+        || lower == "contents in detail"
+        || lower.starts_with("covers current ")
+        || lower.starts_with("shelve in")
+        || STRUCT_ISBN_RE.is_match(text)
+        || STRUCT_URLISH_RE.is_match(text)
+        || STRUCT_PRICE_RE.is_match(text)
+}
+
+pub(super) fn should_suppress_heading_candidate_native(
+    text: &str,
+    avg_line_size: f64,
+    page_body_size: f64,
+    explicit_heading_level: Option<usize>,
+    early_page: Option<usize>,
+) -> bool {
+    let normalized = normalize_spaces(text);
+    if normalized.is_empty() {
+        return true;
+    }
+    if explicit_heading_level.is_some() {
+        return false;
+    }
+    if looks_roman_page_label_heading_native(normalized.as_str())
+        || looks_sparse_heading_fragment_native(normalized.as_str())
+        || early_page.is_some_and(|page_index| {
+            looks_early_front_matter_heading_noise_native(normalized.as_str(), page_index)
+        })
+        || looks_captionish_heading_native(normalized.as_str())
+        || looks_like_prose_heading_native(normalized.as_str(), avg_line_size, page_body_size)
+    {
+        return true;
+    }
+
+    let words = normalized.split_whitespace().count();
+    if looks_codeish_heading_native(normalized.as_str())
+        && words <= 6
+        && avg_line_size <= page_body_size * 1.22
+    {
+        return true;
+    }
+
+    normalized
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_lowercase())
+        && words <= 8
+        && avg_line_size <= page_body_size * 1.18
+}
+
+pub(in crate::pipeline) fn looks_like_prose_heading_native(
+    text: &str,
+    avg_line_size: f64,
+    page_body_size: f64,
+) -> bool {
+    let normalized = normalize_spaces(text);
+    if normalized.is_empty() {
+        return false;
+    }
+    if explicit_heading_level_hint_native(normalized.as_str()).is_some() {
+        return false;
+    }
+    let chars = normalized.chars().count();
+    let words = normalized.split_whitespace().count();
+    let lower = normalized.to_ascii_lowercase();
+    let soft_end = matches!(
+        lower.split_whitespace().last().unwrap_or_default(),
+        "and" | "the" | "of" | "to" | "a" | "an" | "for" | "in" | "on" | "with" | "or"
+    );
+    let broken_end = soft_end
+        || normalized.ends_with('-')
+        || normalized.ends_with(',')
+        || normalized.ends_with(';');
+    let bodyish = avg_line_size <= page_body_size * 1.18;
+    let sentenceish = looks_like_sentence_native(normalized.as_str());
+    let oversized = chars > 70 || words > 14;
+    let lowercase_lead = normalized
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_lowercase());
+
+    if broken_end && (bodyish || chars > 40 || words > 8) {
+        return true;
+    }
+    if oversized && bodyish {
+        return true;
+    }
+    if sentenceish && bodyish && words >= 6 {
+        return true;
+    }
+    if lowercase_lead && bodyish && words <= 12 {
+        return true;
+    }
+    false
+}
+
+pub(super) fn heading_source_for_explicit(
+    level: Option<usize>,
+    text: &str,
+) -> Option<&'static str> {
+    if level.is_some() && explicit_heading_level_hint_native(text).is_some() {
+        Some("numbering")
+    } else if level.is_some() {
+        Some("style")
+    } else {
+        None
+    }
+}
+
+pub(super) fn explicit_heading_level_hint_native(text: &str) -> Option<usize> {
+    let normalized = normalize_spaces(text);
+    if normalized.is_empty() || normalized.chars().count() > 120 {
+        return None;
+    }
+    if looks_like_chapter_prose_reference_native(normalized.as_str()) {
+        return None;
+    }
+    if looks_like_false_heading_payload_native(text) {
+        return None;
+    }
+    let lower = normalized.to_ascii_lowercase();
+    if lower.starts_with("part ") || lower.starts_with("chapter ") || lower.starts_with("appendix ")
+    {
+        return Some(1);
+    }
+    if let Some(depth) = numbered_heading_depth_native(&normalized) {
+        return Some(depth);
+    }
+    if lower.starts_with("section ") {
+        return Some(2);
+    }
+    None
+}
+
+pub(in crate::pipeline) fn looks_like_chapter_prose_reference_native(text: &str) -> bool {
+    let normalized = normalize_spaces(text);
+    if normalized.is_empty() {
+        return false;
+    }
+    let lower = normalized.to_ascii_lowercase();
+    let chars = normalized.chars().count();
+    if numbered_heading_depth_native(normalized.as_str()).is_some()
+        && (lower.contains("listing ")
+            || (lower.contains(" chapter ") && chars > 60)
+            || chars > 100)
+    {
+        return true;
+    }
+    if !(lower.starts_with("chapter ")
+        || lower.starts_with("appendix ")
+        || lower.starts_with("part "))
+    {
+        return false;
+    }
+    if chars > 72 {
+        return true;
+    }
+    if normalized.ends_with('-') || normalized.ends_with(',') {
+        return true;
+    }
+    lower.contains(" of [")
+        || lower.contains(" where ")
+        || lower.contains(" covers ")
+        || lower.contains(" summarizes ")
+        || lower.contains(", where")
+}
+
+pub(in crate::pipeline) fn looks_like_false_heading_payload_native(text: &str) -> bool {
+    !reads_like_a_title(text)
+}
+
+fn reads_like_a_title(text: &str) -> bool {
+    let text = text.trim();
+    let words = text.split_whitespace().count();
+    let visible = text.chars().filter(|ch| !ch.is_whitespace()).count();
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let first_letter = text.chars().find(|ch| ch.is_alphabetic());
+    (1..=14).contains(&words)
+        && !text.ends_with(['.', ',', ';', ':', '-'])
+        && !text.contains(['{', '}', '=', ';', '<', '>', '$', '|', '`'])
+        && first_letter.is_some_and(char::is_uppercase)
+        && digits * 5 <= visible * 2
+}
+
+pub(super) fn numbered_heading_depth_native(text: &str) -> Option<usize> {
+    let caps = MULTI_NUMBERED_HEADING_RE.captures(text)?;
+    let number = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str())?;
+    let depth = number
+        .split('.')
+        .filter(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+        .count();
+    if depth == 0 { None } else { Some(depth.min(6)) }
+}
+
+pub(super) struct HeadingCandidateNative {
+    pub(super) lines: Vec<String>,
+    pub(super) joined_text: String,
+}
+
+pub(super) fn heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCandidateNative> {
+    let mut lines = Vec::with_capacity(raw_lines.len().min(3));
+    let mut total_chars = 0usize;
+    let mut total_words = 0usize;
+
+    for raw_line in raw_lines {
+        let line = normalize_spaces(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        if lines.len() >= 3 || !looks_headingish_line_normalized_native(&line) {
+            return None;
+        }
+        if !lines.is_empty() {
+            total_chars += 1;
+        }
+        total_chars += line.chars().count();
+        total_words += line.split_whitespace().count();
+        if total_chars > 160 || total_words > 18 {
+            return None;
+        }
+        lines.push(line);
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+
+    let joined_text = if lines.len() == 1 {
+        lines[0].clone()
+    } else {
+        lines.join(" ")
+    };
+    Some(HeadingCandidateNative { lines, joined_text })
+}
+
+fn leading_heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCandidateNative> {
+    let normalized_lines: Vec<String> = raw_lines
+        .iter()
+        .map(|line| normalize_spaces(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if normalized_lines.len() < 2 {
+        return None;
+    }
+
+    let mut lines = Vec::with_capacity(normalized_lines.len().min(3));
+    let mut total_chars = 0usize;
+    let mut total_words = 0usize;
+
+    for line in normalized_lines.iter().take(3) {
+        if !looks_headingish_line_normalized_native(line) {
+            break;
+        }
+        if !lines.is_empty() {
+            total_chars += 1;
+        }
+        total_chars += line.chars().count();
+        total_words += line.split_whitespace().count();
+        if total_chars > 160 || total_words > 18 {
+            return None;
+        }
+        lines.push(line.clone());
+    }
+
+    if lines.is_empty() || lines.len() >= normalized_lines.len() {
+        return None;
+    }
+    if normalized_lines[lines.len()].starts_with(|ch: char| ch.is_lowercase()) {
+        return None;
+    }
+
+    let joined_text = if lines.len() == 1 {
+        lines[0].clone()
+    } else {
+        lines.join(" ")
+    };
+    Some(HeadingCandidateNative { lines, joined_text })
+}
+
+fn tail_looks_like_paragraph_after_heading_native(
+    raw_lines: &[String],
+    heading_line_count: usize,
+) -> bool {
+    let tail_lines: Vec<String> = raw_lines
+        .iter()
+        .skip(heading_line_count)
+        .map(|line| normalize_spaces(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if tail_lines.is_empty() {
+        return false;
+    }
+
+    let first = tail_lines[0].as_str();
+    if first.split_whitespace().count() >= 8
+        && matches!(
+            first.chars().last(),
+            Some('.') | Some('!') | Some('?') | Some(';')
+        )
+    {
+        return true;
+    }
+    if first.split_whitespace().count() >= 8 && !looks_headingish_line_normalized_native(first) {
+        return true;
+    }
+
+    let merged_tail = normalize_spaces(
+        &tail_lines
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let tail_sentence_endings = tail_lines
+        .iter()
+        .take(3)
+        .filter(|line| {
+            matches!(
+                line.chars().last(),
+                Some('.') | Some('!') | Some('?') | Some(';')
+            )
+        })
+        .count();
+    if merged_tail.split_whitespace().count() >= 12
+        && tail_sentence_endings > 0
+        && looks_like_sentence_native(&merged_tail)
+    {
+        return true;
+    }
+
+    let headingish_tail_lines = tail_lines
+        .iter()
+        .take(3)
+        .filter(|line| looks_headingish_line_normalized_native(line))
+        .count();
+    let long_tail_lines = tail_lines
+        .iter()
+        .take(3)
+        .filter(|line| line.split_whitespace().count() >= 8 || line.chars().count() >= 64)
+        .count();
+
+    long_tail_lines > 0 && headingish_tail_lines == 0
+}
+
+fn average_leading_heading_size_native(
+    block: &StructuredBlockRecord,
+    heading_line_count: usize,
+    fallback: f64,
+) -> f64 {
+    let sizes: Vec<f64> = block
+        .lines
+        .iter()
+        .take(heading_line_count)
+        .flat_map(|line| line.spans.iter().map(|span| span.size))
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .collect();
+    if sizes.is_empty() {
+        average_positive_line_size(block.line_sizes.as_slice(), fallback)
+    } else {
+        average_positive_line_size(sizes.as_slice(), fallback)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::pipeline) struct PageHeadingScaleNative<'a> {
+    pub(in crate::pipeline) page_body_size: f64,
+    pub(in crate::pipeline) profile_body_size: f64,
+    pub(in crate::pipeline) profile_heading_sizes: &'a [f64],
+    pub(in crate::pipeline) heading_size_ratio: f64,
+    pub(in crate::pipeline) caps_to_headings: bool,
+    pub(in crate::pipeline) page_index: usize,
+}
+
+pub(super) fn normalize_leading_mixed_heading_block_native(
+    block: &StructuredBlockRecord,
+    semantics: &BlockSemanticsNative,
+    scale: PageHeadingScaleNative,
+) -> Option<BlockSemanticsNative> {
+    let PageHeadingScaleNative {
+        page_body_size,
+        profile_body_size,
+        profile_heading_sizes,
+        heading_size_ratio,
+        caps_to_headings,
+        page_index,
+    } = scale;
+    if semantics.kind != BlockKind::Paragraph || block.table_grid.is_some() {
+        return None;
+    }
+
+    let heading_candidate = leading_heading_line_group_native(block.raw_lines.as_slice())?;
+    if !tail_looks_like_paragraph_after_heading_native(
+        block.raw_lines.as_slice(),
+        heading_candidate.lines.len(),
+    ) {
+        return None;
+    }
+
+    let avg_line_size =
+        average_leading_heading_size_native(block, heading_candidate.lines.len(), page_body_size);
+    let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
+        || avg_line_size >= profile_body_size * heading_size_ratio;
+    let (caps_letters, caps_upper) = if caps_to_headings {
+        caps_counts_lines_native(heading_candidate.lines.as_slice())
+    } else {
+        (0usize, 0usize)
+    };
+    let heading_by_caps = caps_to_headings && caps_look_headingish(caps_letters, caps_upper);
+    let explicit_heading_level =
+        explicit_heading_level_hint_native(heading_candidate.joined_text.as_str());
+
+    if !heading_by_size && !heading_by_caps && explicit_heading_level.is_none() {
+        return None;
+    }
+    if should_suppress_heading_candidate_native(
+        heading_candidate.joined_text.as_str(),
+        avg_line_size,
+        page_body_size,
+        explicit_heading_level,
+        Some(page_index),
+    ) {
+        return None;
+    }
+
+    let heading_level = explicit_heading_level.unwrap_or_else(|| {
+        resolve_heading_level_native(
+            avg_line_size,
+            page_body_size,
+            profile_body_size,
+            profile_heading_sizes,
+            heading_by_caps,
+        )
+    });
+    let joined = heading_candidate.joined_text;
+    let source =
+        heading_source_for_explicit(explicit_heading_level, joined.as_str()).or(Some("style"));
+    Some(BlockSemanticsNative {
+        kind: BlockKind::Heading,
+        heading_level: Some(heading_level),
+        heading_text: Some(joined),
+        heading_line_count: heading_candidate.lines.len(),
+        heading_source: source,
+    })
+}
+
+pub(in crate::pipeline) fn compact_heading_signal_text_native(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn heading_style_signature_native(
+    block: &StructuredBlockRecord,
+    heading_line_count: usize,
+    page_body_size: f64,
+) -> Option<HeadingStyleSignatureNative> {
+    if heading_line_count == 0 {
+        return None;
+    }
+    let avg_line_size =
+        average_leading_heading_size_native(block, heading_line_count, page_body_size);
+    if !(avg_line_size.is_finite() && avg_line_size > 0.0) {
+        return None;
+    }
+    let boldish = block_is_all_bold_native(block) || block_bold_ratio_native(block) >= 0.55;
+    if !boldish && avg_line_size < page_body_size * 1.08 {
+        return None;
+    }
+    Some(HeadingStyleSignatureNative {
+        half_point_size: (avg_line_size * 2.0).round() as i32,
+        boldish,
+    })
+}
+
+pub(in crate::pipeline) fn collect_repeated_heading_style_counts_native(
+    pages: &[StructuredPageRecord],
+    page_body_sizes: &[f64],
+    all_page_semantics: &[Vec<BlockSemanticsNative>],
+    page_contexts: &[PageDocumentContextNative],
+) -> HashMap<HeadingStyleSignatureNative, usize> {
+    let mut counts = HashMap::new();
+
+    for (page_index, (page, page_semantics)) in
+        pages.iter().zip(all_page_semantics.iter()).enumerate()
+    {
+        let context = page_contexts.get(page_index).copied().unwrap_or_default();
+        if context.probable_toc || context.probable_front_matter {
+            continue;
+        }
+        let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
+        for (block, semantics) in page.iter().zip(page_semantics.iter()) {
+            if semantics.kind != BlockKind::Heading {
+                continue;
+            }
+            let Some(signature) = heading_style_signature_native(
+                block,
+                semantics.heading_line_count.max(1),
+                page_body_size,
+            ) else {
+                continue;
+            };
+            *counts.entry(signature).or_insert(0) += 1;
+        }
+    }
+
+    counts.retain(|_, count| *count >= 2);
+    counts
+}
+
+pub(in crate::pipeline) fn promote_repeated_heading_style_native(
+    block: &StructuredBlockRecord,
+    semantics: &BlockSemanticsNative,
+    page_body_size: f64,
+    profile_body_size: f64,
+    profile_heading_sizes: &[f64],
+    caps_to_headings: bool,
+    repeated_heading_styles: &HashMap<HeadingStyleSignatureNative, usize>,
+) -> Option<BlockSemanticsNative> {
+    if semantics.kind != BlockKind::Paragraph || block.table_grid.is_some() {
+        return None;
+    }
+
+    let heading_candidate = heading_line_group_native(block.raw_lines.as_slice())?;
+    let signature =
+        heading_style_signature_native(block, heading_candidate.lines.len(), page_body_size)?;
+    if repeated_heading_styles
+        .get(&signature)
+        .copied()
+        .unwrap_or(0)
+        < 2
+    {
+        return None;
+    }
+
+    let avg_line_size =
+        average_leading_heading_size_native(block, heading_candidate.lines.len(), page_body_size);
+    let explicit_heading_level =
+        explicit_heading_level_hint_native(heading_candidate.joined_text.as_str());
+    if should_suppress_heading_candidate_native(
+        heading_candidate.joined_text.as_str(),
+        avg_line_size,
+        page_body_size,
+        explicit_heading_level,
+        None,
+    ) {
+        return None;
+    }
+    let (caps_letters, caps_upper) = if caps_to_headings {
+        caps_counts_lines_native(heading_candidate.lines.as_slice())
+    } else {
+        (0usize, 0usize)
+    };
+    let heading_by_caps = caps_to_headings && caps_look_headingish(caps_letters, caps_upper);
+    let heading_level = explicit_heading_level.unwrap_or_else(|| {
+        resolve_heading_level_native(
+            avg_line_size,
+            page_body_size,
+            profile_body_size,
+            profile_heading_sizes,
+            heading_by_caps,
+        )
+    });
+
+    let joined = heading_candidate.joined_text;
+    let source =
+        heading_source_for_explicit(explicit_heading_level, joined.as_str()).or(Some("style"));
+    Some(BlockSemanticsNative {
+        kind: BlockKind::Heading,
+        heading_level: Some(heading_level),
+        heading_text: Some(joined),
+        heading_line_count: heading_candidate.lines.len(),
+        heading_source: source,
+    })
+}
+
+const BOLD_TITLE_MAX_LINES: usize = 2;
+
+const BOLD_TITLE_MAX_WORDS: usize = 12;
+
+const BOLD_TITLE_MIN_LETTERS: usize = 3;
+
+const BOLD_TITLE_MAX_SPAN_GAP_EM: f64 = 1.5;
+
+pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    page_contexts: &[PageDocumentContextNative],
+) {
+    let mut candidates: Vec<(usize, usize, String)> = Vec::new();
+    let mut body_paragraphs = 0usize;
+    for (page_index, (page, semantics)) in pages.iter().zip(all_page_semantics.iter()).enumerate() {
+        let context = page_contexts.get(page_index).copied().unwrap_or_default();
+        if context.probable_toc || context.probable_front_matter {
+            continue;
+        }
+        for (index, (block, block_semantics)) in page.iter().zip(semantics).enumerate() {
+            let lone_numbered_item = block_semantics.kind == BlockKind::List
+                && block.raw_lines.len() == 1
+                && opens_with_section_number(block.text.trim());
+            if block_semantics.kind != BlockKind::Paragraph && !lone_numbered_item {
+                continue;
+            }
+            if !block_is_all_bold_native(block) {
+                body_paragraphs += usize::from(block_semantics.kind == BlockKind::Paragraph);
+                continue;
+            }
+            let introduces_body = page
+                .get(index + 1)
+                .zip(semantics.get(index + 1))
+                .is_some_and(|(next, next_semantics)| {
+                    matches!(next_semantics.kind, BlockKind::Paragraph | BlockKind::List)
+                        && !block_is_all_bold_native(next)
+                        && !continues_a_sentence(&next.text)
+                });
+            let breaks_a_word = index
+                .checked_sub(1)
+                .and_then(|previous| page.get(previous))
+                .is_some_and(|previous| previous.text.trim_end().ends_with('-'));
+            if breaks_a_word {
+                continue;
+            }
+            if let Some(title) = introduces_body
+                .then(|| standalone_bold_title_text(block))
+                .flatten()
+            {
+                candidates.push((page_index, index, title));
+            }
+        }
+    }
+    let unnumbered = candidates
+        .iter()
+        .filter(|(_, _, title)| !opens_with_section_number(title))
+        .count();
+    if unnumbered * 2 > body_paragraphs {
+        candidates.retain(|(_, _, title)| opens_with_section_number(title));
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let deepest_level = all_page_semantics
+        .iter()
+        .flatten()
+        .filter(|semantics| semantics.kind == BlockKind::Heading)
+        .filter_map(|semantics| semantics.heading_level)
+        .max()
+        .unwrap_or(1);
+
+    for (page_index, index, title) in candidates {
+        let line_count = pages[page_index][index].raw_lines.len();
+        all_page_semantics[page_index][index] = BlockSemanticsNative {
+            kind: BlockKind::Heading,
+            heading_level: Some(
+                explicit_heading_level_hint_native(&title).unwrap_or(deepest_level + 1),
+            ),
+            heading_source: heading_source_for_explicit(Some(deepest_level + 1), &title),
+            heading_text: Some(title),
+            heading_line_count: line_count,
+        };
+    }
+}
+
+fn opens_with_section_number(title: &str) -> bool {
+    let Some((number, rest)) = title.split_once(char::is_whitespace) else {
+        return false;
+    };
+    let number = number.trim_end_matches(['.', ')', ':', '-']);
+    let arabic = !number.is_empty()
+        && number
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let roman = !number.is_empty() && number.bytes().all(|b| b"IVXLC".contains(&b));
+    (arabic || roman)
+        && rest
+            .trim_start_matches(['-', '\u{2013}', ':', ' '])
+            .starts_with(char::is_uppercase)
+}
+
+fn continues_a_sentence(text: &str) -> bool {
+    let word: String = text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take_while(|ch| ch.is_alphabetic())
+        .collect();
+    word.chars().count() >= 2 && word.starts_with(char::is_lowercase)
+}
+
+fn standalone_bold_title_text(block: &StructuredBlockRecord) -> Option<String> {
+    if block.table_grid.is_some()
+        || block.raw_lines.is_empty()
+        || block.raw_lines.len() > BOLD_TITLE_MAX_LINES
+        || !spans_run_contiguously(block)
+    {
+        return None;
+    }
+    let title = heading_line_group_native(&block.raw_lines)?.joined_text;
+    let words = title.split_whitespace().count();
+    let letters = title.chars().filter(|ch| ch.is_alphabetic()).count();
+    let opens_like_a_title = title
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_uppercase() || ch.is_ascii_digit());
+    let left_open = title.ends_with(['.', ',', ';', ':']);
+    (words <= BOLD_TITLE_MAX_WORDS
+        && letters >= BOLD_TITLE_MIN_LETTERS
+        && opens_like_a_title
+        && !left_open)
+        .then_some(title)
+}
+
+fn spans_run_contiguously(block: &StructuredBlockRecord) -> bool {
+    block.lines.iter().all(|line| {
+        line.spans
+            .windows(2)
+            .all(|pair| match (pair[0].bbox, pair[1].bbox) {
+                (Some(left), Some(right)) => {
+                    right.0 - left.2 <= pair[0].size.max(1.0) * BOLD_TITLE_MAX_SPAN_GAP_EM
+                }
+                _ => true,
+            })
+    })
+}
+
+pub(in crate::pipeline) fn normalize_document_heading_levels_native(
+    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    page_contexts: &[PageDocumentContextNative],
+) {
+    let mut raw_levels = Vec::new();
+
+    for (page_index, page_semantics) in all_page_semantics.iter().enumerate() {
+        let context = page_contexts.get(page_index).copied().unwrap_or_default();
+        if context.probable_toc || context.probable_front_matter {
+            continue;
+        }
+        for semantics in page_semantics {
+            if semantics.kind != BlockKind::Heading {
+                continue;
+            }
+            if let Some(level) = semantics.heading_level {
+                raw_levels.push(level.max(1));
+            }
+        }
+    }
+
+    raw_levels.sort_unstable();
+    raw_levels.dedup();
+    if raw_levels.is_empty() {
+        return;
+    }
+
+    let level_map: BTreeMap<usize, usize> = raw_levels
+        .into_iter()
+        .enumerate()
+        .map(|(idx, raw)| (raw, idx + 1))
+        .collect();
+
+    let mut previous_level = None;
+    for (page_index, page_semantics) in all_page_semantics.iter_mut().enumerate() {
+        let context = page_contexts.get(page_index).copied().unwrap_or_default();
+        if context.probable_toc || context.probable_front_matter {
+            continue;
+        }
+        for semantics in page_semantics {
+            if semantics.kind != BlockKind::Heading {
+                continue;
+            }
+            let Some(raw_level) = semantics.heading_level else {
+                continue;
+            };
+            let explicit_level = semantics
+                .heading_text
+                .as_deref()
+                .and_then(explicit_heading_level_hint_native);
+            let mut normalized_level = if let Some(explicit_level) = explicit_level {
+                explicit_level.max(1)
+            } else {
+                let implicit_level = level_map
+                    .get(&raw_level.max(1))
+                    .copied()
+                    .unwrap_or(raw_level.max(1));
+                match previous_level {
+                    None => 1,
+                    Some(previous) if implicit_level > previous + 1 => previous + 1,
+                    _ => implicit_level,
+                }
+            };
+            normalized_level = normalized_level.max(1);
+            semantics.heading_level = Some(normalized_level);
+            previous_level = Some(normalized_level);
+        }
+    }
+}
+
+pub(in crate::pipeline) fn resolve_heading_level_native(
+    avg_line_size: f64,
+    page_body_size: f64,
+    profile_body_size: f64,
+    profile_heading_sizes: &[f64],
+    heading_by_caps: bool,
+) -> usize {
+    let rounded = avg_line_size.round();
+    for (idx, size) in profile_heading_sizes.iter().enumerate() {
+        if rounded >= size * 0.98 {
+            return idx + 1;
+        }
+    }
+    if avg_line_size >= page_body_size * 1.6 {
+        return 1;
+    }
+    if avg_line_size >= (page_body_size * 1.25).max(profile_body_size * 1.15) {
+        return 2;
+    }
+    if heading_by_caps {
+        return 2;
+    }
+    2
+}

@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use oximd_core::structured_document_from_wire;
 use oximd_core::{
     Options, StructuredBlockOut, StructuredBlockRecord, StructuredLineOut, StructuredLineRecord,
     StructuredPageOut, StructuredSpanRecord,
 };
+use oximd_core::{StructuredPlanPages, structured_document_from_wire};
 
 use super::*;
 

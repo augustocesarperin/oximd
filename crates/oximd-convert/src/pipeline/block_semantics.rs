@@ -757,6 +757,23 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_roman_numbered_bold_line_read_as_a_list_is_a_title() {
+        let pages = vec![vec![
+            block(&["I. Introduction"], true, 2.0),
+            block(&[BODY], false, 2.0),
+        ]];
+        let mut semantics: Vec<Vec<BlockSemanticsNative>> = vec![vec![paragraph(), paragraph()]];
+        semantics[0][0].kind = BlockKind::List;
+        let contexts = vec![PageDocumentContextNative::default()];
+        promote_standalone_bold_titles_native(&pages, &mut semantics, &contexts);
+        assert_eq!(semantics[0][0].kind, BlockKind::Heading);
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("I. Introduction")
+        );
+    }
+
+    #[test]
     fn bold_lines_as_the_ordinary_texture_are_not_titles() {
         let page = vec![
             block(&["First Term Here"], true, 2.0),

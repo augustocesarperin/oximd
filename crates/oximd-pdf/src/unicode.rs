@@ -21,6 +21,7 @@ struct Font {
     kind: FontKind,
     to_unicode: Option<CMap>,
     style: FontStyle,
+    dingbats: bool,
 }
 
 enum FontKind {
@@ -130,11 +131,30 @@ impl Font {
                 return expand_ligatures(s);
             }
         }
+        if self.dingbats {
+            let marker = if encoded == Some(' ') {
+                ' '
+            } else {
+                '\u{2022}'
+            };
+            return marker.to_string();
+        }
         match encoded {
             Some(ch) => expand_ligatures(ch.to_string()),
             None => '\u{FFFD}'.to_string(),
         }
     }
+}
+
+fn is_dingbat_font(dict: &lopdf::Dictionary) -> bool {
+    let Some(name) = dict.get(b"BaseFont").ok().and_then(|o| o.as_name().ok()) else {
+        return false;
+    };
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let bare = name.rsplit('+').next().unwrap_or(&name);
+    ["wingding", "webding", "dingbat"]
+        .iter()
+        .any(|family| bare.contains(family))
 }
 
 fn expand_ligatures(glyph: String) -> String {
@@ -191,11 +211,13 @@ fn build_font(doc: &Document, dict: &lopdf::Dictionary) -> Font {
         .and_then(|o| stream_bytes(doc, o))
         .map(|bytes| parse_cmap(&bytes));
 
-    if subtype == b"Type0" {
+    let mut font = if subtype == b"Type0" {
         build_composite(doc, dict, to_unicode)
     } else {
         build_simple(doc, dict, to_unicode)
-    }
+    };
+    font.dingbats = is_dingbat_font(dict);
+    font
 }
 
 fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMap>) -> Font {
@@ -225,6 +247,7 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         },
         to_unicode,
         style,
+        dingbats: false,
     }
 }
 
@@ -252,6 +275,7 @@ fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<
         },
         to_unicode,
         style,
+        dingbats: false,
     }
 }
 
@@ -439,6 +463,15 @@ fn composite_widths(doc: &Document, cid: &lopdf::Dictionary) -> (HashMap<u32, f6
 const FLAG_FIXED_PITCH: u32 = 1 << 0;
 const FLAG_ITALIC: u32 = 1 << 6;
 const FLAG_FORCE_BOLD: u32 = 1 << 18;
+const BOLD_FONT_WEIGHT: i64 = 600;
+
+fn is_heavy_weight_name(bare: &str) -> bool {
+    let style = bare.rsplit_once(['-', ',']).map_or("", |(_, style)| style);
+    ["bold", "black", "heavy", "demi"]
+        .iter()
+        .any(|weight| bare.contains(weight))
+        || style.starts_with("medi")
+}
 
 const MIN_GLYPHS_FOR_PITCH_CHECK: usize = 12;
 
@@ -466,7 +499,7 @@ fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
             .next()
             .unwrap_or(&name)
             .to_ascii_lowercase();
-        if bare.contains("bold") {
+        if is_heavy_weight_name(&bare) {
             style.bold = true;
         }
         if bare.contains("italic") || bare.contains("oblique") {
@@ -483,6 +516,9 @@ fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
             style.monospace |= flags & FLAG_FIXED_PITCH != 0;
             style.italic |= flags & FLAG_ITALIC != 0;
             style.bold |= flags & FLAG_FORCE_BOLD != 0;
+        }
+        if let Some(weight) = fd.get(b"FontWeight").ok().and_then(as_i64) {
+            style.bold |= weight >= BOLD_FONT_WEIGHT;
         }
     }
 
@@ -1073,6 +1109,61 @@ mod tests {
         assert_eq!(cmap.lookup(0x42).as_deref(), Some("B"));
         assert_eq!(cmap.lookup(0x44).as_deref(), Some("D"));
         assert_eq!(cmap.lookup(0x45), None);
+    }
+
+    #[test]
+    fn unnamed_dingbats_become_bullets_and_unnamed_text_stays_flagged() {
+        let font = |dingbats| Font {
+            kind: FontKind::Composite {
+                widths: HashMap::new(),
+                default_width: 1000.0,
+                bytes_per_code: 2,
+            },
+            to_unicode: None,
+            style: FontStyle::default(),
+            dingbats,
+        };
+        let text = |font: &Font| -> String {
+            font.glyphs(&[0, 0x7A])
+                .into_iter()
+                .map(|(_, g)| g)
+                .collect()
+        };
+        assert_eq!(text(&font(true)), "\u{2022}");
+        assert_eq!(text(&font(false)), "\u{FFFD}");
+
+        let mut dict = lopdf::Dictionary::new();
+        dict.set(
+            "BaseFont",
+            Object::Name(b"MMKCFM+Wingdings-Regular".to_vec()),
+        );
+        assert!(is_dingbat_font(&dict));
+        dict.set("BaseFont", Object::Name(b"ABCDEF+Times-Roman".to_vec()));
+        assert!(!is_dingbat_font(&dict));
+    }
+
+    #[test]
+    fn font_weight_comes_from_the_style_name() {
+        for heavy in [
+            "nimbusromno9l-medi",
+            "futura-heavy",
+            "segoeblack",
+            "lato-semibold",
+            "itcavantgarde-demi",
+            "roboto-mediumitalic",
+            "times-bold",
+        ] {
+            assert!(is_heavy_weight_name(heavy), "{heavy}");
+        }
+        for regular in [
+            "nimbusromno9l-regu",
+            "futura-book",
+            "opensans-light",
+            "mediaevalsans-regular",
+            "minionpro-regular",
+        ] {
+            assert!(!is_heavy_weight_name(regular), "{regular}");
+        }
     }
 
     #[test]

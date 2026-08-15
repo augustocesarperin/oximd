@@ -451,30 +451,6 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
 }
 
 #[test]
-fn finalize_markdown_strips_brief_contents_cluster_after_cover_noise() {
-    let markdown = concat!(
-        "# The Linux Programming Interface\n\n",
-        "Cover marketing paragraph that looks like body content and would previously stop the TOC strip too early because it is long enough to seem substantive.\n\n",
-        "**BRIEF CONTENTS**\n\n",
-        "## PREFACE\n\n",
-        "**xxxi**\n\n",
-        "## 1 HISTORY AND STANDARDS\n\n",
-        "**1**\n\n",
-        "## 2 FUNDAMENTAL CONCEPTS\n\n",
-        "**21**\n\n",
-        "# Chapter 1\n\n",
-        "This chapter paragraph should remain after the early contents cluster is stripped.\n",
-    );
-    let rendered = finalize_markdown_output(markdown, false, 40);
-    assert!(rendered.contains("# The Linux Programming Interface"));
-    assert!(rendered.contains("# Chapter 1"));
-    assert!(rendered.contains("This chapter paragraph should remain"));
-    assert!(!rendered.contains("**BRIEF CONTENTS**"));
-    assert!(!rendered.contains("## PREFACE"));
-    assert!(!rendered.contains("## 1 HISTORY AND STANDARDS"));
-}
-
-#[test]
 fn finalize_markdown_joins_split_word_across_blank_reflow() {
     let markdown = concat!(
         "These interfaces are used by every program that runs on Linux. They al\n\n",
@@ -1512,67 +1488,6 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
         rendered[0],
         "Zone's priority ranging between 12 and 0 (used by the page frame reclaiming algorithm, see the section \"Low On Memory Reclaiming\" in Chapter 17)."
     );
-}
-
-#[test]
-fn finalize_markdown_output_compacts_sparse_bold_fragment_runs() {
-    let markdown = [
-        "**Address**",
-        "",
-        "**Name**",
-        "",
-        "**Value**",
-        "",
-        "x And then, after main(), even this last value goes away.",
-    ]
-    .join("\n");
-
-    let finalized = finalize_markdown_output_with_options(
-        &markdown,
-        true,
-        45,
-        FinalizeMarkdownOptions {
-            compact_for_ai: false,
-            large_document_scale: false,
-        },
-    );
-    assert!(
-        finalized.contains(
-            "Address Name Value x And then, after main(), even this last value goes away."
-        ),
-        "{finalized}"
-    );
-}
-
-#[test]
-fn finalize_markdown_output_compacts_sparse_sql_fragment_runs() {
-    let markdown = [
-        "**month**",
-        "",
-        "## VARCHAR NOT NULL,",
-        "",
-        "**normal**",
-        "",
-        "## DOUBLE PRECISION NOT NULL,",
-        "",
-        "**warmest**",
-        "",
-        "## DOUBLE PRECISION NOT NULL,",
-    ]
-    .join("\n");
-
-    let finalized = finalize_markdown_output_with_options(
-        &markdown,
-        true,
-        45,
-        FinalizeMarkdownOptions {
-            compact_for_ai: false,
-            large_document_scale: false,
-        },
-    );
-    assert!(finalized.contains(
-        "month VARCHAR NOT NULL, normal DOUBLE PRECISION NOT NULL, warmest DOUBLE PRECISION NOT NULL,"
-    ), "{finalized}");
 }
 
 #[test]

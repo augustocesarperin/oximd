@@ -96,11 +96,6 @@ pub fn finalize_markdown_output_with_options(
     } else {
         prose_normalized
     };
-    let prose_normalized = if may_have_sparse_markdown_fragment_run(prose_normalized.as_str()) {
-        collapse_sparse_markdown_fragment_runs(&prose_normalized)
-    } else {
-        prose_normalized
-    };
     let prose_normalized = if options.large_document_scale {
         timed_finalize_pass("merge_fragmented_1", || {
             normalize_plain_markdown_lines(&merge_fragmented_plain_markdown_blocks(
@@ -131,11 +126,6 @@ pub fn finalize_markdown_output_with_options(
             let fenced = tidy_fenced_blocks(&fenced);
             drop_code_fences_in_backmatter_index(&fenced)
         })
-    } else {
-        fenced
-    };
-    let fenced = if may_have_sparse_markdown_fragment_run(fenced.as_str()) {
-        collapse_sparse_markdown_fragment_runs(&fenced)
     } else {
         fenced
     };
@@ -348,24 +338,6 @@ fn may_have_bookish_markdown_artifacts(text: &str) -> bool {
             || DECORATIVE_RULE_RE.is_match(trimmed)
             || is_short_running_heading_fragment(trimmed)
     })
-}
-
-fn may_have_sparse_markdown_fragment_run(text: &str) -> bool {
-    let mut in_code_fence = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
-            continue;
-        }
-        if in_code_fence || trimmed.is_empty() {
-            continue;
-        }
-        if sparse_markdown_fragment_text(trimmed).is_some() {
-            return true;
-        }
-    }
-    false
 }
 
 fn may_have_fragmented_plain_markdown_blocks(text: &str) -> bool {

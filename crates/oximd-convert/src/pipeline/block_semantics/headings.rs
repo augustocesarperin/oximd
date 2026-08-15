@@ -77,10 +77,7 @@ pub(in crate::pipeline) fn looks_headingish_line_normalized_native(text: &str) -
     if text.split_whitespace().count() > 14 {
         return false;
     }
-    !matches!(
-        text.chars().last(),
-        Some('.') | Some('!') | Some('?') | Some(';')
-    )
+    !matches!(text.chars().last(), Some('.' | '!' | ';'))
 }
 
 fn looks_roman_page_label_heading_native(text: &str) -> bool {
@@ -876,7 +873,10 @@ fn standalone_bold_title_text(block: &StructuredBlockRecord) -> Option<String> {
     {
         return None;
     }
-    let title = heading_line_group_native(&block.raw_lines)?.joined_text;
+    let title = match heading_line_group_native(&block.raw_lines) {
+        Some(group) => group.joined_text,
+        None => numbered_title_line(block)?,
+    };
     let words = title.split_whitespace().count();
     let letters = title.chars().filter(|ch| ch.is_alphabetic()).count();
     let opens_like_a_title = title
@@ -889,6 +889,14 @@ fn standalone_bold_title_text(block: &StructuredBlockRecord) -> Option<String> {
         && opens_like_a_title
         && !left_open)
         .then_some(title)
+}
+
+fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
+    let [line] = block.raw_lines.as_slice() else {
+        return None;
+    };
+    let line = normalize_spaces(line);
+    opens_with_section_number(&line).then_some(line)
 }
 
 fn spans_run_contiguously(block: &StructuredBlockRecord) -> bool {

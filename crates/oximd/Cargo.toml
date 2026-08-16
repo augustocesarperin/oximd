@@ -3,7 +3,11 @@ name = "oximd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Convert PDF, EPUB and HTML to Markdown, structured JSON and RAG chunks"
+readme = "../../README.md"
+keywords = ["pdf", "markdown", "epub", "rag", "converter"]
+categories = ["command-line-utilities", "text-processing"]
 
 publish = false
 

@@ -93,7 +93,7 @@ fn table_risk_profile(page: &[StructuredBlockRecord]) -> (bool, bool) {
             let blank_body_cells = grid_has_blank_body_cells(grid.as_slice());
             let inferred_from_alignment = matches!(
                 block.table_type.as_deref(),
-                Some("position" | "spatial" | "gap")
+                Some("position" | "spatial" | "gap" | "aligned")
             );
             let numeric_review_needed =
                 inferred_from_alignment && position_table_needs_numeric_review(grid.as_slice());
@@ -575,9 +575,11 @@ fn audit_page(
         warnings: Vec::new(),
         recommendations: Vec::new(),
     };
+    let table_error = signals.and_then(|signals| signals.table_error.as_deref());
     (audit.warnings, audit.recommendations) = page_warnings(
         &audit,
         extraction_error,
+        table_error,
         high_risk_table,
         columns_reordered,
         whitespace_fragmented,
@@ -611,6 +613,7 @@ fn page_is_math_dense(page: &StructuredPageRecord, text: &str, has_tables: bool)
 fn page_warnings(
     page: &PageAudit,
     extraction_error: Option<&str>,
+    table_error: Option<&str>,
     high_risk_table: bool,
     columns_reordered: bool,
     whitespace_fragmented: bool,
@@ -627,6 +630,15 @@ fn page_warnings(
             format!("This page could not be read and was left empty: {error}"),
             number,
         ));
+    }
+    if let Some(error) = table_error {
+        warnings.push(audit_warning(
+            "table_detection_failed",
+            AuditSeverity::Warning,
+            format!("Tables on this page could not be read and were kept as plain text: {error}"),
+            number,
+        ));
+        advise("Compare the tables on this page with the original.");
     }
     if page.needs_ocr {
         warnings.push(audit_warning(

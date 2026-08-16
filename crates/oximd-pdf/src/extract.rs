@@ -45,13 +45,19 @@ impl ExtractedPage {
 
 fn isolated<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
-        let reason = payload
-            .downcast_ref::<&str>()
-            .map(|reason| reason.to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        Err(format!("page extraction panicked: {reason}"))
+        Err(format!(
+            "page extraction panicked: {}",
+            panic_reason(&*payload)
+        ))
     })
+}
+
+fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|reason| reason.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
 }
 
 pub fn extract_document_bundle(
@@ -185,6 +191,7 @@ fn extract_page(
             bbox: screen_down_bbox(span, page_top),
             text: &span.text,
             size: span.size,
+            monospace: span.monospace,
         })
         .collect();
     let page_area = page_box(doc, page_id).map(|[x0, y0, x1, y1]| {
@@ -195,7 +202,12 @@ fn extract_page(
             page_top - y0.min(y1),
         )
     });
-    let tables = ruled_tables::detect(&interpreter.paths, page_top, page_area, &pieces);
+    let (tables, table_error) = match panic::catch_unwind(AssertUnwindSafe(|| {
+        ruled_tables::detect(&interpreter.paths, page_top, page_area, &pieces)
+    })) {
+        Ok(tables) => (tables, None),
+        Err(payload) => (Vec::new(), Some(panic_reason(&*payload))),
+    };
     let blocks = if tables.is_empty() {
         blocks
     } else {
@@ -203,7 +215,10 @@ fn extract_page(
     };
     Ok(ExtractedPage {
         blocks,
-        signals: images,
+        signals: PageSignals {
+            table_error,
+            ..images
+        },
     })
 }
 
@@ -212,6 +227,7 @@ fn image_signals(interpreter: &Interpreter<'_>, doc: &Document, page_id: ObjectI
         image_count: interpreter.images_drawn,
         image_coverage: (interpreter.image_area / page_area(doc, page_id)).min(1.0),
         extraction_error: None,
+        table_error: None,
     }
 }
 
@@ -307,6 +323,46 @@ fn page_area(doc: &Document, page_id: ObjectId) -> f64 {
         .map(|[x0, y0, x1, y1]| ((x1 - x0) * (y1 - y0)).abs())
         .filter(|area| *area > 1.0)
         .unwrap_or(LETTER_PAGE_AREA)
+}
+
+const MIN_LEADER_GLYPHS: usize = 3;
+
+pub(crate) fn clean_glyph_text(glyphs: &mut [(u32, String)]) {
+    for (_, text) in glyphs.iter_mut() {
+        if !text.is_empty() && text.chars().all(is_stray_control) {
+            text.clear();
+        }
+        if text.contains('\u{2011}') {
+            *text = text.replace('\u{2011}', "-");
+        }
+    }
+    let mut start = 0;
+    while start < glyphs.len() {
+        let code = glyphs[start].0;
+        let run = glyphs[start..]
+            .iter()
+            .take_while(|(other, text)| *other == code && text == "\u{FFFD}")
+            .count();
+        if run >= MIN_LEADER_GLYPHS {
+            glyphs[start..start + run]
+                .iter_mut()
+                .for_each(|(_, text)| text.clear());
+        }
+        start += run.max(1);
+    }
+}
+
+pub(crate) fn without_textless_marks(text: &str) -> String {
+    let chars: Vec<char> = text.chars().filter(|&ch| !is_stray_control(ch)).collect();
+    chars
+        .chunk_by(|a, b| a == b)
+        .filter(|run| !(run[0] == '\u{FFFD}' && run.len() >= MIN_LEADER_GLYPHS))
+        .flatten()
+        .collect()
+}
+
+fn is_stray_control(ch: char) -> bool {
+    ch.is_ascii_control() && !ch.is_ascii_whitespace()
 }
 
 #[derive(Default)]
@@ -556,7 +612,7 @@ impl<'a> Interpreter<'a> {
                         match item {
                             Object::String(_, _) => self.show_text(item)?,
                             Object::Integer(offset) => self.apply_tj_offset(*offset as f64),
-                            Object::Real(offset) => self.apply_tj_offset(f64::from(*offset)),
+                            Object::Real(offset) => self.apply_tj_offset(*offset),
                             _ => {}
                         }
                     }
@@ -629,7 +685,8 @@ impl<'a> Interpreter<'a> {
                     scope.mcid = u32::try_from(*mcid).ok();
                 }
                 if let Ok(Object::String(bytes, _)) = dict.get(b"ActualText") {
-                    scope.actual_text = Some(decode_pdf_text_string(self.doc, bytes));
+                    let text = decode_pdf_text_string(self.doc, bytes);
+                    scope.actual_text = Some(without_textless_marks(&text));
                 }
             }
         }
@@ -648,7 +705,8 @@ impl<'a> Interpreter<'a> {
             self.invisible_shows += 1;
         }
         let font = self.font_name.clone().unwrap_or_default();
-        let glyphs = self.fonts.glyphs(&font, raw);
+        let mut glyphs = self.fonts.glyphs(&font, raw);
+        clean_glyph_text(&mut glyphs);
         let actual_text = self
             .marked_content
             .iter_mut()
@@ -724,7 +782,9 @@ impl<'a> Interpreter<'a> {
                 layout.text.push_str(glyph);
                 gap_after_previous = self.char_spacing >= WORD_GAP_EM * em;
             }
-            layout.ink_end = layout.advance + width * scale;
+            if !glyph.is_empty() {
+                layout.ink_end = layout.advance + width * scale;
+            }
             layout.advance += (width + spacing) * scale;
         }
         layout
@@ -838,14 +898,22 @@ fn spans_to_blocks(
         a.seq.cmp(&b.seq)
     });
     let mut lines: Vec<(f64, Vec<&TextSpanOut>)> = Vec::new();
+    let mut staggered: Vec<Option<f64>> = Vec::new();
     for span in ordered {
-        if let Some((y, bucket)) = lines.last_mut() {
-            if (span.y - *y).abs() <= span.size * 0.35 {
+        if let (Some((y, bucket)), Some(side_y)) = (lines.last_mut(), staggered.last_mut()) {
+            let on_baseline = |base: f64| (span.y - base).abs() <= span.size * SAME_BASELINE_EM;
+            if on_baseline(*y) || side_y.is_some_and(on_baseline) {
+                bucket.push(span);
+                continue;
+            }
+            if side_y.is_none() && beside_row(span, *y, bucket) {
+                *side_y = Some(span.y);
                 bucket.push(span);
                 continue;
             }
         }
         lines.push((span.y, vec![span]));
+        staggered.push(None);
     }
     for (_, line_spans) in &mut lines {
         line_spans.sort_by(|a, b| {
@@ -868,10 +936,10 @@ fn spans_to_blocks(
     while index < lines.len() {
         let here = match next_run.take() {
             Some((at, run)) if at == index => run,
-            _ => detect_column_run(&lines, index),
+            _ => detect_column_run(&lines, &staggered, index),
         };
         let run = here.or_else(|| {
-            let below = detect_column_run(&lines, index + 1);
+            let below = detect_column_run(&lines, &staggered, index + 1);
             let joined = below
                 .as_ref()
                 .and_then(|run| run.with_line_above(&lines[index].1));
@@ -894,7 +962,17 @@ fn spans_to_blocks(
             index = run.end;
         } else {
             let (y, line_spans) = &lines[index];
-            builder.push_line(*y, line_spans);
+            match staggered[index] {
+                Some(side_y) => {
+                    let (upper, lower): (Vec<&TextSpanOut>, Vec<&TextSpanOut>) = line_spans
+                        .iter()
+                        .copied()
+                        .partition(|span| (span.y - y).abs() <= (span.y - side_y).abs());
+                    builder.push_line(*y, &upper);
+                    builder.push_line(side_y, &lower);
+                }
+                None => builder.push_line(*y, line_spans),
+            }
             index += 1;
         }
     }
@@ -902,8 +980,13 @@ fn spans_to_blocks(
 }
 
 const GUTTER_MIN_EM: f64 = 0.4;
+const SAME_BASELINE_EM: f64 = 0.35;
+const STAGGERED_ROW_EM: f64 = 0.7;
+const STAGGERED_GUTTER_EM: f64 = 1.0;
 const COLUMN_MARGIN_TOLERANCE_EM: f64 = 0.25;
 const COLUMN_MIN_WORDS: usize = 3;
+const NARROW_COLUMN_MIN_WORDS: usize = 2;
+const EM_PER_WORD: f64 = 2.6;
 const COLUMN_MIN_SPLIT_LINES: usize = 3;
 const COLUMN_MIN_PROSE_LINES: usize = 2;
 const COLUMN_MAX_LINE_GAP_EM: f64 = 4.0;
@@ -951,12 +1034,25 @@ impl Band {
     }
 }
 
-fn detect_column_run(lines: &[(f64, Vec<&TextSpanOut>)], start: usize) -> Option<ColumnRun> {
+fn beside_row(span: &TextSpanOut, row_y: f64, row: &[&TextSpanOut]) -> bool {
+    let gutter = span.size * STAGGERED_GUTTER_EM;
+    (span.y - row_y).abs() <= span.size * STAGGERED_ROW_EM
+        && row
+            .iter()
+            .all(|other| span.x - span_end(other) >= gutter || other.x - span_end(span) >= gutter)
+}
+
+fn detect_column_run(
+    lines: &[(f64, Vec<&TextSpanOut>)],
+    staggered: &[Option<f64>],
+    start: usize,
+) -> Option<ColumnRun> {
     let spans = &lines.get(start)?.1;
     let size = dominant_line_style(spans).size;
+    let offset = staggered.get(start).is_some_and(Option::is_some);
     gaps_between_spans(spans, size * GUTTER_MIN_EM)
-        .filter(|&(split, _)| is_prose_split(spans, split, size))
-        .find_map(|(_, band)| grow_column_run(lines, start, band, size))
+        .filter(|&(split, _)| is_prose_split(spans, split, size, offset))
+        .find_map(|(_, band)| grow_column_run(lines, staggered, start, band, size))
 }
 
 fn gaps_between_spans<'a>(
@@ -980,16 +1076,26 @@ fn gaps_between_spans<'a>(
         })
 }
 
-fn is_prose_split(spans: &[&TextSpanOut], split: usize, size: f64) -> bool {
+fn is_prose_split(spans: &[&TextSpanOut], split: usize, size: f64, offset: bool) -> bool {
     let (left, right) = spans.split_at(split);
     let all_monospace = |side: &[&TextSpanOut]| side.iter().all(|span| span.monospace);
-    word_count(left, size) >= COLUMN_MIN_WORDS
-        && word_count(right, size) >= COLUMN_MIN_WORDS
-        && !(all_monospace(left) && all_monospace(right))
+    let fills = |side: &[&TextSpanOut]| {
+        let (x0, x1) = side_extent(side);
+        word_count(side, size) >= prose_words_for(x1 - x0, size, offset)
+    };
+    fills(left) && fills(right) && !(all_monospace(left) && all_monospace(right))
+}
+
+fn prose_words_for(measure: f64, size: f64, offset: bool) -> usize {
+    if !offset {
+        return COLUMN_MIN_WORDS;
+    }
+    ((measure / size / EM_PER_WORD / 2.0) as usize).clamp(NARROW_COLUMN_MIN_WORDS, COLUMN_MIN_WORDS)
 }
 
 fn grow_column_run(
     lines: &[(f64, Vec<&TextSpanOut>)],
+    staggered: &[Option<f64>],
     start: usize,
     mut band: Band,
     size: f64,
@@ -1031,10 +1137,16 @@ fn grow_column_run(
             .filter(|(left, right)| !left.is_empty() && !right.is_empty())
     };
     let right_margins: Vec<f64> = both_sides().map(|(_, right)| right[0].x).collect();
+    let offset_rows = staggered[start..start + parts.len()]
+        .iter()
+        .filter(|row| row.is_some())
+        .count();
+    let offset = offset_rows * 2 >= parts.len();
+    let left_words = prose_words_for(band.left - x_min, size, offset);
+    let right_words = prose_words_for(x_max - band.right, size, offset);
     let prose_lines = both_sides()
         .filter(|(left, right)| {
-            word_count(left, size) >= COLUMN_MIN_WORDS
-                && word_count(right, size) >= COLUMN_MIN_WORDS
+            word_count(left, size) >= left_words && word_count(right, size) >= right_words
         })
         .count();
     let left_lines: Vec<&[&TextSpanOut]> = parts
@@ -1520,7 +1632,7 @@ fn compare_f64_desc(a: f64, b: f64) -> std::cmp::Ordering {
 fn as_f64(obj: &Object) -> Result<f64, String> {
     match obj {
         Object::Integer(v) => Ok(*v as f64),
-        Object::Real(v) => Ok(f64::from(*v)),
+        Object::Real(v) => Ok(*v),
         _ => Err("not a number".to_string()),
     }
 }

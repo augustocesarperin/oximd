@@ -1,4 +1,5 @@
 use super::*;
+use oximd_structured::SAME_STYLE_SIZE_RATIO;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pipeline) struct HeadingStyleSignatureNative {
@@ -989,9 +990,8 @@ pub(in crate::pipeline) fn resolve_heading_level_native(
     profile_heading_sizes: &[f64],
     heading_by_caps: bool,
 ) -> usize {
-    let rounded = avg_line_size.round();
     for (idx, size) in profile_heading_sizes.iter().enumerate() {
-        if rounded >= size * 0.98 {
+        if avg_line_size * SAME_STYLE_SIZE_RATIO >= *size {
             return idx + 1;
         }
     }

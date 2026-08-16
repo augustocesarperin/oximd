@@ -9,7 +9,7 @@ use super::{
 };
 use oximd_core::StructuredLineRecord;
 
-use crate::heading_markdown::{parse_markdown_heading_line, repair_heading_prefix_text};
+use crate::heading_markdown::parse_markdown_heading_line;
 
 pub(crate) fn escape_markdown_text(text: &str) -> String {
     let mut out = String::new();
@@ -444,7 +444,9 @@ pub(crate) fn normalize_heading_markdown(markdown: &str) -> String {
 }
 
 fn prepare_heading(text: &str) -> String {
-    repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)))
+    normalize_spaces(&tighten_punctuation_spacing(text))
+        .trim()
+        .to_string()
 }
 
 fn finish_heading(text: &str) -> String {
@@ -618,7 +620,9 @@ pub(crate) fn normalize_spaces(text: &str) -> String {
 }
 
 pub(crate) fn looks_numbered_heading(text: &str) -> bool {
-    let text = repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)));
+    let text = normalize_spaces(&tighten_punctuation_spacing(text))
+        .trim()
+        .to_string();
     if !NUMBERED_PREFIX_RE.is_match(&text) {
         return false;
     }
@@ -638,7 +642,9 @@ pub(crate) fn looks_numbered_heading(text: &str) -> bool {
 }
 
 pub(crate) fn looks_headingish_line(text: &str) -> bool {
-    let text = repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)));
+    let text = normalize_spaces(&tighten_punctuation_spacing(text))
+        .trim()
+        .to_string();
     if text.is_empty() {
         return false;
     }
@@ -735,29 +741,6 @@ pub(crate) fn tighten_punctuation_spacing(text: &str) -> String {
         out.push_str(token);
     }
     out
-}
-
-pub(crate) fn normalize_repair_connector_spacing(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut normalized = String::with_capacity(text.len() + 8);
-
-    for (index, ch) in chars.iter().enumerate() {
-        if matches!(ch, '/' | '-') {
-            let prev_alpha = index > 0 && chars[index - 1].is_ascii_alphabetic();
-            let next_alpha = index + 1 < chars.len() && chars[index + 1].is_ascii_alphabetic();
-            if prev_alpha && next_alpha {
-                if !normalized.ends_with(' ') {
-                    normalized.push(' ');
-                }
-                normalized.push(*ch);
-                normalized.push(' ');
-                continue;
-            }
-        }
-        normalized.push(*ch);
-    }
-
-    normalized
 }
 
 pub(crate) fn push_normalized_fragment(out: &mut String, text: &str) {

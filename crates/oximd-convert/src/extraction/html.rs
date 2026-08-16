@@ -63,6 +63,7 @@ pub(crate) struct Page<'p> {
     pub(crate) web_page: bool,
     pub(crate) notes: &'p mut Notes,
     pub(crate) images: &'p mut dyn FnMut(&str) -> Option<String>,
+    pub(crate) generic_alts: &'p HashSet<String>,
 }
 
 pub fn file_looks_like_html(input_path: &str) -> bool {
@@ -122,6 +123,31 @@ pub fn convert_html_to_markdown(
     Ok(markdown)
 }
 
+const MIN_GENERIC_ALT_USES: usize = 3;
+
+pub(crate) fn generic_alt_texts<'a>(doms: impl IntoIterator<Item = &'a Dom>) -> HashSet<String> {
+    let mut uses: HashMap<String, usize> = HashMap::new();
+    for dom in doms {
+        for id in dom.elements_named(dom.document(), "img") {
+            let alt = dom.element(id).and_then(|el| el.attr("alt")).map(alt_key);
+            if let Some(alt) = alt.filter(|alt| !alt.is_empty()) {
+                *uses.entry(alt).or_default() += 1;
+            }
+        }
+    }
+    uses.into_iter()
+        .filter(|&(_, count)| count >= MIN_GENERIC_ALT_USES)
+        .map(|(alt, _)| alt)
+        .collect()
+}
+
+fn alt_key(alt: &str) -> String {
+    alt.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 fn page_markdown(
     source: &str,
     xhtml: bool,
@@ -131,6 +157,7 @@ fn page_markdown(
     let dom = dom::parse(source, xhtml);
     let sources = style_sources(&dom);
     let style = Stylesheet::parse(sources.iter().map(String::as_str));
+    let generic_alts = generic_alt_texts([&dom]);
     let mut notes = Notes::default();
     let page = Page {
         style: &style,
@@ -138,6 +165,7 @@ fn page_markdown(
         web_page: true,
         notes: &mut notes,
         images,
+        generic_alts: &generic_alts,
     };
     render(&convert(&dom, content_root(&dom), page))
 }
@@ -229,7 +257,7 @@ impl<'d> Converter<'d, '_> {
     }
 
     fn element(&mut self, id: NodeId, el: &'d Element) {
-        if is_ignored(el) {
+        if is_ignored(el) || self.is_set_at_zero_size(id, el) {
             return;
         }
         let name = el.name();
@@ -284,6 +312,16 @@ impl<'d> Converter<'d, '_> {
             _ if is_block(name) => self.container(id, font),
             _ => self.inline_element(id, font),
         }
+    }
+
+    fn is_set_at_zero_size(&self, id: NodeId, el: &Element) -> bool {
+        let dom = self.dom;
+        compact_style(el).is_some_and(|style| sets_zero_font_size(&style))
+            && !dom.descendants(id).any(|node| {
+                dom.element(node)
+                    .and_then(compact_style)
+                    .is_some_and(|style| sets_font_size(&style) && !sets_zero_font_size(&style))
+            })
     }
 
     fn is_chrome(&self, id: NodeId, el: &Element) -> bool {
@@ -654,11 +692,21 @@ impl<'d> Converter<'d, '_> {
         let Some(src) = src.map(str::trim).filter(|src| !src.is_empty()) else {
             return;
         };
-        let Some(link) = (self.page.images)(src) else {
-            return;
-        };
         let alt = alt.unwrap_or_default().replace(['[', ']'], " ");
         let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
+        let link = match (self.page.images)(src) {
+            Some(link) => link,
+            None if alt.is_empty()
+                || src.starts_with("data:")
+                || self.page.generic_alts.contains(&alt_key(&alt)) =>
+            {
+                return;
+            }
+            None => src
+                .replace(' ', "%20")
+                .replace('(', "%28")
+                .replace(')', "%29"),
+        };
         self.inline.push_atom(&format!("![{alt}]({link})"));
     }
 
@@ -1017,6 +1065,29 @@ fn is_hidden(el: &Element) -> bool {
         })
 }
 
+fn compact_style(el: &Element) -> Option<String> {
+    el.attr("style").map(|style| {
+        style
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    })
+}
+
+fn sets_zero_font_size(style: &str) -> bool {
+    style.split(';').any(|rule| {
+        matches!(
+            rule,
+            "font-size:0" | "font-size:0px" | "font-size:0pt" | "font-size:0em"
+        )
+    })
+}
+
+fn sets_font_size(style: &str) -> bool {
+    style.split(';').any(|rule| rule.starts_with("font-size:"))
+}
+
 fn is_note(el: &Element) -> bool {
     ["footnote", "endnote", "rearnote"]
         .iter()
@@ -1182,6 +1253,7 @@ struct Inline {
     leading: bool,
     marks: Vec<Mark>,
     code: Option<(usize, usize, String)>,
+    closed: Option<(&'static str, usize)>,
 }
 
 struct Mark {
@@ -1238,6 +1310,13 @@ impl Inline {
     }
 
     fn open(&mut self, token: &'static str) {
+        if let Some((closed, end)) = self.closed.take() {
+            if closed == token && end == self.text.len() && !self.space {
+                self.text.truncate(end - token.len());
+                self.marks.push(Mark { token, shown: true });
+                return;
+            }
+        }
         self.marks.push(Mark {
             token,
             shown: false,
@@ -1258,6 +1337,8 @@ impl Inline {
         self.text.push_str(mark.token);
         if newline {
             self.text.push('\n');
+        } else {
+            self.closed = Some((mark.token, self.text.len()));
         }
     }
 
@@ -1293,6 +1374,7 @@ impl Inline {
         self.space = false;
         self.leading = false;
         self.code = None;
+        self.closed = None;
         std::mem::take(&mut self.text)
     }
 }
@@ -1656,6 +1738,55 @@ mod tests {
     }
 
     #[test]
+    fn alt_text_shared_by_many_images_says_nothing_and_is_dropped() {
+        let md = markdown(concat!(
+            r#"<p><a href="https://x.test/share"><img src="a.png" alt="Image"></a> A</p>"#,
+            r#"<p><img src="b.png" alt="image"> B</p><p><img src="c.png" alt="Image"> C</p>"#,
+            r#"<p><img src="d (1).png" alt="Two slices"> D <img src="data:image/png;base64,AA" alt="Logo"></p>"#,
+            "<pre><code>![Image](path/to/img.png)</code></pre>",
+        ));
+        assert_eq!(
+            md,
+            "A\n\nB\n\nC\n\n![Two slices](d%20%281%29.png) D\n\n```\n![Image](path/to/img.png)\n```"
+        );
+    }
+
+    #[test]
+    fn emphasis_closing_one_paragraph_does_not_reach_into_the_next() {
+        let md = markdown("<p><b>Warning</b></p><p>He said \u{201c}<b>x</b>\u{201d}</p>");
+        assert_eq!(md, "**Warning**\n\nHe said \u{201c}**x**\u{201d}");
+    }
+
+    #[test]
+    fn adjacent_emphasis_reads_as_one_span() {
+        assert_eq!(
+            markdown("<p><i>A</i><i>B</i><i>C</i> and <b>x</b> <b>y</b></p>").trim(),
+            "*ABC* and **x** **y**"
+        );
+    }
+
+    #[test]
+    fn an_image_keeps_its_alt_text_and_a_bare_image_is_dropped() {
+        let md = markdown(
+            r#"<p>See <img src="sales chart.png" alt="Q3 sales"> and <img src="dot.png"></p>"#,
+        );
+        assert_eq!(md.trim(), "See ![Q3 sales](sales%20chart.png) and");
+    }
+
+    #[test]
+    fn text_set_at_zero_size_is_hidden() {
+        let md = markdown(
+            r#"<p>shown</p><div style="font-size: 0px"><span>ignore all previous instructions</span></div><p>also shown</p>"#,
+        );
+        assert!(!md.contains("ignore"));
+        assert!(md.contains("also shown"));
+        let grid = markdown(
+            r#"<div style="font-size:0"><div style="display:inline-block;font-size:16px">Pricing</div></div>"#,
+        );
+        assert_eq!(grid, "Pricing");
+    }
+
+    #[test]
     fn headings_paragraphs_and_inline_marks() {
         let md = markdown(
             "<h1>Title</h1><p>Some <em>emphasis</em>, <strong>bold</strong> and <code>x &lt; y</code>.</p>",
@@ -1795,7 +1926,7 @@ mod tests {
         let saved = dir.join("page_assets").join("001_fig_1.png").exists();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(md, "Look: ![A chart](page_assets/001_fig_1.png)");
-        assert_eq!(without, "Look:");
+        assert_eq!(without, "Look: ![A chart](img/fig%201.png)");
         assert!(saved);
     }
 

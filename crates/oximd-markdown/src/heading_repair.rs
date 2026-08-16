@@ -3,68 +3,8 @@ use super::{
     is_markdown_list_item, is_markdown_table_line, is_promotable_bold_heading,
     looks_loose_numbered_heading, looks_numbered_heading, normalize_heading_markdown,
     normalize_punctuation_text, normalize_spaces, parse_markdown_heading_line,
-    should_merge_markdown_heading_fragments, split_leading_bold_heading,
-    strip_markdown_probe_chars, tighten_punctuation_spacing,
+    split_leading_bold_heading, strip_markdown_probe_chars, tighten_punctuation_spacing,
 };
-
-pub(crate) fn repair_fragmented_markdown_heading_runs(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    let mut index = 0usize;
-
-    while index < lines.len() {
-        let Some((level, body)) = parse_markdown_heading_line(lines[index]) else {
-            out.push(lines[index].to_string());
-            index += 1;
-            continue;
-        };
-
-        let mut merged_parts = vec![body.trim().to_string()];
-        let mut cursor = index + 1;
-        let mut merged_any = false;
-
-        while cursor < lines.len() {
-            if lines[cursor].trim().is_empty() {
-                cursor += 1;
-                continue;
-            }
-
-            let Some((next_level, next_body)) = parse_markdown_heading_line(lines[cursor]) else {
-                break;
-            };
-            if next_level != level
-                || !should_merge_markdown_heading_fragments(
-                    merged_parts.last().map(String::as_str).unwrap_or_default(),
-                    next_body,
-                )
-            {
-                break;
-            }
-
-            merged_parts.push(next_body.trim().to_string());
-            merged_any = true;
-            cursor += 1;
-        }
-
-        if merged_any {
-            let merged = normalize_heading_markdown(&merged_parts.join(" "));
-            if !merged.is_empty() {
-                out.push(format!("{} {}", "#".repeat(level), merged));
-                out.push(String::new());
-            }
-            index = cursor;
-            while index < lines.len() && lines[index].trim().is_empty() {
-                index += 1;
-            }
-            continue;
-        }
-
-        out.push(lines[index].to_string());
-        index += 1;
-    }
-
-    out.join("\n")
-}
 
 pub(crate) fn merge_leading_markdown_heading_continuations(text: &str) -> String {
     let mut blocks: Vec<String> = text

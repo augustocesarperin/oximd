@@ -69,3 +69,51 @@ fn profile_builder_picks_body_and_heading_sizes() {
     assert_eq!(body, 18.0);
     assert!(headings.is_empty());
 }
+
+fn sized_block(text: &str, size: f64) -> StructuredBlockRecord {
+    StructuredBlockRecord {
+        index: 0,
+        text: text.to_string(),
+        raw_lines: vec![text.to_string()],
+        line_sizes: vec![size],
+        lines: Vec::new(),
+        bbox: None,
+        table_grid: None,
+        table_type: None,
+        table_score: 0.0,
+        semantic_role: None,
+    }
+}
+
+fn page(heading: (&str, f64)) -> Vec<StructuredBlockRecord> {
+    vec![
+        sized_block(heading.0, heading.1),
+        sized_block(&"body text ".repeat(40), 10.0),
+    ]
+}
+
+#[test]
+fn nearby_sizes_are_one_heading_style() {
+    let pages = vec![
+        page(("Chapter One", 18.0)),
+        page(("First section", 13.5)),
+        page(("Chapter Two", 18.0)),
+        page(("Second section", 14.0)),
+    ];
+    let (body, headings) = build_document_profile_from_structured_records(&pages, &[10.0], 3);
+    assert_eq!(body, 10.0);
+    assert_eq!(headings.len(), 2);
+    assert_eq!(headings[0], 18.0);
+    assert!((13.5..=14.0).contains(&headings[1]));
+}
+
+#[test]
+fn a_size_used_on_one_page_ranks_no_heading_level() {
+    let pages = vec![
+        page(("The Book Title", 40.0)),
+        page(("Chapter One", 30.0)),
+        page(("Chapter Two", 30.0)),
+    ];
+    let (_, headings) = build_document_profile_from_structured_records(&pages, &[10.0], 3);
+    assert_eq!(headings, vec![30.0]);
+}

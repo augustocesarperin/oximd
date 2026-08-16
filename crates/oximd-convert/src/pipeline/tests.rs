@@ -3856,6 +3856,25 @@ fn blank_pages_are_not_sent_to_ocr_when_image_signals_are_known() {
 }
 
 #[test]
+fn a_failed_table_search_is_flagged_without_costing_the_page_its_confidence() {
+    use oximd_core::PageSignals;
+    let clean = "Every chapter of this book explains one idea with a short example and a summary.";
+    let pages = vec![prose_page(0, clean)];
+    let signals = [PageSignals {
+        table_error: Some("index out of bounds".to_string()),
+        ..PageSignals::default()
+    }];
+    let audit = build_document_audit_records_with_images(&pages, &[11.0], None, &signals);
+    let page = &audit.pages[0];
+    assert!(page.confidence > 0.5);
+    assert!(
+        page.warnings
+            .iter()
+            .any(|warning| warning.code == "table_detection_failed")
+    );
+}
+
+#[test]
 fn a_page_that_failed_to_extract_is_flagged_and_the_rest_keep_their_confidence() {
     use oximd_core::PageSignals;
     let clean = "Every chapter of this book explains one idea with a short example and a summary.";
@@ -4028,4 +4047,26 @@ fn prose_lines_with_inline_code_stay_in_their_paragraph() {
     let pages = annotate_pre_repair_semantic_roles_native(&[vec![block_from_lines(0, lines)]]);
     assert_eq!(pages[0].len(), 1);
     assert_ne!(pages[0][0].semantic_role.as_deref(), Some("code"));
+}
+
+#[test]
+fn a_page_of_short_code_lines_keeps_the_body_size_of_the_book() {
+    let sized = |text: &str, size: f64| StructuredBlockRecord {
+        line_sizes: vec![size],
+        ..record_block(0, text, vec![text], None, None, 0.0)
+    };
+    let prose = |text: &str| sized(text, 11.0);
+    let code = |text: &str| sized(text, 8.0);
+    let prose_page = vec![prose(
+        "A paragraph long enough to set the size the book is read at.",
+    )];
+    let code_page = vec![
+        code("(define (f x)"),
+        code("  (* x x))"),
+        code("(f 2)"),
+        code("(f 3)"),
+        prose("We can read it this way:"),
+    ];
+    let sizes = estimate_body_sizes_from_structured_document_records(&[prose_page, code_page]);
+    assert_eq!(sizes, [11.0, 11.0]);
 }

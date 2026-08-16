@@ -9,6 +9,6 @@ publish = false
 [dependencies]
 flate2 = "1.1"
 weezl = "0.1"
-lopdf = "0.34.0"
+lopdf = "*"
 rayon = "1.11"
 oximd-core = { path = "../oximd-core" }

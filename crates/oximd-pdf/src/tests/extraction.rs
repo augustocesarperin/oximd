@@ -363,6 +363,24 @@ fn headings_side_by_side_over_two_columns_stay_with_their_column() {
 }
 
 #[test]
+fn a_sidebar_set_a_little_lower_keeps_its_own_lines() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 170 700 Td (The main column holds) Tj 0 -14 Td (the longer lines that) Tj \
+          0 -14 Td (the reader follows on) Tj 0 -14 Td (to the end of it.) Tj ET \
+          BT /F1 10 Tf 30 696 Td (Sidebars carry) Tj 0 -14 Td (shorter notes) Tj \
+          0 -14 Td (alongside the) Tj 0 -14 Td (running text.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Sidebars carry\nshorter notes\nalongside the\nrunning text.",
+            "The main column holds\nthe longer lines that\nthe reader follows on\nto the end of it.",
+        ]
+    );
+}
+
+#[test]
 fn a_narrow_gutter_still_separates_columns() {
     let pages = extract_stream(
         b"BT /F1 10 Tf \
@@ -493,15 +511,17 @@ fn parallel_and_serial_extraction_preserve_all_pages() {
 }
 
 #[test]
-fn encrypted_pdf_reports_unsupported_scheme() {
+fn an_aes_encrypted_pdf_opens_only_with_its_password() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/dummy-encrypted.pdf"
     );
     let error = crate::probe_page_signals(path, None, 1).unwrap_err();
-    assert!(matches!(error, Error::UnsupportedEncryption), "{error}");
-    let error = crate::extract_document_bundle(path, Some("123456"), 1).unwrap_err();
-    assert!(matches!(error, Error::UnsupportedEncryption), "{error}");
+    assert!(matches!(error, Error::PasswordRequired), "{error}");
+    let error = crate::extract_document_bundle(path, Some("wrong"), 1).unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
+    let pages = crate::extract_document_bundle(path, Some("123456"), 1).unwrap();
+    assert!(format!("{pages:?}").contains("Dummy PDF file"));
 }
 
 #[test]
@@ -518,6 +538,16 @@ fn open_errors_say_what_went_wrong() {
     assert!(matches!(
         crate::open_document(not_pdf.to_str().unwrap(), None),
         Err(Error::NotPdf)
+    ));
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages = doc.add_object(lopdf::dictionary! { "Type" => "Pages", "Kids" => Vec::<lopdf::Object>::new(), "Count" => 0 });
+    let catalog = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let pageless = dir.join("pageless.pdf");
+    doc.save(&pageless).unwrap();
+    assert!(matches!(
+        crate::open_document(pageless.to_str().unwrap(), None),
+        Err(Error::Damaged(_))
     ));
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1294,4 +1324,37 @@ fn a_heading_in_small_capitals_is_not_merged_into_the_paragraph_below() {
             "Partners were asked to describe what changed.",
         ]
     );
+}
+
+#[test]
+fn leader_dots_and_control_marks_without_text_are_dropped() {
+    let unmapped = "\u{FFFD}".to_string();
+    let mut glyphs = vec![
+        (65, "A".to_string()),
+        (8, "\u{8}".to_string()),
+        (200, unmapped.clone()),
+        (200, unmapped.clone()),
+        (200, unmapped.clone()),
+        (201, unmapped.clone()),
+        (49, "1".to_string()),
+    ];
+    crate::extract::clean_glyph_text(&mut glyphs);
+    let text: String = glyphs.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(text, "A\u{FFFD}1");
+    assert_eq!(
+        crate::extract::without_textless_marks(" \u{8}\u{FFFD}\u{FFFD}\u{FFFD}ok\u{FFFD}"),
+        " ok\u{FFFD}"
+    );
+}
+
+#[test]
+fn a_non_breaking_hyphen_reads_as_a_hyphen() {
+    let mut glyphs = vec![
+        (100, "docker".to_string()),
+        (173, "\u{2011}".to_string()),
+        (101, "compose".to_string()),
+    ];
+    crate::extract::clean_glyph_text(&mut glyphs);
+    let text: String = glyphs.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(text, "docker-compose");
 }

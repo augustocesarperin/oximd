@@ -33,8 +33,7 @@ use heading_repair::{
     looks_heading_continuation_fragment, merge_adjacent_markdown_heading_label_runs,
     merge_leading_markdown_heading_continuations, merge_leading_plain_title_continuation,
     normalize_markdown_heading_lines, promote_bold_heading_leads,
-    repair_fragmented_markdown_heading_runs, repair_markdown_heading_word_continuations,
-    strip_page_prefix_from_markdown_headings,
+    repair_markdown_heading_word_continuations, strip_page_prefix_from_markdown_headings,
 };
 use markdown_readability::polish_markdown_for_ai_readability;
 

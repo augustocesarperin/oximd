@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 
 use epub::doc::{EpubDoc, NavPoint};
@@ -11,6 +11,8 @@ use super::dom;
 use super::html::{self, Assets, Block, Notes, Page};
 
 const MAX_TOC_DEPTH: usize = 16;
+const MAX_UNPACKED_ENTRY: u64 = 256 << 20;
+const MAX_UNPACKED_TOTAL: u64 = 1 << 30;
 
 pub fn file_looks_like_epub(input_path: &str) -> bool {
     let path = Path::new(input_path);
@@ -37,7 +39,36 @@ pub fn file_looks_like_epub(input_path: &str) -> bool {
     {
         return true;
     }
-    EpubDoc::new(path).is_ok()
+    refuse_oversized_archive(input_path, MAX_UNPACKED_ENTRY, MAX_UNPACKED_TOTAL).is_ok()
+        && EpubDoc::new(path).is_ok()
+}
+
+fn refuse_oversized_archive(input_path: &str, max_entry: u64, max_total: u64) -> Result<(), Error> {
+    let file = File::open(input_path).map_err(|err| format!("Failed to open EPUB: {err}"))?;
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return Ok(());
+    };
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index(index) else {
+            continue;
+        };
+        let unpacked = io::copy(&mut entry.take(max_entry + 1), &mut io::sink()).unwrap_or(0);
+        total += unpacked;
+        let limit = if unpacked > max_entry {
+            Some(("one of its files", max_entry))
+        } else {
+            (total > max_total).then_some(("the book", max_total))
+        };
+        if let Some((what, bytes)) = limit {
+            return Err(format!(
+                "EPUB refused: {what} unpacks to more than {} MB",
+                bytes >> 20
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 pub fn convert_epub_to_markdown(
@@ -45,6 +76,7 @@ pub fn convert_epub_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
+    refuse_oversized_archive(input_path, MAX_UNPACKED_ENTRY, MAX_UNPACKED_TOTAL)?;
     let mut doc = EpubDoc::new(input_path).map_err(|err| {
         let detail = err.to_string();
         if detail.contains("EOCD") || detail.contains("invalid Zip") {
@@ -68,6 +100,7 @@ pub fn convert_epub_to_markdown(
     let mut markdown = front_matter(&doc);
     let mut chapters = 0usize;
 
+    let mut pages = Vec::new();
     for id in spine {
         let Some(path) = doc
             .resources
@@ -79,14 +112,18 @@ pub fn convert_epub_to_markdown(
         let Some((content, mime)) = doc.get_resource_str(&id) else {
             continue;
         };
-        if !mime.contains("html") && !mime.contains("xml") {
-            continue;
+        if mime.contains("html") || mime.contains("xml") {
+            pages.push((path, dom::parse(&content, true)));
         }
-        let page = dom::parse(&content, true);
-        let inline = html::style_sources(&page);
+    }
+    let generic_alts = html::generic_alt_texts(pages.iter().map(|(_, page)| page));
+
+    for (path, page) in &pages {
+        let path = path.as_str();
+        let inline = html::style_sources(page);
         let mut chapter_style = style.clone();
         chapter_style.extend(inline.iter().map(String::as_str));
-        let dir = html::parent_dir(&path).to_string();
+        let dir = html::parent_dir(path).to_string();
         let mut images = |reference: &str| {
             if !assets.enabled() {
                 return None;
@@ -98,14 +135,15 @@ pub fn convert_epub_to_markdown(
             })
         };
         let mut blocks = html::convert(
-            &page,
-            html::body(&page),
+            page,
+            html::body(page),
             Page {
                 style: &chapter_style,
-                path: &path,
+                path,
                 web_page: false,
                 notes: &mut notes,
                 images: &mut images,
+                generic_alts: &generic_alts,
             },
         );
         if blocks.is_empty() {
@@ -115,7 +153,7 @@ pub fn convert_epub_to_markdown(
             .iter()
             .take(4)
             .any(|block| matches!(block, Block::Heading { .. }));
-        if let Some((depth, title)) = titles.get(&path).filter(|_| !headed) {
+        if let Some((depth, title)) = titles.get(path).filter(|_| !headed) {
             blocks.insert(
                 0,
                 Block::Heading {
@@ -273,5 +311,32 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn an_archive_that_unpacks_past_the_limit_is_refused() {
+        let dir = std::env::temp_dir().join(format!("tp_epub_bomb_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("bomb.epub");
+        write_epub(&book, &[("One", "<p>Text.</p>")]);
+        let mut zip = zip::ZipWriter::new_append(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&book)
+                .unwrap(),
+        )
+        .unwrap();
+        let deflated =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("OEBPS/padding.bin", deflated).unwrap();
+        zip.write_all(&vec![0u8; 3 << 20]).unwrap();
+        zip.finish().unwrap();
+        let book = book.to_string_lossy().to_string();
+
+        assert!(refuse_oversized_archive(&book, 1 << 20, 8 << 20).is_err());
+        assert!(refuse_oversized_archive(&book, 4 << 20, 2 << 20).is_err());
+        assert!(refuse_oversized_archive(&book, 4 << 20, 8 << 20).is_ok());
+        fs::remove_dir_all(&dir).ok();
     }
 }

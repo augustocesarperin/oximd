@@ -1,4 +1,4 @@
-use crate::text_repair::{normalize_repair_connector_spacing, tighten_punctuation_spacing};
+use crate::text_repair::tighten_punctuation_spacing;
 use crate::{
     LOOSE_NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_URLISH_RE, looks_numbered_heading,
     normalize_spaces, strip_markdown_probe_chars,
@@ -99,7 +99,9 @@ pub(crate) fn inferred_markdown_heading_level(title: &str) -> usize {
 }
 
 pub(crate) fn looks_loose_numbered_heading(text: &str) -> bool {
-    let text = repair_heading_prefix_text(&normalize_spaces(&tighten_punctuation_spacing(text)));
+    let text = normalize_spaces(&tighten_punctuation_spacing(text))
+        .trim()
+        .to_string();
     if !LOOSE_NUMBERED_PREFIX_RE.is_match(&text) {
         return false;
     }
@@ -116,50 +118,4 @@ pub(crate) fn looks_loose_numbered_heading(text: &str) -> bool {
         return false;
     }
     true
-}
-
-pub(crate) fn should_merge_markdown_heading_fragments(previous: &str, current: &str) -> bool {
-    let previous_probe = strip_markdown_probe_chars(previous);
-    let current_probe = strip_markdown_probe_chars(current);
-    let previous = previous_probe.trim();
-    let current = current_probe.trim();
-    if previous.is_empty() || current.is_empty() {
-        return false;
-    }
-
-    let prev_score = heading_fragmentation_score(previous);
-    let current_score = heading_fragmentation_score(current);
-    prev_score > 0 || current_score > 0
-}
-
-pub(crate) fn heading_fragmentation_score(text: &str) -> usize {
-    let prepared = normalize_repair_connector_spacing(text);
-    prepared
-        .split_whitespace()
-        .filter(|token| {
-            token.chars().all(|ch| ch.is_ascii_alphabetic()) && token.chars().count() <= 2
-        })
-        .count()
-}
-
-pub(crate) fn repair_heading_prefix_text(text: &str) -> String {
-    let trimmed = text.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    if tokens.len() >= 3
-        && tokens[0].eq_ignore_ascii_case("apte")
-        && tokens[1].eq_ignore_ascii_case("r")
-        && tokens[2]
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_digit())
-    {
-        return format!("Chapter {}", tokens[2..].join(" "));
-    }
-    if let Some(rest) = lower.strip_prefix("apter ") {
-        if rest.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
-            return format!("Chapter {}", trimmed[6..].trim_start());
-        }
-    }
-    trimmed.to_string()
 }

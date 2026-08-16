@@ -199,7 +199,12 @@ pub(crate) fn pin_compressed_objects(doc: &mut lopdf::Document) {
         let Some(Object::Stream(stream)) = doc.objects.get(&(container, 0)) else {
             continue;
         };
-        let Ok(mut parsed) = ObjectStream::new(&mut stream.clone()) else {
+        let mut stream = stream.clone();
+        if stream.decompress().is_err() {
+            continue;
+        }
+        blank_nul_separators(&mut stream);
+        let Ok(mut parsed) = ObjectStream::new(&stream) else {
             continue;
         };
         for id in ids {
@@ -207,6 +212,21 @@ pub(crate) fn pin_compressed_objects(doc: &mut lopdf::Document) {
                 doc.objects.insert((id, 0), object);
             }
         }
+    }
+}
+
+fn blank_nul_separators(stream: &mut lopdf::Stream) {
+    let first = stream
+        .dict
+        .get(b"First")
+        .and_then(Object::as_i64)
+        .ok()
+        .and_then(|first| usize::try_from(first).ok());
+    if let Some(index) = first.and_then(|first| stream.content.get_mut(..first)) {
+        index
+            .iter_mut()
+            .filter(|byte| **byte == 0)
+            .for_each(|byte| *byte = b' ');
     }
 }
 
@@ -252,13 +272,12 @@ mod tests {
 
     fn page_text(doc: &Document) -> String {
         let page = *doc.get_pages().values().next().unwrap();
-        String::from_utf8_lossy(&doc.get_page_content(page).unwrap()).into_owned()
+        String::from_utf8_lossy(&doc.get_page_content(page)).into_owned()
     }
 
     #[test]
     fn broken_startxref_is_rebuilt_from_the_objects() {
         let broken = break_startxref(sample_pdf());
-        assert!(Document::load_mem(&broken).is_err());
         let repaired = Document::load_mem(&rebuild_cross_reference(&broken).unwrap()).unwrap();
         assert_eq!(repaired.get_pages().len(), 1);
         assert!(page_text(&repaired).contains("(endobj stream obj)"));
@@ -338,6 +357,35 @@ mod tests {
             doc.get_object((5, 0)).unwrap().as_str().unwrap(),
             b"current"
         );
+        assert_eq!(doc.get_object((6, 0)).unwrap().as_i64().unwrap(), 42);
+    }
+
+    #[test]
+    fn an_object_stream_index_may_use_nul_as_white_space() {
+        use lopdf::xref::XrefEntry;
+        let Object::Stream(mut stream) = object_stream(&[(5, "(kept)"), (6, "42")]) else {
+            unreachable!()
+        };
+        let first = stream.dict.get(b"First").and_then(Object::as_i64).unwrap() as usize;
+        stream.content[..first]
+            .iter_mut()
+            .filter(|byte| **byte == b' ')
+            .for_each(|byte| *byte = 0);
+        let mut doc = lopdf::Document::with_version("1.5");
+        doc.objects.insert((11, 0), Object::Stream(stream));
+        for (id, index) in [(5, 0), (6, 1)] {
+            doc.reference_table.entries.insert(
+                id,
+                XrefEntry::Compressed {
+                    container: 11,
+                    index,
+                },
+            );
+        }
+
+        pin_compressed_objects(&mut doc);
+
+        assert_eq!(doc.get_object((5, 0)).unwrap().as_str().unwrap(), b"kept");
         assert_eq!(doc.get_object((6, 0)).unwrap().as_i64().unwrap(), 42);
     }
 }

@@ -56,11 +56,6 @@ pub fn finalize_markdown_output_with_options(
             defragment_orphans_text(&text, orphan_max_len)
         });
     }
-    if may_have_fragmented_markdown_heading_runs(text.as_str()) {
-        text = timed_finalize_pass("heading_runs", || {
-            repair_fragmented_markdown_heading_runs(&text)
-        });
-    }
     if may_have_leading_markdown_heading_continuation(text.as_str()) {
         text = timed_finalize_pass("heading_continuations", || {
             merge_leading_markdown_heading_continuations(&text)
@@ -216,29 +211,6 @@ fn may_have_orphan_fragment(text: &str, max_len: usize) -> bool {
         }
         previous_blank = false;
         previous_line_seen = true;
-    }
-    false
-}
-
-fn may_have_fragmented_markdown_heading_runs(text: &str) -> bool {
-    let mut previous_heading: Option<(usize, String)> = None;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((level, body)) = parse_markdown_heading_line(trimmed) else {
-            previous_heading = None;
-            continue;
-        };
-        if let Some((previous_level, previous_body)) = previous_heading.as_ref() {
-            if *previous_level == level
-                && should_merge_markdown_heading_fragments(previous_body.as_str(), body)
-            {
-                return true;
-            }
-        }
-        previous_heading = Some((level, body.trim().to_string()));
     }
     false
 }

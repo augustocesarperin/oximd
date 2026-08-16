@@ -306,7 +306,7 @@ fn named_encoding(doc: &Document, name: &[u8]) -> [Option<char>; 256] {
     match font.get_font_encoding(doc) {
         Ok(lopdf::Encoding::OneByteEncoding(table)) => std::array::from_fn(|i| {
             table[i]
-                .and_then(|cp| char::from_u32(u32::from(cp)))
+                .and_then(|glyph| char::from_u32(u32::from(glyph.utf16_code_unit())))
                 .or_else(|| control_whitespace(i))
         }),
         _ => [None; 256],
@@ -471,6 +471,20 @@ fn is_heavy_weight_name(bare: &str) -> bool {
         .iter()
         .any(|weight| bare.contains(weight))
         || style.starts_with("medi")
+        || is_tex_bold_name(bare)
+}
+
+fn is_tex_bold_name(bare: &str) -> bool {
+    let family = bare.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    let bold_series = ["bx", "bi", "bl", "sx"];
+    ["cm", "ec", "sf"].iter().any(|prefix| {
+        family.strip_prefix(prefix).is_some_and(|series| {
+            bold_series.iter().any(|code| series.starts_with(code))
+                || series == "b"
+                || series.starts_with("ssbx")
+                || series.starts_with("ssdc")
+        })
+    }) || matches!(family, "cmmib" | "cmbsy")
 }
 
 const MIN_GLYPHS_FOR_PITCH_CHECK: usize = 12;
@@ -624,17 +638,18 @@ fn as_i64(obj: &Object) -> Option<i64> {
 fn as_f64(obj: &Object) -> Option<f64> {
     match obj {
         Object::Integer(v) => Some(*v as f64),
-        Object::Real(v) => Some(f64::from(*v)),
+        Object::Real(v) => Some(*v),
         _ => None,
     }
 }
 
 struct CMap {
-    single: HashMap<u32, String>,
+    single: HashMap<u32, (usize, String)>,
     ranges: Vec<CmapRange>,
 }
 
 struct CmapRange {
+    order: usize,
     lo: u32,
     hi: u32,
     dst: RangeDst,
@@ -647,25 +662,35 @@ enum RangeDst {
 
 impl CMap {
     fn lookup(&self, code: u32) -> Option<String> {
-        if let Some(s) = self.single.get(&code) {
-            return Some(s.clone());
-        }
-        for r in &self.ranges {
-            if code >= r.lo && code <= r.hi {
-                let offset = code - r.lo;
-                return Some(match &r.dst {
-                    RangeDst::Base(units) => {
-                        let mut units = units.clone();
-                        if let Some(last) = units.last_mut() {
-                            *last = last.wrapping_add(offset as u16);
-                        }
-                        String::from_utf16_lossy(&units)
-                    }
-                    RangeDst::List(list) => list.get(offset as usize).cloned()?,
-                });
+        let single = self.single.get(&code);
+        let range = self
+            .ranges
+            .iter()
+            .rev()
+            .find(|range| (range.lo..=range.hi).contains(&code));
+        match (single, range) {
+            (Some((order, text)), range) if range.is_none_or(|range| range.order < *order) => {
+                Some(text.clone())
             }
+            (_, Some(range)) => range.text(code),
+            _ => None,
         }
-        None
+    }
+}
+
+impl CmapRange {
+    fn text(&self, code: u32) -> Option<String> {
+        let offset = code - self.lo;
+        match &self.dst {
+            RangeDst::Base(units) => {
+                let mut units = units.clone();
+                if let Some(last) = units.last_mut() {
+                    *last = last.wrapping_add(offset as u16);
+                }
+                Some(String::from_utf16_lossy(&units))
+            }
+            RangeDst::List(list) => list.get(offset as usize).cloned(),
+        }
     }
 }
 
@@ -765,6 +790,7 @@ fn parse_cmap(bytes: &[u8]) -> CMap {
     let toks = tokenize_cmap(bytes);
     let mut single = HashMap::new();
     let mut ranges = Vec::new();
+    let mut order = 0usize;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
@@ -774,7 +800,8 @@ fn parse_cmap(bytes: &[u8]) -> CMap {
                     if let (Some(Tok::Hex(src)), Some(Tok::Hex(dst))) =
                         (toks.get(i), toks.get(i + 1))
                     {
-                        single.insert(be_u32(src), utf16be_string(dst));
+                        order += 1;
+                        single.insert(be_u32(src), (order, utf16be_string(dst)));
                         i += 2;
                     } else {
                         i += 1;
@@ -800,7 +827,9 @@ fn parse_cmap(bytes: &[u8]) -> CMap {
                     };
                     match toks.get(i + 2) {
                         Some(Tok::Hex(dst)) => {
+                            order += 1;
                             ranges.push(CmapRange {
+                                order,
                                 lo,
                                 hi,
                                 dst: RangeDst::Base(utf16be_units(dst)),
@@ -816,7 +845,9 @@ fn parse_cmap(bytes: &[u8]) -> CMap {
                                 }
                                 j += 1;
                             }
+                            order += 1;
                             ranges.push(CmapRange {
+                                order,
                                 lo,
                                 hi,
                                 dst: RangeDst::List(list),
@@ -1093,10 +1124,7 @@ mod tests {
     fn a_stray_closing_paren_does_not_stall_the_tokenizer() {
         let src = b"beginbfchar ) <41> <0042> endbfchar";
         assert_eq!(tokenize_cmap(src).len(), 4);
-        assert_eq!(
-            parse_cmap(src).single.get(&0x41).map(String::as_str),
-            Some("B")
-        );
+        assert_eq!(parse_cmap(src).lookup(0x41).as_deref(), Some("B"));
     }
 
     #[test]
@@ -1109,6 +1137,22 @@ mod tests {
         assert_eq!(cmap.lookup(0x42).as_deref(), Some("B"));
         assert_eq!(cmap.lookup(0x44).as_deref(), Some("D"));
         assert_eq!(cmap.lookup(0x45), None);
+    }
+
+    #[test]
+    fn a_later_entry_overrides_a_range_that_runs_too_far() {
+        let src = b"beginbfrange <01ff> <02ff> <007b> <0231> <0231> <0020> endbfrange \
+            beginbfchar <022c> <002d> endbfchar";
+        let cmap = parse_cmap(src);
+        assert_eq!(cmap.lookup(0x0231).as_deref(), Some(" "));
+        assert_eq!(cmap.lookup(0x022c).as_deref(), Some("-"));
+        assert_eq!(cmap.lookup(0x0200).as_deref(), Some("|"));
+    }
+
+    #[test]
+    fn a_range_after_a_char_entry_wins_where_they_overlap() {
+        let src = b"beginbfchar <42> <0058> endbfchar beginbfrange <41> <43> <0061> endbfrange";
+        assert_eq!(parse_cmap(src).lookup(0x42).as_deref(), Some("b"));
     }
 
     #[test]
@@ -1152,6 +1196,14 @@ mod tests {
             "itcavantgarde-demi",
             "roboto-mediumitalic",
             "times-bold",
+            "cmbx12",
+            "cmb10",
+            "cmbxti10",
+            "cmssbx10",
+            "cmmib10",
+            "cmbsy10",
+            "sfbx1200",
+            "ecsx1000",
         ] {
             assert!(is_heavy_weight_name(heavy), "{heavy}");
         }
@@ -1161,6 +1213,12 @@ mod tests {
             "opensans-light",
             "mediaevalsans-regular",
             "minionpro-regular",
+            "cmr12",
+            "cmbright",
+            "cmsy10",
+            "cmss10",
+            "sfrm1000",
+            "sfpro-text",
         ] {
             assert!(!is_heavy_weight_name(regular), "{regular}");
         }

@@ -18,7 +18,6 @@ use super::page_router::{
     append_force_page_unresolved_reasons, ensure_page_router_audit, page_router_force_unresolved,
 };
 use super::structural_toc::structured_block_is_toc_heading;
-use super::table_processing::median_size;
 use super::text_normalization::normalize_spaces;
 use super::{outline_hierarchy, tagged_roles};
 use oximd_core::{
@@ -32,21 +31,47 @@ use oximd_markdown::render_structured_payload_markdown as render_structured_payl
 use oximd_structured::build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate;
 use rayon::prelude::*;
 
+const DEFAULT_BODY_SIZE: f64 = 11.0;
+
 pub(super) fn estimate_body_sizes_from_structured_document_records(
     pages: &[StructuredPageRecord],
 ) -> Vec<f64> {
-    pages
-        .iter()
-        .map(|page| {
-            let sizes: Vec<f64> = page
-                .iter()
-                .flat_map(|block| block.line_sizes.iter().copied())
-                .filter(|size| *size > 0.0)
-                .collect();
-            let median = median_size(sizes);
-            if median > 0.0 { median } else { 11.0 }
+    let sized = |page: &StructuredPageRecord| -> Vec<(f64, usize)> {
+        page.iter()
+            .flat_map(|block| {
+                block
+                    .line_sizes
+                    .iter()
+                    .zip(&block.raw_lines)
+                    .map(|(size, line)| {
+                        (*size, line.chars().filter(|ch| !ch.is_whitespace()).count())
+                    })
+            })
+            .filter(|&(size, chars)| size.is_finite() && size > 0.0 && chars > 0)
+            .collect()
+    };
+    let per_page: Vec<Vec<(f64, usize)>> = pages.iter().map(sized).collect();
+    let document = weighted_median_size(per_page.iter().flatten().copied().collect());
+    per_page
+        .into_iter()
+        .map(|sizes| match (weighted_median_size(sizes), document) {
+            (Some(page), Some(document)) => page.max(document),
+            (page, document) => page.or(document).unwrap_or(DEFAULT_BODY_SIZE),
         })
         .collect()
+}
+
+fn weighted_median_size(mut sized: Vec<(f64, usize)>) -> Option<f64> {
+    sized.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = sized.iter().map(|&(_, chars)| chars).sum::<usize>() / 2;
+    let mut seen = 0;
+    sized
+        .into_iter()
+        .find(|&(_, chars)| {
+            seen += chars;
+            seen > half
+        })
+        .map(|(size, _)| size)
 }
 
 pub(super) fn structured_plan_from_records_with_flags(

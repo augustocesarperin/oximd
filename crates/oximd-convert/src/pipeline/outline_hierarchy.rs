@@ -1,12 +1,155 @@
 use std::collections::{HashMap, HashSet};
 
-use oximd_core::{BlockKind, StructuredBlockRecord};
+use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord};
 use oximd_pdf::PdfOutlineEntry;
 
 use super::block_semantics::{BlockSemanticsNative, compact_heading_signal_text_native};
 
+const MIN_TITLE_KEY_CHARS: usize = 4;
+const MAX_TITLE_LINES: usize = 3;
+const MAX_LABEL_WORDS: usize = 3;
+
 fn heading_key(text: &str) -> String {
     compact_heading_signal_text_native(text)
+}
+
+fn title_keys(title: &str) -> Vec<String> {
+    let mut keys = vec![heading_key(title)];
+    let label_end = [". ", ": "].iter().filter_map(|sep| title.find(sep)).min();
+    if let Some(end) = label_end {
+        let label: Vec<&str> = title[..end].split_whitespace().collect();
+        if label.len() <= MAX_LABEL_WORDS && label.last().is_some_and(|word| is_ordinal(word)) {
+            keys.push(heading_key(&title[end + 2..]));
+        }
+    }
+    if let Some((number, rest)) = title.trim_start().split_once(' ') {
+        let number = number.trim_end_matches(['.', ':']);
+        if number.starts_with(|ch: char| ch.is_ascii_digit()) && is_ordinal(number) {
+            keys.push(heading_key(rest));
+        }
+    }
+    keys.retain(|key| key.chars().count() >= MIN_TITLE_KEY_CHARS);
+    keys.dedup();
+    keys
+}
+
+fn is_ordinal(word: &str) -> bool {
+    let digits = word.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        && word.starts_with(|ch: char| ch.is_ascii_digit());
+    let roman = word.chars().all(|ch| "IVXLC".contains(ch));
+    let letter = word.len() == 1 && word.chars().all(|ch| ch.is_ascii_uppercase());
+    digits || roman || letter
+}
+
+pub(super) fn split_blocks_at_outline_titles(
+    pages: &mut [StructuredPageRecord],
+    outline: &[PdfOutlineEntry],
+) -> usize {
+    let mut split = 0;
+    for entry in outline {
+        let Some(page) = entry
+            .page
+            .and_then(|page| page.checked_sub(1))
+            .and_then(|index| pages.get_mut(index))
+        else {
+            continue;
+        };
+        let keys = title_keys(&entry.title);
+        if keys.is_empty()
+            || page
+                .iter()
+                .any(|block| keys.contains(&heading_key(&block.text)))
+        {
+            continue;
+        }
+        let Some((position, title_lines)) = page
+            .iter()
+            .enumerate()
+            .find_map(|(position, block)| leading_title_lines(block, &keys).map(|n| (position, n)))
+        else {
+            continue;
+        };
+        let body = page.remove(position);
+        let (title, body) = split_block_lines(body, title_lines);
+        page.insert(position, body);
+        page.insert(position, title);
+        for (index, block) in page.iter_mut().enumerate() {
+            block.index = index;
+        }
+        split += 1;
+    }
+    split
+}
+
+fn leading_title_lines(block: &StructuredBlockRecord, keys: &[String]) -> Option<usize> {
+    let line_count = block.raw_lines.len();
+    let parallel = |len: usize| len == line_count || len == 0;
+    if block.table_grid.is_some()
+        || line_count < 2
+        || !parallel(block.lines.len())
+        || !parallel(block.line_sizes.len())
+    {
+        return None;
+    }
+    let mut joined = String::new();
+    for (count, line) in block
+        .raw_lines
+        .iter()
+        .take(MAX_TITLE_LINES.min(line_count - 1))
+        .enumerate()
+    {
+        joined.push_str(&heading_key(line));
+        if keys.contains(&joined) {
+            return Some(count + 1);
+        }
+        if !keys.iter().any(|key| key.starts_with(joined.as_str())) {
+            return None;
+        }
+    }
+    None
+}
+
+fn split_block_lines(
+    mut body: StructuredBlockRecord,
+    at: usize,
+) -> (StructuredBlockRecord, StructuredBlockRecord) {
+    let drain = |items: usize| at.min(items);
+    let raw_lines: Vec<String> = body.raw_lines.drain(..at).collect();
+    let line_sizes = body
+        .line_sizes
+        .drain(..drain(body.line_sizes.len()))
+        .collect();
+    let lines = body.lines.drain(..drain(body.lines.len())).collect();
+    let mut title = StructuredBlockRecord {
+        index: body.index,
+        text: raw_lines.join(
+            "
+",
+        ),
+        raw_lines,
+        line_sizes,
+        lines,
+        bbox: body.bbox,
+        table_grid: None,
+        table_type: None,
+        table_score: 0.0,
+        semantic_role: None,
+    };
+    body.text = body.raw_lines.join(
+        "
+",
+    );
+    title.bbox = lines_bbox(&title).or(title.bbox);
+    body.bbox = lines_bbox(&body).or(body.bbox);
+    (title, body)
+}
+
+fn lines_bbox(block: &StructuredBlockRecord) -> Option<(f64, f64, f64, f64)> {
+    block
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter().filter_map(|span| span.bbox))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
 fn demote(semantics: &mut BlockSemanticsNative) {
@@ -33,12 +176,12 @@ pub(super) fn apply_pdf_outline_heading_levels(
         ) else {
             continue;
         };
-        let key = heading_key(&entry.title);
-        if key.is_empty() {
+        let keys = title_keys(&entry.title);
+        if keys.is_empty() {
             continue;
         }
         for (block, block_semantics) in blocks.iter().zip(semantics.iter_mut()) {
-            if heading_key(&block.text) != key {
+            if !keys.contains(&heading_key(&block.text)) {
                 continue;
             }
             block_semantics.kind = BlockKind::Heading;
@@ -239,5 +382,96 @@ setjmp() and longjmp()",
             Some("6.8 Performing a Nonlocal Goto: setjmp() and longjmp()")
         );
         assert_eq!(semantics[0][0].kind, BlockKind::Paragraph);
+    }
+
+    fn entry(title: &str, level: usize) -> PdfOutlineEntry {
+        PdfOutlineEntry {
+            title: title.to_string(),
+            level,
+            page: Some(1),
+        }
+    }
+
+    #[test]
+    fn a_bookmarked_title_on_the_first_lines_of_a_block_becomes_its_own_block() {
+        let mut pages = vec![vec![
+            block("Some body text."),
+            block(
+                "Working with Widgets
+Written by A. Author
+The body goes on here.",
+            ),
+        ]];
+        let outline = [entry("Chapter 2. Working with Widgets", 1)];
+
+        assert_eq!(split_blocks_at_outline_titles(&mut pages, &outline), 1);
+        let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Some body text.",
+                "Working with Widgets",
+                "Written by A. Author
+The body goes on here."
+            ]
+        );
+        assert_eq!(
+            pages[0].iter().map(|block| block.index).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn a_title_split_over_two_lines_is_kept_together() {
+        let mut pages = vec![vec![block(
+            "Moving Data Between
+Two Stores
+First sentence.",
+        )]];
+        let outline = [entry("12.4 Moving Data Between Two Stores", 2)];
+
+        assert_eq!(split_blocks_at_outline_titles(&mut pages, &outline), 1);
+        assert_eq!(
+            pages[0][0].text,
+            "Moving Data Between
+Two Stores"
+        );
+        assert_eq!(pages[0][1].text, "First sentence.");
+    }
+
+    #[test]
+    fn a_title_that_only_appears_inside_a_block_does_not_split_it() {
+        let original = "We now turn to
+Working with Widgets
+in detail.";
+        let mut pages = vec![vec![block(original)]];
+        let outline = [entry("Working with Widgets", 1)];
+
+        assert_eq!(split_blocks_at_outline_titles(&mut pages, &outline), 0);
+        assert_eq!(pages[0].len(), 1);
+        assert_eq!(pages[0][0].text, original);
+    }
+
+    #[test]
+    fn a_long_lead_before_a_colon_is_part_of_the_title() {
+        assert_eq!(
+            title_keys("Chapter 6: Testing"),
+            ["chapter6testing", "testing"]
+        );
+        assert_eq!(
+            title_keys("2: Fundamental Concepts"),
+            ["2fundamentalconcepts", "fundamentalconcepts"]
+        );
+        assert_eq!(
+            title_keys("Appendix A. Support Scripts"),
+            ["appendixasupportscripts", "supportscripts"]
+        );
+        assert_eq!(
+            title_keys("6.8 Performing a Nonlocal Goto: setjmp()"),
+            [
+                "68performinganonlocalgotosetjmp",
+                "performinganonlocalgotosetjmp"
+            ]
+        );
     }
 }

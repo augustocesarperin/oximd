@@ -22,10 +22,10 @@ oximd-document = { path = "../oximd-document", default-features = false }
 oximd-markdown = { path = "../oximd-markdown" }
 oximd-structured = { path = "../oximd-structured" }
 oximd-transform = { path = "../oximd-transform" }
+zip = { version = "3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 criterion = "0.5"
-zip = { version = "3", default-features = false }
 
 [[bench]]
 name = "hot_paths"

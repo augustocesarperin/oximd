@@ -2130,3 +2130,24 @@ fn a_contents_entry_ends_with_its_page_number() {
     assert!(!ends_with_page_number("Public"));
     assert!(!ends_with_page_number("2016"));
 }
+
+#[test]
+fn an_escaped_pipe_stays_inside_its_table_cell() {
+    let table = "| rule | expands to |\n| --- | --- |\n| ampm | am \\| pm |";
+    let polished = polish_markdown_for_ai_readability(table);
+    assert!(polished.ends_with(r"| ampm | am \| pm |"), "{polished}");
+}
+
+#[test]
+fn a_section_that_starts_with_the_word_index_keeps_its_code() {
+    let markdown = "## Index Signatures\n\n```\nlet a: {[key: number]: boolean}\n```\n\n#### Type aliases\n\n```\ntype Age = number\n```";
+    assert_eq!(drop_code_fences_in_backmatter_index(markdown), markdown);
+}
+
+#[test]
+fn the_book_index_loses_its_fences_until_the_next_heading_at_its_level() {
+    let markdown = "### Index\n\n```\nalpha, 12\n```\n\n#### Symbols\n\n```\nbeta, 40\n```\n\n### Colophon\n\n```\nkept\n```";
+    let cleaned = drop_code_fences_in_backmatter_index(markdown);
+    assert_eq!(cleaned.matches("```").count(), 2);
+    assert!(cleaned.contains("```\nkept\n```"));
+}

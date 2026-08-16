@@ -33,6 +33,7 @@ use oximd_transform::apply_document_transform_records as apply_document_transfor
 use rayon::prelude::*;
 use regex::Regex;
 
+use self::audit::has_blocking_ocr_need;
 use self::audit::{
     attach_table_honesty_audit, build_document_audit_records_with_images,
     serialize_document_audit_json,
@@ -83,9 +84,6 @@ mod tagged_roles;
 mod text_coverage;
 mod text_normalization;
 mod text_spacing_audit;
-
-#[cfg(test)]
-use self::audit::has_blocking_ocr_need;
 pub(crate) use self::audit::normalize_document_audit_confidence;
 pub(crate) use self::block_semantics::benchmark_classify_block_native;
 pub(crate) use self::document_routing::page_routing_from_document_audit;
@@ -594,6 +592,7 @@ fn compile_prepared_document_outputs(
     );
     log_phase_timing("compile.pre_render", phase);
     let mut processed = reorder_structured_document_for_reading(processed);
+    outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
 
     let phase = Instant::now();
     if !large_document_scale {
@@ -1000,7 +999,10 @@ fn write_outputs(
     let phase = Instant::now();
     finalized = oximd_markdown::label_code_fences(&finalized);
     log_phase_timing("finalize.label_code_fences", phase);
-    if let Some(audit) = audit.as_ref() {
+    let notice = audit
+        .as_ref()
+        .filter(|audit| options.quality_notice || has_blocking_ocr_need(audit));
+    if let Some(audit) = notice {
         finalized = prepend_extraction_quality_notice(finalized.as_str(), audit, options);
     }
     if !image_refs.is_empty() {

@@ -20,6 +20,30 @@ const MIN_TABLE_TEXT_RATIO: f64 = 0.6;
 const MIN_READABLE_SIZE: f64 = 4.0;
 const MAX_CROSSING_SHARE: f64 = 0.1;
 const PAGE_MARGIN: f64 = 18.0;
+const BAND_EXTENT_TOLERANCE: f64 = 3.0;
+const MIN_BAND_PIECES: usize = 4;
+const MIN_GUTTER_EM: f64 = 1.0;
+const MIN_ALIGNED_GUTTER_EM: f64 = 0.3;
+const MIN_ALIGNED_ROWS: usize = 3;
+const MIN_ALIGNED_ROW_SHARE: f64 = 0.6;
+const MAX_BAND_CODE_SHARE: f64 = 0.5;
+const MAX_BAND_MEAN_CELL_WORDS: f64 = 5.0;
+const MAX_BAND_CELL_WORDS: usize = 16;
+const MIN_COMPLETE_ROW_SHARE: f64 = 0.75;
+const MIN_BAND_OCCUPANCY: f64 = 0.5;
+const MAX_BAND_PAGE_SHARE: f64 = 0.6;
+const MAX_BAND_VERTICAL_EDGES: usize = 4;
+const MIN_PAGE_REFERENCES: usize = 3;
+const MAX_SPANNING_HEADER_WORDS: usize = 10;
+const MAX_PAGE_NUMBER_DIGITS: usize = 4;
+const MIN_INDEX_ENTRY_SHARE: f64 = 0.6;
+const MAX_BAND_TESTS: usize = 4_000;
+const MAX_NARROW_BAND_SHARE: f64 = 0.5;
+const MIN_ALIGNED_TABLE_ROWS: usize = 4;
+const MIN_ALIGNED_TABLE_CELLS: usize = 3;
+const MAX_ALIGNED_ROW_GAP_EM: f64 = 1.5;
+const MAX_ALIGNED_MEAN_CELL_WORDS: f64 = 3.0;
+const ALIGNED_TABLE_SCORE: f64 = 0.7;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
@@ -147,6 +171,7 @@ pub(crate) struct TextPiece<'a> {
     pub bbox: Bbox,
     pub text: &'a str,
     pub size: f64,
+    pub monospace: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -169,25 +194,473 @@ pub(crate) fn detect(
     pieces: &[TextPiece],
 ) -> Vec<NativeTable> {
     let mut tables = detect_in(&paths.segments, page_top, page_area, pieces, None);
-    if paths.shading_edges.is_empty() {
-        return tables;
+    if !paths.shading_edges.is_empty() {
+        let mut with_shading: Vec<&Segment> = paths.segments.iter().collect();
+        with_shading.extend(&paths.shading_edges);
+        let shaded = detect_in(
+            with_shading,
+            page_top,
+            page_area,
+            pieces,
+            Some(MAX_SHADED_CELL_WORDS),
+        );
+        add_where_free(&mut tables, shaded);
     }
-    let mut with_shading: Vec<&Segment> = paths.segments.iter().collect();
-    with_shading.extend(&paths.shading_edges);
-    let shaded = detect_in(
-        with_shading,
-        page_top,
-        page_area,
-        pieces,
-        Some(MAX_SHADED_CELL_WORDS),
-    );
-    let ruled: Vec<Bbox> = tables.iter().filter_map(|table| table.bbox).collect();
-    tables.extend(shaded.into_iter().filter(|table| {
+    let Some(body_size) = text_size(pieces.iter()) else {
+        return tables;
+    };
+    let (horizontal, vertical) = rulings(&paths.segments, page_top);
+    let banded = rule_bounded_tables(&horizontal, &vertical, pieces)
+        .into_iter()
+        .filter(|table| on_the_page(table, page_area))
+        .filter(|table| set_at_reading_size(table, pieces, body_size))
+        .collect();
+    add_where_free(&mut tables, banded);
+    let aligned = aligned_tables(pieces)
+        .into_iter()
+        .filter(|table| on_the_page(table, page_area))
+        .filter(|table| set_at_reading_size(table, pieces, body_size))
+        .collect();
+    add_where_free(&mut tables, aligned);
+    tables
+}
+
+fn add_where_free(tables: &mut Vec<NativeTable>, found: Vec<NativeTable>) {
+    let taken: Vec<Bbox> = tables.iter().filter_map(|table| table.bbox).collect();
+    tables.extend(found.into_iter().filter(|table| {
         table
             .bbox
-            .is_some_and(|bbox| !ruled.iter().any(|other| overlaps(bbox, *other)))
+            .is_some_and(|bbox| !taken.iter().any(|other| overlaps(bbox, *other)))
     }));
+}
+
+fn on_the_page(table: &NativeTable, page_area: Option<Bbox>) -> bool {
+    table.bbox.is_some_and(|bbox| {
+        page_area.is_none_or(|page| {
+            bbox.0 >= page.0 - PAGE_MARGIN
+                && bbox.1 >= page.1 - PAGE_MARGIN
+                && bbox.2 <= page.2 + PAGE_MARGIN
+                && bbox.3 <= page.3 + PAGE_MARGIN
+        })
+    })
+}
+
+fn rule_bounded_tables(
+    horizontal: &[Ruling],
+    vertical: &[Ruling],
+    pieces: &[TextPiece],
+) -> Vec<NativeTable> {
+    let page_pieces = pieces
+        .iter()
+        .filter(|piece| !piece.text.trim().is_empty())
+        .count();
+    let text_width = pieces
+        .iter()
+        .filter(|piece| is_visible(piece))
+        .fold(None, |extent: Option<(f64, f64)>, piece| {
+            Some(
+                extent.map_or((piece.bbox.0, piece.bbox.2), |(left, right)| {
+                    (left.min(piece.bbox.0), right.max(piece.bbox.2))
+                }),
+            )
+        })
+        .map_or(0.0, |(left, right)| right - left);
+    let mut rules: Vec<&Ruling> = horizontal.iter().collect();
+    rules.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    let mut tables: Vec<NativeTable> = Vec::new();
+    let mut tests = 0usize;
+    for (index, top) in rules.iter().enumerate() {
+        let inside_a_table = tables.iter().any(|table| {
+            table
+                .bbox
+                .is_some_and(|bbox| bbox.1 - SNAP <= top.pos && top.pos <= bbox.3 + SNAP)
+        });
+        if inside_a_table {
+            continue;
+        }
+        let same_width: Vec<&Ruling> = rules[index + 1..]
+            .iter()
+            .copied()
+            .filter(|rule| {
+                (rule.start - top.start).abs() <= BAND_EXTENT_TOLERANCE
+                    && (rule.end - top.end).abs() <= BAND_EXTENT_TOLERANCE
+            })
+            .collect();
+        for (inner_rules, bottom) in same_width.iter().enumerate().rev() {
+            tests += 1;
+            if tests > MAX_BAND_TESTS {
+                return tables;
+            }
+            if vertical_edges_within(vertical, top, bottom) >= MAX_BAND_VERTICAL_EDGES {
+                continue;
+            }
+            let narrow = top.end - top.start <= text_width * MAX_NARROW_BAND_SHARE;
+            let header_ruled_off = inner_rules > 0 || narrow;
+            if let Some(table) = band_table(top, bottom, header_ruled_off, pieces, page_pieces) {
+                tables.push(table);
+                break;
+            }
+        }
+    }
     tables
+}
+
+fn vertical_edges_within(vertical: &[Ruling], top: &Ruling, bottom: &Ruling) -> usize {
+    let mut xs: Vec<f64> = vertical
+        .iter()
+        .filter(|edge| {
+            top.start - SNAP <= edge.pos
+                && edge.pos <= top.end + SNAP
+                && edge.start < bottom.pos
+                && edge.end > top.pos
+        })
+        .map(|edge| edge.pos)
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|next, kept| *next - *kept <= SNAP);
+    xs.len()
+}
+
+fn is_book_index(grid: &[Vec<String>]) -> bool {
+    let entries: Vec<&str> = grid
+        .iter()
+        .flatten()
+        .map(|cell| cell.trim())
+        .filter(|cell| !cell.is_empty())
+        .collect();
+    let indexed = entries
+        .iter()
+        .filter(|entry| ends_in_page_numbers(entry))
+        .count();
+    entries.len() >= MIN_PAGE_REFERENCES
+        && indexed as f64 >= entries.len() as f64 * MIN_INDEX_ENTRY_SHARE
+}
+
+fn ends_in_page_numbers(entry: &str) -> bool {
+    let term_end = entry
+        .char_indices()
+        .rfind(|&(_, ch)| !(ch.is_ascii_digit() || matches!(ch, ',' | ' ' | '-' | '–')))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    let pages = &entry[term_end..];
+    term_end > 0
+        && entry[..term_end].chars().any(char::is_alphabetic)
+        && pages.split([',', ' ']).any(|page| {
+            let page = page.trim_matches(['-', '–']);
+            !page.is_empty() && page.len() <= MAX_PAGE_NUMBER_DIGITS && page.parse::<u32>().is_ok()
+        })
+}
+
+fn lists_page_numbers(grid: &[Vec<String>]) -> bool {
+    let columns = grid.first().map_or(0, Vec::len);
+    (0..columns).any(|col| {
+        let entries: Vec<&str> = grid
+            .iter()
+            .map(|row| row[col].trim())
+            .filter(|cell| !cell.is_empty())
+            .collect();
+        let pages: Option<Vec<u32>> = entries
+            .iter()
+            .map(|cell| {
+                (cell.len() <= MAX_PAGE_NUMBER_DIGITS)
+                    .then(|| cell.parse().ok())
+                    .flatten()
+            })
+            .collect();
+        entries.len() >= MIN_PAGE_REFERENCES
+            && pages.is_some_and(|pages| pages.windows(2).all(|pair| pair[0] <= pair[1]))
+    })
+}
+
+fn band_table(
+    top: &Ruling,
+    bottom: &Ruling,
+    header_ruled_off: bool,
+    pieces: &[TextPiece],
+    page_pieces: usize,
+) -> Option<NativeTable> {
+    let bbox = (
+        top.start - TEXT_MARGIN,
+        top.pos,
+        top.end + TEXT_MARGIN,
+        bottom.pos,
+    );
+    table_in(
+        bbox,
+        header_ruled_off,
+        pieces,
+        page_pieces,
+        MAX_BAND_MEAN_CELL_WORDS,
+        "rule_bounded",
+    )
+}
+
+fn is_labelled(grid: &[Vec<String>]) -> bool {
+    let has_word = |cell: &String| {
+        cell.split(|ch: char| !ch.is_alphabetic())
+            .any(|run| run.chars().count() >= 2)
+    };
+    let header = grid
+        .first()
+        .is_some_and(|row| row.iter().filter(|cell| has_word(cell)).count() * 2 >= row.len());
+    let columns = grid.first().map_or(0, Vec::len);
+    let label_column = (0..columns)
+        .any(|col| grid.iter().filter(|row| has_word(&row[col])).count() * 2 >= grid.len());
+    header || label_column
+}
+
+fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
+    let page_pieces = pieces.iter().filter(|piece| is_visible(piece)).count();
+    let rows = text_rows(pieces.iter().filter(|piece| is_visible(piece)).collect());
+    let sized: Vec<(f64, Vec<f64>)> = rows
+        .iter()
+        .map(|row| {
+            let size = text_size(row.iter().copied()).unwrap_or_default();
+            (size, cell_starts(row, size))
+        })
+        .collect();
+    let splits = |index: usize| sized[index].1.len() >= MIN_ALIGNED_TABLE_CELLS;
+    let follows = |index: usize| {
+        index > 0
+            && row_extent(&rows[index]).0 - row_extent(&rows[index - 1]).1
+                <= sized[index].0 * MAX_ALIGNED_ROW_GAP_EM
+    };
+    let mut tables = Vec::new();
+    let mut index = 0;
+    while index < rows.len() {
+        if !splits(index) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index + 1 < rows.len() && splits(index + 1) && follows(index + 1) {
+            index += 1;
+        }
+        let end = index + 1;
+        index = end;
+        if end - start < MIN_ALIGNED_TABLE_ROWS
+            || shares_a_page_gutter(&sized, start, end, &follows)
+        {
+            continue;
+        }
+        let bbox = rows[start..end].iter().flatten().fold(
+            (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |b, piece| {
+                (
+                    b.0.min(piece.bbox.0 - TEXT_MARGIN),
+                    b.1.min(piece.bbox.1 - TEXT_MARGIN),
+                    b.2.max(piece.bbox.2 + TEXT_MARGIN),
+                    b.3.max(piece.bbox.3 + TEXT_MARGIN),
+                )
+            },
+        );
+        tables.extend(
+            table_in(
+                bbox,
+                false,
+                pieces,
+                page_pieces,
+                MAX_ALIGNED_MEAN_CELL_WORDS,
+                "aligned",
+            )
+            .filter(|table| is_labelled(&table.cells) && !is_book_index(&table.cells))
+            .map(|table| NativeTable {
+                score: ALIGNED_TABLE_SCORE,
+                ..table
+            }),
+        );
+    }
+    tables
+}
+
+fn shares_a_page_gutter(
+    sized: &[(f64, Vec<f64>)],
+    start: usize,
+    end: usize,
+    follows: impl Fn(usize) -> bool,
+) -> bool {
+    let inner_starts: Vec<f64> = sized[start..end]
+        .iter()
+        .flat_map(|(_, starts)| starts.iter().skip(1).copied())
+        .collect();
+    let neighbours = [
+        start.checked_sub(1).filter(|_| follows(start)),
+        Some(end).filter(|&next| next < sized.len() && follows(next)),
+    ];
+    neighbours.into_iter().flatten().any(|neighbour| {
+        let starts = &sized[neighbour].1;
+        starts.len() == 2
+            && inner_starts
+                .iter()
+                .any(|&inner| (inner - starts[1]).abs() <= SNAP)
+    })
+}
+
+fn cell_starts(row: &[&TextPiece], size: f64) -> Vec<f64> {
+    let mut spans: Vec<(f64, f64)> = row
+        .iter()
+        .filter(|piece| !piece.monospace)
+        .map(|piece| (piece.bbox.0, piece.bbox.2))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(&(first_start, first_end)) = spans.first() else {
+        return Vec::new();
+    };
+    let mut starts = vec![first_start];
+    let mut reach = first_end;
+    for &(start, end) in &spans[1..] {
+        if start - reach >= size * MIN_GUTTER_EM {
+            starts.push(start);
+        }
+        reach = reach.max(end);
+    }
+    starts
+}
+
+fn row_extent(row: &[&TextPiece]) -> (f64, f64) {
+    row.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(top, bottom), piece| (top.min(piece.bbox.1), bottom.max(piece.bbox.3)),
+    )
+}
+
+fn table_in(
+    bbox: Bbox,
+    header_ruled_off: bool,
+    pieces: &[TextPiece],
+    page_pieces: usize,
+    max_mean_words: f64,
+    table_type: &'static str,
+) -> Option<NativeTable> {
+    let inside: Vec<&TextPiece> = pieces
+        .iter()
+        .filter(|piece| {
+            let (x, y) = center(piece.bbox);
+            bbox.0 <= x && x <= bbox.2 && bbox.1 <= y && y <= bbox.3
+        })
+        .collect();
+    let visible = inside.iter().filter(|piece| is_visible(piece)).count();
+    if visible < MIN_BAND_PIECES || visible as f64 > page_pieces as f64 * MAX_BAND_PAGE_SHARE {
+        return None;
+    }
+    let chars = |piece: &&TextPiece| piece.text.chars().filter(|ch| !ch.is_whitespace()).count();
+    let code_chars: usize = inside
+        .iter()
+        .filter(|piece| piece.monospace)
+        .map(chars)
+        .sum();
+    let all_chars: usize = inside.iter().map(chars).sum();
+    if code_chars as f64 > all_chars as f64 * MAX_BAND_CODE_SHARE {
+        return None;
+    }
+    let rows: Vec<Vec<&TextPiece>> = text_rows(inside)
+        .into_iter()
+        .filter(|row| row.iter().any(|piece| is_visible(piece)))
+        .collect();
+    if rows.len() < 2 {
+        return None;
+    }
+    let size = text_size(rows.iter().flatten().copied())?;
+    let gutters = match column_gutters(&rows, size) {
+        Some(gutters) => gutters,
+        None => {
+            let header = cell_text(rows[0].clone());
+            if header.split_whitespace().count() > MAX_SPANNING_HEADER_WORDS {
+                return None;
+            }
+            column_gutters(&rows[1..], size)?
+        }
+    };
+    let grid: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
+            for &piece in row {
+                cells[gutters.partition_point(|&gutter| gutter < center(piece.bbox).0)].push(piece);
+            }
+            cells.into_iter().map(cell_text).collect()
+        })
+        .collect();
+    let filled: Vec<usize> = grid
+        .iter()
+        .flatten()
+        .filter(|cell| !cell.is_empty())
+        .map(|cell| cell.split_whitespace().count())
+        .collect();
+    let columns = gutters.len() + 1;
+    let mean_words = filled.iter().sum::<usize>() as f64 / filled.len().max(1) as f64;
+    let every_column_used = (0..columns).all(|col| grid.iter().any(|row| !row[col].is_empty()));
+    let complete_rows = grid
+        .iter()
+        .filter(|row| row.iter().filter(|cell| !cell.is_empty()).count() >= 2)
+        .count();
+    let rows_fill_columns = complete_rows as f64 >= grid.len() as f64 * MIN_COMPLETE_ROW_SHARE
+        && filled.len() as f64 >= (grid.len() * columns) as f64 * MIN_BAND_OCCUPANCY;
+    (every_column_used
+        && rows_fill_columns
+        && (columns > 2 || header_ruled_off)
+        && !lists_page_numbers(&grid)
+        && mean_words <= max_mean_words
+        && filled.iter().all(|&words| words <= MAX_BAND_CELL_WORDS))
+    .then_some(NativeTable {
+        bbox: Some(bbox),
+        cells: grid,
+        score: 1.0,
+        table_type,
+    })
+}
+
+fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
+    pieces.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
+    let mut rows: Vec<Vec<&TextPiece>> = Vec::new();
+    for piece in pieces {
+        match rows.last_mut() {
+            Some(row) if same_line(row[0], piece) => row.push(piece),
+            _ => rows.push(vec![piece]),
+        }
+    }
+    rows
+}
+
+fn is_visible(piece: &TextPiece) -> bool {
+    !piece.text.trim().is_empty()
+}
+
+fn column_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
+    let mut spans: Vec<(f64, f64)> = rows
+        .iter()
+        .flatten()
+        .filter(|piece| is_visible(piece))
+        .map(|piece| (piece.bbox.0, piece.bbox.2))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gutters = Vec::new();
+    let mut reach = spans.first()?.1;
+    for &(start, end) in &spans[1..] {
+        let gap = start - reach;
+        let wide = gap >= size * MIN_GUTTER_EM;
+        if wide || gap >= size * MIN_ALIGNED_GUTTER_EM && starts_a_column(rows, start) {
+            gutters.push((reach + start) / 2.0);
+        }
+        reach = reach.max(end);
+    }
+    (!gutters.is_empty()).then_some(gutters)
+}
+
+fn starts_a_column(rows: &[Vec<&TextPiece>], left: f64) -> bool {
+    let aligned = rows
+        .iter()
+        .filter(|row| {
+            row.iter().any(|piece| {
+                is_visible(piece) && !piece.monospace && (piece.bbox.0 - left).abs() <= SNAP
+            })
+        })
+        .count();
+    aligned >= MIN_ALIGNED_ROWS && aligned as f64 >= rows.len() as f64 * MIN_ALIGNED_ROW_SHARE
 }
 
 fn text_size<'p>(pieces: impl Iterator<Item = &'p TextPiece<'p>>) -> Option<f64> {
@@ -234,16 +707,6 @@ fn detect_in<'s>(
     let Some(body_size) = text_size(pieces.iter()) else {
         return Vec::new();
     };
-    let on_the_page = |table: &NativeTable| {
-        table.bbox.is_some_and(|bbox| {
-            page_area.is_none_or(|page| {
-                bbox.0 >= page.0 - PAGE_MARGIN
-                    && bbox.1 >= page.1 - PAGE_MARGIN
-                    && bbox.2 <= page.2 + PAGE_MARGIN
-                    && bbox.3 <= page.3 + PAGE_MARGIN
-            })
-        })
-    };
     if horizontal.len() < 2
         || vertical.len() < 2
         || horizontal.len() * vertical.len() > MAX_INTERSECTION_TESTS
@@ -253,7 +716,7 @@ fn detect_in<'s>(
     connected_grids(&horizontal, &vertical)
         .into_iter()
         .filter_map(|(hs, vs)| table_from_grid(&hs, &vs, pieces))
-        .filter(on_the_page)
+        .filter(|table| on_the_page(table, page_area))
         .filter(|table| set_at_reading_size(table, pieces, body_size))
         .filter(|table| {
             max_cell_words.is_none_or(|limit| {
@@ -565,5 +1028,405 @@ mod tests {
     fn separate_runs_on_one_line_stay_separate() {
         let merged = merge_collinear(vec![ruling(50.0, 0.0, 40.0), ruling(50.0, 80.0, 120.0)]);
         assert_eq!(spans(&merged), vec![(0.0, 40.0), (80.0, 120.0)]);
+    }
+
+    fn piece(text: &str, x: f64, y: f64) -> TextPiece<'_> {
+        let width = text.chars().count() as f64 * 5.0;
+        TextPiece {
+            bbox: (x, y, x + width, y + 10.0),
+            text,
+            size: 10.0,
+            monospace: false,
+        }
+    }
+
+    fn with_prose_below(mut pieces: Vec<TextPiece<'static>>) -> Vec<TextPiece<'static>> {
+        for line in 0..24 {
+            pieces.push(piece(
+                "plain running text of the page",
+                50.0,
+                220.0 + 14.0 * line as f64,
+            ));
+        }
+        pieces
+    }
+
+    fn grid_pieces(rows: &[[&'static str; 4]], top: f64) -> Vec<TextPiece<'static>> {
+        rows.iter()
+            .enumerate()
+            .flat_map(|(row, cells)| {
+                let y = top + 14.0 * row as f64;
+                cells
+                    .iter()
+                    .zip([50.0, 120.0, 190.0, 260.0])
+                    .map(move |(text, x)| piece(text, x, y))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rows_aligned_in_columns_without_rules_are_a_table() {
+        let pieces = with_prose_below(grid_pieces(
+            &[
+                ["Model", "Alpha", "Beta", "Gamma"],
+                ["first", "0.12", "0.54", "1.30"],
+                ["second", "0.08", "0.61", "1.12"],
+                ["third", "0.15", "0.47", "1.41"],
+                ["fourth", "0.11", "0.58", "1.25"],
+            ],
+            60.0,
+        ));
+        let tables = aligned_tables(&pieces);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cells.len(), 5);
+        assert_eq!(tables[0].cells[2], ["second", "0.08", "0.61", "1.12"]);
+    }
+
+    #[test]
+    fn three_columns_of_running_text_are_not_a_table() {
+        let line = "words that keep running on";
+        let pieces = with_prose_below(
+            (0..6)
+                .flat_map(|row| {
+                    let y = 60.0 + 14.0 * row as f64;
+                    [
+                        piece(line, 40.0, y),
+                        piece(line, 200.0, y),
+                        piece(line, 360.0, y),
+                    ]
+                })
+                .collect(),
+        );
+        assert!(aligned_tables(&pieces).is_empty());
+    }
+
+    #[test]
+    fn an_index_set_in_columns_is_not_a_table() {
+        let pieces = with_prose_below(grid_pieces(
+            &[
+                ["alpha term 5, 7", "beta 365", "gamma 19, 21", "delta 179"],
+                ["epsilon 309", "zeta 43", "eta 340", "theta 218"],
+                ["iota 254", "kappa 220, 222", "lambda 83", "mu 92"],
+                ["nu entry 312", "café 161", "xi 88", "omicron 230"],
+            ],
+            60.0,
+        ));
+        assert!(aligned_tables(&pieces).is_empty());
+    }
+
+    #[test]
+    fn a_table_beside_a_column_of_prose_does_not_take_the_prose() {
+        let mut pieces = Vec::new();
+        for row in 0..8 {
+            let y = 60.0 + 14.0 * row as f64;
+            pieces.push(piece("right column prose runs on", 300.0, y));
+            if row == 0 || row == 7 {
+                pieces.push(piece("left column prose", 50.0, y));
+                continue;
+            }
+            let cells = if row == 1 {
+                ["Name", "Size", "Cost"]
+            } else {
+                ["12", "34", "56"]
+            };
+            for (text, x) in cells.into_iter().zip([50.0, 100.0, 150.0]) {
+                pieces.push(piece(text, x, y));
+            }
+        }
+        assert!(aligned_tables(&with_prose_below(pieces)).is_empty());
+    }
+
+    #[test]
+    fn rows_of_bare_figures_are_chart_labels_not_a_table() {
+        let pieces = with_prose_below(grid_pieces(
+            &[
+                ["9", "9", "0", "0"],
+                ["201", "201", "202", "202"],
+                ["1/", "3/", "1/", "3/"],
+                ["0", "0", "0", "0"],
+            ],
+            60.0,
+        ));
+        assert!(aligned_tables(&pieces).is_empty());
+    }
+
+    #[test]
+    fn three_aligned_rows_are_too_few_for_a_table() {
+        let pieces = with_prose_below(grid_pieces(
+            &[
+                ["Model", "Alpha", "Beta", "Gamma"],
+                ["first", "0.12", "0.54", "1.30"],
+                ["second", "0.08", "0.61", "1.12"],
+            ],
+            60.0,
+        ));
+        assert!(aligned_tables(&pieces).is_empty());
+    }
+
+    #[test]
+    fn a_table_between_rules_takes_its_columns_from_the_gutters() {
+        let rules = [
+            ruling(100.0, 50.0, 350.0),
+            ruling(115.0, 50.0, 350.0),
+            ruling(162.0, 50.0, 350.0),
+        ];
+        let rows = [
+            ["Name", "Size", "Count"],
+            ["alpha", "12", "3"],
+            ["beta", "40", "7"],
+            ["gamma", "8", "1"],
+        ];
+        let mut pieces = Vec::new();
+        for (row, cells) in rows.iter().enumerate() {
+            let y = if row == 0 {
+                103.0
+            } else {
+                104.0 + 14.0 * row as f64
+            };
+            for (cell, x) in cells.iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cells[0], ["Name", "Size", "Count"]);
+        assert_eq!(tables[0].cells[3], ["gamma", "8", "1"]);
+    }
+
+    #[test]
+    fn chart_gridlines_with_floating_value_labels_are_not_a_table() {
+        let rules: Vec<Ruling> = (0..6)
+            .map(|line| ruling(100.0 + 20.0 * line as f64, 50.0, 350.0))
+            .collect();
+        let labels = [
+            ("35", 60.0, 104.0),
+            ("31", 120.0, 126.0),
+            ("28", 180.0, 146.0),
+            ("22", 240.0, 164.0),
+            ("Region", 52.0, 166.0),
+            ("17", 300.0, 186.0),
+        ];
+        let pieces = labels
+            .iter()
+            .map(|&(text, x, y)| piece(text, x, y))
+            .collect();
+        assert!(rule_bounded_tables(&rules, &[], &with_prose_below(pieces)).is_empty());
+    }
+
+    #[test]
+    fn two_text_columns_between_rules_need_a_ruled_off_header() {
+        let mut pieces = Vec::new();
+        for row in 0..5 {
+            let y = 103.0 + 14.0 * row as f64;
+            pieces.push(piece("left entry", 52.0, y));
+            pieces.push(piece("right entry", 200.0, y));
+        }
+        let pieces = with_prose_below(pieces);
+        let open = [ruling(100.0, 50.0, 350.0), ruling(175.0, 50.0, 350.0)];
+        assert!(rule_bounded_tables(&open, &[], &pieces).is_empty());
+        let booktabs = [
+            ruling(100.0, 50.0, 350.0),
+            ruling(115.0, 50.0, 350.0),
+            ruling(175.0, 50.0, 350.0),
+        ];
+        assert_eq!(rule_bounded_tables(&booktabs, &[], &pieces).len(), 1);
+    }
+
+    #[test]
+    fn two_columns_between_rules_too_short_to_span_page_columns_are_a_table() {
+        let mut pieces = Vec::new();
+        for (row, value) in ["31", "7", "19", "4", "22"].into_iter().enumerate() {
+            let y = 103.0 + 14.0 * row as f64;
+            pieces.push(piece("entry", 52.0, y));
+            pieces.push(piece(value, 120.0, y));
+        }
+        for line in 0..12 {
+            pieces.push(piece(
+                "running text that fills the full measure of the page from margin to margin, with more",
+                50.0,
+                220.0 + 14.0 * line as f64,
+            ));
+        }
+        let narrow = [ruling(100.0, 50.0, 160.0), ruling(175.0, 50.0, 160.0)];
+        let tables = rule_bounded_tables(&narrow, &[], &pieces);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cells[4], ["entry", "22"]);
+    }
+
+    #[test]
+    fn a_long_cell_close_to_the_next_column_keeps_the_column_apart() {
+        let rows = [
+            ("Material", "Value"),
+            ("first", "10"),
+            ("second", "30"),
+            ("longlonglonglonglong", "100"),
+            ("third", "150"),
+        ];
+        let mut pieces = Vec::new();
+        for (row, (name, value)) in rows.iter().enumerate() {
+            let y = if row == 0 {
+                103.0
+            } else {
+                104.0 + 14.0 * row as f64
+            };
+            pieces.push(piece(name, 52.0, y));
+            pieces.push(piece(value, 156.0, y));
+        }
+        let rules = [
+            ruling(100.0, 50.0, 200.0),
+            ruling(115.0, 50.0, 200.0),
+            ruling(176.0, 50.0, 200.0),
+        ];
+        let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cells[3], ["longlonglonglonglong", "100"]);
+    }
+
+    #[test]
+    fn aligned_monospaced_code_is_not_split_into_columns() {
+        let mut pieces = Vec::new();
+        for (row, (name, code)) in [
+            ("Add", "b = a + 5"),
+            ("Sub", "b = a - 5"),
+            ("Mul", "b = a * 5"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 104.0 + 14.0 * row as f64;
+            pieces.push(piece(name, 52.0, y));
+            for (word, x) in code.split(' ').zip([150.0, 159.0, 168.0, 177.0, 186.0]) {
+                pieces.push(TextPiece {
+                    bbox: (x, y, x + 5.0, y + 10.0),
+                    text: word,
+                    size: 10.0,
+                    monospace: true,
+                });
+            }
+        }
+        let rules = [ruling(100.0, 50.0, 200.0), ruling(150.0, 50.0, 200.0)];
+        let columns =
+            column_gutters(&text_rows(pieces.iter().collect()), 10.0).map_or(0, |g| g.len());
+        assert_eq!(columns, 1);
+        assert!(rule_bounded_tables(&rules, &[], &with_prose_below(pieces)).len() <= 1);
+    }
+
+    #[test]
+    fn rules_framing_the_whole_page_are_not_a_table() {
+        let mut pieces = Vec::new();
+        for row in 0..6 {
+            let y = 103.0 + 14.0 * row as f64;
+            for (cell, x) in ["term", "12", "note"].iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        let rules = [ruling(100.0, 50.0, 350.0), ruling(190.0, 50.0, 350.0)];
+        assert!(rule_bounded_tables(&rules, &[], &pieces).is_empty());
+    }
+
+    fn three_column_band(pieces: &mut Vec<TextPiece<'static>>, rows: &[[&'static str; 3]]) {
+        for (row, cells) in rows.iter().enumerate() {
+            let y = if row == 0 {
+                103.0
+            } else {
+                104.0 + 14.0 * row as f64
+            };
+            for (cell, x) in cells.iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn space_glyphs_keep_the_words_of_a_cell_apart() {
+        let mut pieces = Vec::new();
+        three_column_band(
+            &mut pieces,
+            &[
+                ["Name", "Size", "Count"],
+                ["alpha", "12", "3"],
+                ["beta", "40", "7"],
+            ],
+        );
+        pieces.push(piece("call", 52.0, 146.0));
+        pieces.push(TextPiece {
+            bbox: (72.0, 146.0, 73.0, 156.0),
+            text: " ",
+            size: 10.0,
+            monospace: false,
+        });
+        pieces.push(piece("stack", 73.5, 146.0));
+        pieces.push(piece("9", 150.0, 146.0));
+        pieces.push(piece("2", 250.0, 146.0));
+        let rules = [
+            ruling(100.0, 50.0, 350.0),
+            ruling(115.0, 50.0, 350.0),
+            ruling(162.0, 50.0, 350.0),
+        ];
+        let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+        assert_eq!(tables[0].cells[3], ["call stack", "9", "2"]);
+    }
+
+    #[test]
+    fn a_sentence_running_across_the_columns_is_not_their_header() {
+        let mut pieces = vec![piece(
+            "Now the first worker is idle again so it steals the oldest task left",
+            52.0,
+            103.0,
+        )];
+        for row in 1..5 {
+            let y = 104.0 + 14.0 * row as f64;
+            for (cell, x) in ["task", "12", "done"].iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        let rules = [ruling(100.0, 50.0, 400.0), ruling(175.0, 50.0, 400.0)];
+        assert!(rule_bounded_tables(&rules, &[], &with_prose_below(pieces)).is_empty());
+    }
+
+    #[test]
+    fn a_contents_page_between_rules_is_not_a_table() {
+        let mut pieces = Vec::new();
+        three_column_band(
+            &mut pieces,
+            &[
+                ["1", "Getting Started", "1"],
+                ["2", "Ownership", "14"],
+                ["3", "Structs", "29"],
+                ["4", "Enums", "41"],
+            ],
+        );
+        let rules = [
+            ruling(100.0, 50.0, 350.0),
+            ruling(115.0, 50.0, 350.0),
+            ruling(162.0, 50.0, 350.0),
+        ];
+        assert!(rule_bounded_tables(&rules, &[], &with_prose_below(pieces)).is_empty());
+    }
+
+    #[test]
+    fn boxes_drawn_inside_the_rules_make_a_diagram() {
+        let mut pieces = Vec::new();
+        three_column_band(
+            &mut pieces,
+            &[
+                ["stack", "queue", "heap"],
+                ["frame", "task", "block"],
+                ["frame", "task", "block"],
+                ["frame", "task", "block"],
+            ],
+        );
+        let pieces = with_prose_below(pieces);
+        let rules = [
+            ruling(100.0, 50.0, 350.0),
+            ruling(115.0, 50.0, 350.0),
+            ruling(162.0, 50.0, 350.0),
+        ];
+        let boxes: Vec<Ruling> = [48.0, 140.0, 240.0, 330.0]
+            .iter()
+            .map(|&x| ruling(x, 118.0, 158.0))
+            .collect();
+        assert_eq!(rule_bounded_tables(&rules, &[], &pieces).len(), 1);
+        assert!(rule_bounded_tables(&rules, &boxes, &pieces).is_empty());
     }
 }

@@ -39,7 +39,7 @@ fn analyze_pdf_complexity_native(
     pdf_password: Option<&str>,
     sample_pages: usize,
 ) -> Result<PdfAnalysis, Error> {
-    let doc = oximd_pdf::load_document_repairing(input_pdf)?;
+    let doc = oximd_pdf::open_document(input_pdf, pdf_password)?;
     let page_count = doc.get_pages().len();
     let signals = oximd_pdf::probe_page_signals(input_pdf, pdf_password, sample_pages.max(1))?;
     let chars: usize = signals.iter().map(|s| s.text_chars).sum();
@@ -662,7 +662,7 @@ fn decode_lopdf_info_value(value: Option<&LoObject>) -> Option<String> {
     let decoded = match object {
         LoObject::String(_, _) => lopdf_decode_text_string(object).ok(),
         LoObject::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
-        _ => object.as_string().ok().map(|value| value.into_owned()),
+        _ => None,
     }?;
     normalize_metadata_value(decoded)
 }

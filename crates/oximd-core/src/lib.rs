@@ -131,6 +131,8 @@ pub struct PageSignals {
     pub image_coverage: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extraction_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -369,6 +371,8 @@ pub struct Options {
     pub export_audit: bool,
     #[serde(default)]
     pub strict_quality: bool,
+    #[serde(default)]
+    pub quality_notice: bool,
     pub chunk_max_chars: usize,
     pub chunk_max_tokens: usize,
     #[serde(default = "default_chunk_merge_peers")]
@@ -1322,6 +1326,7 @@ impl Default for Options {
             export_chunks: false,
             export_audit: false,
             strict_quality: false,
+            quality_notice: false,
             chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             chunk_merge_peers: true,
@@ -1352,6 +1357,7 @@ impl Options {
             "export_chunks": self.export_chunks,
             "export_audit": self.export_audit,
             "strict_quality": self.strict_quality,
+            "quality_notice": self.quality_notice,
             "chunk_max_chars": self.chunk_max_chars,
             "chunk_max_tokens": self.chunk_max_tokens,
             "chunk_merge_peers": self.chunk_merge_peers,

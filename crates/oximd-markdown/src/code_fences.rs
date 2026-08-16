@@ -695,15 +695,17 @@ fn malformed_fence_payload(line: &str) -> Option<String> {
     (!payload.is_empty()).then(|| payload.to_string())
 }
 
+const UNTITLED_INDEX_LEVEL: usize = 2;
+
 pub(crate) fn drop_code_fences_in_backmatter_index(text: &str) -> String {
     let mut out = Vec::new();
-    let mut in_index = false;
+    let mut index_level: Option<usize> = None;
     let mut in_code = false;
 
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("```") {
-            if !in_index {
+            if index_level.is_none() {
                 in_code = !in_code;
                 out.push(line.to_string());
             }
@@ -713,13 +715,13 @@ pub(crate) fn drop_code_fences_in_backmatter_index(text: &str) -> String {
             if let Some((level, body)) = parse_markdown_heading_line(trimmed) {
                 let body_lower = strip_markdown_probe_chars(body).to_ascii_lowercase();
                 if is_backmatter_heading(body_lower.as_str()) {
-                    in_index = true;
-                } else if in_index && level <= 2 {
-                    in_index = false;
+                    index_level = Some(level);
+                } else if index_level.is_some_and(|index| level <= index) {
+                    index_level = None;
                 }
             } else if is_backmatter_title(&strip_markdown_probe_chars(trimmed).to_ascii_lowercase())
             {
-                in_index = true;
+                index_level = Some(UNTITLED_INDEX_LEVEL);
             }
         }
         out.push(line.to_string());
@@ -764,15 +766,14 @@ fn is_backmatter_title(text: &str) -> bool {
 }
 
 fn is_backmatter_heading(text: &str) -> bool {
-    let normalized = text.trim();
-    normalized == "index"
-        || normalized.starts_with("index ")
-        || normalized.starts_with("index:")
-        || normalized == "glossary"
-        || normalized.starts_with("glossary ")
-        || normalized.starts_with("glossary:")
+    let normalized = text.trim().trim_end_matches(':');
+    matches!(normalized, "index" | "glossary")
+        || normalized.starts_with("index of ")
+        || normalized
+            .strip_prefix("index ")
+            .is_some_and(|letter| letter.chars().count() == 1)
+        || normalized.starts_with("glossary of ")
         || normalized.ends_with(" index")
-        || normalized.contains("syntax index")
 }
 
 fn buffer_looks_like_wrapped_prose(lines: &[String]) -> bool {

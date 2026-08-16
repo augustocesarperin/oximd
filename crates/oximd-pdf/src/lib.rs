@@ -1,3 +1,4 @@
+use lopdf::LoadOptions;
 use oximd_core::Error;
 
 mod content_stream;
@@ -27,28 +28,39 @@ pub use tables::{
 };
 pub use unicode::is_monospace_font_name;
 
-pub fn load_document_repairing(input_pdf: &str) -> Result<lopdf::Document, Error> {
-    let data = std::fs::read(input_pdf).map_err(|err| Error::opening(input_pdf, err))?;
-    if !has_pdf_header(&data) {
-        return Err(Error::NotPdf);
+pub fn open_document(input_pdf: &str, password: Option<&str>) -> Result<lopdf::Document, Error> {
+    let doc = load_document(input_pdf, password)?;
+    if doc.is_encrypted() {
+        return Err(Error::PasswordRequired);
     }
-    let mut doc = lopdf::Document::load_mem(&data).or_else(|err| {
-        repair::rebuild_cross_reference(&data)
-            .and_then(|repaired| lopdf::Document::load_mem(&repaired).ok())
-            .ok_or_else(|| Error::Damaged(err.to_string()))
-    })?;
-    if !doc.is_encrypted() {
-        repair::pin_compressed_objects(&mut doc);
+    if doc.page_iter().next().is_none() {
+        return Err(Error::Damaged("no page could be read".into()));
     }
     Ok(doc)
 }
 
-pub fn open_document(input_pdf: &str, password: Option<&str>) -> Result<lopdf::Document, Error> {
-    let mut doc = load_document_repairing(input_pdf)?;
-    if doc.is_encrypted() {
-        let password = password.unwrap_or_default();
-        doc.decrypt(password.as_bytes())
-            .map_err(|err| decryption_error(err, password.is_empty()))?;
+fn load_document(input_pdf: &str, password: Option<&str>) -> Result<lopdf::Document, Error> {
+    let data = std::fs::read(input_pdf).map_err(|err| Error::opening(input_pdf, err))?;
+    if !has_pdf_header(&data) {
+        return Err(Error::NotPdf);
+    }
+    let parse = |bytes: &[u8]| match password {
+        Some(password) => {
+            lopdf::Document::load_mem_with_options(bytes, LoadOptions::with_password(password))
+        }
+        None => lopdf::Document::load_mem(bytes),
+    };
+    let mut doc = match parse(&data) {
+        Ok(doc) => doc,
+        Err(err @ (lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_))) => {
+            return Err(decryption_error(err, password.is_none_or(str::is_empty)));
+        }
+        Err(err) => repair::rebuild_cross_reference(&data)
+            .and_then(|repaired| parse(&repaired).ok())
+            .ok_or_else(|| Error::Damaged(err.to_string()))?,
+    };
+    if !doc.is_encrypted() {
+        repair::pin_compressed_objects(&mut doc);
     }
     Ok(doc)
 }
@@ -56,10 +68,14 @@ pub fn open_document(input_pdf: &str, password: Option<&str>) -> Result<lopdf::D
 fn decryption_error(err: lopdf::Error, no_password: bool) -> Error {
     use lopdf::encryption::DecryptionError as Cause;
     match err {
-        lopdf::Error::Decryption(Cause::IncorrectPassword) if no_password => {
+        lopdf::Error::InvalidPassword | lopdf::Error::Decryption(Cause::IncorrectPassword)
+            if no_password =>
+        {
             Error::PasswordRequired
         }
-        lopdf::Error::Decryption(Cause::IncorrectPassword) => Error::WrongPassword,
+        lopdf::Error::InvalidPassword | lopdf::Error::Decryption(Cause::IncorrectPassword) => {
+            Error::WrongPassword
+        }
         lopdf::Error::Decryption(
             Cause::UnsupportedEncryption | Cause::InvalidKeyLength | Cause::InvalidRevision,
         ) => Error::UnsupportedEncryption,

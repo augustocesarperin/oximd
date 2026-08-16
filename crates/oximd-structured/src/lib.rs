@@ -163,68 +163,90 @@ pub fn estimate_document_output_capacities_records(
     (markdown, json, chunks)
 }
 
+pub const SAME_STYLE_SIZE_RATIO: f64 = 1.05;
+
+struct SizeCluster {
+    smallest: f64,
+    size: f64,
+    weight: usize,
+    pages: std::collections::BTreeSet<usize>,
+}
+
 pub fn build_document_profile_from_structured_records(
     pages: &[StructuredPageRecord],
     body_sizes: &[f64],
     max_heading_levels: usize,
 ) -> (f64, Vec<f64>) {
-    let mut font_sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
-    for page in pages {
+    let mut weighted_sizes: Vec<(f64, usize, usize)> = Vec::new();
+    for (page_index, page) in pages.iter().enumerate() {
         for block in page {
             for (line, size) in block.raw_lines.iter().zip(block.line_sizes.iter()) {
                 let line = line.trim();
-                if line.is_empty() || *size <= 0.0 {
-                    continue;
+                if !line.is_empty() && *size > 0.0 {
+                    weighted_sizes.push((*size, line.chars().count(), page_index));
                 }
-                let rounded = size.round() as i32;
-                let entry = font_sizes.entry(rounded).or_insert(0usize);
-                *entry += line.chars().count();
             }
         }
     }
 
-    let fallback_sizes: Vec<f64> = body_sizes
+    let mut fallback_sizes: Vec<f64> = body_sizes
         .iter()
         .copied()
         .filter(|size| *size > 0.0)
         .collect();
-    let fallback_body = if fallback_sizes.is_empty() {
-        11.0
-    } else {
-        let mut sorted = fallback_sizes;
-        sorted.sort_by(|a, b| a.total_cmp(b));
-        let mid = sorted.len() / 2;
-        if sorted.len() % 2 == 1 {
-            sorted[mid]
-        } else {
-            0.5 * (sorted[mid - 1] + sorted[mid])
-        }
+    fallback_sizes.sort_by(f64::total_cmp);
+    let fallback_body = match fallback_sizes.len() {
+        0 => 11.0,
+        len if len % 2 == 1 => fallback_sizes[len / 2],
+        len => 0.5 * (fallback_sizes[len / 2 - 1] + fallback_sizes[len / 2]),
     };
 
-    if font_sizes.is_empty() {
-        return (fallback_body, Vec::new());
-    }
-
-    let dominant_size = font_sizes
+    let clusters = size_clusters(weighted_sizes);
+    let Some(dominant) = clusters
         .iter()
-        .max_by(|(left_size, left_weight), (right_size, right_weight)| {
-            left_weight
-                .cmp(right_weight)
-                .then_with(|| left_size.cmp(right_size))
-        })
-        .map(|(size, _)| *size)
-        .unwrap_or(fallback_body.round() as i32);
+        .max_by(|a, b| a.weight.cmp(&b.weight).then(a.size.total_cmp(&b.size)))
+    else {
+        return (fallback_body, Vec::new());
+    };
 
-    let body_size = fallback_body.round().max(dominant_size as f64);
-    let mut heading_sizes: Vec<f64> = font_sizes
-        .keys()
-        .filter(|size| (**size as f64) > body_size)
-        .map(|size| *size as f64)
+    let recurring = pages.len().min(2);
+    let body_size = fallback_body.max(dominant.size);
+    let mut heading_sizes: Vec<f64> = clusters
+        .iter()
+        .filter(|cluster| cluster.pages.len() >= recurring)
+        .filter(|cluster| cluster.smallest > body_size * SAME_STYLE_SIZE_RATIO)
+        .map(|cluster| cluster.size)
         .collect();
     heading_sizes.sort_by(|a, b| b.total_cmp(a));
     heading_sizes.truncate(max_heading_levels);
 
     (body_size, heading_sizes)
+}
+
+fn size_clusters(mut weighted_sizes: Vec<(f64, usize, usize)>) -> Vec<SizeCluster> {
+    weighted_sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut clusters: Vec<SizeCluster> = Vec::new();
+    let mut weighted_sum = 0.0;
+    for (size, weight, page) in weighted_sizes {
+        match clusters.last_mut() {
+            Some(cluster) if size <= cluster.smallest * SAME_STYLE_SIZE_RATIO => {
+                cluster.weight += weight;
+                cluster.pages.insert(page);
+                weighted_sum += size * weight as f64;
+                cluster.size = weighted_sum / cluster.weight.max(1) as f64;
+            }
+            _ => {
+                weighted_sum = size * weight as f64;
+                clusters.push(SizeCluster {
+                    smallest: size,
+                    size,
+                    weight,
+                    pages: std::collections::BTreeSet::from([page]),
+                });
+            }
+        }
+    }
+    clusters
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "question-titles-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "aligned-tables-tex-bold-v1";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -43,6 +43,9 @@ struct Args {
     /// Convert again instead of reusing a cached result
     #[arg(long)]
     no_cache: bool,
+    /// Print how long each conversion phase takes
+    #[arg(short, long)]
+    verbose: bool,
     /// OCR no pages, only pages without usable text, or every page
     #[arg(long, default_value = "off", value_parser = ["off", "auto", "force"])]
     ocr: String,
@@ -106,6 +109,10 @@ struct Args {
     /// Fail when the audit says the result needs review
     #[arg(long)]
     strict_quality: bool,
+    /// Start the Markdown with the audit's warning when the result needs review
+    /// (pages that need OCR are always flagged)
+    #[arg(long)]
+    quality_notice: bool,
     /// Fail when the chunks are not ready to embed
     #[arg(long)]
     strict_embed: bool,
@@ -153,6 +160,9 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode, String> {
     let args = Args::parse();
+    if args.verbose {
+        std::env::set_var("OXIMD_PHASE_TIMINGS", "1");
+    }
 
     let setup_command = args.input.as_deref() == Some("setup") && !Path::new("setup").exists();
     if args.setup || setup_command {
@@ -321,6 +331,7 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         options.chunk_merge_peers = !args.no_chunk_merge_peers;
         options.export_audit = args.export_audit;
         options.strict_quality = args.strict_quality;
+        options.quality_notice = args.quality_notice;
         options.strict_embed = args.strict_embed;
         options.ai_rag = args.ai_rag;
         if args.ai_rag {

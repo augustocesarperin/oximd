@@ -131,6 +131,21 @@ fn repair_bullet_list_prose_line(line: &str) -> String {
     format!("{leading}{marker} {body}")
 }
 
+fn unescaped_pipe_cells(row: &str) -> Vec<&str> {
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut escaped = false;
+    for (index, ch) in row.char_indices() {
+        if ch == '|' && !escaped {
+            cells.push(&row[start..index]);
+            start = index + 1;
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    cells.push(&row[start..]);
+    cells
+}
+
 fn repair_existing_markdown_table_line(line: &str) -> String {
     let trimmed = line.trim();
     if trimmed
@@ -142,9 +157,10 @@ fn repair_existing_markdown_table_line(line: &str) -> String {
 
     let leading_pipe = trimmed.starts_with('|');
     let trailing_pipe = trimmed.ends_with('|');
-    let core = trimmed.trim_matches('|');
-    let cells: Vec<String> = core
-        .split('|')
+    let core = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let core = core.strip_suffix('|').unwrap_or(core);
+    let cells: Vec<String> = unescaped_pipe_cells(core)
+        .into_iter()
         .map(|cell| {
             repair_markdown_table_cell_overrepairs(
                 normalize_spaces(&tighten_punctuation_spacing(cell.trim())).as_str(),

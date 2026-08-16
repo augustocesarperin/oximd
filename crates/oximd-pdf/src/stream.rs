@@ -61,23 +61,23 @@ fn filter_params(dict: &Dictionary, count: usize) -> Vec<Option<&Dictionary>> {
 }
 
 fn apply_filter(
-    name: &str,
+    name: &[u8],
     data: &[u8],
     params: Option<&Dictionary>,
     cap: usize,
 ) -> Option<Vec<u8>> {
     let decoded = match name {
-        "FlateDecode" | "Fl" => {
+        b"FlateDecode" | b"Fl" => {
             let inflated = inflate(data, cap);
             if inflated.is_empty() && !data.is_empty() {
                 return None;
             }
             undo_predictor(inflated, params)
         }
-        "LZWDecode" | "LZW" => undo_predictor(lzw(data, early_change(params), cap), params),
-        "ASCII85Decode" | "A85" => ascii85(data),
-        "ASCIIHexDecode" | "AHx" => ascii_hex(data),
-        "RunLengthDecode" | "RL" => run_length(data, cap),
+        b"LZWDecode" | b"LZW" => undo_predictor(lzw(data, early_change(params), cap), params),
+        b"ASCII85Decode" | b"A85" => ascii85(data),
+        b"ASCIIHexDecode" | b"AHx" => ascii_hex(data),
+        b"RunLengthDecode" | b"RL" => run_length(data, cap),
         _ => return None,
     };
     Some(decoded)

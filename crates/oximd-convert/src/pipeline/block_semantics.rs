@@ -282,13 +282,7 @@ pub(in crate::pipeline) fn classify_block_native(
     }
     if let Some(candidate) = heading_candidate {
         let heading_level = explicit_heading_level.unwrap_or_else(|| {
-            resolve_heading_level_native(
-                avg_line_size,
-                page_body_size,
-                profile_body_size,
-                profile_heading_sizes,
-                heading_by_caps,
-            )
+            resolve_heading_level_native(avg_line_size, page_body_size, profile_heading_sizes)
         });
         let source =
             heading_source_for_explicit(explicit_heading_level, candidate.joined_text.as_str())
@@ -438,6 +432,7 @@ fn set_auxiliary_table_semantics(semantics: &mut BlockSemanticsNative, kind: Blo
     semantics.heading_level = None;
     semantics.heading_text = None;
     semantics.heading_line_count = 0;
+    semantics.heading_source = None;
 }
 
 fn is_table_caption_candidate_native(text: &str) -> bool {
@@ -466,6 +461,7 @@ fn is_table_caption_candidate_native(text: &str) -> bool {
             | "figura"
             | "imagem"
             | "grafico"
+            | "gráfico"
     )
 }
 
@@ -527,9 +523,9 @@ mod tests {
     #[test]
     fn a_list_item_may_wrap_onto_lines_without_a_marker() {
         assert!(is_list_block_native(&lines(&[
-            "• Rust will auto-dereference in some cases, in particular",
-            "when invoking methods.",
-            "• Explicit referencing is required otherwise.",
+            "• The parser trims each field in most cases, in particular",
+            "when reading headers.",
+            "• Explicit trimming is needed otherwise.",
         ])));
         assert!(is_list_block_native(&lines(&[
             "2. Run the tests before you push, and fix every",
@@ -645,13 +641,13 @@ mod tests {
     fn a_bold_margin_note_inside_a_sentence_stays_a_paragraph() {
         let page = vec![
             block(
-                &["This section describes heuristics that reveal responsibili-"],
+                &["This part lists the checks that reveal hidden depen-"],
                 false,
                 2.0,
             ),
             block(&["Seeing"], true, 2.0),
             block(
-                &["ties in existing code, which we only uncover."],
+                &["dencies in a project, which we later remove."],
                 false,
                 2.0,
             ),

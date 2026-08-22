@@ -680,3 +680,24 @@ fn space_aligned_columns_are_a_table_unless_the_block_is_code() {
     assert!(detect_line_table_grid(&aligned_block(false)).is_some());
     assert!(detect_line_table_grid(&aligned_block(true)).is_none());
 }
+
+#[test]
+fn a_pipe_table_keeps_empty_cells_and_drops_its_separator_row() {
+    let lines = vec![
+        "| Name | Note | Size |".to_string(),
+        "|------|:----:|------|".to_string(),
+        "| Alpha |  | 10 |".to_string(),
+        "| Bravo | kept | 20 |".to_string(),
+    ];
+    let grid = detect_table_grid_from_lines(lines.as_slice()).expect("pipe table");
+    assert_eq!(grid.len(), 3);
+    assert_eq!(grid[1], ["Alpha", "", "10"]);
+}
+
+#[test]
+fn gap_columns_line_up_after_accented_letters() {
+    let segments = split_line_into_gap_segments("Configuração   10   x");
+    let plain = split_line_into_gap_segments("Configuracao   10   x");
+    let starts = |segments: &[GapCellSegment]| segments.iter().map(|s| s.start).collect::<Vec<_>>();
+    assert_eq!(starts(&segments), starts(&plain));
+}

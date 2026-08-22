@@ -20,14 +20,11 @@ use oximd_document::{
     export_pdf_images as export_pdf_images_crate,
 };
 use oximd_layout::{LayoutSpan, XYCutStrategy, layout_span_from_points};
-use oximd_markdown::{
-    FinalizeMarkdownOptions,
-    finalize_markdown_output_with_options as finalize_markdown_output_with_options_crate,
-    repair_plain_text_for_structured_output as repair_plain_text_for_structured_output_crate,
-};
+use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_titles};
 use oximd_structured::{
+    ChunkOptions, StructuredExport,
     build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate,
-    export_structured_document_with_chunk_controls as export_structured_document_with_chunk_controls_crate,
+    export_structured_document,
 };
 use oximd_transform::apply_document_transform_records as apply_document_transform_records_crate;
 use rayon::prelude::*;
@@ -245,6 +242,7 @@ struct CompiledDocumentOutputs {
     audit_text: Option<String>,
     audit: Option<DocumentAudit>,
     large_document_scale: bool,
+    heading_titles: Vec<String>,
 }
 
 struct StructuredCompileRequest<'a> {
@@ -304,7 +302,6 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         None
     };
     let ocr_mode = request.options.ocr_mode.to_ascii_lowercase();
-    let probe_pages = default_probe_pages(&request.options);
     let paths = ConvertPathsBorrowed {
         output_md: request.paths.output_md.as_str(),
         output_json,
@@ -326,7 +323,6 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         request.pdf_password.as_deref(),
         paths,
         &request.options,
-        probe_pages,
     )
 }
 
@@ -363,7 +359,10 @@ pub fn read_path(request: &ReadRequest) -> Result<String, Error> {
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned()),
         },
-        options: request.options.clone(),
+        options: oximd_core::Options {
+            export_images: false,
+            ..request.options.clone()
+        },
     };
     let result = convert_path(&convert_request);
     let _ = fs::remove_dir_all(&temp_dir);
@@ -381,7 +380,7 @@ fn should_remove_repeating_edges(options: &oximd_core::Options) -> bool {
 }
 
 fn should_compile_sidecar_analysis(options: &oximd_core::Options) -> bool {
-    options.export_json || options.export_chunks || options.export_audit
+    options.export_json || options.export_chunks || options.export_audit || options.strict_embed
 }
 
 fn default_probe_pages(options: &oximd_core::Options) -> usize {
@@ -389,13 +388,21 @@ fn default_probe_pages(options: &oximd_core::Options) -> usize {
 }
 
 fn native_temp_dir_impl(prefix: &str) -> Result<PathBuf, Error> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("{prefix}_{}_{}", std::process::id(), nonce));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
+    loop {
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("{prefix}_{}_{nonce}_{serial}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 fn extract_native_document_with_text_fallback(
@@ -443,13 +450,16 @@ fn extract_pdftotext_document_bundle(
         return Err(Error::Conversion(detail));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let pages = text
-        .split('\u{000c}')
+    let mut pieces: Vec<&str> = text.split('\u{000c}').collect();
+    if pieces.last().is_some_and(|piece| piece.trim().is_empty()) {
+        pieces.pop();
+    }
+    let pages = pieces
+        .into_iter()
         .take(limit)
         .map(pdftotext_page_to_structured_blocks)
-        .filter(|page| !page.is_empty())
         .collect::<Vec<_>>();
-    if pages.is_empty() {
+    if pages.iter().all(Vec::is_empty) {
         return Err("pdftotext produced no extractable text".into());
     }
     Ok(pages)
@@ -649,6 +659,7 @@ fn compile_prepared_document_outputs(
             audit_text: None,
             audit: Some(audit),
             large_document_scale,
+            heading_titles: outline_titles(pdf_outline),
         });
     }
 
@@ -657,7 +668,7 @@ fn compile_prepared_document_outputs(
     } else {
         None
     };
-    if !options.export_json && !options.export_chunks {
+    if !options.export_json && !options.export_chunks && !options.strict_embed {
         return Ok(CompiledDocumentOutputs {
             markdown,
             json_text: None,
@@ -665,6 +676,7 @@ fn compile_prepared_document_outputs(
             audit_text,
             audit: Some(audit),
             large_document_scale,
+            heading_titles: outline_titles(pdf_outline),
         });
     }
     let page_routing = classify_page_routing_records(processed.as_slice(), Some(&audit));
@@ -685,12 +697,17 @@ fn compile_prepared_document_outputs(
         audit: Some(audit.clone()),
         pdf_outline,
     })?;
-    let (json_text, chunks_text) = export_structured_document_with_chunk_controls_crate(
+    let StructuredExport {
+        json: json_text,
+        chunks: chunks_text,
+    } = export_structured_document(
         &artifacts.document,
-        options.chunk_max_chars,
-        options.chunk_max_tokens,
-        options.ai_rag,
-        options.chunk_merge_peers,
+        &ChunkOptions {
+            max_chars: options.chunk_max_chars,
+            max_tokens: options.chunk_max_tokens,
+            rag: options.ai_rag,
+            merge_peers: options.chunk_merge_peers,
+        },
     )
     .map_err(|err| err.to_string())?;
     if let Some(error) = strict_embed_error(chunks_text.as_str(), options) {
@@ -703,7 +720,15 @@ fn compile_prepared_document_outputs(
         audit_text,
         audit: Some(audit),
         large_document_scale,
+        heading_titles: outline_titles(pdf_outline),
     })
+}
+
+fn outline_titles(pdf_outline: &[oximd_pdf::PdfOutlineEntry]) -> Vec<String> {
+    pdf_outline
+        .iter()
+        .map(|entry| entry.title.clone())
+        .collect()
 }
 
 fn compile_extracted_document_outputs_for_request(
@@ -851,7 +876,7 @@ pub fn inspect_layout_path(
                     id: block.id.clone(),
                     page: block.page,
                     block: block.block,
-                    kind: block.kind.clone(),
+                    kind: block.kind,
                     text: block.text.clone(),
                     text_chars: block.text.chars().count(),
                     raw_lines: block.lines.iter().map(|line| line.text.clone()).collect(),
@@ -970,6 +995,7 @@ fn write_outputs(
         audit_text,
         audit,
         large_document_scale,
+        heading_titles,
     } = outputs;
     let image_refs = if options.export_images {
         export_pdf_images_crate(
@@ -983,7 +1009,7 @@ fn write_outputs(
         Vec::new()
     };
     let phase = Instant::now();
-    let mut finalized = finalize_markdown_output_with_options_crate(
+    let mut finalized = finalize_markdown_output_with_titles(
         &markdown,
         options.defragment_short,
         options.orphan_max_len,
@@ -991,6 +1017,7 @@ fn write_outputs(
             options.content_mode.as_str(),
             large_document_scale,
         ),
+        &heading_titles,
     );
     log_phase_timing("finalize.render_crate", phase);
     finalized = apply_format_independent_cleanups(finalized.as_str());
@@ -1043,10 +1070,30 @@ fn remove_stale_image_assets(output_md: &str) -> Result<(), Error> {
     let Some(assets_dir) = image_assets_dir_for_markdown(output_md) else {
         return Ok(());
     };
-    if assets_dir.is_dir() {
-        fs::remove_dir_all(&assets_dir)?;
+    let Ok(entries) = fs::read_dir(&assets_dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(is_exported_image_name) {
+            fs::remove_file(entry.path())?;
+        }
     }
+    let _ = fs::remove_dir(&assets_dir);
     Ok(())
+}
+
+fn is_exported_image_name(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let digits =
+        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    matches!(extension, "png" | "jpg" | "jpx")
+        && stem
+            .strip_prefix("img_")
+            .and_then(|rest| rest.split_once('_'))
+            .is_some_and(|(page, index)| digits(page, 3) && digits(index, 2))
 }
 
 fn image_assets_dir_for_markdown(output_md: &str) -> Option<PathBuf> {

@@ -8,13 +8,12 @@ use super::audit::{
     normalize_document_audit_confidence,
 };
 use super::page_router::{ensure_page_router_audit, ocr_page_indexes_from_router};
-use super::reading_order::extract_native_document_from_pdf_path;
 use super::{
     ConvertPathsBorrowed, compile_extracted_document_outputs_for_request,
     compile_extracted_document_outputs_for_request_with_outline,
     compile_pdf_document_outputs_from_path_to_files, compile_prepared_document_outputs,
-    default_probe_pages, native_temp_dir_impl, prepare_document_records,
-    should_compile_sidecar_analysis, write_outputs,
+    default_probe_pages, extract_native_document_with_text_fallback, native_temp_dir_impl,
+    prepare_document_records, should_compile_sidecar_analysis, write_outputs,
 };
 use crate::extraction::ocr::{
     TesseractExtractionOptions, extract_selected_tesseract_pages_from_pdf_path,
@@ -26,7 +25,6 @@ pub(super) fn compile_pdf_document_outputs_with_ocr_backend_from_path_to_files(
     pdf_password: Option<&str>,
     paths: ConvertPathsBorrowed<'_>,
     options: &oximd_core::Options,
-    probe_pages: usize,
 ) -> Result<String, Error> {
     match options.ocr_backend.as_str() {
         "auto" | "tesseract" => compile_pdf_document_outputs_with_tesseract_from_path_to_files(
@@ -34,7 +32,6 @@ pub(super) fn compile_pdf_document_outputs_with_ocr_backend_from_path_to_files(
             pdf_password,
             paths,
             options,
-            probe_pages,
         ),
         other => Err(format!("unsupported OCR backend: {other}").into()),
     }
@@ -45,7 +42,6 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
     pdf_password: Option<&str>,
     paths: ConvertPathsBorrowed<'_>,
     options: &oximd_core::Options,
-    probe_pages: usize,
 ) -> Result<String, Error> {
     let mode = options.ocr_mode.to_ascii_lowercase();
     if mode == "auto" {
@@ -57,13 +53,7 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
         );
     }
 
-    let use_ocr = match mode.as_str() {
-        "off" => false,
-        "force" | "tesseract" => true,
-        "auto" => needs_ocr_probe_crate(input_pdf, pdf_password, probe_pages)?,
-        _ => false,
-    };
-    if !use_ocr {
+    if !matches!(mode.as_str(), "force" | "tesseract") {
         return compile_pdf_document_outputs_from_path_to_files(
             input_pdf,
             pdf_password,
@@ -191,13 +181,14 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         page_signals: page_images,
         outline: pdf_outline,
         struct_tree_used,
-    } = extract_native_document_from_pdf_path(input_pdf, pdf_password, options.preview_only)?;
-    let prepared = prepare_document_records(native_pages.clone(), options)?;
+    } = extract_native_document_with_text_fallback(input_pdf, pdf_password, options.preview_only)?;
+    let mut prepared = prepare_document_records(native_pages.clone(), options)?;
+    prepared.page_images = page_images.clone();
     let mut audit = build_document_audit_records_with_images(
         prepared.transformed.as_slice(),
         prepared.body_sizes.as_slice(),
         None,
-        &page_images,
+        &prepared.page_images,
     );
     normalize_document_audit_confidence(&mut audit);
     ensure_page_router_audit(&mut audit);

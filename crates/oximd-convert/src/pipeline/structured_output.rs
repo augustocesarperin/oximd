@@ -11,7 +11,6 @@ use super::block_semantics::{
 };
 use super::markdown_finalization::{
     compact_non_whitespace, rebuild_structured_line_text_from_spans,
-    repair_residual_literal_splits_for_structured_text,
     should_insert_space_between_structured_span_text,
 };
 use super::page_router::{
@@ -82,12 +81,14 @@ pub(super) fn structured_plan_from_records_with_flags(
     caps_to_headings: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
 ) -> (StructuredPlanPages, bool) {
-    let (profile_body_size, profile_heading_sizes) =
-        build_document_profile_from_structured_records_crate(
-            pages,
-            page_body_sizes,
-            max_heading_levels,
-        );
+    let oximd_structured::SizeProfile {
+        body_size: profile_body_size,
+        heading_sizes: profile_heading_sizes,
+    } = build_document_profile_from_structured_records_crate(
+        pages,
+        page_body_sizes,
+        max_heading_levels,
+    );
 
     let mut all_page_semantics: Vec<Vec<BlockSemanticsNative>> = pages
         .par_iter()
@@ -166,9 +167,7 @@ pub(super) fn structured_plan_from_records_with_flags(
                     block,
                     semantics,
                     page_body_size,
-                    profile_body_size,
                     &profile_heading_sizes,
-                    caps_to_headings,
                     &repeated_heading_styles,
                 ) {
                     *semantics = promoted;
@@ -204,18 +203,13 @@ pub(super) fn structured_plan_from_records_with_flags(
     );
     tagged_roles::apply_tagged_heading_roles(pages, &mut all_page_semantics);
     let outline_applied = outline_applied_count > 0;
-    let _prose_demoted = outline_hierarchy::late_demote_unanchored_prose_headings(
+    outline_hierarchy::late_demote_unanchored_prose_headings(
         pages,
         &mut all_page_semantics,
         page_body_sizes,
     );
-    let _redundant_numbering_demoted =
-        outline_hierarchy::late_demote_numbering_covered_by_bookmarks(
-            pages,
-            &mut all_page_semantics,
-        );
-    let _furniture_demoted =
-        outline_hierarchy::late_demote_furniture_style_headings(pages, &mut all_page_semantics);
+    outline_hierarchy::late_demote_numbering_covered_by_bookmarks(pages, &mut all_page_semantics);
+    outline_hierarchy::late_demote_furniture_style_headings(pages, &mut all_page_semantics);
 
     let code_font_known = document_sets_code_in_monospace(pages);
     for (page, page_semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
@@ -328,22 +322,13 @@ pub(super) fn build_structured_block_output_records(
         .lines
         .iter()
         .map(|line| {
-            let exact_positioned_text = line.has_exact_positioned_text();
             let mut output = StructuredLineOut {
-                text: if exact_positioned_text {
-                    line.text.clone()
-                } else {
-                    repair_residual_literal_splits_for_structured_text(line.text.as_str())
-                },
+                text: line.text.clone(),
                 spans: line
                     .spans
                     .iter()
                     .map(|span| StructuredSpanOut {
-                        text: if exact_positioned_text {
-                            span.text.clone()
-                        } else {
-                            repair_residual_literal_splits_for_structured_text(span.text.as_str())
-                        },
+                        text: span.text.clone(),
                         size: span.size,
                         bold: span.bold,
                         italic: span.italic,
@@ -362,7 +347,7 @@ pub(super) fn build_structured_block_output_records(
         .collect();
 
     let mut export_text = if line_outputs.is_empty() {
-        repair_residual_literal_splits_for_structured_text(block.text.as_str())
+        block.text.clone()
     } else {
         line_outputs
             .iter()
@@ -373,27 +358,22 @@ pub(super) fn build_structured_block_output_records(
     let mut export_heading_line_count = *heading_line_count;
     if *kind == BlockKind::Heading {
         if let Some(title) = heading_text.as_ref() {
-            let cleaned = repair_residual_literal_splits_for_structured_text(title.as_str());
-            if !cleaned.is_empty()
-                && (cleaned.chars().count() + 24 < export_text.chars().count()
-                    || export_text.contains('\n')
-                    || cleaned != export_text)
-            {
+            if !title.is_empty() && *title != export_text {
                 let size = block.line_sizes.first().copied().unwrap_or(12.0);
                 let heading_lines = match *heading_line_count {
                     0 => line_outputs.len(),
                     count => count.min(line_outputs.len()),
                 };
                 let tail = line_outputs.split_off(heading_lines);
-                export_text = std::iter::once(cleaned.as_str())
+                export_text = std::iter::once(title.as_str())
                     .chain(tail.iter().map(|line| line.text.as_str()))
                     .collect::<Vec<_>>()
                     .join("\n");
                 export_heading_line_count = 1;
                 line_outputs = std::iter::once(StructuredLineOut {
-                    text: cleaned.clone(),
+                    text: title.clone(),
                     spans: vec![StructuredSpanOut {
-                        text: cleaned,
+                        text: title.clone(),
                         size,
                         bold: false,
                         italic: false,
@@ -416,14 +396,14 @@ pub(super) fn build_structured_block_output_records(
         id: format!("p{}-b{}", page_index + 1, block.index + 1),
         page: page_index + 1,
         block: block.index + 1,
-        kind: kind.as_str().to_string(),
+        kind: *kind,
         text: export_text,
         lines: line_outputs,
         heading_level: *heading_level,
         heading_line_count: export_heading_line_count,
         bbox: block.bbox.map(|(x0, y0, x1, y1)| vec![x0, y0, x1, y1]),
         table: block.table_grid.as_ref().map(|grid| StructuredTableOut {
-            grid: repair_structured_table_grid_records(grid),
+            grid: grid.clone(),
             table_type: block.table_type.clone(),
             score: block.table_score,
         }),
@@ -490,16 +470,6 @@ fn region_for_semantics_kind(kind: BlockKind) -> &'static str {
     }
 }
 
-fn repair_structured_table_grid_records(grid: &[Vec<String>]) -> Vec<Vec<String>> {
-    grid.iter()
-        .map(|row| {
-            row.iter()
-                .map(|cell| repair_residual_literal_splits_for_structured_text(cell.as_str()))
-                .collect()
-        })
-        .collect()
-}
-
 pub(super) fn build_document_outline_from_structured_pages(
     pages: &[StructuredPageOut],
 ) -> Vec<StructuredOutlineEntryOut> {
@@ -507,12 +477,10 @@ pub(super) fn build_document_outline_from_structured_pages(
 
     for page in pages {
         for block in &page.blocks {
-            if block.kind != BlockKind::Heading.as_str() {
+            if block.kind != BlockKind::Heading {
                 continue;
             }
-            if block.region.as_deref() == Some("furniture")
-                || block.kind == BlockKind::Furniture.as_str()
-            {
+            if block.region.as_deref() == Some("furniture") {
                 continue;
             }
             let heading_level = block
@@ -624,8 +592,7 @@ pub(super) fn compile_structured_document_records(
         .iter()
         .flat_map(|page| page.blocks.iter())
         .filter(|block| {
-            block.region.as_deref() == Some("furniture")
-                || block.kind == BlockKind::Furniture.as_str()
+            block.region.as_deref() == Some("furniture") || block.kind == BlockKind::Furniture
         })
         .count();
     let mut audit = audit;

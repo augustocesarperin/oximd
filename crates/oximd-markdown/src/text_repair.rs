@@ -10,6 +10,7 @@ use super::{
 use oximd_core::StructuredLineRecord;
 
 use crate::heading_markdown::parse_markdown_heading_line;
+use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
 pub(crate) fn escape_markdown_text(text: &str) -> String {
     let mut out = String::new();
@@ -38,16 +39,45 @@ pub(crate) fn normalize_punctuation_text(text: &str) -> String {
 pub(crate) fn linkify_urls_text(text: &str) -> String {
     URL_RE
         .replace_all(text, |caps: &regex::Captures| {
-            let url = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
-            if url.starts_with('<') && url.ends_with('>') {
-                url.to_string()
-            } else if url.to_lowercase().starts_with("www.") {
-                format!("<https://{}>", url)
+            let matched = caps.get(0).map(|m| m.as_str()).unwrap_or_default();
+            let (url, after) = matched.split_at(url_length(matched));
+            let url = unescape_markdown_text(url);
+            if url.to_lowercase().starts_with("www.") {
+                format!("<https://{url}>{after}")
             } else {
-                format!("<{}>", url)
+                format!("<{url}>{after}")
             }
         })
         .to_string()
+}
+
+fn url_length(candidate: &str) -> usize {
+    let mut end = candidate.len();
+    while let Some(last) = candidate[..end].chars().last() {
+        let kept = &candidate[..end];
+        let unbalanced_paren = last == ')' && kept.matches('(').count() < kept.matches(')').count();
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"') || unbalanced_paren {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn unescape_markdown_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let escapes_next = ch == '\\'
+            && chars
+                .peek()
+                .is_some_and(|next| "\\`*{[]}<>|".contains(*next));
+        if !escapes_next {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub(crate) fn wrap_inline_text(text: &str, bold: bool, italic: bool) -> String {
@@ -252,8 +282,8 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
                         || STRUCT_PRICE_RE.is_match(current)
                         || line_has_hard_code_signal_for_reflow(prev)
                         || line_has_hard_code_signal_for_reflow(current)
-                        || codeish_orphan_fragment_boundary(prev)
-                        || codeish_orphan_fragment_boundary(current)
+                        || plain_markdown_code_fragment_boundary(prev)
+                        || plain_markdown_code_fragment_boundary(current)
                         || matches!(
                             current.chars().next(),
                             Some('"') | Some('\'') | Some('“') | Some('‘')
@@ -277,51 +307,6 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
     }
 
     out.join("\n")
-}
-
-fn codeish_orphan_fragment_boundary(line: &str) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 180 {
-        return false;
-    }
-    quoted_code_literal_run(trimmed)
-        || short_spaced_dotted_call_fragment(trimmed)
-        || short_raw_literal_or_assignment_fragment(trimmed)
-}
-
-fn quoted_code_literal_run(line: &str) -> bool {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    !tokens.is_empty()
-        && tokens.len() <= 12
-        && tokens
-            .iter()
-            .all(|token| quoted_code_literal_token(token.trim_matches(',')))
-}
-
-fn quoted_code_literal_token(token: &str) -> bool {
-    let Some(inner) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return false;
-    };
-    !inner.is_empty()
-        && inner
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '.'))
-}
-
-fn short_spaced_dotted_call_fragment(line: &str) -> bool {
-    if line.split_whitespace().count() > 8 || !line.contains('.') || !line.contains('(') {
-        return false;
-    }
-    let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
-    line_has_hard_code_signal_for_reflow(compact.as_str())
-}
-
-fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
-    line.split_whitespace().count() <= 8
-        && (line.contains(":=")
-            || line.contains('`')
-            || line.starts_with(')')
-            || line.starts_with('}'))
 }
 
 pub(crate) fn may_have_markdown_heading_page_prefix(text: &str) -> bool {
@@ -507,7 +492,7 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
             safe_join_texts(pending_text)
         };
         if !merged.is_empty() {
-            if exact_spacing && (bold || italic || code) {
+            if (bold || italic || code) && (exact_spacing || !code) {
                 let body = merged.trim();
                 let leading = merged.len() - merged.trim_start().len();
                 let trailing = merged.trim_end().len();
@@ -524,7 +509,7 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
             } else if code {
                 parts.push(decorate(merged.trim()));
             } else {
-                parts.push(decorate(&merged));
+                parts.push(merged);
             }
         }
         pending_text.clear();

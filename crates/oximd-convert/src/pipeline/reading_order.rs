@@ -503,9 +503,6 @@ pub(super) fn extract_native_document_from_pdf_path(
         .map(|page| reorder_structured_page_for_reading(structured_page_from_wire_owned(page)))
         .collect();
     pages = page_furniture::remove_repeated_page_furniture(pages);
-    let phase = std::time::Instant::now();
-    pages = augment_document_with_engine_tables_from_path(input_pdf, pdf_password, pages)?;
-    log_phase_timing("extract.engine_tables", phase);
     document.pages = pages
         .into_iter()
         .map(|page| structured_page_to_wire(page.as_slice()))

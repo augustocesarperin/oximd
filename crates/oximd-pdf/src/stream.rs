@@ -118,7 +118,11 @@ fn lzw(data: &[u8], early_change: bool, cap: usize) -> Vec<u8> {
 }
 
 fn ascii85(data: &[u8]) -> Vec<u8> {
-    let body = data.strip_prefix(b"<~").unwrap_or(data);
+    let start = data
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(data.len());
+    let body = data[start..].strip_prefix(b"<~").unwrap_or(&data[start..]);
     let mut out = Vec::with_capacity(body.len() / 5 * 4 + 4);
     let mut group = [0u8; 5];
     let mut filled = 0;

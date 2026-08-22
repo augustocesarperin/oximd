@@ -8,6 +8,10 @@ pub(crate) fn normalize_spaces(text: &str) -> String {
     for ch in trimmed.chars() {
         push_normalized_text_char(&mut normalized, &mut last_was_space, ch);
     }
+    let kept = normalized.trim();
+    if kept.len() != normalized.len() {
+        normalized = kept.to_string();
+    }
     normalized
 }
 

@@ -29,7 +29,7 @@ pub(in crate::pipeline) fn assemble_adjacent_page_fragments(
     page: StructuredPageRecord,
 ) -> StructuredPageRecord {
     if page.len() < 2 {
-        return reindex_page_blocks(split_shareholding_section_heading_blocks(page));
+        return reindex_page_blocks(page);
     }
 
     let mut merged = Vec::with_capacity(page.len());
@@ -48,38 +48,7 @@ pub(in crate::pipeline) fn assemble_adjacent_page_fragments(
         index += 1;
     }
 
-    reindex_page_blocks(split_shareholding_section_heading_blocks(merged))
-}
-
-pub(in crate::pipeline) fn split_shareholding_section_heading_blocks(
-    page: StructuredPageRecord,
-) -> StructuredPageRecord {
-    let mut split = Vec::with_capacity(page.len());
-    for block in page {
-        if block.table_grid.is_some() || block.table_type.is_some() {
-            split.push(block);
-            continue;
-        }
-
-        let lines = block_lines(&block);
-        if lines.len() > 1
-            && normalize_spaces(lines[0].as_str()) == "2. Non-Institutions"
-            && looks_shareholding_group_label(lines[1].as_str())
-        {
-            let mut heading = rebuild_plain_block_text(&block, "2. Non-Institutions".to_string());
-            heading.index = block.index;
-            split.push(heading);
-            if let Some(mut remainder) = rebuild_block_without_first_line(&block, lines.as_slice())
-            {
-                remainder.index = block.index.saturating_add(1);
-                split.push(remainder);
-            }
-            continue;
-        }
-
-        split.push(block);
-    }
-    split
+    reindex_page_blocks(merged)
 }
 
 pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
@@ -114,9 +83,6 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
     let left_lines = block_lines(left);
     let right_lines = block_lines(right);
     if left_lines.is_empty() || right_lines.is_empty() {
-        return None;
-    }
-    if should_keep_shareholding_section_boundary(left_lines.as_slice(), right_lines.as_slice()) {
         return None;
     }
 
@@ -663,33 +629,6 @@ pub(in crate::pipeline) fn normalized_block_joined_text(lines: &[String]) -> Str
     normalize_spaces(&lines.join(" "))
 }
 
-pub(in crate::pipeline) fn should_keep_shareholding_section_boundary(
-    left_lines: &[String],
-    right_lines: &[String],
-) -> bool {
-    let left_last = left_lines.last().map(|line| normalize_spaces(line));
-    let right_first = right_lines.first().map(|line| normalize_spaces(line));
-    matches!(
-        (left_last.as_deref(), right_first.as_deref()),
-        (Some("2. Non-Institutions"), Some(right)) if looks_shareholding_group_label(right)
-    ) || matches!(
-        (left_last.as_deref(), right_first.as_deref()),
-        (Some(left), Some("2. Non-Institutions")) if looks_shareholding_group_label(left)
-    )
-}
-
-pub(in crate::pipeline) fn looks_shareholding_group_label(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
-    matches!(
-        normalized.as_str(),
-        "a) Bodies Corp."
-            | "a) Bodies Corp"
-            | "b) Individuals"
-            | "c) Others(specify)"
-            | "c) Others (specify)"
-    )
-}
-
 pub(in crate::pipeline) fn looks_short_heading_fragment(text: &str) -> bool {
     let normalized = normalize_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 64 || normalized.contains('.') {
@@ -730,9 +669,9 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
         || looks_letter_spaced_heading_run(right_joined.as_str())
     {
         let collapsed = collapse_spaced_letter_tokens(merged.as_str());
-        return looks_headingish_line_normalized_native(collapsed.as_str())
+        return reads_as_heading(collapsed.as_str())
             || looks_numbered_heading_normalized_native(collapsed.as_str())
-            || looks_headingish_line_normalized_native(merged.as_str());
+            || reads_as_heading(merged.as_str());
     }
 
     if !looks_short_heading_fragment(&left_joined) || !looks_short_heading_fragment(&right_joined) {
@@ -1039,7 +978,7 @@ pub(in crate::pipeline) fn should_merge_prose_fragments(
 
     let merged = normalize_spaces(&format!("{left_joined} {right_joined}"));
     looks_like_sentence_native(&merged)
-        && !looks_headingish_line_normalized_native(&merged)
+        && !reads_as_heading(&merged)
         && !looks_numbered_heading_normalized_native(&merged)
 }
 
@@ -1068,7 +1007,7 @@ fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>)
     if looks_short_heading_fragment(&left_joined) && looks_short_heading_fragment(&right_joined) {
         return false;
     }
-    if looks_headingish_line_normalized_native(&right_joined)
+    if reads_as_heading(&right_joined)
         || looks_numbered_heading_normalized_native(&right_joined)
         || looks_table_like_numeric_row(right_joined.as_str())
         || is_list_block_native(std::slice::from_ref(&right_joined))
@@ -1100,7 +1039,7 @@ fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>)
     let merged = join_adjacent_fragment_lines(left_joined.as_str(), right_joined.as_str());
     !merged.is_empty()
         && merged.chars().count() <= 240
-        && !looks_headingish_line_normalized_native(&merged)
+        && !reads_as_heading(&merged)
         && !looks_numbered_heading_normalized_native(&merged)
         && !is_list_block_native(std::slice::from_ref(&merged))
         && (looks_like_sentence_native(&merged)
@@ -1251,42 +1190,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
     }
 }
 
-pub(in crate::pipeline) fn rebuild_block_without_first_line(
-    block: &StructuredBlockRecord,
-    lines: &[String],
-) -> Option<StructuredBlockRecord> {
-    let kept = &lines[1..];
-    if kept.is_empty() {
-        return None;
-    }
-
-    let size = block.line_sizes.first().copied().unwrap_or(10.0);
-    let kept_vec: Vec<String> = kept.to_vec();
-    Some(StructuredBlockRecord {
-        index: block.index,
-        text: kept_vec.join("\n"),
-        raw_lines: kept_vec.clone(),
-        line_sizes: vec![size; kept_vec.len()],
-        lines: kept_vec
-            .iter()
-            .map(|line| StructuredLineRecord {
-                text: line.clone(),
-                spans: vec![StructuredSpanRecord {
-                    text: line.clone(),
-                    size,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            })
-            .collect(),
-        bbox: block.bbox,
-        table_grid: None,
-        table_type: None,
-        table_score: block.table_score,
-        semantic_role: None,
-    })
+fn reads_as_heading(text: &str) -> bool {
+    let unquoted = text.trim_end_matches(['"', '\'', '”', '’', ')', ']', '*']);
+    !unquoted.ends_with(['?', '？']) && looks_headingish_line_normalized_native(text)
 }

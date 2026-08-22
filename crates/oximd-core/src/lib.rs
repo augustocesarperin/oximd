@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod block_kind;
+mod chunk_kind;
 mod error;
 pub use block_kind::BlockKind;
+pub use chunk_kind::ChunkKind;
 pub use error::Error;
 
 mod page_router;
@@ -688,7 +690,7 @@ pub struct StructuredBlockOut {
     pub id: String,
     pub page: usize,
     pub block: usize,
-    pub kind: String,
+    pub kind: BlockKind,
     pub text: String,
     pub lines: Vec<StructuredLineOut>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -883,7 +885,7 @@ pub struct AiChunkOut {
     pub page_start: usize,
     pub page_end: usize,
     pub block_ids: Vec<String>,
-    pub kind: String,
+    pub kind: ChunkKind,
     pub text: String,
     pub markdown: String,
     pub full_text: String,
@@ -953,7 +955,7 @@ pub struct AiRagSourceOut {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiRagChunkOut {
     pub chunk_id: String,
-    pub kind: String,
+    pub kind: ChunkKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -995,7 +997,7 @@ pub struct LayoutInspectBlock {
     pub id: String,
     pub page: usize,
     pub block: usize,
-    pub kind: String,
+    pub kind: BlockKind,
     pub text: String,
     pub text_chars: usize,
     pub raw_lines: Vec<String>,
@@ -1045,264 +1047,6 @@ pub struct LayoutInspectDocument {
     pub filename: String,
     pub metadata: LayoutInspectMetadata,
     pub pages: Vec<LayoutInspectPage>,
-}
-
-pub type StructuredSpanWire = (String, f64, bool, bool);
-pub type StructuredLineWire = (
-    String,
-    Vec<StructuredSpanWire>,
-    Option<String>,
-    Option<String>,
-);
-pub type StructuredTableWire = (Vec<Vec<String>>, Option<String>, f64);
-pub type StructuredBlockWire = (
-    (String, usize, usize, String, String),
-    Vec<StructuredLineWire>,
-    Option<usize>,
-    usize,
-    Option<Vec<f64>>,
-    Option<StructuredTableWire>,
-    Option<Vec<String>>,
-    Option<String>,
-    Option<usize>,
-);
-pub type StructuredPageWire = (usize, f64, String, Vec<StructuredBlockWire>);
-pub type StructuredMetadataWire = (
-    usize,
-    Option<String>,
-    Option<String>,
-    String,
-    String,
-    String,
-    bool,
-    Option<DocumentAudit>,
-    Option<DocumentRoutingProfileOut>,
-    Vec<PageRoutingProfileOut>,
-);
-pub type StructuredDocumentWire = (StructuredMetadataWire, Vec<StructuredPageWire>);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredSpanData {
-    pub text: String,
-    pub size: f64,
-    pub bold: bool,
-    pub italic: bool,
-}
-
-impl StructuredSpanData {
-    pub fn into_wire(self) -> StructuredSpanWire {
-        (self.text, self.size, self.bold, self.italic)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredLineData {
-    pub text: String,
-    pub spans: Vec<StructuredSpanData>,
-    pub math_kind: Option<String>,
-    pub math_tex: Option<String>,
-}
-
-impl StructuredLineData {
-    pub fn into_wire(self) -> StructuredLineWire {
-        (
-            self.text,
-            self.spans
-                .into_iter()
-                .map(StructuredSpanData::into_wire)
-                .collect(),
-            self.math_kind,
-            self.math_tex,
-        )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredTableData {
-    pub grid: Vec<Vec<String>>,
-    pub table_type: Option<String>,
-    pub score: f64,
-}
-
-impl StructuredTableData {
-    pub fn into_wire(self) -> StructuredTableWire {
-        (self.grid, self.table_type, self.score)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredBlockData {
-    pub id: String,
-    pub page: usize,
-    pub block: usize,
-    pub kind: String,
-    pub text: String,
-    pub lines: Vec<StructuredLineData>,
-    pub heading_level: Option<usize>,
-    pub heading_line_count: usize,
-    pub bbox: Option<Vec<f64>>,
-    pub table: Option<StructuredTableData>,
-    pub section_path: Option<Vec<String>>,
-    pub section_title: Option<String>,
-    pub section_level: Option<usize>,
-}
-
-impl StructuredBlockData {
-    pub fn into_wire(self) -> StructuredBlockWire {
-        (
-            (self.id, self.page, self.block, self.kind, self.text),
-            self.lines
-                .into_iter()
-                .map(StructuredLineData::into_wire)
-                .collect(),
-            self.heading_level,
-            self.heading_line_count,
-            self.bbox,
-            self.table.map(StructuredTableData::into_wire),
-            self.section_path,
-            self.section_title,
-            self.section_level,
-        )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredPageData {
-    pub page: usize,
-    pub body_size: f64,
-    pub text: String,
-    pub blocks: Vec<StructuredBlockData>,
-}
-
-impl StructuredPageData {
-    pub fn into_wire(self) -> StructuredPageWire {
-        (
-            self.page,
-            self.body_size,
-            self.text,
-            self.blocks
-                .into_iter()
-                .map(StructuredBlockData::into_wire)
-                .collect(),
-        )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredMetadataData {
-    pub page_count: usize,
-    pub header: Option<String>,
-    pub footer: Option<String>,
-    pub profile: String,
-    pub ocr_mode: String,
-    pub ocr_backend: String,
-    pub preview_only: bool,
-    pub audit: Option<DocumentAudit>,
-    pub document_routing: Option<DocumentRoutingProfileOut>,
-    pub page_routing: Vec<PageRoutingProfileOut>,
-}
-
-impl StructuredMetadataData {
-    pub fn into_wire(self) -> StructuredMetadataWire {
-        (
-            self.page_count,
-            self.header,
-            self.footer,
-            self.profile,
-            self.ocr_mode,
-            self.ocr_backend,
-            self.preview_only,
-            self.audit,
-            self.document_routing,
-            self.page_routing,
-        )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredDocumentData {
-    pub metadata: StructuredMetadataData,
-    pub pages: Vec<StructuredPageData>,
-}
-
-impl StructuredDocumentData {
-    pub fn into_wire(self) -> StructuredDocumentWire {
-        (
-            self.metadata.into_wire(),
-            self.pages
-                .into_iter()
-                .map(StructuredPageData::into_wire)
-                .collect(),
-        )
-    }
-}
-
-pub fn structured_document_to_data(document: StructuredDocumentOut) -> StructuredDocumentWire {
-    StructuredDocumentData {
-        metadata: StructuredMetadataData {
-            page_count: document.metadata.page_count,
-            header: document.metadata.header,
-            footer: document.metadata.footer,
-            profile: document.metadata.profile,
-            ocr_mode: document.metadata.ocr_mode,
-            ocr_backend: document.metadata.ocr_backend,
-            preview_only: document.metadata.preview_only,
-            audit: document.metadata.audit,
-            document_routing: document.metadata.document_routing,
-            page_routing: document.metadata.page_routing,
-        },
-        pages: document
-            .pages
-            .into_iter()
-            .map(|page| StructuredPageData {
-                page: page.page,
-                body_size: page.body_size,
-                text: page.text,
-                blocks: page
-                    .blocks
-                    .into_iter()
-                    .map(|block| StructuredBlockData {
-                        id: block.id,
-                        page: block.page,
-                        block: block.block,
-                        kind: block.kind,
-                        text: block.text,
-                        lines: block
-                            .lines
-                            .into_iter()
-                            .map(|line| StructuredLineData {
-                                text: line.text,
-                                spans: line
-                                    .spans
-                                    .into_iter()
-                                    .map(|span| StructuredSpanData {
-                                        text: span.text,
-                                        size: span.size,
-                                        bold: span.bold,
-                                        italic: span.italic,
-                                    })
-                                    .collect(),
-                                math_kind: line.math_kind,
-                                math_tex: line.math_tex,
-                            })
-                            .collect(),
-                        heading_level: block.heading_level,
-                        heading_line_count: block.heading_line_count,
-                        bbox: block.bbox,
-                        table: block.table.map(|table| StructuredTableData {
-                            grid: table.grid,
-                            table_type: table.table_type,
-                            score: table.score,
-                        }),
-                        section_path: block.section_path,
-                        section_title: block.section_title,
-                        section_level: block.section_level,
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
-    .into_wire()
 }
 
 impl Default for Options {

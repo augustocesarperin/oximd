@@ -11,6 +11,7 @@ pub enum CodeLanguage {
     Go,
     Python,
     Java,
+    CSharp,
     JavaScript,
     TypeScript,
     C,
@@ -23,8 +24,9 @@ pub enum CodeLanguage {
     Xml,
 }
 
-const LANGUAGES: [CodeLanguage; 14] = [
-    Rust, Go, Python, Java, JavaScript, TypeScript, C, Cpp, Shell, Sql, Toml, Json, Html, Xml,
+const LANGUAGES: [CodeLanguage; 15] = [
+    Rust, Go, Python, Java, CSharp, JavaScript, TypeScript, C, Cpp, Shell, Sql, Toml, Json, Html,
+    Xml,
 ];
 
 impl CodeLanguage {
@@ -34,6 +36,7 @@ impl CodeLanguage {
             Go => "go",
             Python => "python",
             Java => "java",
+            CSharp => "csharp",
             JavaScript => "javascript",
             TypeScript => "typescript",
             C => "c",
@@ -101,7 +104,7 @@ const RULES: &[Rule] = &[
     rule(r"\bmatch\s+.+\{\s*$|\)\s*->\s*[^{:]+\{\s*$", 3, &[Rust]),
     rule(r"\b(Some|Ok|Err)\(", 2, &[Rust]),
     rule(r"^\s*let\s+[\w$]+\s*=", 1, &[Rust, JavaScript]),
-    rule(r"=>", 1, &[Rust, JavaScript]),
+    rule(r"=>", 1, &[Rust, JavaScript, CSharp]),
     rule(
         r"^\s*(export\s+)?type\s+\w+(<[^>]*>)?\s*=",
         2,
@@ -165,10 +168,10 @@ const RULES: &[Rule] = &[
     rule(
         r"^\s*(public|private|protected)\s+((static|final|abstract|sealed)\s+)*(class|interface|enum|record)\s+\w+",
         5,
-        &[Java],
+        &[Java, CSharp],
     ),
     rule(
-        r"\bSystem\.(out|err)\.print|^\s*package\s+[a-z][\w.]*;\s*$",
+        r"\bSystem\.(out|err)\.print|\bSystem\.(currentTimeMillis|nanoTime|arraycopy|getProperty)\(|^\s*package\s+[a-z][\w.]*;\s*$",
         5,
         &[Java],
     ),
@@ -180,7 +183,7 @@ const RULES: &[Rule] = &[
     rule(
         r"^\s*(public|private|protected)\s+((static|final|abstract|synchronized)\s+)*[\w<>\[\], ?]+\s+\w+\s*\(",
         4,
-        &[Java],
+        &[Java, CSharp],
     ),
     rule(
         r"@Override\b|\.stream\(\)|\bCollectors\.|\bString\[\]\s*\w+",
@@ -192,10 +195,42 @@ const RULES: &[Rule] = &[
         3,
         &[Java],
     ),
+    rule(r"\bfinal\s+[A-Z]\w*(<.*>)?\s+\w+\s*=", 3, &[Java]),
+    rule(r"\bvar\s+\w+\s*=\s*new\b", 3, &[Java, CSharp]),
     rule(
-        r"\bfinal\s+[A-Z]\w*(<.*>)?\s+\w+\s*=|\bvar\s+\w+\s*=\s*new\b",
+        r"^\s*(public|protected|private)\s+((abstract|final|static)\s+)*(class|interface)\s+\w+.*\b(extends|implements)\s+[A-Z]|^\s*implements\s+[A-Z]|\bthis\(|\.hasNext\(\)",
+        4,
+        &[Java],
+    ),
+    rule(
+        r"\bboolean\b|\bthrows\s+[A-Z]|\bString\s+\w+\s*[=;,()]|\b(HashMap|ConcurrentHashMap|BigDecimal)\b",
         3,
         &[Java],
+    ),
+    rule(
+        r"^\s*using\s+(static\s+)?[A-Z][\w.]*\s*;\s*$|^\s*namespace\s+[A-Z][\w.]*\s*[{;]?\s*$",
+        5,
+        &[CSharp],
+    ),
+    rule(
+        r"\{\s*(get|set|init)\s*;|\b(get|set|init)\s*(\{|=>)|^\s*///\s*</?(summary|param|returns|remarks)\b",
+        5,
+        &[CSharp],
+    ),
+    rule(
+        r"\bConsole\.(Write|WriteLine|ReadLine|ReadKey)\b|\bforeach\s*\(\s*[\w<>\[\]]+\s+\w+\s+in\b|\bnameof\(",
+        5,
+        &[CSharp],
+    ),
+    rule(
+        r"^\s*(public|private|protected|internal)\s+((static|readonly|sealed|abstract|async|unsafe|new)\s+)*(override|virtual|partial|internal|readonly|async)\b|^\s*internal\s",
+        4,
+        &[CSharp],
+    ),
+    rule(
+        r"\b(string|bool|decimal|object)\s+\w+\s*[=;,)]|\basync\s+Task\b|\b(Task|IEnumerable|IList|Dictionary|Func|Action|Span)<|\$\x22",
+        3,
+        &[CSharp],
     ),
     rule(
         r"^\s*(export\s+)?(default\s+)?(async\s+)?function\b",
@@ -257,7 +292,7 @@ const RULES: &[Rule] = &[
     rule(
         r"^\s*((static|extern|const|register)\s+)*(int|char|void|long|short|float|double)\s*\**\s*\w+\s*(\[|=|;|,|\()",
         3,
-        &[C, Java],
+        &[C, Java, CSharp],
     ),
     rule(
         r"\bstd::(vector|unique_ptr|shared_ptr|cout|cerr|endl|pair|make_\w+)\b|\b(cout|cin|cerr|endl)\b|^\s*template\s*<|^\s*using\s+namespace\b",
@@ -371,7 +406,7 @@ impl LanguageScores {
             if score > best.1 {
                 runner_up = best.1;
                 best = (language, score);
-            } else if score > runner_up && Some(best.0) != language.dialect_of() {
+            } else if score > runner_up {
                 runner_up = score;
             }
         }
@@ -507,6 +542,26 @@ mod tests {
             Some("toml")
         );
         assert_eq!(detect("SELECT name FROM users WHERE id = 1;"), Some("sql"));
+    }
+
+    #[test]
+    fn csharp_and_java_are_told_apart() {
+        let csharp = "using System;\n\npublic class Person\n{\n    public string Name { get; init; }\n    public override string ToString() => $\"{Name}\";\n}";
+        assert_eq!(detect(csharp), Some("csharp"));
+        let doc_comment = "/// <summary>\n/// Starts the timer.\n/// </summary>\ninternal static void Start()\n{\n    var timer = new Timer();\n}";
+        assert_eq!(detect(doc_comment), Some("csharp"));
+        let java = "import java.util.List;\n\npublic class Person {\n    private final String name;\n    @Override\n    public String toString() { return name; }\n}";
+        assert_eq!(detect(java), Some("java"));
+        let java_interface =
+            "public interface Quote {\n    String getSymbol();\n    boolean isHigh();\n}";
+        assert_eq!(detect(java_interface), Some("java"));
+        let timing = "long then = System.currentTimeMillis();\nfor (int i = 0; i < n; i++) {\n    run(i);\n}";
+        assert_eq!(detect(timing), Some("java"));
+        let subclass =
+            "public class Frame2 extends Frame\n        implements Listener\n{\n    ...\n}";
+        assert_eq!(detect(subclass), Some("java"));
+        let loop_body = "foreach (var item in items)\n{\n    Console.WriteLine(item);\n}";
+        assert_eq!(detect(loop_body), Some("csharp"));
     }
 
     #[test]

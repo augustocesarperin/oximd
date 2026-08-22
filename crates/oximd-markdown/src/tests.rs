@@ -453,7 +453,7 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
 #[test]
 fn finalize_markdown_joins_split_word_across_blank_reflow() {
     let markdown = concat!(
-        "These interfaces are used by every program that runs on Linux. They al\n\n",
+        "Signals allow a process to react. Every program uses them. They al\n\n",
         "low applications to perform tasks such as file I/O and process control.\n",
     );
     let rendered = finalize_markdown_output(markdown, false, 40);
@@ -1527,9 +1527,13 @@ fn finalize_markdown_output_strips_page_markers_and_running_book_headers() {
 #[test]
 fn finalize_markdown_output_repairs_page_prefixed_headings_and_title_continuations() {
     let markdown = [
+        "# Contents",
+        "",
+        "2 Getting Started 15",
+        "",
         "# 2 Getting",
         "",
-        "Started This first chapter of the book will get us going with Rust and its tooling.",
+        "Started This chapter sets up the toolchain and walks through a first program.",
         "",
         "## Page 57 The loop keyword gives us an infinite loop.",
     ]
@@ -1547,9 +1551,7 @@ fn finalize_markdown_output_repairs_page_prefixed_headings_and_title_continuatio
 
     assert!(finalized.contains("# 2 Getting Started"), "{finalized}");
     assert!(
-        finalized.contains(
-            "This first chapter of the book will get us going with Rust and its tooling."
-        ),
+        finalized.contains("This chapter sets up the toolchain and walks through a first program."),
         "{finalized}"
     );
     assert!(
@@ -2150,4 +2152,237 @@ fn the_book_index_loses_its_fences_until_the_next_heading_at_its_level() {
     let cleaned = drop_code_fences_in_backmatter_index(markdown);
     assert_eq!(cleaned.matches("```").count(), 2);
     assert!(cleaned.contains("```\nkept\n```"));
+}
+
+#[test]
+fn index_named_sections_keep_their_code_unless_they_list_page_numbers() {
+    let markdown = "## Choosing an index\n\n```sql\nCREATE INDEX idx ON users (email);\n```";
+    assert_eq!(drop_code_fences_in_backmatter_index(markdown), markdown);
+}
+
+#[test]
+fn a_heading_inside_a_dropped_index_fence_does_not_reopen_code() {
+    let markdown = "## Index\n```\n# symbols, 3\n## A\nalpha, 12\n```\nprose";
+    let cleaned = drop_code_fences_in_backmatter_index(markdown);
+    assert!(!cleaned.contains("```"));
+}
+
+#[test]
+fn roman_page_numbers_must_be_well_formed() {
+    assert_eq!(page_reference("Preface xii"), Some(0));
+    assert_eq!(page_reference("The war was civil"), None);
+    assert!(!ends_with_page_number("He fell ill"));
+}
+
+#[test]
+fn prose_naming_a_tool_is_not_a_shell_command() {
+    assert!(!looks_like_shell_command_signal(
+        "Python is a great language."
+    ));
+    assert!(!looks_like_shell_command_signal(
+        "docker images are built from layers."
+    ));
+    assert!(looks_like_shell_command_signal("python main.py"));
+    assert!(looks_like_shell_command_signal("docker run -it ubuntu"));
+    assert!(looks_like_shell_command_signal("cd src"));
+}
+
+#[test]
+fn words_starting_with_int_are_not_c_types() {
+    assert!(!code_detection::looks_like_c_family_code_line(
+        "Internet Explorer (IE) support;"
+    ));
+    assert!(code_detection::looks_like_c_family_code_line(
+        "int32_t count(void);"
+    ));
+}
+
+#[test]
+fn dollar_amounts_are_not_prompts() {
+    assert_eq!(code_line_flags("$9.99 per month", 0.0), (false, false));
+}
+
+#[test]
+fn tab_indented_code_counts_as_indented() {
+    assert!(code_line_flags("\tfmt.Println(x)", 0.0).0);
+}
+
+#[test]
+fn unfenced_labels_cannot_turn_into_headings() {
+    let rendered = render_code_block(&["# Run the tests."], true);
+    assert!(
+        !rendered.lines().any(|line| line.starts_with("# ")),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn heading_passes_keep_code_indentation_after_a_blank_line() {
+    let markdown =
+        "# Title\n\nIntro text here.\n\n```python\ndef f():\n    x = 1\n\n    return x\n```";
+    let passes: [fn(&str) -> String; 3] = [
+        |text| heading_repair::repair_markdown_heading_word_continuations(text, &[]),
+        heading_repair::merge_leading_plain_title_continuation,
+        heading_repair::compact_false_tabular_heading_runs,
+    ];
+    for pass in passes {
+        assert!(
+            pass(markdown).contains("\n    return x\n"),
+            "{}",
+            pass(markdown)
+        );
+    }
+}
+
+#[test]
+fn paragraphs_split_at_a_blank_keep_their_word_boundary() {
+    let merged = merge_fragmented_plain_markdown_blocks("We can\n\nuse this approach to parse it.");
+    assert!(!merged.contains("canuse"), "{merged}");
+}
+
+#[test]
+fn acronyms_are_not_roman_page_numbers() {
+    for line in ["## XML", "- CLI", "Mix", "civil"] {
+        assert!(!is_isolated_front_matter_page_marker_line(line), "{line}");
+    }
+    assert!(is_isolated_front_matter_page_marker_line("xii"));
+    assert!(is_isolated_front_matter_page_marker_line("XIV"));
+}
+
+#[test]
+fn compact_mode_keeps_two_tables_apart() {
+    let markdown = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| X | Y |\n| --- | --- |\n| 3 | 4 |";
+    assert!(compact_markdown_for_ai(markdown).contains("| 1 | 2 |\n\n| X | Y |"));
+}
+
+#[test]
+fn options_and_numbers_are_not_fused_bullets() {
+    assert_eq!(
+        normalize_fused_markdown_bullet_lines("-v, --verbose Print more"),
+        "-v, --verbose Print more"
+    );
+    assert_eq!(
+        normalize_fused_markdown_bullet_lines("-5 °C overnight"),
+        "-5 °C overnight"
+    );
+}
+
+#[test]
+fn urls_leave_sentence_punctuation_outside_the_link() {
+    assert_eq!(
+        linkify_urls_text("Visit https://example.com."),
+        "Visit <https://example.com>."
+    );
+    assert_eq!(
+        linkify_urls_text("(see https://x.org/a)"),
+        "(see <https://x.org/a>)"
+    );
+}
+
+#[test]
+fn lowercase_headings_named_like_directives_stay_headings() {
+    assert!(parse_markdown_heading_line("## error handling").is_some());
+    assert!(parse_markdown_heading_line("# include <stdio.h>").is_none());
+    assert!(parse_markdown_heading_line("# define MAX 10").is_none());
+}
+
+#[test]
+fn task_list_boxes_survive_bullet_repair() {
+    assert!(polish_markdown_for_ai_readability("- [ ] write  tests").contains("- [ ] write tests"));
+}
+
+#[test]
+fn bordered_box_rows_keep_an_empty_first_cell() {
+    assert_eq!(
+        table_rendering::box_row_cells("│    │ 5 │ x │"),
+        Some(vec![String::new(), "5".to_string(), "x".to_string()])
+    );
+}
+
+#[test]
+fn a_sentence_after_a_numbered_heading_keeps_its_first_word() {
+    let markdown = "## 1 Introduction
+
+When I started this project, nothing worked at all.";
+    let finalized = finalize_markdown_output(markdown, false, 45);
+    assert!(
+        finalized.contains(
+            "## 1 Introduction
+"
+        ),
+        "{finalized}"
+    );
+    assert!(finalized.contains("When I started"), "{finalized}");
+}
+
+#[test]
+fn a_bookmark_title_rejoins_a_heading_split_from_its_last_word() {
+    let markdown = "# 3 Getting
+
+Started This chapter covers the toolchain and the compiler.";
+    let options = FinalizeMarkdownOptions::default();
+    let without = finalize_markdown_output_with_titles(markdown, false, 45, options, &[]);
+    assert!(
+        without.starts_with(
+            "# 3 Getting
+"
+        ),
+        "{without}"
+    );
+    let titles = ["3 Getting Started".to_string()];
+    let with = finalize_markdown_output_with_titles(markdown, false, 45, options, &titles);
+    assert!(
+        with.starts_with(
+            "# 3 Getting Started
+"
+        ),
+        "{with}"
+    );
+    assert!(with.contains("This chapter covers"), "{with}");
+}
+
+#[test]
+fn a_heading_ending_in_a_preposition_takes_the_next_word() {
+    let markdown = "# 4 Introduction to
+
+Parsers This chapter builds a small parser by hand.";
+    let finalized = finalize_markdown_output(markdown, false, 45);
+    assert!(
+        finalized.starts_with(
+            "# 4 Introduction to Parsers
+"
+        ),
+        "{finalized}"
+    );
+}
+
+#[test]
+fn a_running_header_with_a_page_number_is_dropped_after_its_section_heading() {
+    let markdown = [
+        "### Targeted Testing",
+        "",
+        "Pick the narrowest test that pins the change down.",
+        "",
+        "### TARGETED TESTING 193",
+        "",
+        "A second page of the same section follows here.",
+    ]
+    .join(
+        "
+",
+    );
+    let finalized = finalize_markdown_output(&markdown, false, 45);
+    assert!(!finalized.contains("TARGETED TESTING 193"), "{finalized}");
+    assert!(finalized.contains("### Targeted Testing"), "{finalized}");
+    assert!(finalized.contains("A second page"), "{finalized}");
+}
+
+#[test]
+fn a_numbered_bold_lead_becomes_a_heading_before_a_carried_over_sentence() {
+    let promoted =
+        heading_repair::promote_bold_heading_leads("**6.2. Hiring Plans** they had no plans yet.");
+    assert!(promoted.starts_with("## 6.2. Hiring Plans\n"), "{promoted}");
+    assert!(promoted.contains("they had no plans yet."), "{promoted}");
+    let kept = heading_repair::promote_bold_heading_leads("**Rust** is a systems language.");
+    assert_eq!(kept, "**Rust** is a systems language.");
 }

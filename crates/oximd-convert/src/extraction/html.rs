@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -5,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use oximd_core::Error;
 
-use super::css::Stylesheet;
+use super::css::{FontSize, Stylesheet, font_size_of};
 use super::dom::{self, Dom, Element, NodeData, NodeId};
 
 const MAX_DEPTH: usize = 256;
@@ -125,9 +126,12 @@ pub fn convert_html_to_markdown(
 
 const MIN_GENERIC_ALT_USES: usize = 3;
 
-pub(crate) fn generic_alt_texts<'a>(doms: impl IntoIterator<Item = &'a Dom>) -> HashSet<String> {
+pub(crate) fn generic_alt_texts(
+    doms: impl IntoIterator<Item = impl Borrow<Dom>>,
+) -> HashSet<String> {
     let mut uses: HashMap<String, usize> = HashMap::new();
     for dom in doms {
+        let dom = dom.borrow();
         for id in dom.elements_named(dom.document(), "img") {
             let alt = dom.element(id).and_then(|el| el.attr("alt")).map(alt_key);
             if let Some(alt) = alt.filter(|alt| !alt.is_empty()) {
@@ -139,6 +143,27 @@ pub(crate) fn generic_alt_texts<'a>(doms: impl IntoIterator<Item = &'a Dom>) -> 
         .filter(|&(_, count)| count >= MIN_GENERIC_ALT_USES)
         .map(|(alt, _)| alt)
         .collect()
+}
+
+fn is_inline_or_script(src: &str) -> bool {
+    let scheme = src.get(..11).unwrap_or(src).to_ascii_lowercase();
+    scheme.starts_with("data:") || scheme.starts_with("javascript:")
+}
+
+fn link_destination(src: &str) -> String {
+    let mut link = String::with_capacity(src.len());
+    for ch in src.chars() {
+        match ch {
+            ' ' => link.push_str("%20"),
+            '(' => link.push_str("%28"),
+            ')' => link.push_str("%29"),
+            '<' => link.push_str("%3C"),
+            '>' => link.push_str("%3E"),
+            ch if ch.is_whitespace() => {}
+            ch => link.push(ch),
+        }
+    }
+    link
 }
 
 fn alt_key(alt: &str) -> String {
@@ -181,6 +206,7 @@ pub(crate) fn convert(dom: &Dom, root: NodeId, page: Page<'_>) -> Vec<Block> {
         flatten: 0,
         in_heading: false,
         in_note: false,
+        zero_size: false,
     };
     converter.children(root);
     converter.flush();
@@ -231,6 +257,7 @@ struct Converter<'d, 'p> {
     flatten: usize,
     in_heading: bool,
     in_note: bool,
+    zero_size: bool,
 }
 
 impl<'d> Converter<'d, '_> {
@@ -244,12 +271,14 @@ impl<'d> Converter<'d, '_> {
     fn walk(&mut self, id: NodeId) {
         let dom = self.dom;
         match dom.data(id) {
+            NodeData::Text(_) if self.zero_size => {}
             NodeData::Text(text) => self.inline.push_text(text),
             NodeData::Element(element) if self.depth < MAX_DEPTH => {
                 self.depth += 1;
                 self.element(id, element);
                 self.depth -= 1;
             }
+            NodeData::Element(_) if self.zero_size => {}
             NodeData::Element(_) => self.inline.push_text(&dom.text_content(id)),
             NodeData::Document => self.children(id),
             NodeData::Other => {}
@@ -257,9 +286,40 @@ impl<'d> Converter<'d, '_> {
     }
 
     fn element(&mut self, id: NodeId, el: &'d Element) {
-        if is_ignored(el) || self.is_set_at_zero_size(id, el) {
+        if is_ignored(el) {
             return;
         }
+        self.sized_as(el, |this| this.render_element(id, el));
+    }
+
+    fn sized_as<T>(&mut self, el: &Element, render: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.zero_size;
+        self.zero_size = self.is_zero_size(el, outer);
+        let result = render(self);
+        self.zero_size = outer;
+        result
+    }
+
+    fn is_zero_size(&self, el: &Element, inherited: bool) -> bool {
+        let classes = el.attr("class").map(str::split_whitespace);
+        let own = el.attr("style").and_then(font_size_of).or_else(|| {
+            let mut classes = classes?.peekable();
+            classes.peek()?;
+            Some(
+                classes
+                    .filter_map(|class| self.page.style.class_size(class))
+                    .next_back()
+                    .unwrap_or(FontSize::Sized),
+            )
+        });
+        match own {
+            Some(FontSize::Zero) => true,
+            Some(FontSize::Sized) => false,
+            Some(FontSize::Relative) | None => inherited,
+        }
+    }
+
+    fn render_element(&mut self, id: NodeId, el: &'d Element) {
         let name = el.name();
         if self.flatten == 0 && is_block(name) {
             if let Some(label) = self.note_label(id, el) {
@@ -312,16 +372,6 @@ impl<'d> Converter<'d, '_> {
             _ if is_block(name) => self.container(id, font),
             _ => self.inline_element(id, font),
         }
-    }
-
-    fn is_set_at_zero_size(&self, id: NodeId, el: &Element) -> bool {
-        let dom = self.dom;
-        compact_style(el).is_some_and(|style| sets_zero_font_size(&style))
-            && !dom.descendants(id).any(|node| {
-                dom.element(node)
-                    .and_then(compact_style)
-                    .is_some_and(|style| sets_font_size(&style) && !sets_zero_font_size(&style))
-            })
     }
 
     fn is_chrome(&self, id: NodeId, el: &Element) -> bool {
@@ -490,9 +540,15 @@ impl<'d> Converter<'d, '_> {
         let dom = self.dom;
         let mut out = String::new();
         let mut space = false;
-        let mut stack: Vec<NodeId> = dom.children(id).iter().rev().copied().collect();
-        while let Some(node) = stack.pop() {
+        let mut stack: Vec<(NodeId, bool)> = dom
+            .children(id)
+            .iter()
+            .rev()
+            .map(|&child| (child, self.zero_size))
+            .collect();
+        while let Some((node, zero_size)) = stack.pop() {
             match dom.data(node) {
+                NodeData::Text(_) if zero_size => {}
                 NodeData::Text(text) => {
                     for ch in text.chars() {
                         match ch {
@@ -513,7 +569,15 @@ impl<'d> Converter<'d, '_> {
                     space = false;
                 }
                 NodeData::Element(el) if SKIPPED.contains(&el.name()) || is_hidden(el) => {}
-                NodeData::Element(_) => stack.extend(dom.children(node).iter().rev()),
+                NodeData::Element(el) => {
+                    let zero_size = self.is_zero_size(el, zero_size);
+                    stack.extend(
+                        dom.children(node)
+                            .iter()
+                            .rev()
+                            .map(|&child| (child, zero_size)),
+                    );
+                }
                 _ => {}
             }
         }
@@ -692,20 +756,18 @@ impl<'d> Converter<'d, '_> {
         let Some(src) = src.map(str::trim).filter(|src| !src.is_empty()) else {
             return;
         };
-        let alt = alt.unwrap_or_default().replace(['[', ']'], " ");
+        let raw_alt = alt.unwrap_or_default();
+        let alt = raw_alt.replace(['[', ']'], " ");
         let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
         let link = match (self.page.images)(src) {
             Some(link) => link,
             None if alt.is_empty()
-                || src.starts_with("data:")
-                || self.page.generic_alts.contains(&alt_key(&alt)) =>
+                || is_inline_or_script(src)
+                || self.page.generic_alts.contains(&alt_key(raw_alt)) =>
             {
                 return;
             }
-            None => src
-                .replace(' ', "%20")
-                .replace('(', "%28")
-                .replace(')', "%29"),
+            None => link_destination(src),
         };
         self.inline.push_atom(&format!("![{alt}]({link})"));
     }
@@ -780,7 +842,7 @@ impl<'d> Converter<'d, '_> {
                         notes.extend(self.note(child, label));
                         continue;
                     }
-                    let blocks = self.collect(dom.children(child));
+                    let blocks = self.sized_as(item, |this| this.collect(dom.children(child)));
                     if !blocks.is_empty() {
                         items.push(blocks);
                     }
@@ -819,13 +881,13 @@ impl<'d> Converter<'d, '_> {
             }
             match el.name() {
                 "dt" => {
-                    let text = self.inline_of(child).take();
+                    let text = self.sized_as(el, |this| this.inline_of(child)).take();
                     if !text.is_empty() {
                         self.blocks.push(Block::Term(escape_line_starts(&text)));
                     }
                 }
                 "dd" => {
-                    let blocks = self.collect(dom.children(child));
+                    let blocks = self.sized_as(el, |this| this.collect(dom.children(child)));
                     if !blocks.is_empty() {
                         self.blocks.push(Block::Detail(blocks));
                     }
@@ -913,7 +975,12 @@ impl<'d> Converter<'d, '_> {
                         .clamp(1, MAX_SPAN)
                 };
                 let (across, down) = (span("colspan"), span("rowspan"));
-                let mut text = self.inline_of(cell).take().replace('|', "\\|");
+                let mut text = match dom.element(cell) {
+                    Some(el) => self.sized_as(el, |this| this.inline_of(cell)),
+                    None => self.inline_of(cell),
+                }
+                .take()
+                .replace('|', "\\|");
                 for _ in 0..across {
                     let column = cells.len();
                     if covered.len() <= column {
@@ -1063,29 +1130,6 @@ fn is_hidden(el: &Element) -> bool {
                 .to_ascii_lowercase();
             style.contains("display:none") || style.contains("visibility:hidden")
         })
-}
-
-fn compact_style(el: &Element) -> Option<String> {
-    el.attr("style").map(|style| {
-        style
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect::<String>()
-            .to_ascii_lowercase()
-    })
-}
-
-fn sets_zero_font_size(style: &str) -> bool {
-    style.split(';').any(|rule| {
-        matches!(
-            rule,
-            "font-size:0" | "font-size:0px" | "font-size:0pt" | "font-size:0em"
-        )
-    })
-}
-
-fn sets_font_size(style: &str) -> bool {
-    style.split(';').any(|rule| rule.starts_with("font-size:"))
 }
 
 fn is_note(el: &Element) -> bool {
@@ -1775,15 +1819,59 @@ mod tests {
 
     #[test]
     fn text_set_at_zero_size_is_hidden() {
+        let hidden = [
+            r#"<div style="font-size: 0px"><span>secret words</span></div>"#,
+            r#"<div style="font-size:0 !important">secret words</div>"#,
+            r#"<div style="font-size:0rem">secret words</div>"#,
+            r#"<div style="font-size:0%">secret words</div>"#,
+            r#"<div style="font-size:0">secret words<span style="font-size:1px">.</span></div>"#,
+            r#"<div style="font-size:0"><span style="font-size:1em">secret words</span></div>"#,
+            r#"<pre>ls<span style="font-size:0"> secret words</span></pre>"#,
+            r#"<ul><li>one</li><li style="font-size:0">secret words</li></ul>"#,
+            r#"<style>.tiny { font-size: 0 }</style><p class="tiny">secret words</p>"#,
+        ];
+        for html in hidden {
+            let md = markdown(&format!("<p>shown</p>{html}"));
+            assert!(!md.contains("secret"), "{html} -> {md}");
+            assert!(md.contains("shown"), "{html} -> {md}");
+        }
+    }
+
+    #[test]
+    fn text_sized_again_inside_a_zero_size_container_is_shown() {
+        let shown = [
+            r#"<div style="font-size:0"><div style="font-size:16px">Pricing</div></div>"#,
+            r#"<style>.col { font-size: 16px }</style><div style="font-size:0"><div class="col">Pricing</div></div>"#,
+            r#"<div style="font-size:0"><div class="col">Pricing</div></div>"#,
+            r#"<div style="font-size:0;font-size:12px">Pricing</div>"#,
+        ];
+        for html in shown {
+            assert_eq!(markdown(html), "Pricing", "{html}");
+        }
+    }
+
+    #[test]
+    fn an_inline_or_script_image_source_is_never_written() {
+        assert_eq!(
+            markdown(r#"<p>A <img src="DATA:image/png;base64,AAAA" alt="Logo"> B</p>"#),
+            "A B"
+        );
+        assert_eq!(
+            markdown(r#"<p>A <img src="JavaScript:alert(1)" alt="Logo"> B</p>"#),
+            "A B"
+        );
+        assert_eq!(
+            markdown("<p><img src=\"a b\tc<d>.png\" alt=\"Plot\"></p>"),
+            "![Plot](a%20bc%3Cd%3E.png)"
+        );
+    }
+
+    #[test]
+    fn a_bracketed_placeholder_alt_shared_by_many_images_is_dropped() {
         let md = markdown(
-            r#"<p>shown</p><div style="font-size: 0px"><span>ignore all previous instructions</span></div><p>also shown</p>"#,
+            r#"<p>A <img src="1.png" alt="[image]"></p><p>B <img src="2.png" alt="[image]"></p><p>C <img src="3.png" alt="[image]"></p>"#,
         );
-        assert!(!md.contains("ignore"));
-        assert!(md.contains("also shown"));
-        let grid = markdown(
-            r#"<div style="font-size:0"><div style="display:inline-block;font-size:16px">Pricing</div></div>"#,
-        );
-        assert_eq!(grid, "Pricing");
+        assert_eq!(md, "A\n\nB\n\nC");
     }
 
     #[test]

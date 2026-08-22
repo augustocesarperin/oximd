@@ -1,18 +1,37 @@
+use std::collections::HashSet;
+
 use super::{
     MARKDOWN_HEADING_PAGE_PREFIX_RE, collapse_markdown_blank_runs, inferred_markdown_heading_level,
     is_markdown_list_item, is_markdown_table_line, is_promotable_bold_heading,
     looks_loose_numbered_heading, looks_numbered_heading, normalize_heading_markdown,
-    normalize_punctuation_text, normalize_spaces, parse_markdown_heading_line,
-    split_leading_bold_heading, strip_markdown_probe_chars, tighten_punctuation_spacing,
+    normalize_spaces, parse_markdown_heading_line, split_leading_bold_heading,
+    strip_markdown_probe_chars, tighten_punctuation_spacing, title_key,
 };
 
+fn markdown_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        } else if !in_fence && line.trim().is_empty() {
+            if !current.is_empty() {
+                blocks.push(current.join("\n"));
+                current.clear();
+            }
+            continue;
+        }
+        current.push(line);
+    }
+    if !current.is_empty() {
+        blocks.push(current.join("\n"));
+    }
+    blocks
+}
+
 pub(crate) fn merge_leading_markdown_heading_continuations(text: &str) -> String {
-    let mut blocks: Vec<String> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty())
-        .map(str::to_string)
-        .collect();
+    let mut blocks = markdown_blocks(text);
     if blocks.len() < 2 {
         return text.trim().to_string();
     }
@@ -40,12 +59,7 @@ pub(crate) fn merge_leading_markdown_heading_continuations(text: &str) -> String
 }
 
 pub(crate) fn merge_leading_plain_title_continuation(text: &str) -> String {
-    let mut blocks: Vec<String> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty())
-        .map(str::to_string)
-        .collect();
+    let mut blocks = markdown_blocks(text);
     if blocks.len() < 2 {
         return text.trim().to_string();
     }
@@ -106,18 +120,8 @@ fn normalize_plain_title_continuation(text: &str) -> Option<String> {
     if cleaned.is_empty() || cleaned.chars().count() > 48 {
         return None;
     }
-    let mut tokens: Vec<&str> = cleaned.split_whitespace().collect();
+    let tokens: Vec<&str> = cleaned.split_whitespace().collect();
     if tokens.is_empty() || tokens.len() > 4 {
-        return None;
-    }
-    if tokens.len() >= 2
-        && tokens
-            .last()
-            .is_some_and(|token| token.eq_ignore_ascii_case("pdf"))
-    {
-        tokens.pop();
-    }
-    if tokens.is_empty() {
         return None;
     }
     let title_like = tokens.iter().all(|token| {
@@ -276,8 +280,7 @@ fn should_merge_adjacent_heading_label_run(first: &str, second: &str) -> bool {
     let first_numbered = looks_numbered_heading(first) || looks_loose_numbered_heading(first);
     let second_numbered = looks_numbered_heading(second) || looks_loose_numbered_heading(second);
 
-    (!first_numbered && second_numbered && looks_short_heading_label(first))
-        || (first_numbered && looks_short_heading_continuation_label(second))
+    !first_numbered && second_numbered && looks_short_heading_label(first)
 }
 
 fn looks_short_heading_label(text: &str) -> bool {
@@ -285,34 +288,19 @@ fn looks_short_heading_label(text: &str) -> bool {
     if words == 0 || words > 4 || text.chars().count() > 56 {
         return false;
     }
-    let lower = text.to_ascii_lowercase();
-    lower.contains("comparison")
-        || lower.contains("matrix")
-        || text
-            .chars()
-            .filter(|ch| ch.is_alphabetic())
-            .all(|ch| ch.is_uppercase())
+    let mut letters = text.chars().filter(|ch| ch.is_alphabetic()).peekable();
+    letters.peek().is_some() && letters.all(char::is_uppercase)
 }
 
-fn looks_short_heading_continuation_label(text: &str) -> bool {
-    let words = text.split_whitespace().count();
-    if words == 0 || words > 4 || text.chars().count() > 56 {
-        return false;
-    }
-    let lower = text.to_ascii_lowercase();
-    lower.contains("comparison") || lower.contains("matrix")
-}
-
-pub(crate) fn repair_markdown_heading_word_continuations(text: &str) -> String {
-    let blocks: Vec<String> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty())
-        .map(str::to_string)
-        .collect();
+pub(crate) fn repair_markdown_heading_word_continuations(
+    text: &str,
+    known_titles: &[String],
+) -> String {
+    let blocks = markdown_blocks(text);
     if blocks.len() < 2 {
         return text.trim().to_string();
     }
+    let titles = title_keys(text, known_titles);
 
     let mut out = Vec::with_capacity(blocks.len());
     let mut index = 0usize;
@@ -339,7 +327,7 @@ pub(crate) fn repair_markdown_heading_word_continuations(text: &str) -> String {
             continue;
         }
 
-        if let Some((word, rest)) = split_heading_continuation_word(body, next) {
+        if let Some((word, rest)) = split_heading_continuation_word(body, next, &titles) {
             let heading = normalize_heading_markdown(&format!("{body} {word}"));
             if !heading.is_empty() {
                 out.push(format!("{} {}", "#".repeat(level), heading));
@@ -362,6 +350,7 @@ pub(crate) fn repair_markdown_heading_word_continuations(text: &str) -> String {
 fn split_heading_continuation_word(
     heading_body: &str,
     next_block: &str,
+    titles: &HashSet<String>,
 ) -> Option<(String, String)> {
     let heading = normalize_heading_markdown(heading_body);
     if !heading_can_take_word_continuation(heading.as_str()) {
@@ -377,8 +366,30 @@ fn split_heading_continuation_word(
     if !looks_like_heading_continuation_word(word) || !looks_like_prose_after_heading_word(rest) {
         return None;
     }
+    let named_elsewhere = titles.contains(&title_key(&format!("{heading} {word}")));
+    if !named_elsewhere && !ends_open(heading.as_str()) {
+        return None;
+    }
 
     Some((word.to_string(), rest.to_string()))
+}
+
+fn title_keys(text: &str, known_titles: &[String]) -> HashSet<String> {
+    let mut in_fence = false;
+    let short_lines = text.lines().filter(|line| {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            return false;
+        }
+        !in_fence && line.split_whitespace().count() <= 12
+    });
+    known_titles
+        .iter()
+        .map(String::as_str)
+        .chain(short_lines)
+        .map(title_key)
+        .filter(|key| key.contains(' '))
+        .collect()
 }
 
 fn heading_can_take_word_continuation(heading: &str) -> bool {
@@ -391,11 +402,28 @@ fn heading_can_take_word_continuation(heading: &str) -> bool {
     ) {
         return false;
     }
-    let words = heading.split_whitespace().count();
-    if words > 5 {
-        return false;
-    }
-    looks_numbered_heading(heading) || looks_loose_numbered_heading(heading)
+    heading.split_whitespace().count() <= 5
+        && (looks_numbered_heading(heading) || looks_loose_numbered_heading(heading))
+}
+
+fn ends_open(heading: &str) -> bool {
+    heading.ends_with('-')
+        || heading.rsplit(' ').next().is_some_and(|last| {
+            matches!(
+                last.to_ascii_lowercase().as_str(),
+                "a" | "an"
+                    | "and"
+                    | "the"
+                    | "of"
+                    | "for"
+                    | "to"
+                    | "with"
+                    | "in"
+                    | "on"
+                    | "e"
+                    | "de"
+            )
+        })
 }
 
 fn looks_like_heading_continuation_word(word: &str) -> bool {
@@ -449,8 +477,18 @@ pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
             out.push(raw_line.to_string());
             continue;
         };
-
         let normalized_title = normalize_heading_markdown(&title);
+        let rest_starts_a_sentence = rest
+            .chars()
+            .find(|ch| ch.is_alphabetic())
+            .is_none_or(char::is_uppercase);
+        let numbered = looks_numbered_heading(normalized_title.as_str())
+            || looks_loose_numbered_heading(normalized_title.as_str());
+        if !rest_starts_a_sentence && !numbered {
+            out.push(raw_line.to_string());
+            continue;
+        }
+
         if !is_promotable_bold_heading(normalized_title.as_str()) {
             out.push(raw_line.to_string());
             continue;
@@ -460,11 +498,9 @@ pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
         out.push(format!("{} {}", "#".repeat(level), normalized_title));
         out.push(String::new());
 
-        let rest = strip_markdown_probe_chars(rest).trim().to_string();
+        let rest = rest.trim();
         if !rest.is_empty() {
-            out.push(normalize_punctuation_text(&tighten_punctuation_spacing(
-                &rest,
-            )));
+            out.push(rest.to_string());
             out.push(String::new());
         }
     }
@@ -473,11 +509,8 @@ pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
 }
 
 pub(crate) fn compact_false_tabular_heading_runs(text: &str) -> String {
-    let blocks: Vec<&str> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty())
-        .collect();
+    let owned = markdown_blocks(text);
+    let blocks: Vec<&str> = owned.iter().map(String::as_str).collect();
     if blocks.len() < 4 {
         return text.trim().to_string();
     }

@@ -15,6 +15,7 @@ const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
 const SMALL_CAPS_MIN_LETTERS: usize = 4;
 const PARALLEL_EXTRACT_MIN_PAGES: usize = 24;
 const MAX_FORM_DEPTH: usize = 8;
+const MAX_FORM_OPERATIONS: usize = 2_000_000;
 const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const INVISIBLE_RENDER_MODE: i32 = 3;
 const LETTER_PAGE_AREA: f64 = 612.0 * 792.0;
@@ -406,6 +407,8 @@ struct Interpreter<'a> {
     marked_content: Vec<MarkedContent>,
     span_seq: usize,
     form_depth: usize,
+    active_forms: Vec<lopdf::ObjectId>,
+    form_operations: usize,
     paths: PathCollector,
     images_drawn: usize,
     image_area: f64,
@@ -455,6 +458,8 @@ impl<'a> Interpreter<'a> {
             marked_content: Vec::new(),
             span_seq: 0,
             form_depth: 0,
+            active_forms: Vec::new(),
+            form_operations: 0,
             paths: PathCollector::default(),
             images_drawn: 0,
             image_area: 0.0,
@@ -802,9 +807,12 @@ impl<'a> Interpreter<'a> {
         let Some(Object::Name(name)) = operands.first() else {
             return Ok(());
         };
-        let Some(stream) = self.xobject(name) else {
+        let Some((id, stream)) = self.xobject(name) else {
             return Ok(());
         };
+        if id.is_some_and(|id| self.active_forms.contains(&id)) {
+            return Ok(());
+        }
         match stream.dict.get(b"Subtype") {
             Ok(Object::Name(n)) if n == b"Form" => {}
             Ok(Object::Name(n)) if n == b"Image" => {
@@ -831,6 +839,8 @@ impl<'a> Interpreter<'a> {
             });
         self.resources = form_resources.or(page_resources);
         self.form_depth += 1;
+        self.active_forms.extend(id);
+        let marked = self.marked_content.len();
         let depth = self.graphics_stack.len();
         self.graphics_stack.push(self.save_graphics_state());
         if let Some(matrix) = stream
@@ -843,13 +853,21 @@ impl<'a> Interpreter<'a> {
             self.ctm = multiply_matrix(self.ctm, matrix);
         }
         for op in &form.operations {
+            if self.form_operations >= MAX_FORM_OPERATIONS {
+                break;
+            }
+            self.form_operations += 1;
             let _ = self.handle(op);
         }
+        self.marked_content.truncate(marked);
         self.graphics_stack.truncate(depth + 1);
         if let Some(state) = self.graphics_stack.pop() {
             self.restore_graphics_state(state);
         }
         self.form_depth -= 1;
+        if id.is_some() {
+            self.active_forms.pop();
+        }
         self.resources = page_resources;
         if let Some(fonts) = page_fonts {
             self.fonts = fonts;
@@ -857,11 +875,13 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
-    fn xobject(&self, name: &[u8]) -> Option<&'a lopdf::Stream> {
+    fn xobject(&self, name: &[u8]) -> Option<(Option<lopdf::ObjectId>, &'a lopdf::Stream)> {
         let xobjects = resolve_dict(self.doc, self.resources?.get(b"XObject").ok()?)?;
         match xobjects.get(name).ok()? {
-            Object::Reference(id) => self.doc.get_object(*id).ok()?.as_stream().ok(),
-            Object::Stream(stream) => Some(stream),
+            Object::Reference(id) => {
+                Some((Some(*id), self.doc.get_object(*id).ok()?.as_stream().ok()?))
+            }
+            Object::Stream(stream) => Some((None, stream)),
             _ => None,
         }
     }
@@ -1407,7 +1427,7 @@ impl BlockBuilder<'_> {
         let pitch = self.code_pitch.unwrap_or(size * DEFAULT_CODE_PITCH_EM);
         let steps = (gap / pitch).round();
         let whole = (gap - steps * pitch).abs() <= pitch * LISTING_PITCH_TOLERANCE;
-        let blank = steps as usize - 1;
+        let blank = (steps as usize).checked_sub(1)?;
         (whole && (1..=MAX_LISTING_BLANK_LINES).contains(&blank)).then_some(blank)
     }
 
@@ -1622,11 +1642,11 @@ fn dominant_line_style(spans: &[&TextSpanOut]) -> LineStyle {
 }
 
 fn compare_f64_asc(a: f64, b: f64) -> std::cmp::Ordering {
-    a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
+    a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
 }
 
 fn compare_f64_desc(a: f64, b: f64) -> std::cmp::Ordering {
-    b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal)
+    compare_f64_asc(b, a)
 }
 
 fn as_f64(obj: &Object) -> Result<f64, String> {

@@ -634,7 +634,7 @@ fn test_semantic_role_propagation_correctly() {
         semantic_role: None,
     };
     let block_out = super::build_structured_block_output_records(0, &block, &plan_item).unwrap();
-    assert_eq!(block_out.kind, "heading");
+    assert_eq!(block_out.kind, BlockKind::Heading);
     assert_eq!(block_out.semantic_role, Some("heading".to_string()));
 }
 
@@ -1645,7 +1645,7 @@ fn build_document_outline_collects_heading_blocks() {
                 id: "p1-b1".to_string(),
                 page: 1,
                 block: 1,
-                kind: "heading".to_string(),
+                kind: BlockKind::Heading,
                 text: "Chapter 1".to_string(),
                 lines: vec![StructuredLineOut {
                     text: "Chapter 1".to_string(),
@@ -1668,7 +1668,7 @@ fn build_document_outline_collects_heading_blocks() {
                 id: "p1-b2".to_string(),
                 page: 1,
                 block: 2,
-                kind: "paragraph".to_string(),
+                kind: BlockKind::Paragraph,
                 text: "Latency".to_string(),
                 lines: Vec::new(),
                 heading_level: None,
@@ -2209,48 +2209,6 @@ fn adjacent_fragment_assembly_keeps_monospace_spaced_prose_separate() {
         !markdown.contains("```"),
         "monospace prose must not be merged into a fake code fence: {markdown}"
     );
-}
-
-#[test]
-fn adjacent_fragment_assembly_keeps_shareholding_heading_separate_from_group_label() {
-    let heading = record_block(
-        0,
-        "2. Non-Institutions",
-        vec!["2. Non-Institutions"],
-        Some((71.0, 524.0, 132.0, 536.0)),
-        None,
-        0.0,
-    );
-    let label = record_block(
-        1,
-        "a) Bodies Corp.",
-        vec!["a) Bodies Corp."],
-        Some((71.0, 541.0, 132.0, 553.0)),
-        None,
-        0.0,
-    );
-
-    let page = assemble_adjacent_page_fragments(vec![heading, label]);
-    assert_eq!(page.len(), 2);
-    assert_eq!(page[0].text, "2. Non-Institutions");
-    assert_eq!(page[1].text, "a) Bodies Corp.");
-}
-
-#[test]
-fn adjacent_fragment_assembly_splits_fused_shareholding_heading_group_block() {
-    let fused = record_block(
-        0,
-        "2. Non-Institutions\na) Bodies Corp.",
-        vec!["2. Non-Institutions", "a) Bodies Corp."],
-        Some((71.0, 524.0, 132.0, 553.0)),
-        None,
-        0.0,
-    );
-
-    let page = assemble_adjacent_page_fragments(vec![fused]);
-    assert_eq!(page.len(), 2);
-    assert_eq!(page[0].text, "2. Non-Institutions");
-    assert_eq!(page[1].text, "a) Bodies Corp.");
 }
 
 #[test]
@@ -3872,6 +3830,7 @@ fn a_failed_table_search_is_flagged_without_costing_the_page_its_confidence() {
             .iter()
             .any(|warning| warning.code == "table_detection_failed")
     );
+    assert_eq!(audit.pages_requiring_attention, [1]);
 }
 
 #[test]
@@ -4033,16 +3992,16 @@ fn console_output_set_in_the_code_font_stays_one_listing() {
 fn prose_lines_with_inline_code_stay_in_their_paragraph() {
     let lines = vec![
         styled_line(&[
-            ("Essentially, if your type also implements ", false),
-            ("Drop", true),
+            ("In short, when the record also carries a ", false),
+            ("Token", true),
             (",", false),
         ]),
         styled_line(&[
-            ("type does not implement ", false),
-            ("Drop", true),
-            (", dropping it is no use, and", false),
+            ("record that has no ", false),
+            ("Token", true),
+            (" is skipped by the reader, and", false),
         ]),
-        styled_line(&[("users are free to ignore references stored in it.", false)]),
+        styled_line(&[("callers may keep any handles it returns.", false)]),
     ];
     let pages = annotate_pre_repair_semantic_roles_native(&[vec![block_from_lines(0, lines)]]);
     assert_eq!(pages[0].len(), 1);

@@ -113,6 +113,7 @@ fn set_auxiliary_code_semantics(semantics: &mut BlockSemanticsNative) {
     semantics.heading_level = None;
     semantics.heading_text = None;
     semantics.heading_line_count = 0;
+    semantics.heading_source = None;
 }
 
 #[derive(Clone)]

@@ -204,28 +204,6 @@ fn structured_grid_has_financial_numeric_shape(grid: &[Vec<String>]) -> bool {
     if max_cols < 6 {
         return false;
     }
-    let joined = grid
-        .iter()
-        .flat_map(|row| row.iter())
-        .map(|cell| normalize_spaces(cell).to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let label_hits = [
-        "shareholding",
-        "share holding",
-        "promoter",
-        "sub-total",
-        "grand total",
-        "public",
-        "custodian",
-    ]
-    .iter()
-    .filter(|needle| joined.contains(**needle))
-    .count();
-    if label_hits < 2 {
-        return false;
-    }
-
     let numeric_dense_rows = grid
         .iter()
         .filter(|row| {
@@ -280,25 +258,13 @@ fn rebuild_structured_toc_page_native(
     let mut pending_heading: Option<String> = None;
     let mut saw_toc_signal = false;
 
-    let mut ordered_blocks: Vec<&StructuredBlockRecord> = page.iter().collect();
-    ordered_blocks.sort_by(|left, right| {
-        let left_top = left.bbox.map(|bbox| bbox.1).unwrap_or(f64::MAX);
-        let right_top = right.bbox.map(|bbox| bbox.1).unwrap_or(f64::MAX);
-        left_top
-            .partial_cmp(&right_top)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                let left_x = left.bbox.map(|bbox| bbox.0).unwrap_or(f64::MAX);
-                let right_x = right.bbox.map(|bbox| bbox.0).unwrap_or(f64::MAX);
-                left_x
-                    .partial_cmp(&right_x)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .then_with(|| left.index.cmp(&right.index))
-    });
-
-    for block in ordered_blocks {
+    for block in page {
+        if block.semantic_role.as_deref() == Some("furniture") {
+            passthrough_blocks.push(block.clone());
+            continue;
+        }
         let mut block_had_toc = false;
+        let mut leftover_lines: Vec<String> = Vec::new();
         for line in &block.lines {
             let normalized = normalize_spaces(line.text.as_str());
             if normalized.is_empty() || structured_text_is_printed_page_label_native(&normalized) {
@@ -359,8 +325,13 @@ fn rebuild_structured_toc_page_native(
                 block_had_toc = true;
                 continue;
             }
+
+            leftover_lines.push(normalized);
         }
 
+        if block_had_toc && !leftover_lines.is_empty() {
+            passthrough_blocks.push(rebuild_plain_block_text(block, leftover_lines.join("\n")));
+        }
         if !block_had_toc
             && !structured_block_is_front_matter_page_label(block)
             && !structured_text_is_printed_page_label_native(

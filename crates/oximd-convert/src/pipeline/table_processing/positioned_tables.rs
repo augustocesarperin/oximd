@@ -88,7 +88,7 @@ pub(in crate::pipeline) fn rebuild_plain_block_text(
         index: block.index,
         text: lines.join("\n"),
         raw_lines: lines.clone(),
-        line_sizes: vec![size; lines.len().max(1)],
+        line_sizes: vec![size; lines.len()],
         lines: lines
             .iter()
             .map(|line| StructuredLineRecord {

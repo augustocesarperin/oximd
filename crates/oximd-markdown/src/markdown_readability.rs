@@ -3,7 +3,7 @@ use super::{
     collapse_markdown_blank_runs, is_markdown_bullet_list_item, is_markdown_heading_line,
     is_markdown_table_line, line_has_hard_code_signal_for_reflow,
     line_looks_like_sparse_prose_spacing, looks_headingish_line, normalize_heading_markdown,
-    normalize_spaces, repair_markdown_table_cell_overrepairs, split_leading_bold_heading,
+    normalize_spaces, normalize_table_cell_spacing, split_leading_bold_heading,
     strip_markdown_probe_chars, tighten_punctuation_spacing,
 };
 
@@ -51,7 +51,7 @@ fn promote_inline_bold_title_block(text: &str) -> String {
         }
         intro.push_str(after);
     }
-    let intro = normalize_spaces(&strip_markdown_probe_chars(intro.as_str()));
+    let intro = normalize_spaces(intro.as_str());
 
     let mut replacement = vec![format!("# {title}"), String::new()];
     if !intro.is_empty() {
@@ -127,8 +127,15 @@ fn repair_bullet_list_prose_line(line: &str) -> String {
         return line.to_string();
     }
 
+    if body.contains('`') {
+        return line.to_string();
+    }
+    let (task, body) = ["[ ] ", "[x] ", "[X] "]
+        .iter()
+        .find_map(|task| body.strip_prefix(task).map(|rest| (*task, rest)))
+        .unwrap_or(("", body));
     let body = normalize_spaces(&tighten_punctuation_spacing(body));
-    format!("{leading}{marker} {body}")
+    format!("{leading}{marker} {task}{body}")
 }
 
 fn unescaped_pipe_cells(row: &str) -> Vec<&str> {
@@ -162,7 +169,7 @@ fn repair_existing_markdown_table_line(line: &str) -> String {
     let cells: Vec<String> = unescaped_pipe_cells(core)
         .into_iter()
         .map(|cell| {
-            repair_markdown_table_cell_overrepairs(
+            normalize_table_cell_spacing(
                 normalize_spaces(&tighten_punctuation_spacing(cell.trim())).as_str(),
             )
         })

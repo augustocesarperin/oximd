@@ -3,7 +3,7 @@ use oximd_core::{
     AuditSeverity, AuditWarning, DocumentAudit, PageAudit, PageRoutingKindOut,
     PageRoutingProfileOut, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut,
     StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredSpanOut,
-    TextSpacingAudit,
+    StructuredTableOut, TextSpacingAudit,
 };
 use serde_json::Value;
 
@@ -32,7 +32,7 @@ fn export_structured_document_writes_json_and_chunks() {
                 id: "p1-b1".to_string(),
                 page: 1,
                 block: 1,
-                kind: "paragraph".to_string(),
+                kind: BlockKind::Paragraph,
                 text: "Hello".to_string(),
                 lines: vec![StructuredLineOut {
                     text: "Hello".to_string(),
@@ -60,7 +60,10 @@ fn export_structured_document_writes_json_and_chunks() {
         }],
     };
 
-    let (json_text, chunks_text) = export_structured_document(&document).expect("export");
+    let StructuredExport {
+        json: json_text,
+        chunks: chunks_text,
+    } = export_structured_document(&document, &ChunkOptions::default()).expect("export");
     let json_value: Value = serde_json::from_str(&json_text).expect("json value");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
     assert_eq!(
@@ -140,7 +143,7 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
                     id: "p1-b1".to_string(),
                     page: 1,
                     block: 1,
-                    kind: "heading".to_string(),
+                    kind: BlockKind::Heading,
                     text: "Chapter 1".to_string(),
                     lines: vec![],
                     heading_level: Some(1),
@@ -158,7 +161,7 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
                     id: "p1-b2".to_string(),
                     page: 1,
                     block: 2,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Hello world".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -176,8 +179,19 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
         }],
     };
 
-    let (json_text, chunks_text) =
-        export_structured_document_with_chunk_options(&document, 4096, 700, true).expect("export");
+    let StructuredExport {
+        json: json_text,
+        chunks: chunks_text,
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 4096,
+            max_tokens: 700,
+            rag: true,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let json_value: Value = serde_json::from_str(&json_text).expect("json value");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
     assert_eq!(
@@ -300,8 +314,19 @@ fn export_structured_document_ai_rag_marks_ocr_only_payload() {
         }],
     };
 
-    let (_json_text, chunks_text) =
-        export_structured_document_with_chunk_options(&document, 4096, 700, true).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 4096,
+            max_tokens: 700,
+            rag: true,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
 
     assert_eq!(chunk_value["chunk_count"].as_u64(), Some(0));
@@ -398,7 +423,9 @@ fn export_structured_document_includes_audit_metadata() {
         pages: vec![],
     };
 
-    let (json_text, _chunks_text) = export_structured_document(&document).expect("export");
+    let StructuredExport {
+        json: json_text, ..
+    } = export_structured_document(&document, &ChunkOptions::default()).expect("export");
     assert!(json_text.contains("\"audit\":{"));
     assert!(json_text.contains("\"page_routing\":["));
     assert!(json_text.contains("\"confidence\":0.73"));
@@ -475,7 +502,7 @@ fn export_structured_document_groups_semantic_chunks() {
                     id: "p1-b1".to_string(),
                     page: 1,
                     block: 1,
-                    kind: "heading".to_string(),
+                    kind: BlockKind::Heading,
                     text: "Chapter 1".to_string(),
                     lines: vec![StructuredLineOut {
                         text: "Chapter 1".to_string(),
@@ -504,7 +531,7 @@ fn export_structured_document_groups_semantic_chunks() {
                     id: "p1-b2".to_string(),
                     page: 1,
                     block: 2,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Hello world".to_string(),
                     lines: vec![StructuredLineOut {
                         text: "Hello world".to_string(),
@@ -533,7 +560,7 @@ fn export_structured_document_groups_semantic_chunks() {
                     id: "p1-b3".to_string(),
                     page: 1,
                     block: 3,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Name Value".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -558,7 +585,10 @@ fn export_structured_document_groups_semantic_chunks() {
         }],
     };
 
-    let (_json_text, chunks_text) = export_structured_document(&document).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(&document, &ChunkOptions::default()).expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
     let chunks = chunk_value["chunks"].as_array().expect("chunks array");
     assert_eq!(chunks.len(), 2);
@@ -611,7 +641,7 @@ fn table_chunk_split_repeats_header_and_reports_quality() {
                 id: "p1-t1".to_string(),
                 page: 1,
                 block: 1,
-                kind: "table".to_string(),
+                kind: BlockKind::Table,
                 text: "table".to_string(),
                 lines: vec![],
                 heading_level: None,
@@ -631,8 +661,19 @@ fn table_chunk_split_repeats_header_and_reports_quality() {
             }],
         }],
     };
-    let (_json, chunks_text) =
-        export_structured_document_with_chunk_options(&document, 180, 40, false).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 180,
+            max_tokens: 40,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk json");
     let chunks = chunk_value["chunks"].as_array().expect("chunks");
     assert!(chunks.len() >= 2);
@@ -679,7 +720,7 @@ fn absorb_undersized_section_text_into_neighbors() {
                         id: "p1-b1".to_string(),
                         page: 1,
                         block: 1,
-                        kind: "paragraph".to_string(),
+                        kind: BlockKind::Paragraph,
                         text: "Short.".to_string(),
                         lines: vec![],
                         heading_level: None,
@@ -697,14 +738,14 @@ fn absorb_undersized_section_text_into_neighbors() {
                         id: "p1-b2".to_string(),
                         page: 1,
                         block: 2,
-                        kind: "paragraph".to_string(),
+                        kind: BlockKind::Paragraph,
                         text: "Long body text that should absorb the short neighbor chunk into a healthier size. Repeat enough tokens for a meaningful section body after absorption of the tiny sibling.".to_string(),
                         lines: vec![],
                         heading_level: None,
                         heading_line_count: 0,
                         bbox: None,
                         table: None,
-                        section_path: Some(vec!["B".to_string()]),
+                        section_path: Some(vec!["A".to_string(), "B".to_string()]),
                         section_title: Some("B".to_string()),
                         section_level: Some(1),
                         semantic_role: Some("body".to_string()),
@@ -714,9 +755,19 @@ fn absorb_undersized_section_text_into_neighbors() {
                 ],
             }],
         };
-    let (_json, chunks_text) =
-        export_structured_document_with_chunk_controls(&document, 3200, 700, false, true)
-            .expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 3200,
+            max_tokens: 700,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("json");
     let chunks = chunk_value["chunks"].as_array().expect("chunks");
     assert_eq!(chunks.len(), 1);
@@ -751,7 +802,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                         id: "p1-b1".to_string(),
                         page: 1,
                         block: 1,
-                        kind: "paragraph".to_string(),
+                        kind: BlockKind::Paragraph,
                         text: "Body prose for the section that should host satellites and remain a healthy chunk after folding nearby caption and tiny code stubs into it for retrieval quality.".to_string(),
                         lines: vec![],
                         heading_level: None,
@@ -769,7 +820,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                         id: "p1-b2".to_string(),
                         page: 1,
                         block: 2,
-                        kind: "caption".to_string(),
+                        kind: BlockKind::Caption,
                         text: "Figure 1. Tiny caption".to_string(),
                         lines: vec![],
                         heading_level: None,
@@ -787,7 +838,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                         id: "p1-b3".to_string(),
                         page: 1,
                         block: 3,
-                        kind: "code".to_string(),
+                        kind: BlockKind::Code,
                         text: "ssh".to_string(),
                         lines: vec![],
                         heading_level: None,
@@ -804,9 +855,19 @@ fn fold_caption_and_micro_code_into_neighbors() {
                 ],
             }],
         };
-    let (_json, chunks_text) =
-        export_structured_document_with_chunk_controls(&document, 3200, 700, false, true)
-            .expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 3200,
+            max_tokens: 700,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("json");
     let chunks = chunk_value["chunks"].as_array().expect("chunks");
     assert_eq!(chunks.len(), 1);
@@ -848,7 +909,7 @@ fn export_structured_document_respects_token_budget() {
                     id: "p1-b1".to_string(),
                     page: 1,
                     block: 1,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "One two three four".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -866,7 +927,7 @@ fn export_structured_document_respects_token_budget() {
                     id: "p1-b2".to_string(),
                     page: 1,
                     block: 2,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Five six seven eight".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -884,8 +945,19 @@ fn export_structured_document_respects_token_budget() {
         }],
     };
 
-    let (_json_text, chunks_text) =
-        export_structured_document_with_chunk_config(&document, 4096, 4).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 4096,
+            max_tokens: 4,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
     let chunks = chunk_value["chunks"].as_array().expect("chunks array");
     assert!(chunks.len() >= 2);
@@ -897,7 +969,7 @@ fn export_structured_document_respects_token_budget() {
     assert!(block_ids.contains(&"p1-b2"));
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("chunk text");
-        assert!(text_within_chunk_budget(text, 4096, 4));
+        assert!(ChunkBudget::new(4096, 4).fits(text));
     }
 }
 
@@ -926,7 +998,7 @@ fn export_structured_document_splits_single_oversized_block() {
                 id: "p1-b1".to_string(),
                 page: 1,
                 block: 1,
-                kind: "paragraph".to_string(),
+                kind: BlockKind::Paragraph,
                 text: "Alpha beta gamma delta epsilon zeta eta theta iota kappa.".to_string(),
                 lines: vec![],
                 heading_level: None,
@@ -943,14 +1015,25 @@ fn export_structured_document_splits_single_oversized_block() {
         }],
     };
 
-    let (_json_text, chunks_text) =
-        export_structured_document_with_chunk_config(&document, 18, 4).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 18,
+            max_tokens: 4,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
     let chunks = chunk_value["chunks"].as_array().expect("chunks array");
     assert!(chunks.len() >= 2);
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("chunk text");
-        assert!(text_within_chunk_budget(text, 18, 4));
+        assert!(ChunkBudget::new(18, 4).fits(text));
         assert_eq!(chunk["block_ids"][0].as_str(), Some("p1-b1"));
     }
 }
@@ -980,7 +1063,7 @@ fn export_structured_document_splits_large_tables_and_repeats_header() {
                 id: "p1-b7".to_string(),
                 page: 1,
                 block: 7,
-                kind: "paragraph".to_string(),
+                kind: BlockKind::Paragraph,
                 text: "Metrics table".to_string(),
                 lines: vec![],
                 heading_level: None,
@@ -1005,8 +1088,19 @@ fn export_structured_document_splits_large_tables_and_repeats_header() {
         }],
     };
 
-    let (_json_text, chunks_text) =
-        export_structured_document_with_chunk_config(&document, 4096, 6).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 4096,
+            max_tokens: 6,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let chunk_value: Value = serde_json::from_str(&chunks_text).expect("chunk value");
     let chunks = chunk_value["chunks"].as_array().expect("chunks array");
     assert_eq!(chunks.len(), 2);
@@ -1062,7 +1156,7 @@ fn merge_peers_combines_undersized_same_path_chunks() {
                     id: "p1-b1".to_string(),
                     page: 1,
                     block: 1,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Alpha.".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -1080,7 +1174,7 @@ fn merge_peers_combines_undersized_same_path_chunks() {
                     id: "p1-b2".to_string(),
                     page: 1,
                     block: 2,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Beta.".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -1097,9 +1191,19 @@ fn merge_peers_combines_undersized_same_path_chunks() {
             ],
         }],
     };
-    let (_json, chunks_text) =
-        export_structured_document_with_chunk_controls(&document, 4096, 700, false, true)
-            .expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 4096,
+            max_tokens: 700,
+            rag: false,
+            merge_peers: true,
+        },
+    )
+    .expect("export");
     let value: Value = serde_json::from_str(&chunks_text).expect("json");
     assert_eq!(value["schema_version"].as_str(), Some("oximd.chunks.v2"));
     assert_eq!(value["chunk_count"].as_u64(), Some(1));
@@ -1116,7 +1220,7 @@ fn merge_peers_combines_undersized_same_path_chunks() {
 }
 
 #[test]
-fn toc_residue_and_brief_contents_skipped_from_chunks() {
+fn a_contents_title_joins_the_text_after_it() {
     let document = StructuredDocumentOut {
         metadata: StructuredMetadataOut {
             page_count: 1,
@@ -1141,7 +1245,7 @@ fn toc_residue_and_brief_contents_skipped_from_chunks() {
                     id: "p1-b1".to_string(),
                     page: 1,
                     block: 1,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "BRIEF CONTENTS".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -1159,7 +1263,7 @@ fn toc_residue_and_brief_contents_skipped_from_chunks() {
                     id: "p1-b2".to_string(),
                     page: 1,
                     block: 2,
-                    kind: "paragraph".to_string(),
+                    kind: BlockKind::Paragraph,
                     text: "Keep me.".to_string(),
                     lines: vec![],
                     heading_level: None,
@@ -1176,12 +1280,14 @@ fn toc_residue_and_brief_contents_skipped_from_chunks() {
             ],
         }],
     };
-    let (_json, chunks_text) = export_structured_document(&document).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(&document, &ChunkOptions::default()).expect("export");
     let value: Value = serde_json::from_str(&chunks_text).expect("json");
     let chunks = value["chunks"].as_array().expect("chunks");
     assert_eq!(chunks.len(), 1);
     assert!(chunks[0]["text"].as_str().unwrap().contains("Keep me."));
-    assert!(!chunks_text.contains("BRIEF CONTENTS"));
 }
 
 #[test]
@@ -1227,7 +1333,7 @@ fn embed_gate_refuses_zero_readiness_document() {
                 id: "p1-b1".to_string(),
                 page: 1,
                 block: 1,
-                kind: "paragraph".to_string(),
+                kind: BlockKind::Paragraph,
                 text: "x".to_string(),
                 lines: vec![],
                 heading_level: None,
@@ -1243,7 +1349,10 @@ fn embed_gate_refuses_zero_readiness_document() {
             }],
         }],
     };
-    let (_json, chunks_text) = export_structured_document(&document).expect("export");
+    let StructuredExport {
+        chunks: chunks_text,
+        ..
+    } = export_structured_document(&document, &ChunkOptions::default()).expect("export");
     let value: Value = serde_json::from_str(&chunks_text).expect("json");
     assert_eq!(value["embed_gate"]["refuse_to_embed"].as_bool(), Some(true));
     assert_eq!(value["embed_gate"]["ready_to_embed"].as_bool(), Some(false));
@@ -1255,4 +1364,170 @@ fn embed_gate_refuses_zero_readiness_document() {
             .iter()
             .any(|code| code.as_str() == Some("low_readiness"))
     );
+}
+
+fn paragraph(id: &str, page: usize, path: &[&str], text: &str) -> StructuredBlockOut {
+    StructuredBlockOut {
+        id: id.to_string(),
+        page,
+        block: 1,
+        kind: BlockKind::Paragraph,
+        text: text.to_string(),
+        lines: vec![],
+        heading_level: None,
+        heading_line_count: 0,
+        bbox: None,
+        table: None,
+        section_path: Some(path.iter().map(|title| title.to_string()).collect()),
+        section_title: path.last().map(|title| title.to_string()),
+        section_level: Some(path.len()),
+        semantic_role: None,
+        heading_source: None,
+        region: None,
+    }
+}
+
+fn document_of(blocks: Vec<StructuredBlockOut>) -> StructuredDocumentOut {
+    StructuredDocumentOut {
+        metadata: StructuredMetadataOut {
+            page_count: 1,
+            header: None,
+            footer: None,
+            profile: "quality".to_string(),
+            ocr_mode: "off".to_string(),
+            ocr_backend: "auto".to_string(),
+            preview_only: false,
+            audit: None,
+            document_routing: None,
+            table_of_contents: Vec::new(),
+            page_routing: Vec::new(),
+            page_router: None,
+        },
+        pages: vec![StructuredPageOut {
+            page: 1,
+            body_size: 11.0,
+            text: String::new(),
+            blocks,
+        }],
+    }
+}
+
+fn chunks_of(document: &StructuredDocumentOut, options: &ChunkOptions) -> Vec<Value> {
+    let export = export_structured_document(document, options).expect("export");
+    let value: Value = serde_json::from_str(&export.chunks).expect("chunks json");
+    value["chunks"].as_array().expect("chunks array").clone()
+}
+
+#[test]
+fn a_short_section_tail_is_not_filed_under_the_next_sibling_section() {
+    let long_body = "Measured words fill this section so it stands alone. ".repeat(30);
+    let document = document_of(vec![
+        paragraph("p1-b1", 1, &["Alpha"], &long_body),
+        paragraph("p1-b2", 1, &["Alpha"], "A short closing remark."),
+        paragraph("p1-b3", 1, &["Beta"], &long_body),
+    ]);
+    let options = ChunkOptions {
+        max_chars: 1700,
+        max_tokens: 0,
+        ..ChunkOptions::default()
+    };
+    for chunk in chunks_of(&document, &options) {
+        let ids: Vec<&str> = chunk["block_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        if ids.contains(&"p1-b2") {
+            assert_eq!(chunk["heading_path"][0], "Alpha", "{chunk}");
+        }
+    }
+}
+
+#[test]
+fn an_overlong_sentence_is_split_to_fit_the_budget() {
+    let sentence = format!("{} end.", "word ".repeat(60));
+    let document = document_of(vec![paragraph(
+        "p1-b1",
+        1,
+        &["Only"],
+        &format!("Short one. {sentence}"),
+    )]);
+    let options = ChunkOptions {
+        max_chars: 0,
+        max_tokens: 20,
+        ..ChunkOptions::default()
+    };
+    let chunks = chunks_of(&document, &options);
+    assert!(chunks.len() > 2);
+    for chunk in &chunks {
+        assert!(chunk["token_estimate"].as_u64().unwrap() <= 20, "{chunk}");
+    }
+}
+
+#[test]
+fn code_with_backtick_fences_inside_gets_a_longer_fence() {
+    let mut block = paragraph(
+        "p1-b1",
+        1,
+        &["Code"],
+        "Write\n```\nfn main() {}\n```\nin a doc.",
+    );
+    block.kind = BlockKind::Code;
+    let markdown = chunks_of(&document_of(vec![block]), &ChunkOptions::default())[0]["markdown"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(markdown.starts_with("````\n"), "{markdown}");
+    assert!(markdown.ends_with("\n````"), "{markdown}");
+}
+
+#[test]
+fn headings_nest_sections_by_level_in_the_document_tree() {
+    let mut chapter = paragraph("p1-b1", 1, &[], "1 Chapter");
+    chapter.kind = BlockKind::Heading;
+    chapter.heading_level = Some(1);
+    let mut section = paragraph("p1-b2", 1, &[], "1.1 Section");
+    section.kind = BlockKind::Heading;
+    section.heading_level = Some(2);
+    let body = paragraph("p1-b3", 1, &[], "Body text.");
+    let mut next_chapter = paragraph("p1-b4", 1, &[], "2 Chapter");
+    next_chapter.kind = BlockKind::Heading;
+    next_chapter.heading_level = Some(1);
+
+    let root = ast::build_document_ast(&document_of(vec![chapter, section, body, next_chapter]));
+    let chapters: Vec<&DocumentAstNode> = root
+        .children
+        .iter()
+        .filter(|child| child.node_type == "section")
+        .collect();
+    assert_eq!(chapters.len(), 2);
+    let nested = &chapters[0].children;
+    assert_eq!(nested[0].id, "p1-b1");
+    assert_eq!(nested[1].node_type, "section");
+    assert_eq!(nested[1].children[1].text.as_deref(), Some("Body text."));
+}
+
+#[test]
+fn dot_leader_contents_lines_are_left_out_of_chunks() {
+    let document = document_of(vec![
+        paragraph(
+            "p1-b1",
+            1,
+            &["Contents"],
+            "1 Getting Started . . . . . . . . . . 15",
+        ),
+        paragraph(
+            "p1-b2",
+            1,
+            &["Contents"],
+            "Body text that belongs in a chunk.",
+        ),
+    ]);
+    let chunks = chunks_of(&document, &ChunkOptions::default());
+    let text: Vec<&str> = chunks
+        .iter()
+        .filter_map(|chunk| chunk["text"].as_str())
+        .collect();
+    assert_eq!(text, ["Body text that belongs in a chunk."]);
 }

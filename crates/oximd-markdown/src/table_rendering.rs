@@ -180,7 +180,7 @@ fn push_markdown_table_cell(out: &mut String, text: &str) {
     let segments: Vec<String> = normalized_breaks
         .lines()
         .map(|segment| {
-            repair_markdown_table_cell_overrepairs(
+            normalize_table_cell_spacing(
                 normalize_spaces(&tighten_punctuation_spacing(segment)).as_str(),
             )
         })
@@ -213,30 +213,8 @@ fn render_markdown_table_row(row: &[String], n_cols: usize) -> String {
     out
 }
 
-pub(crate) fn repair_markdown_table_cell_overrepairs(text: &str) -> String {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    if tokens.is_empty() {
-        return String::new();
-    }
-
-    if tokens.len() == 2 && looks_like_split_titlecase_table_cell(tokens[0], tokens[1]) {
-        return format!("{}{}", tokens[0], tokens[1]);
-    }
-
-    tokens.join(" ")
-}
-
-fn looks_like_split_titlecase_table_cell(left: &str, right: &str) -> bool {
-    if !(2..=12).contains(&left.chars().count()) || right.chars().count() != 1 {
-        return false;
-    }
-    let mut left_chars = left.chars();
-    let Some(first) = left_chars.next() else {
-        return false;
-    };
-    first.is_ascii_uppercase()
-        && left_chars.all(|ch| ch.is_ascii_lowercase())
-        && right.chars().all(|ch| ch.is_ascii_lowercase())
+pub(crate) fn normalize_table_cell_spacing(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) enum BoxDrawingPiece {
@@ -261,22 +239,20 @@ fn is_box_ruler_line(text: &str) -> bool {
     seen_horizontal
 }
 
-fn box_row_cells(text: &str) -> Option<Vec<String>> {
+pub(super) fn box_row_cells(text: &str) -> Option<Vec<String>> {
     if !text.contains(BOX_VERTICAL) || is_box_ruler_line(text) {
         return None;
     }
-    let trimmed = text.trim_matches(|c: char| c == '║' || c.is_whitespace());
-    let mut cells: Vec<String> = trimmed
+    let inner = text.trim().trim_matches('║').trim();
+    let mut cells: Vec<String> = inner
         .split(BOX_VERTICAL)
         .map(|cell| cell.trim().to_string())
         .collect();
-    while cells.first().is_some_and(|cell| cell.is_empty()) {
+    if inner.starts_with(BOX_VERTICAL) && inner.ends_with(BOX_VERTICAL) && cells.len() >= 2 {
         cells.remove(0);
-    }
-    while cells.last().is_some_and(|cell| cell.is_empty()) {
         cells.pop();
     }
-    if cells.is_empty() {
+    if cells.iter().all(String::is_empty) {
         return None;
     }
     Some(cells)

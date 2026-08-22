@@ -4,6 +4,8 @@ use oximd_core::{
     audit_low_confidence_pages,
 };
 
+const CRITICAL_TEXT_RECALL: f64 = 0.85;
+
 pub(super) fn strict_quality_error(
     audit: Option<&DocumentAudit>,
     options: &oximd_core::Options,
@@ -19,8 +21,11 @@ pub(super) fn strict_quality_error(
 
     let pages = summarize_attention_pages(audit.pages_requiring_attention.as_slice())
         .unwrap_or_else(|| "none".to_string());
-    let action = if has_blocking_ocr_need(audit) {
+    let action = if has_blocking_ocr_need(audit) && options.ocr_mode.eq_ignore_ascii_case("off") {
         recommended_ocr_action(options)
+    } else if has_blocking_ocr_need(audit) {
+        "review the OCR output and the flagged pages before publishing or indexing this Markdown"
+            .to_string()
     } else {
         "review the audit JSON and source PDF before publishing or indexing this Markdown"
             .to_string()
@@ -40,12 +45,18 @@ pub(super) fn strict_embed_error(
     if !options.strict_embed {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(chunks_text).ok()?;
-    let gate = value
+    let value: serde_json::Value = serde_json::from_str(chunks_text).unwrap_or_default();
+    let Some(gate) = value
         .get("embed_gate")
-        .or_else(|| value.pointer("/source/embed_gate"))?;
-    let refuse = gate.get("refuse_to_embed")?.as_bool().unwrap_or(false);
-    if !refuse {
+        .or_else(|| value.pointer("/source/embed_gate"))
+    else {
+        return Some("strict embed gate failed: the chunks carry no embed gate".to_string());
+    };
+    if !gate
+        .get("refuse_to_embed")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
+    {
         return None;
     }
     let readiness = gate
@@ -82,6 +93,9 @@ fn strict_quality_blocking_signals(audit: &DocumentAudit) -> Vec<&'static str> {
     }
     if audit.suspicious_reading_order {
         signals.push("reading_order_suspect");
+    }
+    if loses_text(audit) {
+        signals.push("text_loss");
     }
     if audit
         .pages
@@ -167,7 +181,17 @@ pub(super) fn prepend_extraction_quality_notice(
 }
 
 fn document_is_unreliable(audit: &DocumentAudit) -> bool {
-    audit.confidence < 0.75 || audit.suspicious_encoding || has_blocking_ocr_need(audit)
+    audit.confidence < 0.75
+        || audit.suspicious_encoding
+        || has_blocking_ocr_need(audit)
+        || loses_text(audit)
+}
+
+fn loses_text(audit: &DocumentAudit) -> bool {
+    audit
+        .text_coverage
+        .as_ref()
+        .is_some_and(|coverage| coverage.recall < CRITICAL_TEXT_RECALL)
 }
 
 fn recommended_ocr_action(options: &oximd_core::Options) -> String {
@@ -240,6 +264,9 @@ pub(super) fn extraction_quality_notice_signals(audit: &DocumentAudit) -> Vec<&'
     }
     if audit.suspicious_encoding {
         signals.push("encoding_suspect");
+    }
+    if loses_text(audit) {
+        signals.push("text_loss");
     }
     if audit.suspicious_reading_order {
         signals.push("reading_order_review");

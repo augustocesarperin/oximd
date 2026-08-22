@@ -12,7 +12,7 @@ use clap::Parser;
 use oximd_convert::{
     DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, cache_clear_all, cache_get_markdown,
     cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
-    inspect_ocr_environment, inspect_path,
+    inspect_ocr_environment, inspect_path, is_markup_document,
 };
 use oximd_core::{
     DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, PUBLIC_MODE_CHOICES, build_options,
@@ -20,7 +20,7 @@ use oximd_core::{
 };
 use rayon::prelude::*;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "aligned-tables-tex-bold-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "render-chunks-v1";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -473,6 +473,17 @@ fn convert_one(
         options.clone(),
     )?;
     log_cli_timing(timings, input_path, "convert_path", convert_started);
+    let pdf_only_outputs = options.export_json
+        || options.export_chunks
+        || options.export_audit
+        || options.strict_quality
+        || options.strict_embed;
+    if pdf_only_outputs && is_markup_document(&input_path.to_string_lossy()) {
+        eprintln!(
+            "[WARN] {}: JSON, chunks, the audit and the strict gates cover PDF input; only the Markdown was written",
+            input_path.display()
+        );
+    }
 
     if use_cache && !needs_side_outputs {
         let cache_store_started = Instant::now();

@@ -39,3 +39,26 @@ impl fmt::Display for BlockKind {
         f.write_str(self.as_str())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BlockKind;
+
+    #[test]
+    fn serializes_as_its_name() {
+        for kind in [
+            BlockKind::Heading,
+            BlockKind::Paragraph,
+            BlockKind::List,
+            BlockKind::Table,
+            BlockKind::Code,
+            BlockKind::Caption,
+            BlockKind::Footnote,
+            BlockKind::Math,
+            BlockKind::Furniture,
+        ] {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{kind}\""));
+        }
+    }
+}

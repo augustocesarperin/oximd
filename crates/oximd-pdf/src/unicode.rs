@@ -361,8 +361,11 @@ fn simple_widths(doc: &Document, dict: &lopdf::Dictionary) -> (HashMap<u32, f64>
         .max(0) as u32;
     if let Some(arr) = dict.get(b"Widths").ok().and_then(|o| resolve_array(doc, o)) {
         for (i, w) in arr.iter().enumerate() {
+            let Some(code) = u32::try_from(i).ok().and_then(|i| first.checked_add(i)) else {
+                break;
+            };
             if let Some(v) = as_f64(w) {
-                widths.insert(first + i as u32, v);
+                widths.insert(code, v);
             }
         }
     }
@@ -434,8 +437,12 @@ fn composite_widths(doc: &Document, cid: &lopdf::Dictionary) -> (HashMap<u32, f6
             match &w[i + 1] {
                 Object::Array(list) => {
                     for (j, item) in list.iter().enumerate() {
+                        let Some(code) = u32::try_from(j).ok().and_then(|j| start.checked_add(j))
+                        else {
+                            break;
+                        };
                         if let Some(v) = as_f64(item) {
-                            widths.insert(start + j as u32, v);
+                            widths.insert(code, v);
                         }
                     }
                     i += 2;
@@ -958,11 +965,9 @@ fn glyph_name_to_char(name: &str) -> Option<char> {
     if name == ".notdef" || name.is_empty() {
         return None;
     }
-    if let Some(rest) = name.strip_prefix("uni") {
-        if rest.len() >= 4 {
-            if let Ok(cp) = u32::from_str_radix(&rest[..4], 16) {
-                return char::from_u32(cp);
-            }
+    if let Some(digits) = name.strip_prefix("uni").and_then(|rest| rest.get(..4)) {
+        if let Ok(cp) = u32::from_str_radix(digits, 16) {
+            return char::from_u32(cp);
         }
     }
     if let Some(rest) = name.strip_prefix('u') {
@@ -1100,6 +1105,12 @@ pub fn is_monospace_font_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_uni_glyph_name_with_a_wide_character_is_not_a_code_point() {
+        assert_eq!(super::glyph_name_to_char("uniab\u{FFFD}"), None);
+        assert_eq!(super::glyph_name_to_char("uni0041"), Some('A'));
+    }
 
     #[test]
     fn winansi_decodes_ascii_and_specials() {

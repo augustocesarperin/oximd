@@ -48,6 +48,16 @@ pub fn finalize_markdown_output_with_options(
     orphan_max_len: usize,
     options: FinalizeMarkdownOptions,
 ) -> String {
+    finalize_markdown_output_with_titles(markdown, defragment_short, orphan_max_len, options, &[])
+}
+
+pub fn finalize_markdown_output_with_titles(
+    markdown: &str,
+    defragment_short: bool,
+    orphan_max_len: usize,
+    options: FinalizeMarkdownOptions,
+    known_titles: &[String],
+) -> String {
     let mut text = timed_finalize_pass("collapse_blank_runs", || {
         collapse_markdown_blank_runs(markdown)
     });
@@ -70,10 +80,15 @@ pub fn finalize_markdown_output_with_options(
         });
     }
     let filtered = if may_have_finalize_footer_noise(text.as_str()) {
+        let mut in_code_fence = false;
         text.lines()
             .filter(|line| {
                 let trimmed = line.trim();
-                !(trimmed != "---" && FINALIZE_FOOTER_RE.is_match(trimmed))
+                if trimmed.starts_with("```") {
+                    in_code_fence = !in_code_fence;
+                }
+                let rule = trimmed.len() >= 3 && trimmed.chars().all(|ch| ch == '-');
+                in_code_fence || rule || !FINALIZE_FOOTER_RE.is_match(trimmed)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -173,7 +188,7 @@ pub fn finalize_markdown_output_with_options(
     };
     let normalized = normalize_markdown_heading_lines(&normalized);
     let normalized = if may_have_markdown_heading_word_continuation(normalized.as_str()) {
-        repair_markdown_heading_word_continuations(&normalized)
+        repair_markdown_heading_word_continuations(&normalized, known_titles)
     } else {
         normalized
     };
@@ -313,6 +328,7 @@ fn may_have_bookish_markdown_artifacts(text: &str) -> bool {
 }
 
 fn may_have_fragmented_plain_markdown_blocks(text: &str) -> bool {
+    let vocabulary = document_vocabulary(text);
     let mut previous: Option<&str> = None;
     let mut pending_blank = false;
     let mut in_code_fence = false;
@@ -333,7 +349,7 @@ fn may_have_fragmented_plain_markdown_blocks(text: &str) -> bool {
         }
         if pending_blank
             && previous.is_some_and(|candidate| {
-                merge_plain_markdown_fragments(candidate, trimmed).is_some()
+                merge_plain_markdown_fragments(candidate, trimmed, &vocabulary).is_some()
             })
         {
             return true;
@@ -404,23 +420,6 @@ fn may_need_plain_markdown_normalization(text: &str) -> bool {
 
 fn may_have_common_prose_spacing_issue(text: &str) -> bool {
     text.contains("  ")
-        || text.contains("howmany")
-        || text.contains("Howmany")
-        || text.contains("start$. with")
-        || text.contains("$ s")
-        || text.contains("and#")
-        || text.contains("convention:$")
-        || text.contains("Commandline")
-        || text.contains("commandline")
-        || text.contains("suc has")
-        || text.contains(" sthe")
-        || text.contains(" san")
-        || text.contains(" sin")
-        || text.contains(" sone")
-        || text.contains("atleast")
-        || text.contains("TheC")
-        || text.contains("bitprogram")
-        || text.contains("arithmetic a lly")
         || text.contains("**")
         || text.contains(" -")
         || text.contains("- ")
@@ -469,19 +468,7 @@ fn has_alpha_token_repair_candidate(text: &str) -> bool {
             return false;
         }
         core.starts_with('I')
-            || core.eq("z")
-            || core.contains("Rust")
-            || core.contains("GitHub")
-            || core.contains("Chapter")
-            || core.contains("Section")
-            || core.to_ascii_lowercase().contains("thatwas")
-            || core.to_ascii_lowercase().contains("willbe")
-            || core.to_ascii_lowercase().contains("usedto")
-            || core.to_ascii_lowercase().contains("upto")
-            || core.to_ascii_lowercase().contains("nowwe")
             || core.to_ascii_lowercase().starts_with("the")
-            || core.to_ascii_lowercase().starts_with("high")
-            || core.to_ascii_lowercase().starts_with("low")
             || suffix.starts_with('-')
     })
 }

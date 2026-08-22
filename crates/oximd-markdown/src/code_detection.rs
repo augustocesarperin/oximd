@@ -53,7 +53,11 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
         return (false, false);
     }
 
-    let leading_ws = line.chars().take_while(|ch| ch.is_whitespace()).count();
+    let leading_ws: usize = line
+        .chars()
+        .take_while(|ch| ch.is_whitespace())
+        .map(|ch| if ch == '\t' { 4 } else { 1 })
+        .sum();
     let mut score = 0i32;
     let mut strong = false;
     let structural_signal = has_structural_code_signal(stripped);
@@ -134,21 +138,7 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
     }
 
     let token_count = stripped.split_whitespace().count();
-    let total_token_len = stripped.split_whitespace().map(str::len).sum::<usize>();
-    let avg_token_len = if token_count == 0 {
-        0.0
-    } else {
-        total_token_len as f64 / token_count as f64
-    };
     if !structural_signal && leading_ws == 0 && token_count >= 4 {
-        return (false, false);
-    }
-    let looks_like_spaced_prose = mono_ratio >= 0.6
-        && !structural_signal
-        && leading_ws == 0
-        && token_count >= 4
-        && avg_token_len <= 2.4;
-    if looks_like_spaced_prose {
         return (false, false);
     }
 
@@ -247,8 +237,7 @@ pub(crate) fn looks_like_c_family_code_line(stripped: &str) -> bool {
             | "size_t"
             | "bool"
             | "_bool"
-    ) || first.starts_with("uint")
-        || first.starts_with("int")
+    ) || names_sized_integer(first)
         || first.ends_with("_t");
 
     if !starts_with_c_type {
@@ -284,7 +273,7 @@ pub(crate) fn looks_like_shell_command_signal(line: &str) -> bool {
     };
     let command = normalize_shell_command_token(raw_command);
     let rest: Vec<&str> = parts.take(6).collect();
-    if rest.is_empty() {
+    if rest.is_empty() || raw_command.chars().any(char::is_uppercase) {
         return false;
     }
 
@@ -317,21 +306,29 @@ pub(crate) fn looks_like_shell_command_signal(line: &str) -> bool {
         | "terraform" | "jq" | "curl" | "wget" | "ssh" | "scp" | "rsync" | "grep" | "sed"
         | "awk" | "tar" | "unzip" | "zip" | "ls" | "pwd" | "cd" | "chmod" | "chown" | "mkdir"
         | "rm" | "cp" | "mv" => {
-            command_line.contains("://")
-                || command_line.contains(" --")
-                || command_line.contains(" -")
-                || command_line.contains('|')
-                || command_line.contains('>')
-                || command_line.contains('<')
-                || command_line.contains('/')
-                || command_line.contains('\\')
-                || command_line.contains('[')
-                || command_line.contains(']')
-                || command_line.contains('.')
-                || rest.len() <= 2
+            let ends_a_sentence = command_line.ends_with(['.', '!', '?', ',', ';', ':']);
+            rest.iter().copied().any(looks_like_command_argument)
+                || (rest.len() <= 2 && !ends_a_sentence)
         }
         _ => false,
     }
+}
+
+fn looks_like_command_argument(arg: &str) -> bool {
+    arg.starts_with('-')
+        || arg.contains(['/', '\\', '|', '>', '<', '[', ']', '=', '*'])
+        || arg
+            .trim_end_matches(['.', ',', ';', ':'])
+            .split_once('.')
+            .is_some_and(|(stem, extension)| !stem.is_empty() && !extension.is_empty())
+}
+
+fn names_sized_integer(name: &str) -> bool {
+    let width = name
+        .strip_prefix("uint")
+        .or_else(|| name.strip_prefix("int"))
+        .map(|rest| rest.strip_suffix("_t").unwrap_or(rest));
+    width.is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn normalize_shell_command_token(raw_command: &str) -> String {

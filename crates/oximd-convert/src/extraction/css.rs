@@ -7,7 +7,15 @@ const MAX_NESTING: usize = 8;
 #[derive(Clone, Default)]
 pub(crate) struct Stylesheet {
     class_fonts: HashMap<String, bool>,
+    class_sizes: HashMap<String, FontSize>,
     monospace_faces: HashSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FontSize {
+    Zero,
+    Sized,
+    Relative,
 }
 
 impl Stylesheet {
@@ -32,13 +40,21 @@ impl Stylesheet {
             if prelude.starts_with('@') {
                 continue;
             }
-            let Some(monospace) = self.font_of(block) else {
-                continue;
-            };
+            let monospace = self.font_of(block);
+            let size = font_size_of(block);
             for class in prelude.split(',').filter_map(subject_class) {
-                self.class_fonts.insert(class.to_string(), monospace);
+                if let Some(monospace) = monospace {
+                    self.class_fonts.insert(class.to_string(), monospace);
+                }
+                if let Some(size) = size {
+                    self.class_sizes.insert(class.to_string(), size);
+                }
             }
         }
+    }
+
+    pub(crate) fn class_size(&self, class: &str) -> Option<FontSize> {
+        self.class_sizes.get(class).copied()
     }
 
     pub(crate) fn class_font(&self, class: &str) -> Option<bool> {
@@ -101,6 +117,40 @@ impl Stylesheet {
             self.monospace_faces.insert(family);
         }
     }
+}
+
+pub(crate) fn font_size_of(declarations: &str) -> Option<FontSize> {
+    let value = declarations.rsplit(';').find_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        property
+            .trim()
+            .eq_ignore_ascii_case("font-size")
+            .then_some(value)
+    })?;
+    let value = value.trim().to_ascii_lowercase();
+    let value = value.trim_end_matches("!important").trim();
+    if matches!(value, "" | "inherit" | "unset" | "revert" | "revert-layer") {
+        return None;
+    }
+    if matches!(value, "smaller" | "larger") {
+        return Some(FontSize::Relative);
+    }
+    let number_end = value
+        .find(|ch: char| !(ch.is_ascii_digit() || matches!(ch, '.' | '+' | '-')))
+        .unwrap_or(value.len());
+    let Ok(number) = value[..number_end].parse::<f64>() else {
+        return Some(FontSize::Sized);
+    };
+    Some(if number == 0.0 {
+        FontSize::Zero
+    } else if matches!(
+        &value[number_end..],
+        "em" | "%" | "ex" | "ch" | "cap" | "ic" | "lh"
+    ) {
+        FontSize::Relative
+    } else {
+        FontSize::Sized
+    })
 }
 
 fn strip_comments(css: &str) -> String {

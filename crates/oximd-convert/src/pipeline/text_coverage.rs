@@ -14,6 +14,28 @@ const REVIEW_FLOOR: f64 = 0.72;
 static LINK_TARGET_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\]\([^)\s]*\)").expect("valid link target regex"));
 
+fn source_words(text: &str) -> Vec<String> {
+    let mut joined = String::with_capacity(text.len());
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let line = line.trim_end();
+        let next_starts_lowercase = lines
+            .peek()
+            .and_then(|next| next.trim_start().chars().next())
+            .is_some_and(char::is_lowercase);
+        match line.strip_suffix(['-', '\u{2010}', '\u{AD}']) {
+            Some(head) if next_starts_lowercase && head.ends_with(char::is_alphabetic) => {
+                joined.push_str(head);
+            }
+            _ => {
+                joined.push_str(line);
+                joined.push('\n');
+            }
+        }
+    }
+    words(&joined).collect()
+}
+
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -50,8 +72,9 @@ pub(super) fn measure_text_coverage(
         let mut page_words = 0usize;
         let mut page_matched = 0usize;
         for text in page {
-            for word in words(text) {
-                if removed_on_purpose.contains(&word) && !remaining.contains_key(&word) {
+            for word in source_words(text) {
+                let left_in_output = remaining.get(&word).is_some_and(|count| *count > 0);
+                if removed_on_purpose.contains(&word) && !left_in_output {
                     continue;
                 }
                 page_words += 1;

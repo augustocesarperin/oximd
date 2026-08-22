@@ -1,172 +1,182 @@
 use super::*;
 
+const MIN_PROSE_CHUNK_TOKENS: usize = 100;
+const MIN_CODE_CHUNK_TOKENS: usize = 48;
+const CHUNK_SEPARATOR: &str = "\n\n";
+
 pub(super) fn build_ai_chunk_document(
     document: &StructuredDocumentOut,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
-    merge_peers: bool,
+    options: &ChunkOptions,
 ) -> AiChunkDocumentOut {
+    let budget = options.budget();
     let mut chunks = Vec::new();
-    let mut next_chunk_id = 1usize;
     let mut current: Option<ChunkBuilder> = None;
 
-    for page in &document.pages {
-        for block in &page.blocks {
-            if should_skip_chunk_block(block) {
-                continue;
+    for block in document.pages.iter().flat_map(|page| &page.blocks) {
+        if should_skip_chunk_block(block) {
+            continue;
+        }
+        if block.table.is_some() {
+            flush_chunk(document, &mut current, &mut chunks);
+            chunks.extend(build_table_chunks(document, block, budget, chunks.len()));
+            continue;
+        }
+        if block.kind == BlockKind::Code {
+            flush_chunk(document, &mut current, &mut chunks);
+            chunks.push(build_code_chunk(document, block, chunks.len()));
+            continue;
+        }
+        for piece in build_textual_chunk_pieces(block, budget) {
+            let starts_new_chunk = current.as_ref().is_some_and(|chunk| {
+                chunk.heading_path != piece.heading_path
+                    || chunk.kind != piece.kind
+                    || piece.page > chunk.page_end + 1
+                    || chunk.overflows(&piece.text, budget)
+            });
+            if starts_new_chunk {
+                flush_chunk(document, &mut current, &mut chunks);
             }
-
-            if block.table.is_some() {
-                flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
-                for chunk in build_table_chunks(
-                    document,
-                    block,
-                    &mut next_chunk_id,
-                    chunk_max_chars,
-                    chunk_max_tokens,
-                ) {
-                    chunks.push(chunk);
-                }
-                continue;
-            }
-
-            if block_is_atomic_chunk(block) {
-                flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
-                chunks.push(build_atomic_chunk(document, block, next_chunk_id));
-                next_chunk_id += 1;
-                continue;
-            }
-
-            for piece in build_textual_chunk_pieces(block, chunk_max_chars, chunk_max_tokens) {
-                let should_split = current.as_ref().is_some_and(|chunk| {
-                    chunk.heading_path != piece.heading_path
-                        || chunk.kind != piece.kind
-                        || piece.page > chunk.page_end + 1
-                        || chunk_limit_would_overflow(
-                            chunk,
-                            &piece.text,
-                            chunk_max_chars,
-                            chunk_max_tokens,
-                        )
-                });
-                if should_split {
-                    flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
-                }
-
-                let chunk = current.get_or_insert_with(|| {
-                    ChunkBuilder::new(piece.kind.clone(), piece.heading_path.clone(), piece.page)
-                });
-                chunk.push_piece(&piece);
-            }
+            current
+                .get_or_insert_with(|| {
+                    ChunkBuilder::new(piece.kind, piece.heading_path.clone(), piece.page)
+                })
+                .push_piece(&piece);
         }
     }
+    flush_chunk(document, &mut current, &mut chunks);
 
-    flush_chunk(document, &mut current, &mut chunks, &mut next_chunk_id);
-    if merge_peers {
-        chunks = merge_peer_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+    if options.merge_peers {
+        chunks = merge_peer_chunks(chunks, budget);
         for _ in 0..4 {
             let before = chunks.len();
-            chunks = absorb_undersized_prose_chunks(chunks, chunk_max_chars, chunk_max_tokens);
-            chunks = fold_satellite_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+            chunks = fold_small_chunks(chunks, budget, is_undersized_prose_chunk, |host| {
+                host.kind == ChunkKind::SectionText
+            });
+            chunks = fold_small_chunks(chunks, budget, is_foldable_satellite, is_fold_host);
             if chunks.len() >= before {
                 break;
             }
         }
-        chunks = merge_peer_chunks(chunks, chunk_max_chars, chunk_max_tokens);
+        chunks = merge_peer_chunks(chunks, budget);
         renumber_chunks(&mut chunks);
     }
-    let embed_gate = Some(build_embed_gate(document, chunks.len(), None));
-    let chunk_quality = Some(build_chunk_quality(chunks.as_slice()));
+
     AiChunkDocumentOut {
         schema_version: AI_CHUNKS_SCHEMA_VERSION.to_string(),
         document_type: "ai_chunks".to_string(),
         metadata: document.metadata.clone(),
         chunk_count: chunks.len(),
-        embed_gate,
-        chunk_quality,
+        embed_gate: Some(build_embed_gate(document, chunks.len(), None)),
+        chunk_quality: Some(build_chunk_quality(&chunks, budget)),
         chunks,
     }
 }
 
-fn build_chunk_quality(chunks: &[AiChunkOut]) -> oximd_core::ChunkQualityOut {
-    let chunk_count = chunks.len();
+fn build_chunk_quality(chunks: &[AiChunkOut], budget: ChunkBudget) -> ChunkQualityOut {
     let in_budget_count = chunks
         .iter()
-        .filter(|chunk| chunk_counts_toward_size_budget(chunk))
+        .filter(|chunk| within_size_budget(chunk, budget))
         .count();
-    let table_chunks: Vec<&AiChunkOut> = chunks
-        .iter()
-        .filter(|chunk| chunk.kind == "table")
-        .collect();
-    let table_chunk_count = table_chunks.len();
-    let table_intact = table_chunks
-        .iter()
-        .all(|chunk| table_chunk_keeps_header(chunk));
-    let size_compliance = if chunk_count == 0 {
+    let table_chunks = chunks.iter().filter(|chunk| chunk.kind == ChunkKind::Table);
+    let size_compliance = if chunks.is_empty() {
         1.0
     } else {
-        in_budget_count as f64 / chunk_count as f64
+        in_budget_count as f64 / chunks.len() as f64
     };
-    oximd_core::ChunkQualityOut {
+    ChunkQualityOut {
         size_compliance,
-        table_intact,
-        chunk_count,
+        table_intact: table_chunks.clone().all(table_chunk_keeps_header),
+        chunk_count: chunks.len(),
         in_budget_count,
-        table_chunk_count,
+        table_chunk_count: table_chunks.count(),
     }
 }
 
-fn chunk_counts_toward_size_budget(chunk: &AiChunkOut) -> bool {
-    match chunk.kind.as_str() {
-        "code" | "table" | "caption" | "footnote" => !chunk.full_text.trim().is_empty(),
-        _ => chunk.token_estimate >= 100 && chunk.token_estimate <= 1100,
+fn within_size_budget(chunk: &AiChunkOut, budget: ChunkBudget) -> bool {
+    match chunk.kind {
+        ChunkKind::Code | ChunkKind::Table | ChunkKind::Caption | ChunkKind::Footnote => {
+            !chunk.full_text.trim().is_empty()
+        }
+        ChunkKind::SectionText | ChunkKind::List => {
+            chunk.token_estimate >= MIN_PROSE_CHUNK_TOKENS
+                && budget
+                    .max_tokens()
+                    .is_none_or(|max| chunk.token_estimate <= max)
+        }
     }
 }
 
 fn table_chunk_keeps_header(chunk: &AiChunkOut) -> bool {
-    let lines: Vec<&str> = chunk
+    let mut lines = chunk
         .markdown
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if lines.is_empty() {
-        return true;
+        .filter(|line| !line.is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(header), Some(separator)) if header.starts_with('|') => separator.contains("---"),
+        _ => true,
     }
-    let has_pipe_header = lines[0].starts_with('|');
-    if !has_pipe_header {
-        return true;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RagReadiness {
+    Ready,
+    NeedsOcrReview,
+    PartiallyNeedsOcr,
+    NeedsOcr,
+    Unusable,
+}
+
+impl RagReadiness {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready_for_rag",
+            Self::NeedsOcrReview => "partial_needs_ocr_review",
+            Self::PartiallyNeedsOcr => "partial_needs_ocr",
+            Self::NeedsOcr => "needs_ocr",
+            Self::Unusable => "unusable_for_rag",
+        }
     }
-    if lines.len() == 1 {
-        return true;
+
+    fn next_step(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::NeedsOcrReview => {
+                Some("Review the OCR-recommended pages before treating the RAG corpus as complete.")
+            }
+            Self::PartiallyNeedsOcr => {
+                Some("Index only after reviewing the flagged pages or rerunning with OCR fallback.")
+            }
+            Self::NeedsOcr => Some(
+                "Run OCR or route this PDF through an OCR converter before indexing it for RAG.",
+            ),
+            Self::Unusable => Some(
+                "Review the structured JSON before indexing; no semantic chunks were produced.",
+            ),
+        }
     }
-    lines.get(1).is_some_and(|line| line.contains("---"))
 }
 
 pub(super) fn build_ai_rag_document(
     document: &StructuredDocumentOut,
     chunk_document: &AiChunkDocumentOut,
 ) -> AiRagDocumentOut {
-    let warnings = document
+    let warnings: Vec<String> = document
         .metadata
         .audit
-        .as_ref()
-        .map(|audit| {
-            let mut codes = BTreeSet::new();
-            for warning in &audit.warnings {
-                codes.insert(warning.code.clone());
-            }
-            codes.into_iter().collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .iter()
+        .flat_map(|audit| &audit.warnings)
+        .map(|warning| warning.code.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let chunks: Vec<AiRagChunkOut> = chunk_document
         .chunks
         .iter()
         .map(build_ai_rag_chunk)
         .collect();
-    let (processing_state, recommended_next_steps) =
-        ai_rag_source_processing_state(document, warnings.as_slice(), chunks.len());
-    let embed_gate = build_embed_gate(document, chunks.len(), Some(processing_state.as_str()));
+    let readiness = rag_readiness(document, &warnings, chunks.len());
+    let embed_gate = build_embed_gate(document, chunks.len(), Some(readiness));
 
     AiRagDocumentOut {
         schema_version: AI_RAG_SCHEMA_VERSION.to_string(),
@@ -187,8 +197,12 @@ pub(super) fn build_ai_rag_document(
                 .as_ref()
                 .map(|audit| audit.confidence),
             warnings,
-            processing_state: Some(processing_state),
-            recommended_next_steps,
+            processing_state: Some(readiness.as_str().to_string()),
+            recommended_next_steps: readiness
+                .next_step()
+                .map(str::to_string)
+                .into_iter()
+                .collect(),
             refuse_to_embed: Some(embed_gate.refuse_to_embed),
             embed_gate: Some(embed_gate),
         },
@@ -197,101 +211,70 @@ pub(super) fn build_ai_rag_document(
     }
 }
 
-fn ai_rag_source_processing_state(
+fn rag_readiness(
     document: &StructuredDocumentOut,
     warning_codes: &[String],
     chunk_count: usize,
-) -> (String, Vec<String>) {
+) -> RagReadiness {
     let audit = document.metadata.audit.as_ref();
-    let has_needs_ocr = warning_codes.iter().any(|code| code == "needs_ocr");
-    let has_document_ocr_warning = warning_codes
-        .iter()
-        .any(|code| code == "document_ocr_recommended" || code == "ocr_recommended")
-        || audit.map(|audit| audit.ocr_recommended).unwrap_or(false);
-    let audit_text_chars = audit
-        .map(|audit| audit.pages.iter().map(|page| page.text_chars).sum())
-        .unwrap_or(0usize);
+    let has_warning = |code: &str| warning_codes.iter().any(|warning| warning == code);
+    let needs_ocr = has_warning("needs_ocr");
+    let ocr_recommended = has_warning("document_ocr_recommended")
+        || has_warning("ocr_recommended")
+        || audit.is_some_and(|audit| audit.ocr_recommended);
+    let audit_text_chars: usize = audit.map_or(0, |audit| {
+        audit.pages.iter().map(|page| page.text_chars).sum()
+    });
     let page_text_chars: usize = document
         .pages
         .iter()
         .map(|page| page.text.chars().count())
         .sum();
-    let text_chars = audit_text_chars.max(page_text_chars);
     let page_count = document
         .metadata
         .page_count
         .max(document.pages.len())
-        .max(audit.map(|audit| audit.pages.len()).unwrap_or(0));
-    let ocr_page_count = audit
-        .map(|audit| audit.pages.iter().filter(|page| page.needs_ocr).count())
-        .unwrap_or(0usize);
-    let ocr_page_majority = page_count > 0 && ocr_page_count * 2 >= page_count;
-    let native_text_unusable = text_chars < 800;
+        .max(audit.map_or(0, |audit| audit.pages.len()));
+    let ocr_page_count = audit.map_or(0, |audit| {
+        audit.pages.iter().filter(|page| page.needs_ocr).count()
+    });
+    let mostly_needs_ocr = page_count > 0 && ocr_page_count * 2 >= page_count;
+    let too_little_text = audit_text_chars.max(page_text_chars) < 800;
 
     if chunk_count == 0 {
-        if has_needs_ocr || has_document_ocr_warning || ocr_page_majority || native_text_unusable {
-            return (
-                "needs_ocr".to_string(),
-                vec![
-                    "Run OCR or route this PDF through an OCR converter before indexing it for RAG."
-                        .to_string(),
-                ],
-            );
-        }
-        return (
-            "unusable_for_rag".to_string(),
-            vec![
-                "Review the structured JSON before indexing; no semantic chunks were produced."
-                    .to_string(),
-            ],
-        );
+        return if needs_ocr || ocr_recommended || mostly_needs_ocr || too_little_text {
+            RagReadiness::NeedsOcr
+        } else {
+            RagReadiness::Unusable
+        };
     }
-
-    if has_needs_ocr || (has_document_ocr_warning && (ocr_page_majority || native_text_unusable)) {
-        return (
-            "partial_needs_ocr".to_string(),
-            vec![
-                "Index only after reviewing the flagged pages or rerunning with OCR fallback."
-                    .to_string(),
-            ],
-        );
+    if needs_ocr || (ocr_recommended && (mostly_needs_ocr || too_little_text)) {
+        return RagReadiness::PartiallyNeedsOcr;
     }
-
-    if has_document_ocr_warning {
-        return (
-            "partial_needs_ocr_review".to_string(),
-            vec![
-                "Review the OCR-recommended pages before treating the RAG corpus as complete."
-                    .to_string(),
-            ],
-        );
+    if ocr_recommended {
+        return RagReadiness::NeedsOcrReview;
     }
-
-    ("ready_for_rag".to_string(), Vec::new())
+    RagReadiness::Ready
 }
 
 fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
-    let section_path = compact_section_path(chunk.heading_path.as_slice());
-    let context = build_ai_rag_context(chunk.kind.as_str(), section_path.as_slice());
-    let answer_text = clean_ai_rag_text(
-        chunk.kind.as_str(),
-        section_path.as_slice(),
-        chunk.text.as_str(),
-    );
-    let dense_text = build_ai_rag_dense_text(context.as_deref(), answer_text.as_str());
+    let section_path = compact_section_path(&chunk.heading_path);
+    let context = build_ai_rag_context(chunk.kind, &section_path);
+    let answer_text = clean_ai_rag_text(chunk.kind, &section_path, &chunk.text);
+    let dense_text = build_ai_rag_dense_text(context.as_deref(), &answer_text);
 
     AiRagChunkOut {
         chunk_id: chunk.chunk_id.clone(),
-        kind: chunk.kind.clone(),
+        kind: chunk.kind,
         block_ids: chunk.block_ids.clone(),
         section_path,
         context,
         page_start: chunk.page_start,
         page_end: chunk.page_end,
-        answer_text: answer_text.clone(),
-        dense_text: dense_text.clone(),
-        answer_token_estimate: estimate_token_count(answer_text.as_str()),
-        dense_token_estimate: estimate_token_count(dense_text.as_str()),
+        answer_token_estimate: estimate_token_count(&answer_text),
+        dense_token_estimate: estimate_token_count(&dense_text),
+        answer_text,
+        dense_text,
         heading_source: chunk.heading_source.clone(),
         region: chunk.region.clone(),
         bbox: chunk.bbox.clone(),
@@ -304,23 +287,24 @@ fn flush_chunk(
     document: &StructuredDocumentOut,
     current: &mut Option<ChunkBuilder>,
     chunks: &mut Vec<AiChunkOut>,
-    next_chunk_id: &mut usize,
 ) {
-    let Some(chunk) = current.take() else {
-        return;
-    };
-    chunks.push(finalize_chunk(document, chunk, *next_chunk_id));
-    *next_chunk_id += 1;
+    if let Some(chunk) = current.take() {
+        chunks.push(finalize_chunk(document, chunk, chunks.len()));
+    }
+}
+
+fn chunk_id(index: usize) -> String {
+    format!("chunk-{:04}", index + 1)
 }
 
 fn finalize_chunk(
     document: &StructuredDocumentOut,
     chunk: ChunkBuilder,
-    next_chunk_id: usize,
+    index: usize,
 ) -> AiChunkOut {
-    let full_text = build_chunk_full_text(chunk.heading_path.as_slice(), chunk.text.as_str());
     AiChunkOut {
-        chunk_id: format!("chunk-{next_chunk_id:04}"),
+        chunk_id: chunk_id(index),
+        full_text: build_chunk_full_text(&chunk.heading_path, &chunk.text),
         heading_path: chunk.heading_path,
         page_start: chunk.page_start,
         page_end: chunk.page_end,
@@ -328,8 +312,7 @@ fn finalize_chunk(
         kind: chunk.kind,
         text: chunk.text,
         markdown: chunk.markdown,
-        full_text,
-        token_estimate: chunk.estimated_tokens,
+        token_estimate: chunk.size.tokens(),
         heading_source: chunk.heading_source,
         region: "body".to_string(),
         bbox: chunk.bbox,
@@ -338,413 +321,269 @@ fn finalize_chunk(
     }
 }
 
-fn build_atomic_chunk(
+fn build_code_chunk(
     document: &StructuredDocumentOut,
     block: &StructuredBlockOut,
-    next_chunk_id: usize,
+    index: usize,
 ) -> AiChunkOut {
     let text = block_text_for_chunk(block);
     let markdown = block_markdown_for_chunk(block);
     finalize_chunk(
         document,
-        ChunkBuilder {
-            kind: atomic_chunk_kind(block).to_string(),
-            heading_path: block_heading_path(block),
-            page_start: block.page,
-            page_end: block.page,
-            block_ids: vec![block.id.clone()],
-            text_len: text.len(),
-            estimated_tokens: estimate_token_count(&text),
-            text,
-            markdown,
-            heading_source: block.heading_source.clone(),
-            bbox: block.bbox.clone(),
-        },
-        next_chunk_id,
+        ChunkBuilder::whole_block(block, ChunkKind::Code, text, markdown),
+        index,
     )
 }
 
 fn build_table_chunks(
     document: &StructuredDocumentOut,
     block: &StructuredBlockOut,
-    next_chunk_id: &mut usize,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
+    budget: ChunkBudget,
+    first_index: usize,
 ) -> Vec<AiChunkOut> {
     let Some(table) = block.table.as_ref() else {
         return Vec::new();
     };
-    let row_groups =
-        split_table_grid_for_budget(table.grid.as_slice(), chunk_max_chars, chunk_max_tokens);
-    let mut chunks = Vec::new();
-
-    for grid in row_groups {
-        let text = table_text_from_grid(grid.as_slice());
-        let markdown = render_markdown_table(grid.as_slice())
-            .join("\n")
-            .trim()
-            .to_string();
-        chunks.push(finalize_chunk(
-            document,
-            ChunkBuilder {
-                kind: "table".to_string(),
-                heading_path: block_heading_path(block),
-                page_start: block.page,
-                page_end: block.page,
-                block_ids: vec![block.id.clone()],
-                text_len: text.len(),
-                estimated_tokens: estimate_token_count(&text),
-                text,
-                markdown,
-                heading_source: block.heading_source.clone(),
-                bbox: block.bbox.clone(),
-            },
-            *next_chunk_id,
-        ));
-        *next_chunk_id += 1;
-    }
-
-    chunks
+    split_table_grid_for_budget(&table.grid, budget)
+        .into_iter()
+        .enumerate()
+        .map(|(offset, grid)| {
+            let text = table_text_from_grid(&grid);
+            let markdown = render_markdown_table(&grid).join("\n").trim().to_string();
+            finalize_chunk(
+                document,
+                ChunkBuilder::whole_block(block, ChunkKind::Table, text, markdown),
+                first_index + offset,
+            )
+        })
+        .collect()
 }
 
 fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
-    if block.kind == "furniture_like" || block.region.as_deref() == Some("furniture") {
-        return true;
-    }
-    if block.text.trim().is_empty()
+    let furniture =
+        block.kind == BlockKind::Furniture || block.region.as_deref() == Some("furniture");
+    let empty = block.text.trim().is_empty()
         && block
             .table
             .as_ref()
-            .map(|table| table.grid.is_empty())
-            .unwrap_or(true)
-    {
-        return true;
-    }
-    looks_like_toc_residue_chunk_text(block.text.as_str())
+            .is_none_or(|table| table.grid.is_empty());
+    furniture || empty || looks_like_dot_leader_toc(block.text.trim())
 }
 
-fn looks_like_toc_residue_chunk_text(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+fn looks_like_dot_leader_toc(text: &str) -> bool {
+    let dots = text.matches('.').count();
+    if dots < 4 || !text.chars().any(|ch| ch.is_ascii_digit()) {
         return false;
     }
-    let upper = trimmed.to_ascii_uppercase();
-    if upper == "CONTENTS"
-        || upper == "BRIEF CONTENTS"
-        || upper == "TABLE OF CONTENTS"
-        || upper == "DETAILED CONTENTS"
-    {
-        return true;
-    }
-    let dot_leaders = trimmed.matches('.').count();
-    if dot_leaders >= 4 && trimmed.chars().any(|ch| ch.is_ascii_digit()) {
-        let alpha = trimmed.chars().filter(|ch| ch.is_alphabetic()).count();
-        if alpha > 0 && alpha * 3 < trimmed.len() {
-            return true;
-        }
-        if dot_leaders >= 8 {
-            return true;
-        }
-    }
-    false
+    let letters = text.chars().filter(|ch| ch.is_alphabetic()).count();
+    dots >= 8 || (letters > 0 && letters * 3 < text.len())
 }
 
 fn build_chunk_full_text(heading_path: &[String], text: &str) -> String {
-    let trimmed = text.trim();
+    let text = text.trim();
     if heading_path.is_empty() {
-        return trimmed.to_string();
+        return text.to_string();
     }
-    if trimmed.is_empty() {
-        return heading_path.join(" > ");
-    }
-    format!("{}\n\n{trimmed}", heading_path.join(" > "))
+    joined(&heading_path.join(" > "), text)
 }
 
 fn build_embed_gate(
     document: &StructuredDocumentOut,
     chunk_count: usize,
-    processing_state: Option<&str>,
+    readiness: Option<RagReadiness>,
 ) -> EmbedGateOut {
-    let readiness_score = document
-        .metadata
-        .audit
-        .as_ref()
-        .map(|audit| {
-            if audit.readiness_score > 0.0 {
-                audit.readiness_score
-            } else {
-                audit.confidence
-            }
-        })
-        .unwrap_or(0.0);
-    let state = processing_state.unwrap_or("");
-    let mut reason_codes = Vec::new();
-    if chunk_count == 0 {
-        reason_codes.push("zero_chunks".to_string());
-    }
-    if readiness_score < EMBED_REFUSE_THRESHOLD {
-        reason_codes.push("low_readiness".to_string());
-    }
-    if state == "unusable_for_rag" {
-        reason_codes.push("unusable".to_string());
-    }
-    if state == "needs_ocr" || state == "partial_needs_ocr" {
-        reason_codes.push("needs_ocr".to_string());
-    }
-    let refuse_to_embed =
-        chunk_count == 0 || readiness_score < EMBED_REFUSE_THRESHOLD || state == "unusable_for_rag";
-    let ready_to_embed = !refuse_to_embed
-        && readiness_score >= EMBED_READY_THRESHOLD
-        && (state.is_empty() || state == "ready_for_rag");
+    let readiness_score = document.metadata.audit.as_ref().map_or(0.0, |audit| {
+        if audit.readiness_score > 0.0 {
+            audit.readiness_score
+        } else {
+            audit.confidence
+        }
+    });
+    let unusable = readiness == Some(RagReadiness::Unusable);
+    let needs_ocr = matches!(
+        readiness,
+        Some(RagReadiness::NeedsOcr | RagReadiness::PartiallyNeedsOcr)
+    );
+    let low_readiness = readiness_score < EMBED_REFUSE_THRESHOLD;
+    let reason_codes = [
+        (chunk_count == 0, "zero_chunks"),
+        (low_readiness, "low_readiness"),
+        (unusable, "unusable"),
+        (needs_ocr, "needs_ocr"),
+    ]
+    .into_iter()
+    .filter(|(applies, _)| *applies)
+    .map(|(_, code)| code.to_string())
+    .collect();
+    let refuse_to_embed = chunk_count == 0 || low_readiness || unusable;
     EmbedGateOut {
         readiness_score,
-        ready_to_embed,
+        ready_to_embed: !refuse_to_embed
+            && readiness_score >= EMBED_READY_THRESHOLD
+            && readiness.is_none_or(|readiness| readiness == RagReadiness::Ready),
         refuse_to_embed,
         reason_codes,
     }
 }
 
-fn merge_peer_chunks(
-    chunks: Vec<AiChunkOut>,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
-) -> Vec<AiChunkOut> {
-    if chunks.len() < 2 {
-        return chunks;
-    }
+fn merge_peer_chunks(chunks: Vec<AiChunkOut>, budget: ChunkBudget) -> Vec<AiChunkOut> {
     let mut merged: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        if let Some(previous) = merged.last_mut() {
-            if previous.kind == chunk.kind
-                && previous.heading_path == chunk.heading_path
-                && previous.page_end + 1 >= chunk.page_start
-                && can_merge_peer_texts(
-                    previous.text.as_str(),
-                    chunk.text.as_str(),
-                    chunk_max_chars,
-                    chunk_max_tokens,
-                )
+        match merged.last_mut() {
+            Some(previous)
+                if previous.kind == chunk.kind
+                    && previous.heading_path == chunk.heading_path
+                    && previous.page_end + 1 >= chunk.page_start
+                    && fits_together(previous, &chunk, budget) =>
             {
-                append_chunk_into(previous, chunk);
-                continue;
+                absorb(previous, chunk, Side::After);
             }
+            _ => merged.push(chunk),
         }
-        merged.push(chunk);
     }
     merged
 }
 
-fn absorb_undersized_prose_chunks(
+fn fold_small_chunks(
     chunks: Vec<AiChunkOut>,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
+    budget: ChunkBudget,
+    is_small: fn(&AiChunkOut) -> bool,
+    is_host: fn(&AiChunkOut) -> bool,
 ) -> Vec<AiChunkOut> {
-    if chunks.len() < 2 {
-        return chunks;
-    }
-    let mut out: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
-    let mut index = 0usize;
-    while index < chunks.len() {
-        let current = chunks[index].clone();
-        if is_undersized_prose_chunk(&current) {
-            if index + 1 < chunks.len() {
-                let next = &chunks[index + 1];
-                if next.kind == "section_text"
-                    && current.page_end + 2 >= next.page_start
-                    && can_merge_peer_texts(
-                        current.text.as_str(),
-                        next.text.as_str(),
-                        chunk_max_chars,
-                        chunk_max_tokens,
-                    )
-                {
-                    let mut absorbed = next.clone();
-                    prepend_chunk_into(&mut absorbed, current);
-                    out.push(absorbed);
-                    index += 2;
-                    continue;
-                }
-            }
-            if let Some(previous) = out.last_mut() {
-                if previous.kind == "section_text"
-                    && previous.page_end + 2 >= current.page_start
-                    && can_merge_peer_texts(
-                        previous.text.as_str(),
-                        current.text.as_str(),
-                        chunk_max_chars,
-                        chunk_max_tokens,
-                    )
-                {
-                    append_chunk_into(previous, current);
-                    index += 1;
-                    continue;
-                }
-            }
+    let mut folded: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
+    let mut pending = chunks.into_iter().peekable();
+    while let Some(chunk) = pending.next() {
+        if !is_small(&chunk) {
+            folded.push(chunk);
+            continue;
         }
-        out.push(current);
-        index += 1;
+        if let Some(mut next) =
+            pending.next_if(|next| is_host(next) && can_fold(&chunk, next, budget))
+        {
+            absorb(&mut next, chunk, Side::Before);
+            folded.push(next);
+            continue;
+        }
+        match folded.last_mut() {
+            Some(previous) if is_host(previous) && can_fold(previous, &chunk, budget) => {
+                absorb(previous, chunk, Side::After);
+            }
+            _ => folded.push(chunk),
+        }
     }
-    out
+    folded
+}
+
+fn can_fold(first: &AiChunkOut, second: &AiChunkOut, budget: ChunkBudget) -> bool {
+    first.page_end + 2 >= second.page_start
+        && second.heading_path.starts_with(&first.heading_path)
+        && fits_together(first, second, budget)
+}
+
+fn fits_together(first: &AiChunkOut, second: &AiChunkOut, budget: ChunkBudget) -> bool {
+    budget.admits(TextSize::of(&first.text).joined(CHUNK_SEPARATOR, TextSize::of(&second.text)))
 }
 
 fn is_undersized_prose_chunk(chunk: &AiChunkOut) -> bool {
-    (chunk.kind == "section_text" || chunk.kind == "list") && chunk.token_estimate < 100
-}
-
-fn fold_satellite_chunks(
-    chunks: Vec<AiChunkOut>,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
-) -> Vec<AiChunkOut> {
-    if chunks.len() < 2 {
-        return chunks;
-    }
-    let mut out: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
-    let mut index = 0usize;
-    while index < chunks.len() {
-        let current = chunks[index].clone();
-        if is_foldable_satellite(&current) {
-            if index + 1 < chunks.len() {
-                let next = &chunks[index + 1];
-                if is_fold_host(next)
-                    && current.page_end + 2 >= next.page_start
-                    && can_merge_peer_texts(
-                        current.text.as_str(),
-                        next.text.as_str(),
-                        chunk_max_chars,
-                        chunk_max_tokens,
-                    )
-                {
-                    let mut absorbed = next.clone();
-                    prepend_chunk_into(&mut absorbed, current);
-                    out.push(absorbed);
-                    index += 2;
-                    continue;
-                }
-            }
-            if let Some(previous) = out.last_mut() {
-                if is_fold_host(previous)
-                    && previous.page_end + 2 >= current.page_start
-                    && can_merge_peer_texts(
-                        previous.text.as_str(),
-                        current.text.as_str(),
-                        chunk_max_chars,
-                        chunk_max_tokens,
-                    )
-                {
-                    append_chunk_into(previous, current);
-                    index += 1;
-                    continue;
-                }
-            }
-        }
-        out.push(current);
-        index += 1;
-    }
-    out
+    matches!(chunk.kind, ChunkKind::SectionText | ChunkKind::List)
+        && chunk.token_estimate < MIN_PROSE_CHUNK_TOKENS
 }
 
 fn is_foldable_satellite(chunk: &AiChunkOut) -> bool {
-    match chunk.kind.as_str() {
-        "caption" | "footnote" => true,
-        "code" => chunk.token_estimate < 48,
-        "section_text" | "list" => chunk.token_estimate < 100,
-        _ => false,
+    match chunk.kind {
+        ChunkKind::Caption | ChunkKind::Footnote => true,
+        ChunkKind::Code => chunk.token_estimate < MIN_CODE_CHUNK_TOKENS,
+        ChunkKind::SectionText | ChunkKind::List => is_undersized_prose_chunk(chunk),
+        ChunkKind::Table => false,
     }
 }
 
 fn is_fold_host(chunk: &AiChunkOut) -> bool {
     matches!(
-        chunk.kind.as_str(),
-        "section_text" | "list" | "code" | "caption"
+        chunk.kind,
+        ChunkKind::SectionText | ChunkKind::List | ChunkKind::Code | ChunkKind::Caption
     )
 }
 
-fn append_chunk_into(previous: &mut AiChunkOut, chunk: AiChunkOut) {
-    if !chunk.text.is_empty() {
-        if !previous.text.is_empty() {
-            previous.text.push_str("\n\n");
+#[derive(Clone, Copy)]
+enum Side {
+    Before,
+    After,
+}
+
+fn absorb(host: &mut AiChunkOut, guest: AiChunkOut, guest_side: Side) {
+    let host_ids = std::mem::take(&mut host.block_ids);
+    match guest_side {
+        Side::Before => {
+            host.text = joined(&guest.text, &host.text);
+            host.markdown = joined(&guest.markdown, &host.markdown);
+            host.block_ids = concat_block_ids(guest.block_ids, host_ids);
         }
-        previous.text.push_str(chunk.text.as_str());
-    }
-    if !chunk.markdown.is_empty() {
-        if !previous.markdown.is_empty() {
-            previous.markdown.push_str("\n\n");
-        }
-        previous.markdown.push_str(chunk.markdown.as_str());
-    }
-    previous.page_end = previous.page_end.max(chunk.page_end);
-    for block_id in chunk.block_ids {
-        if previous.block_ids.last() != Some(&block_id) {
-            previous.block_ids.push(block_id);
-        }
-    }
-    previous.token_estimate = estimate_token_count(previous.text.as_str());
-    previous.full_text =
-        build_chunk_full_text(previous.heading_path.as_slice(), previous.text.as_str());
-    previous.confidence = previous.confidence.min(chunk.confidence);
-    for warning in chunk.warnings {
-        if !previous.warnings.contains(&warning) {
-            previous.warnings.push(warning);
+        Side::After => {
+            push_joined(&mut host.text, &guest.text);
+            push_joined(&mut host.markdown, &guest.markdown);
+            host.block_ids = concat_block_ids(host_ids, guest.block_ids);
         }
     }
-    previous.bbox = merge_bbox_option(previous.bbox.take(), chunk.bbox);
-    if previous.heading_source.as_deref() != Some("bookmark")
-        && (chunk.heading_source.as_deref() == Some("bookmark")
-            || previous.heading_source.is_none())
-    {
-        previous.heading_source = chunk.heading_source;
+    host.page_start = host.page_start.min(guest.page_start);
+    host.page_end = host.page_end.max(guest.page_end);
+    host.token_estimate = estimate_token_count(&host.text);
+    host.full_text = build_chunk_full_text(&host.heading_path, &host.text);
+    host.confidence = host.confidence.min(guest.confidence);
+    for warning in guest.warnings {
+        if !host.warnings.contains(&warning) {
+            host.warnings.push(warning);
+        }
+    }
+    host.bbox = merge_bbox_option(host.bbox.take(), guest.bbox);
+    host.heading_source = stronger_heading_source(host.heading_source.take(), guest.heading_source);
+}
+
+fn joined(first: &str, second: &str) -> String {
+    match (first.is_empty(), second.is_empty()) {
+        (true, _) => second.to_string(),
+        (_, true) => first.to_string(),
+        _ => format!("{first}{CHUNK_SEPARATOR}{second}"),
     }
 }
 
-fn prepend_chunk_into(target: &mut AiChunkOut, prefix: AiChunkOut) {
-    if !prefix.text.is_empty() {
-        if target.text.is_empty() {
-            target.text = prefix.text;
-        } else {
-            target.text = format!("{}\n\n{}", prefix.text, target.text);
-        }
+fn push_joined(target: &mut String, part: &str) {
+    if part.is_empty() {
+        return;
     }
-    if !prefix.markdown.is_empty() {
-        if target.markdown.is_empty() {
-            target.markdown = prefix.markdown;
-        } else {
-            target.markdown = format!("{}\n\n{}", prefix.markdown, target.markdown);
-        }
+    if !target.is_empty() {
+        target.push_str(CHUNK_SEPARATOR);
     }
-    target.page_start = target.page_start.min(prefix.page_start);
-    let mut block_ids = prefix.block_ids;
-    for block_id in target.block_ids.drain(..) {
-        if block_ids.last() != Some(&block_id) {
-            block_ids.push(block_id);
-        }
-    }
-    target.block_ids = block_ids;
-    target.token_estimate = estimate_token_count(target.text.as_str());
-    target.full_text = build_chunk_full_text(target.heading_path.as_slice(), target.text.as_str());
-    target.confidence = target.confidence.min(prefix.confidence);
-    for warning in prefix.warnings {
-        if !target.warnings.contains(&warning) {
-            target.warnings.push(warning);
-        }
-    }
-    target.bbox = merge_bbox_option(prefix.bbox, target.bbox.take());
+    target.push_str(part);
 }
 
-fn can_merge_peer_texts(
-    left: &str,
-    right: &str,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
-) -> bool {
-    let combined = if left.is_empty() {
-        right.to_string()
-    } else if right.is_empty() {
-        left.to_string()
-    } else {
-        format!("{left}\n\n{right}")
-    };
-    text_within_chunk_budget(combined.as_str(), chunk_max_chars, chunk_max_tokens)
+fn concat_block_ids(mut first: Vec<String>, second: Vec<String>) -> Vec<String> {
+    for block_id in second {
+        if first.last() != Some(&block_id) {
+            first.push(block_id);
+        }
+    }
+    first
+}
+
+fn heading_source_rank(source: &str) -> u8 {
+    match source {
+        "bookmark" => 3,
+        "numbering" => 2,
+        _ => 1,
+    }
+}
+
+fn stronger_heading_source(current: Option<String>, candidate: Option<String>) -> Option<String> {
+    match (current, candidate) {
+        (Some(current), Some(candidate))
+            if heading_source_rank(&candidate) > heading_source_rank(&current) =>
+        {
+            Some(candidate)
+        }
+        (Some(current), _) => Some(current),
+        (None, candidate) => candidate,
+    }
 }
 
 fn merge_bbox_option(left: Option<Vec<f64>>, right: Option<Vec<f64>>) -> Option<Vec<f64>> {
@@ -763,75 +602,39 @@ fn merge_bbox_option(left: Option<Vec<f64>>, right: Option<Vec<f64>>) -> Option<
 
 fn renumber_chunks(chunks: &mut [AiChunkOut]) {
     for (index, chunk) in chunks.iter_mut().enumerate() {
-        chunk.chunk_id = format!("chunk-{:04}", index + 1);
+        chunk.chunk_id = chunk_id(index);
     }
 }
 
 fn compact_section_path(path: &[String]) -> Vec<String> {
-    let mut compact = Vec::with_capacity(path.len());
-    for value in path {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if compact.last().is_some_and(|last: &String| last == trimmed) {
-            continue;
-        }
-        compact.push(trimmed.to_string());
-    }
+    let mut compact: Vec<String> = path
+        .iter()
+        .map(|title| title.trim())
+        .filter(|title| !title.is_empty())
+        .map(str::to_string)
+        .collect();
+    compact.dedup();
     compact
 }
 
-fn build_ai_rag_context(kind: &str, section_path: &[String]) -> Option<String> {
-    let mut parts = Vec::new();
-    if !section_path.is_empty() {
-        parts.push(format!("Section: {}", section_path.join(" > ")));
-    }
-    match kind {
-        "table" => parts.push("Content type: table".to_string()),
-        "code" => parts.push("Content type: code".to_string()),
-        "list" => parts.push("Content type: list".to_string()),
-        "caption" => parts.push("Content type: caption".to_string()),
-        "footnote" => parts.push("Content type: footnote".to_string()),
-        _ => {}
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(". "))
-    }
+fn build_ai_rag_context(kind: ChunkKind, section_path: &[String]) -> Option<String> {
+    let section =
+        (!section_path.is_empty()).then(|| format!("Section: {}", section_path.join(" > ")));
+    let content = (kind != ChunkKind::SectionText).then(|| format!("Content type: {kind}"));
+    let parts: Vec<String> = section.into_iter().chain(content).collect();
+    (!parts.is_empty()).then(|| parts.join(". "))
 }
 
 fn build_ai_rag_dense_text(context: Option<&str>, answer_text: &str) -> String {
-    let trimmed_answer = answer_text.trim();
-    match (context, trimmed_answer.is_empty()) {
-        (Some(context_text), false) => format!("{context_text}\n\n{trimmed_answer}"),
-        (Some(context_text), true) => context_text.to_string(),
-        (None, _) => trimmed_answer.to_string(),
-    }
+    joined(context.unwrap_or_default(), answer_text.trim())
 }
 
-fn block_is_atomic_chunk(block: &StructuredBlockOut) -> bool {
-    block.table.is_some() || block.kind == "code"
-}
-
-fn atomic_chunk_kind(block: &StructuredBlockOut) -> &'static str {
-    if block.table.is_some() {
-        "table"
-    } else {
-        "code"
-    }
-}
-
-pub(super) fn block_group_kind(block: &StructuredBlockOut) -> &'static str {
-    if block.kind == "list" {
-        "list"
-    } else if block.kind == "caption" {
-        "caption"
-    } else if block.kind == "footnote" {
-        "footnote"
-    } else {
-        "section_text"
+pub(super) fn block_group_kind(block: &StructuredBlockOut) -> ChunkKind {
+    match block.kind {
+        BlockKind::List => ChunkKind::List,
+        BlockKind::Caption => ChunkKind::Caption,
+        BlockKind::Footnote => ChunkKind::Footnote,
+        _ => ChunkKind::SectionText,
     }
 }
 
@@ -841,22 +644,19 @@ pub(super) fn block_heading_path(block: &StructuredBlockOut) -> Vec<String> {
 
 pub(super) fn block_text_for_chunk(block: &StructuredBlockOut) -> String {
     if let Some(table) = block.table.as_ref() {
-        return table_text_for_chunk(table);
+        return table_text_from_grid(&table.grid);
     }
-    if !block.text.trim().is_empty() {
-        return block.text.trim().to_string();
+    let text = block.text.trim();
+    if !text.is_empty() {
+        return text.to_string();
     }
-    let lines: Vec<&str> = block
+    block
         .lines
         .iter()
         .map(|line| line.text.trim())
         .filter(|line| !line.is_empty())
-        .collect();
-    lines.join("\n")
-}
-
-fn table_text_for_chunk(table: &StructuredTableOut) -> String {
-    table_text_from_grid(table.grid.as_slice())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(super) fn table_text_from_grid(grid: &[Vec<String>]) -> String {
@@ -868,29 +668,27 @@ pub(super) fn table_text_from_grid(grid: &[Vec<String>]) -> String {
 
 pub(super) fn block_markdown_for_chunk(block: &StructuredBlockOut) -> String {
     if let Some(table) = block.table.as_ref() {
-        return render_markdown_table(table.grid.as_slice())
+        return render_markdown_table(&table.grid)
             .join("\n")
             .trim()
             .to_string();
     }
-
     let text = block_text_for_chunk(block);
     if text.is_empty() {
-        return String::new();
+        return text;
     }
-
-    match block.kind.as_str() {
-        "heading" => {
+    match block.kind {
+        BlockKind::Heading => {
             let level = block
                 .heading_level
                 .or(block.section_level)
-                .unwrap_or(2usize)
+                .unwrap_or(2)
                 .clamp(1, 6);
-            format!("{} {}", "#".repeat(level), text)
+            format!("{} {text}", "#".repeat(level))
         }
-        "code" => format!("```\n{}\n```", text.trim_end()),
-        "caption" => format!("*{}*", text.trim().trim_matches('*').trim()),
-        "list" => block
+        BlockKind::Code => fenced_code(text.trim_end()),
+        BlockKind::Caption => format!("*{}*", text.trim().trim_matches('*').trim()),
+        BlockKind::List => block
             .lines
             .iter()
             .map(|line| line.text.trim())
@@ -901,36 +699,39 @@ pub(super) fn block_markdown_for_chunk(block: &StructuredBlockOut) -> String {
     }
 }
 
+fn fenced_code(code: &str) -> String {
+    let longest_backtick_run = code.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest_backtick_run.max(2) + 1);
+    format!("{fence}\n{code}\n{fence}")
+}
+
+fn audit_pages_in(
+    document: &StructuredDocumentOut,
+    page_start: usize,
+    page_end: usize,
+) -> impl Iterator<Item = &PageAudit> {
+    document
+        .metadata
+        .audit
+        .iter()
+        .flat_map(|audit| &audit.pages)
+        .filter(move |page| (page_start..=page_end).contains(&page.page))
+}
+
 fn chunk_confidence(document: &StructuredDocumentOut, page_start: usize, page_end: usize) -> f64 {
     let Some(audit) = document.metadata.audit.as_ref() else {
         return 0.5;
     };
-    let values: Vec<f64> = audit
-        .pages
-        .iter()
-        .filter(|page| page.page >= page_start && page.page <= page_end)
-        .map(|page| page.confidence)
-        .collect();
-    if values.is_empty() {
-        return audit.confidence.clamp(0.05, 0.99);
-    }
-    (values.iter().sum::<f64>() / values.len() as f64).clamp(0.05, 0.99)
-}
-
-fn chunk_limit_would_overflow(
-    chunk: &ChunkBuilder,
-    block_text: &str,
-    chunk_max_chars: usize,
-    chunk_max_tokens: usize,
-) -> bool {
-    let projected_chars =
-        chunk.text_len + block_text.len() + if chunk.text_len > 0 { 2 } else { 0 };
-    if chunk_max_chars > 0 && projected_chars > chunk_max_chars {
-        return true;
-    }
-
-    let projected_tokens = chunk.estimated_tokens + estimate_token_count(block_text);
-    chunk_max_tokens > 0 && projected_tokens > chunk_max_tokens
+    let (sum, count) = audit_pages_in(document, page_start, page_end)
+        .fold((0.0, 0usize), |(sum, count), page| {
+            (sum + page.confidence, count + 1)
+        });
+    let confidence = if count == 0 {
+        audit.confidence
+    } else {
+        sum / count as f64
+    };
+    confidence.clamp(0.05, 0.99)
 }
 
 fn chunk_warnings(
@@ -938,38 +739,29 @@ fn chunk_warnings(
     page_start: usize,
     page_end: usize,
 ) -> Vec<String> {
-    let Some(audit) = document.metadata.audit.as_ref() else {
-        return Vec::new();
-    };
-    let mut warnings = BTreeSet::new();
-    for page in audit
-        .pages
-        .iter()
-        .filter(|page| page.page >= page_start && page.page <= page_end)
-    {
-        for warning in &page.warnings {
-            warnings.insert(warning.code.clone());
-        }
-    }
-    warnings.into_iter().collect()
+    audit_pages_in(document, page_start, page_end)
+        .flat_map(|page| &page.warnings)
+        .map(|warning| warning.code.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 struct ChunkBuilder {
-    kind: String,
+    kind: ChunkKind,
     heading_path: Vec<String>,
     page_start: usize,
     page_end: usize,
     block_ids: Vec<String>,
     text: String,
     markdown: String,
-    text_len: usize,
-    estimated_tokens: usize,
+    size: TextSize,
     heading_source: Option<String>,
     bbox: Option<Vec<f64>>,
 }
 
 impl ChunkBuilder {
-    fn new(kind: String, heading_path: Vec<String>, page: usize) -> Self {
+    fn new(kind: ChunkKind, heading_path: Vec<String>, page: usize) -> Self {
         Self {
             kind,
             heading_path,
@@ -978,11 +770,34 @@ impl ChunkBuilder {
             block_ids: Vec::new(),
             text: String::new(),
             markdown: String::new(),
-            text_len: 0,
-            estimated_tokens: 0,
+            size: TextSize::default(),
             heading_source: None,
             bbox: None,
         }
+    }
+
+    fn whole_block(
+        block: &StructuredBlockOut,
+        kind: ChunkKind,
+        text: String,
+        markdown: String,
+    ) -> Self {
+        Self {
+            kind,
+            heading_path: block_heading_path(block),
+            page_start: block.page,
+            page_end: block.page,
+            block_ids: vec![block.id.clone()],
+            size: TextSize::of(&text),
+            text,
+            markdown,
+            heading_source: block.heading_source.clone(),
+            bbox: block.bbox.clone(),
+        }
+    }
+
+    fn overflows(&self, text: &str, budget: ChunkBudget) -> bool {
+        !budget.admits(self.size.joined(CHUNK_SEPARATOR, TextSize::of(text)))
     }
 
     fn push_piece(&mut self, piece: &BlockChunkPiece) {
@@ -990,44 +805,12 @@ impl ChunkBuilder {
         if self.block_ids.last() != Some(&piece.block_id) {
             self.block_ids.push(piece.block_id.clone());
         }
-        if !piece.text.is_empty() {
-            if !self.text.is_empty() {
-                self.text.push_str("\n\n");
-            }
-            self.text.push_str(piece.text.as_str());
-            self.text_len = self.text.len();
-            self.estimated_tokens += estimate_token_count(piece.text.as_str());
-        }
-        if !piece.markdown.is_empty() {
-            if !self.markdown.is_empty() {
-                self.markdown.push_str("\n\n");
-            }
-            self.markdown.push_str(piece.markdown.as_str());
-        }
-        self.merge_heading_source(piece.heading_source.as_deref());
+        self.size = self.size.joined(CHUNK_SEPARATOR, TextSize::of(&piece.text));
+        push_joined(&mut self.text, &piece.text);
+        push_joined(&mut self.markdown, &piece.markdown);
+        self.heading_source =
+            stronger_heading_source(self.heading_source.take(), piece.heading_source.clone());
         self.bbox = merge_bbox_option(self.bbox.take(), piece.bbox.clone());
-    }
-
-    fn merge_heading_source(&mut self, source: Option<&str>) {
-        let Some(source) = source else {
-            return;
-        };
-        let rank = |value: &str| -> u8 {
-            match value {
-                "bookmark" => 3,
-                "numbering" => 2,
-                _ => 1,
-            }
-        };
-        let normalized = match source {
-            "bookmark" => "bookmark",
-            "numbering" => "numbering",
-            _ => "style",
-        };
-        match self.heading_source.as_deref() {
-            Some(existing) if rank(existing) >= rank(normalized) => {}
-            _ => self.heading_source = Some(normalized.to_string()),
-        }
     }
 }
 
@@ -1035,7 +818,7 @@ impl ChunkBuilder {
 pub(super) struct BlockChunkPiece {
     pub(super) block_id: String,
     pub(super) page: usize,
-    pub(super) kind: String,
+    pub(super) kind: ChunkKind,
     pub(super) heading_path: Vec<String>,
     pub(super) text: String,
     pub(super) markdown: String,

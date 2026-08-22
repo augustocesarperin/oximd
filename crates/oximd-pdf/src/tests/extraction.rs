@@ -424,18 +424,18 @@ fn justified_word_gaps_that_line_up_are_not_a_gutter() {
 fn table_rows_are_not_mistaken_for_columns() {
     let pages = extract_stream(
         b"BT /F1 10 Tf \
-          40 700 Td (Planning and design) Tj 191 0 Td (Extensive up-front planning here) Tj \
-          -191 -12 Td (Testing done by developers) Tj 191 0 Td (Developers test their own code) Tj \
-          -191 -12 Td (Deployment of builds) Tj 191 0 Td (Formal deployment procedure) Tj \
-          -191 -12 Td (Change control for the team) Tj 191 0 Td (Informal change control) Tj ET",
+          40 700 Td (Alpha row label one) Tj 191 0 Td (Bravo value with five words) Tj \
+          -191 -12 Td (Charlie row label two) Tj 191 0 Td (Delta value with five words) Tj \
+          -191 -12 Td (Echo row label three) Tj 191 0 Td (Foxtrot value with four) Tj \
+          -191 -12 Td (Golf row label four) Tj 191 0 Td (Hotel value with four) Tj ET",
     );
     let text = text_of(pages);
     assert!(
-        text.contains("Planning and design Extensive up-front planning here"),
+        text.contains("Alpha row label one Bravo value with five words"),
         "{text}"
     );
     assert!(
-        text.contains("Change control for the team Informal change control"),
+        text.contains("Golf row label four Hotel value with four"),
         "{text}"
     );
 }
@@ -444,9 +444,9 @@ fn table_rows_are_not_mistaken_for_columns() {
 fn tightly_tracked_words_keep_their_spaces() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 40 700 Td \
-          [(I)12.9 (t)-209 (ma)23.2 (y)-197.2 (of)-197.2 (c)14.1 (ou)23.6 (r)13.7 (se)-195.4 (b)11.4 (e)] TJ ET",
+          [(A)12 (n)-200 (ol)20 (d)-200 (c)15 (a)20 (t)-200 (t)15 (oo)20 (k)-200 (i)10 (t)-200 (h)10 (ome)] TJ ET",
     );
-    assert_eq!(text_of(pages), "It may of course be");
+    assert_eq!(text_of(pages), "An old cat took it home");
 }
 
 #[test]
@@ -743,6 +743,32 @@ fn form_xobject_uses_its_own_fonts_and_matrix() {
     let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
     assert_eq!(record.text, "Inside the form.");
     assert_eq!(record.bbox.map(|bbox| bbox.0), Some(100.0));
+}
+
+#[test]
+fn a_form_that_draws_itself_is_drawn_once() {
+    let pages = extract_page_with_resources(
+        |doc| {
+            let id = doc.new_object_id();
+            let mut body = b"BT /F9 12 Tf 72 700 Td (Drawn once.) Tj ET ".to_vec();
+            body.extend(b"/Self Do ".repeat(100));
+            let form = Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => rect([0, 0, 600, 800]),
+                    "Resources" => dictionary! {
+                        "Font" => dictionary! { "F9" => helvetica() },
+                        "XObject" => dictionary! { "Self" => Object::Reference(id) },
+                    },
+                },
+                body,
+            );
+            doc.objects.insert(id, Object::Stream(form));
+            dictionary! { "XObject" => dictionary! { "Self" => Object::Reference(id) } }
+        },
+        b"/Self Do",
+    );
+    assert_eq!(text_of(pages), "Drawn once.");
 }
 
 #[test]

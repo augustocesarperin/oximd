@@ -25,7 +25,8 @@ pub(super) fn apply_tagged_heading_roles(
     let mut applied = 0;
     for (blocks, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         for (block, block_semantics) in blocks.iter().zip(semantics.iter_mut()) {
-            if let Some(level) = tagged_heading_level(block) {
+            let anchored_to_bookmark = block_semantics.heading_source == Some("outline");
+            if let Some(level) = tagged_heading_level(block).filter(|_| !anchored_to_bookmark) {
                 let text = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if text.is_empty() {
                     continue;
@@ -38,7 +39,7 @@ pub(super) fn apply_tagged_heading_roles(
                 applied += 1;
             } else if block.semantic_role.as_deref() == Some("paragraph")
                 && block_semantics.kind == BlockKind::Heading
-                && block_semantics.heading_source != Some("outline")
+                && !anchored_to_bookmark
             {
                 block_semantics.kind = BlockKind::Paragraph;
                 block_semantics.heading_level = None;

@@ -40,13 +40,13 @@ use markdown_readability::polish_markdown_for_ai_readability;
 pub use self::block_rendering::render_structured_payload_markdown;
 pub use self::finalize::{
     FinalizeMarkdownOptions, finalize_markdown_output, finalize_markdown_output_with_options,
-    repair_plain_text_for_structured_output,
+    finalize_markdown_output_with_titles, repair_plain_text_for_structured_output,
 };
 pub use code_detection::set_in_code_font;
 pub use code_language::label_code_fences;
 pub(crate) use heading_markdown::*;
 pub use prose_spacing::tidy_prose_spacing;
-pub(crate) use table_rendering::repair_markdown_table_cell_overrepairs;
+pub(crate) use table_rendering::normalize_table_cell_spacing;
 pub use table_rendering::{estimate_table_row_capacity, render_markdown_table};
 pub(crate) use text_repair::*;
 
@@ -150,7 +150,7 @@ static CODE_OPERATOR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:==|!=|<=|>=|->|=>|::|:=|\+=|-=|\*=|/=|&&|\|\|)").unwrap());
 
 static CODE_PROMPT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:\$|>\s|PS>\s|C:\\|[\w.-]+@[\w.-]+[:$#])").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?:\$(?:\s|$)|>\s|PS>\s|C:\\|[\w.-]+@[\w.-]+[:$#])").unwrap());
 
 static DOTTED_CALL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Za-z_][\w:]*\.[A-Za-z_][\w:]*\s*\(").unwrap());
@@ -175,8 +175,52 @@ fn page_numeral_value(numeral: &str) -> Option<u32> {
     if (1..=4).contains(&numeral.len()) && numeral.bytes().all(|b| b.is_ascii_digit()) {
         return numeral.parse().ok();
     }
-    ((1..=7).contains(&numeral.len()) && numeral.bytes().all(|b| b"ivxlc".contains(&b)))
-        .then_some(0)
+    is_canonical_roman(numeral).then_some(0)
+}
+
+pub(crate) fn is_canonical_roman(numeral: &str) -> bool {
+    const PARTS: [(u32, &str); 9] = [
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let digit = |ch: char| match ch {
+        'i' => Some(1),
+        'v' => Some(5),
+        'x' => Some(10),
+        'l' => Some(50),
+        'c' => Some(100),
+        _ => None,
+    };
+    let Some(values) = numeral.chars().map(digit).collect::<Option<Vec<u32>>>() else {
+        return false;
+    };
+    if values.is_empty() || values.len() > 7 {
+        return false;
+    }
+    let mut total = 0;
+    for (index, value) in values.iter().enumerate() {
+        if values.get(index + 1).is_some_and(|next| next > value) {
+            total -= *value as i64;
+        } else {
+            total += *value as i64;
+        }
+    }
+    let mut remaining = u32::try_from(total).unwrap_or(0);
+    let mut canonical = String::new();
+    for (value, letters) in PARTS {
+        while remaining >= value {
+            canonical.push_str(letters);
+            remaining -= value;
+        }
+    }
+    canonical == numeral
 }
 
 fn closes_an_entry(head: &str) -> bool {
@@ -192,18 +236,6 @@ pub fn page_reference(text: &str) -> Option<u32> {
 pub fn ends_with_page_number(text: &str) -> bool {
     let (head, numeral) = split_page_numeral(text);
     page_numeral_value(numeral).is_some() && closes_an_entry(head)
-}
-
-pub(crate) fn looks_roman_page_label(text: &str) -> bool {
-    let stripped = text.trim_matches(|ch: char| !ch.is_ascii_alphabetic());
-    !stripped.is_empty()
-        && stripped.len() <= 8
-        && stripped.chars().all(|ch| {
-            matches!(
-                ch.to_ascii_lowercase(),
-                'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'
-            )
-        })
 }
 
 #[cfg(test)]

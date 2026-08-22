@@ -12,13 +12,13 @@ static CLICK_HERE_CODE_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static INDD_FURNITURE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\s*\b[a-z]{1,7}[0-9]{0,3}\.indd\b(?:\s+[0-9ivxlcIVXLC]{1,6})?\s*")
+    Regex::new(r"\s*\b[a-z]{1,7}[0-9]{0,3}\.indd\b(?:\s+[0-9ivxlcIVXLC]{1,6}\b)?\s*")
         .expect("valid indd regex")
 });
 
 static ASM_FUSED_INSTR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)([a-z0-9])(mov|movsxd|movzx|mul|imul|add|sub|push|pop|call|lea|xor|cmp|inc|dec|shl|shr|test|xchg)[ \t]+(r(?:ax|bx|cx|dx|si|di|bp|sp|8|9|1[0-5])|e(?:ax|bx|cx|dx|si|di|bp|sp)|[abcd][xlh]|\[[^\]\n]+\])",
+        r"(?i)([a-z0-9])(mov|movsxd|movzx|mul|imul|add|sub|push|pop|call|lea|xor|cmp|inc|dec|shl|shr|test|xchg)[ \t]+((?:r(?:ax|bx|cx|dx|si|di|bp|sp|8|9|1[0-5])|e(?:ax|bx|cx|dx|si|di|bp|sp)|[abcd][xlh])\b|\[[^\]\n]+\])",
     )
     .expect("valid asm fused regex")
 });
@@ -28,7 +28,7 @@ static ESCAPED_UNDERSCORE_IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static ESCAPED_LEADING_UNDERSCORE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\\_([A-Za-z][A-Za-z0-9]*(?:\\_[A-Za-z0-9]+)*)").expect("valid lus regex")
+    Regex::new(r"(?:\\_)+[A-Za-z][A-Za-z0-9]*(?:(?:\\_)+[A-Za-z0-9]*)*").expect("valid lus regex")
 });
 
 static ESCAPED_INCLUDE_STMT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -52,11 +52,21 @@ pub(super) fn split_fused_assembly_comment_instructions(markdown: &str) -> Strin
     if !markdown.contains(';') {
         return markdown.to_string();
     }
-    ASM_FUSED_INSTR_RE
-        .replace_all(markdown, |caps: &regex::Captures| {
-            format!("{}\n{} {}", &caps[1], caps[2].to_lowercase(), &caps[3])
-        })
-        .into_owned()
+    let mut out = String::with_capacity(markdown.len());
+    let mut in_code_fence = false;
+    for line in markdown.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            in_code_fence = !in_code_fence;
+        } else if in_code_fence && line.contains(';') {
+            let split = ASM_FUSED_INSTR_RE.replace_all(line, |caps: &regex::Captures| {
+                format!("{}\n{} {}", &caps[1], caps[2].to_lowercase(), &caps[3])
+            });
+            out.push_str(&split);
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 pub(super) fn apply_format_independent_cleanups(markdown: &str) -> String {
@@ -75,12 +85,18 @@ pub(super) fn strip_click_here_code_links(markdown: &str) -> String {
     }
     let mut out = String::with_capacity(markdown.len());
     for line in markdown.split_inclusive('\n') {
-        let cleaned = CLICK_HERE_CODE_LINK_RE.replace_all(line, "");
-
-        if cleaned.trim().is_empty() && line.trim() != cleaned.trim() && !line.trim().is_empty() {
+        let (content, newline) = split_line_ending(line);
+        if !CLICK_HERE_CODE_LINK_RE.is_match(content) {
+            out.push_str(line);
             continue;
         }
-        out.push_str(&cleaned);
+        let cleaned = CLICK_HERE_CODE_LINK_RE.replace_all(content, " ");
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        out.push_str(cleaned);
+        out.push_str(newline);
     }
     out
 }
@@ -103,7 +119,10 @@ pub(super) fn normalize_exotic_bullet_glyphs(markdown: &str) -> String {
             out.push('\n');
             continue;
         }
-        if in_fence || !GLYPHS.iter().any(|g| line.contains(*g)) {
+        if in_fence
+            || trimmed.starts_with('|')
+            || !line.contains(|ch| splits_into_bullets(ch, trimmed))
+        {
             out.push_str(line);
             out.push('\n');
             continue;
@@ -112,7 +131,7 @@ pub(super) fn normalize_exotic_bullet_glyphs(markdown: &str) -> String {
         let mut segments: Vec<String> = Vec::new();
         let mut current = String::new();
         for ch in line.chars() {
-            if GLYPHS.contains(&ch) {
+            if splits_into_bullets(ch, trimmed) {
                 segments.push(std::mem::take(&mut current));
             } else {
                 current.push(ch);
@@ -134,6 +153,16 @@ pub(super) fn normalize_exotic_bullet_glyphs(markdown: &str) -> String {
         }
     }
     out
+}
+
+fn splits_into_bullets(ch: char, line: &str) -> bool {
+    match ch {
+        '\u{25b8}' | '\u{2023}' => line.starts_with(ch),
+        _ => matches!(
+            ch,
+            '\u{274d}' | '\u{274f}' | '\u{2751}' | '\u{25aa}' | '\u{2043}' | '\u{25d8}'
+        ),
+    }
 }
 
 pub(super) fn strip_indd_furniture(markdown: &str) -> String {
@@ -166,9 +195,7 @@ pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> Strin
             continue;
         }
 
-        let trimmed = content.trim_start();
-        let is_table_row = trimmed.starts_with('|') && content.matches('|').count() >= 3;
-        if (in_code_fence && !is_table_row)
+        if in_code_fence
             || !(content.contains("\\*") || content.contains("\\_") || content.contains("\\<"))
         {
             out.push_str(content);
@@ -178,10 +205,12 @@ pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> Strin
         let repaired = ESCAPED_PTR_IDENT_RE.replace_all(content, |caps: &regex::Captures| {
             let whole = caps.get(0).expect("match");
 
-            if content[..whole.start()].ends_with("\\*") {
+            let ident = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
+            if content[..whole.start()].ends_with("\\*")
+                || !names_a_pointer(ident, &content[whole.end()..])
+            {
                 return whole.as_str().to_string();
             }
-            let ident = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
             let stars = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
             format!("`{ident}{}`", stars.replace('\\', ""))
         });
@@ -193,8 +222,7 @@ pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> Strin
             });
         let repaired = ESCAPED_LEADING_UNDERSCORE_RE
             .replace_all(repaired.as_ref(), |caps: &regex::Captures| {
-                let ident = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-                format!("`_{}`", ident.replace('\\', ""))
+                format!("`{}`", caps[0].replace('\\', ""))
             })
             .into_owned();
         let repaired = ESCAPED_INCLUDE_STMT_RE
@@ -212,6 +240,17 @@ pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> Strin
         out.push_str(newline);
     }
     out
+}
+
+fn names_a_pointer(ident: &str, rest: &str) -> bool {
+    let mut chars = ident.chars();
+    let capitalized_word =
+        chars.next().is_some_and(char::is_uppercase) && chars.all(|ch| ch.is_lowercase());
+    !capitalized_word
+        && rest
+            .strip_prefix(' ')
+            .and_then(|tail| tail.chars().next())
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '(')
 }
 
 pub(super) fn unescape_markdown_noise_in_code_fences(markdown: &str) -> String {
@@ -244,25 +283,6 @@ pub(super) fn unescape_markdown_noise_in_code_fences(markdown: &str) -> String {
             cleaned = cleaned.replacen("# include <", "#include <", 1);
         }
         out.push_str(cleaned.as_str());
-        out.push_str(newline);
-    }
-    out
-}
-
-pub(super) fn repair_residual_literal_splits_for_structured_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let (content, newline) = split_line_ending(line);
-        let repaired = if is_markdown_table_row(content)
-            || is_markdown_table_separator(content)
-            || !line_has_residual_literal_split(content)
-            || residual_literal_split_appears_inside_quotes(content)
-        {
-            content.to_string()
-        } else {
-            repair_residual_literal_splits_line(content)
-        };
-        out.push_str(repaired.as_str());
         out.push_str(newline);
     }
     out
@@ -357,99 +377,42 @@ pub(super) fn compact_non_whitespace(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
-fn line_has_residual_literal_split(line: &str) -> bool {
-    [
-        "Y ou",
-        "T im",
-        "V alasek",
-        "Py Charm",
-        "i Phone",
-        "mac OS",
-        "CANV AS",
-        "Take a ways",
-        "take a ways",
-        "Patternmanagement",
-        "Repository Patternmanagement",
-        "T aken",
-        "Pr oject",
-    ]
-    .iter()
-    .any(|marker| line.contains(marker))
-}
-
-fn residual_literal_split_appears_inside_quotes(line: &str) -> bool {
-    [
-        "Y ou",
-        "T im",
-        "V alasek",
-        "Py Charm",
-        "i Phone",
-        "mac OS",
-        "CANV AS",
-        "Take a ways",
-        "take a ways",
-        "Patternmanagement",
-        "Repository Patternmanagement",
-        "T aken",
-        "Pr oject",
-    ]
-    .iter()
-    .any(|marker| {
-        line.match_indices(marker)
-            .any(|(index, _)| index_is_inside_ascii_quotes(line, index))
-    })
-}
-
-fn index_is_inside_ascii_quotes(line: &str, target_index: usize) -> bool {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-
-    for (index, ch) in line.char_indices() {
-        if index >= target_index {
-            break;
-        }
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            _ => {}
-        }
-    }
-
-    in_single || in_double
-}
-
-fn repair_residual_literal_splits_line(line: &str) -> String {
-    repair_plain_text_for_structured_output_crate(line)
+fn starts_with_declaration(line: &str) -> bool {
+    const KEYWORDS: [&str; 14] = [
+        "def",
+        "fn",
+        "func",
+        "function",
+        "class",
+        "package",
+        "import",
+        "type",
+        "struct",
+        "interface",
+        "defer",
+        "let",
+        "const",
+        "var",
+    ];
+    let mut words = line.split_whitespace();
+    let (Some(keyword), Some(name)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let after = words.next().unwrap_or_default();
+    KEYWORDS.contains(&keyword)
+        && name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && (name.contains(['(', '{', ':', ';', '<', '.', '='])
+            || after.is_empty() && matches!(keyword, "import" | "package")
+            || keyword == "type" && matches!(after, "struct" | "interface")
+            || after.starts_with(['=', '(', '{', ':', '<']))
 }
 
 pub(super) fn markdown_line_looks_like_code(line: &str) -> bool {
     let trimmed = line.trim();
     let lower = trimmed.to_lowercase();
     let word_count = trimmed.split_whitespace().count();
-    lower.starts_with("def ")
-        || lower.starts_with("fn ")
-        || lower.starts_with("func ")
-        || lower.starts_with("class ")
-        || lower.starts_with("function ")
-        || lower.starts_with("package ")
-        || lower.starts_with("import ")
-        || lower.starts_with("type ")
-        || lower.starts_with("struct ")
-        || lower.starts_with("interface ")
-        || lower.starts_with("defer ")
+    starts_with_declaration(trimmed)
         || (lower.starts_with("go func") && trimmed.contains('('))
-        || lower.starts_with("let ")
-        || lower.starts_with("const ")
-        || lower.starts_with("var ")
         || markdown_control_keyword_line_looks_like_code(trimmed, lower.as_str())
         || trimmed.ends_with(';')
         || trimmed.contains("=>")
@@ -518,52 +481,6 @@ pub(super) fn split_line_ending(line: &str) -> (&str, &str) {
     }
 }
 
-pub(super) fn is_markdown_table_row(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.contains('|') && split_markdown_table_cells(trimmed).len() >= 2
-}
-
-pub(super) fn is_markdown_table_separator(line: &str) -> bool {
-    let cells = split_markdown_table_cells(line);
-    let non_empty: Vec<&str> = cells
-        .iter()
-        .map(|cell| cell.trim())
-        .filter(|cell| !cell.is_empty())
-        .collect();
-    non_empty.len() >= 2
-        && non_empty
-            .iter()
-            .all(|cell| cell.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
-}
-
-pub(super) fn split_markdown_table_cells(row: &str) -> Vec<String> {
-    let mut body = row.trim();
-    if let Some(stripped) = body.strip_prefix('|') {
-        body = stripped;
-    }
-    if let Some(stripped) = body.strip_suffix('|') {
-        body = stripped;
-    }
-
-    let mut cells = Vec::new();
-    let mut current = String::new();
-    let mut escaped = false;
-    for ch in body.chars() {
-        if ch == '|' && !escaped {
-            cells.push(current.trim().to_string());
-            current.clear();
-        } else {
-            current.push(ch);
-        }
-        escaped = ch == '\\' && !escaped;
-        if ch != '\\' {
-            escaped = false;
-        }
-    }
-    cells.push(current.trim().to_string());
-    cells
-}
-
 pub(super) fn markdown_table_cell_looks_numeric_like(cell: &str) -> bool {
     let trimmed = cell.trim();
     if trimmed.is_empty() {
@@ -591,6 +508,7 @@ pub(super) fn markdown_table_cell_looks_numeric_like(cell: &str) -> bool {
 pub(super) fn cell_has_common_prose_stopword(cell: &str) -> bool {
     cell.split(|ch: char| !ch.is_alphabetic())
         .map(str::to_lowercase)
+        .filter(|word| word.chars().count() > 1)
         .any(|word| is_portuguese_stopword(word.as_str()) || is_english_stopword(word.as_str()))
 }
 
@@ -668,12 +586,22 @@ mod asm_split_tests {
 
     #[test]
     fn splits_fused_assembly_instructions() {
-        let md = "mul rcx;rax = a * b * c * dmul r8;rax = product";
+        let md = "```
+mul rcx;rax = a * b * c * dmul r8;rax = product
+```
+";
         let out = split(md);
         assert!(
             out.contains("d\nmul r8"),
             "split before fused mul r8: {out}"
         );
+    }
+
+    #[test]
+    fn leaves_prose_outside_code_alone() {
+        let md = "The latest changes; recall changes.
+";
+        assert_eq!(split(md), md);
     }
 
     #[test]

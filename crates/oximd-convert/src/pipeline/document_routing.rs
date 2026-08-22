@@ -41,13 +41,7 @@ fn routing_is_cover_signal_text(text: &str) -> bool {
         || lower.contains("copyeditor")
         || lower.contains("proofreader")
         || lower.contains("production editor")
-        || lower.contains("pearson education")
-        || lower.contains("informit.com")
-        || lower.contains("no starch press")
-        || lower.contains("nostarch.com")
         || lower.contains("corporate sales department")
-        || lower.contains("click here to view code image")
-        || lower.contains("epub is an open, industry-standard format")
 }
 
 fn routing_is_back_matter_signal_text(text: &str) -> bool {
@@ -58,8 +52,6 @@ fn routing_is_back_matter_signal_text(text: &str) -> bool {
     ) || lower.starts_with("phone ")
         || lower.starts_with("mail:")
         || lower.contains("sales@")
-        || lower.contains("nostarch.com")
-        || lower.contains("informit.com")
         || lower.contains("follow ")
         || lower.contains("newsletter")
         || lower.contains("community")
@@ -126,12 +118,14 @@ pub(super) fn classify_document_routing_records(
         };
     }
 
-    let (profile_body_size, profile_heading_sizes) =
-        build_document_profile_from_structured_records_crate(
-            pages,
-            page_body_sizes,
-            max_heading_levels,
-        );
+    let oximd_structured::SizeProfile {
+        body_size: profile_body_size,
+        heading_sizes: profile_heading_sizes,
+    } = build_document_profile_from_structured_records_crate(
+        pages,
+        page_body_sizes,
+        max_heading_levels,
+    );
     let mut all_page_semantics: Vec<Vec<BlockSemanticsNative>> = pages
         .par_iter()
         .enumerate()
@@ -206,9 +200,7 @@ pub(super) fn classify_document_routing_records(
                     block,
                     semantics,
                     page_body_size,
-                    profile_body_size,
                     &profile_heading_sizes,
-                    caps_to_headings,
                     &repeated_heading_styles,
                 ) {
                     *semantics = promoted;
@@ -229,7 +221,7 @@ pub(super) fn classify_document_routing_records(
     }
 
     let early_page_limit = pages.len().min(12);
-    let late_page_start = pages.len().saturating_sub(8);
+    let late_page_start = pages.len().saturating_sub(8).max(early_page_limit);
     let front_context_pages = page_contexts
         .iter()
         .take(early_page_limit)

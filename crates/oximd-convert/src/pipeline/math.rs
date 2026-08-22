@@ -36,18 +36,16 @@ fn has_paired_latex_dollar_delimiters(text: &str) -> bool {
         }
     }
 
-    for pair in dollar_positions.windows(2) {
-        let start = pair[0];
-        let end = pair[1];
+    dollar_positions.windows(2).any(|pair| {
+        let (start, end) = (pair[0], pair[1]);
         if end == start + 1 {
             return true;
         }
-        if chars[start + 1..end].iter().any(|ch| !ch.is_whitespace()) {
-            return true;
-        }
-    }
-
-    false
+        let opens = !chars[start + 1].is_whitespace() && !chars[start + 1].is_ascii_digit();
+        let closes = !chars[end - 1].is_whitespace()
+            && chars.get(end + 1).is_none_or(|ch| !ch.is_ascii_digit());
+        opens && closes
+    })
 }
 
 fn has_explicit_math_markers(text: &str) -> bool {
@@ -181,4 +179,19 @@ pub(super) fn annotate_math_document_records(
             page
         })
         .collect()
+}
+
+#[cfg(test)]
+mod dollar_tests {
+    use super::contains_explicit_latex;
+
+    #[test]
+    fn prices_and_shell_variables_are_not_math() {
+        assert!(!contains_explicit_latex(
+            "Prices rose from $5 to $10 last year"
+        ));
+        assert!(!contains_explicit_latex("Set $PATH and $HOME first"));
+        assert!(contains_explicit_latex("where $x^2$ grows"));
+        assert!(contains_explicit_latex("$$a + b$$"));
+    }
 }

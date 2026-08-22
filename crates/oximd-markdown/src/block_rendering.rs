@@ -61,7 +61,6 @@ fn render_payload_lines(
         if let Some(mixed_code_block) = render_mixed_code_block(lines) {
             return mixed_code_block;
         }
-        return Vec::new();
     }
 
     if kind != BlockKind::Heading && kind != BlockKind::List {
@@ -180,11 +179,18 @@ fn render_caption_block(lines: &[StructuredLineRecord]) -> Vec<String> {
         .filter(|line| !line.trim().is_empty())
         .collect();
     let text = normalize_rendered_lines_text(&rendered_lines, BlockKind::Caption);
-    let text = text.trim().trim_matches('*').trim();
-    if text.is_empty() {
+    let text = text.trim();
+    let plain = text
+        .strip_prefix('*')
+        .and_then(|inner| inner.strip_suffix('*'))
+        .filter(|inner| !inner.contains('*'))
+        .map_or(text, str::trim);
+    if plain.is_empty() {
         Vec::new()
+    } else if plain.contains('*') {
+        vec![plain.to_string(), String::new()]
     } else {
-        vec![format!("*{}*", text), String::new()]
+        vec![format!("*{plain}*"), String::new()]
     }
 }
 
@@ -343,13 +349,19 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
         let raw = line.text.trim_end();
         let stripped = raw.trim();
         if stripped.is_empty() {
-            let prev_code = index > 0 && codeish_flags[index - 1];
-            let next_code = codeish_flags
+            let written = |(line, _): &(&StructuredLineRecord, &bool)| !line.text.trim().is_empty();
+            let prev_code = lines[..index]
                 .iter()
-                .skip(index + 1)
-                .copied()
-                .find(|flag| *flag);
-            if !code_buffer.is_empty() && prev_code && next_code == Some(true) {
+                .zip(&codeish_flags[..index])
+                .rev()
+                .find(written)
+                .is_some_and(|(_, flag)| *flag);
+            let next_code = lines[index + 1..]
+                .iter()
+                .zip(&codeish_flags[index + 1..])
+                .find(written)
+                .is_some_and(|(_, flag)| *flag);
+            if !code_buffer.is_empty() && prev_code && next_code {
                 code_buffer.push(String::new());
             } else {
                 flush_prose(&mut out, &mut prose_buffer);

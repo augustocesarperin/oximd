@@ -45,7 +45,7 @@ impl Vocabulary {
             self.words.insert(token.to_lowercase());
             return;
         }
-        let parts: Vec<String> = token.split('-').map(str::to_lowercase).collect();
+        let parts: Vec<String> = token.split(HYPHENS).map(str::to_lowercase).collect();
         let all_words = parts
             .iter()
             .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic));
@@ -72,7 +72,7 @@ impl Vocabulary {
                     attach_tail(&mut out, "", keep);
                     out.push_str(line.trim_start());
                 }
-                None if out.ends_with(HYPHENS) => out.push_str(line.trim_start()),
+                None if ends_with_attached_hyphen(&out) => out.push_str(line.trim_start()),
                 None => {
                     out.push('\n');
                     out.push_str(line);
@@ -106,6 +106,12 @@ struct Break {
     token: String,
     soft: bool,
     chained: bool,
+}
+
+fn ends_with_attached_hyphen(text: &str) -> bool {
+    let mut chars = text.chars().rev();
+    chars.next().is_some_and(|ch| HYPHENS.contains(&ch))
+        && chars.next().is_some_and(|ch| !ch.is_whitespace())
 }
 
 fn line_end_break(line: &str, next: &str) -> Option<Break> {
@@ -247,7 +253,7 @@ fn move_word_end_up(
         if aligned {
             block.raw_lines.remove(index);
         }
-        if block.line_sizes.len() > index {
+        if aligned && block.line_sizes.len() > index {
             block.line_sizes.remove(index);
         }
     }

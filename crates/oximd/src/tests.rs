@@ -223,7 +223,8 @@ fn convert_one_writes_ai_rag_chunk_payload() {
     let output = dir.join("dummy.md");
     let stale_assets = dir.join("dummy_assets");
     fs::create_dir_all(&stale_assets).expect("create stale assets");
-    fs::write(stale_assets.join("stale.txt"), b"old image").expect("write stale asset");
+    fs::write(stale_assets.join("img_001_01.png"), b"old image").expect("write stale image");
+    fs::write(stale_assets.join("notes.txt"), b"mine").expect("write user file");
     let options = Options {
         export_json: true,
         export_chunks: true,
@@ -251,7 +252,8 @@ fn convert_one_writes_ai_rag_chunk_payload() {
     assert!(chunks_text.contains("\"answer_text\""));
     assert!(audit_text.contains("\"confidence\""));
     assert!(dir.join("dummy.structured.json").exists());
-    assert!(!dir.join("dummy_assets").exists());
+    assert!(!stale_assets.join("img_001_01.png").exists());
+    assert!(stale_assets.join("notes.txt").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

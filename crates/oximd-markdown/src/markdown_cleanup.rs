@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 
 pub(super) fn compact_markdown_for_ai(text: &str) -> String {
@@ -22,12 +24,14 @@ pub(super) fn compact_markdown_for_ai(text: &str) -> String {
                 .rev()
                 .find(|candidate| !candidate.trim().is_empty())
                 .map(|candidate| candidate.trim());
-            let next = lines
+            let mut following = lines
                 .iter()
                 .skip(index + 1)
                 .map(|candidate| candidate.trim())
-                .find(|candidate| !candidate.is_empty());
-            if should_drop_compact_ai_blank(previous, next) {
+                .filter(|candidate| !candidate.is_empty());
+            let next = following.next();
+            let starts_a_table = following.next().is_some_and(is_markdown_table_separator);
+            if !starts_a_table && should_drop_compact_ai_blank(previous, next) {
                 continue;
             }
             if !out
@@ -54,6 +58,12 @@ fn should_drop_compact_ai_blank(previous: Option<&str>, next: Option<&str>) -> b
         || (is_markdown_heading_line(previous)
             && !next.starts_with("```")
             && !is_markdown_heading_line(next))
+}
+
+fn is_markdown_table_separator(line: &str) -> bool {
+    is_markdown_table_line(line)
+        && line.chars().all(|ch| matches!(ch, '|' | '-' | ':' | ' '))
+        && line.contains('-')
 }
 
 pub(super) fn is_markdown_list_item(line: &str) -> bool {
@@ -117,6 +127,7 @@ pub(super) fn normalize_plain_markdown_lines(text: &str) -> String {
             || trimmed.starts_with('#')
             || trimmed.starts_with('>')
             || is_markdown_bullet_list_item(trimmed)
+            || trimmed.contains('`')
             || (line_has_hard_code_signal_for_reflow(trimmed)
                 && !line_looks_like_sparse_prose_spacing(trimmed))
         {
@@ -124,7 +135,13 @@ pub(super) fn normalize_plain_markdown_lines(text: &str) -> String {
             continue;
         }
 
-        out.push(normalize_spaces(&tighten_punctuation_spacing(line)));
+        let normalized = normalize_spaces(&tighten_punctuation_spacing(line));
+        if MARKDOWN_LIST_RE.is_match(trimmed) {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            out.push(format!("{indent}{normalized}"));
+        } else {
+            out.push(normalized);
+        }
     }
 
     out.join("\n")
@@ -141,8 +158,20 @@ fn normalize_fused_markdown_bullet_line(line: &str) -> Option<String> {
     {
         return None;
     }
-    let first = rest.chars().next()?;
-    if !(first.is_ascii_alphanumeric() || first == '\'' || first == '"' || first == '`') {
+    let first_word = rest
+        .trim_start_matches(['\'', '"', '`'])
+        .split(|ch: char| !ch.is_alphabetic())
+        .next()
+        .unwrap_or_default();
+    let digits = rest.len()
+        - rest
+            .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.')
+            .len();
+    let numbered_entry = digits > 0
+        && rest[digits..]
+            .strip_prefix(' ')
+            .is_some_and(|title| title.starts_with(char::is_uppercase));
+    if first_word.chars().count() < 2 && !numbered_entry {
         return None;
     }
     if line_has_hard_code_signal_for_reflow(trimmed)
@@ -190,9 +219,20 @@ pub(super) fn cleanup_bookish_markdown_artifacts(text: &str) -> String {
     let mut after_page_marker = false;
     let mut index = 0usize;
 
+    let mut in_code_fence = false;
+
     while index < lines.len() {
         let line = lines[index];
         let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code_fence = !in_code_fence;
+        }
+        if in_code_fence || trimmed.starts_with("```") {
+            after_page_marker = false;
+            out.push(line.to_string());
+            index += 1;
+            continue;
+        }
         if FOOTER_PAGE_LABEL_RE.is_match(trimmed) {
             after_page_marker = true;
             index += 1;
@@ -228,13 +268,9 @@ pub(super) fn cleanup_bookish_markdown_artifacts(text: &str) -> String {
             continue;
         }
 
-        if let Some((next_index, compact)) =
-            short_running_heading_fragment_run(lines.as_slice(), index)
-        {
-            if after_page_marker || has_recent_matching_heading(lines.as_slice(), index, &compact) {
-                index = next_index;
-                continue;
-            }
+        if let Some(next_index) = running_header_copy_end(lines.as_slice(), index) {
+            index = next_index;
+            continue;
         }
 
         if after_page_marker && is_short_running_heading_fragment(trimmed) {
@@ -273,13 +309,25 @@ pub(super) fn cleanup_bookish_markdown_artifacts(text: &str) -> String {
 
 pub(super) fn is_isolated_front_matter_page_marker_line(line: &str) -> bool {
     let body = strip_markdown_probe_chars(line).trim().to_string();
-    if body.is_empty() {
+    if body.is_empty() || body.contains(char::is_whitespace) {
         return false;
     }
     if body.chars().all(|ch| ch.is_ascii_digit()) {
         return body.chars().count() <= 4;
     }
-    looks_roman_page_label(body.as_str()) && body.chars().count() >= 2
+    body.chars().count() >= 2 && is_page_roman_numeral(body.as_str())
+}
+
+fn is_page_roman_numeral(token: &str) -> bool {
+    let single_case = token.chars().all(|ch| ch.is_ascii_lowercase())
+        || token.chars().all(|ch| ch.is_ascii_uppercase());
+    single_case && crate::is_canonical_roman(&token.to_ascii_lowercase())
+}
+
+fn is_page_numeral(token: &str) -> bool {
+    let token = token.trim_matches('*');
+    (1..=4).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_digit())
+        || is_page_roman_numeral(token)
 }
 
 pub(super) fn is_front_matter_running_header_line(line: &str) -> bool {
@@ -291,20 +339,40 @@ pub(super) fn is_front_matter_running_header_line(line: &str) -> bool {
 }
 
 fn strip_inline_front_matter_page_header(line: &str) -> String {
-    let without_prefix = FRONT_MATTER_PAGE_HEADER_PREFIX_RE
-        .replace(line, "")
-        .to_string();
-    let without_suffix = FRONT_MATTER_PAGE_HEADER_SUFFIX_RE
-        .replace(without_prefix.as_str(), "")
-        .to_string();
-    if without_suffix == line {
+    let mut text = line;
+    if let Some(found) = FRONT_MATTER_PAGE_HEADER_PREFIX_RE.find(text) {
+        let numeral = found.as_str().split_whitespace().next().unwrap_or_default();
+        let rest = &text[found.end()..];
+        let rest_opens_a_sentence = rest
+            .chars()
+            .find(|ch| ch.is_alphabetic())
+            .is_none_or(char::is_uppercase);
+        if is_page_numeral(numeral) && rest_opens_a_sentence {
+            text = rest;
+        }
+    }
+    if let Some(found) = FRONT_MATTER_PAGE_HEADER_SUFFIX_RE.find(text) {
+        let numeral = found.as_str().split_whitespace().next().unwrap_or_default();
+        if is_page_numeral(numeral) {
+            text = &text[..found.start()];
+        }
+    }
+    if text == line {
         line.to_string()
     } else {
-        without_suffix.trim().to_string()
+        text.trim().to_string()
     }
 }
 
+pub(super) fn document_vocabulary(text: &str) -> HashSet<String> {
+    text.split(|ch: char| !ch.is_ascii_alphabetic())
+        .filter(|word| word.len() >= 4)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
 pub(super) fn merge_fragmented_plain_markdown_blocks(text: &str) -> String {
+    let vocabulary = document_vocabulary(text);
     let mut out: Vec<String> = Vec::new();
     let mut pending_blank = false;
     let mut in_code_fence = false;
@@ -328,7 +396,8 @@ pub(super) fn merge_fragmented_plain_markdown_blocks(text: &str) -> String {
 
         if !in_code_fence && pending_blank {
             if let Some(previous) = out.last_mut() {
-                if let Some(merged) = merge_plain_markdown_fragments(previous, trimmed) {
+                if let Some(merged) = merge_plain_markdown_fragments(previous, trimmed, &vocabulary)
+                {
                     *previous = merged;
                     pending_blank = false;
                     continue;
@@ -371,8 +440,60 @@ pub(super) fn is_short_running_heading_fragment(line: &str) -> bool {
         })
 }
 
+fn running_header_copy_end(lines: &[&str], start: usize) -> Option<usize> {
+    let mut cursor = start;
+    let mut fragments = Vec::new();
+    while let Some(line) = lines.get(cursor) {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            if !is_short_running_heading_fragment(trimmed) {
+                break;
+            }
+            if let Some((_, body)) = parse_markdown_heading_line(trimmed) {
+                fragments.push(strip_markdown_probe_chars(body));
+            }
+        }
+        cursor += 1;
+    }
+    let run = title_key(&fragments.join(" "));
+    if run.len() < 4 {
+        return None;
+    }
+    let copies_a_recent_heading = lines[start.saturating_sub(400)..start]
+        .iter()
+        .rev()
+        .filter_map(|line| parse_markdown_heading_line(line.trim()))
+        .take(20)
+        .any(|(_, body)| {
+            body.chars().any(char::is_lowercase)
+                && title_key(&strip_markdown_probe_chars(body)) == run
+        });
+    copies_a_recent_heading.then_some(cursor)
+}
+
+pub(crate) fn title_key(text: &str) -> String {
+    let words: Vec<String> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let is_number = |word: &String| word.chars().all(|ch| ch.is_ascii_digit());
+    let start = words
+        .iter()
+        .position(|word| !is_number(word))
+        .unwrap_or(words.len());
+    let end = words
+        .iter()
+        .rposition(|word| !is_number(word))
+        .map_or(start, |last| last + 1);
+    words[start..end.max(start)].join(" ")
+}
+
 fn should_drop_duplicate_heading_fragment(lines: &[&str], index: usize) -> bool {
-    let Some((_, body)) = parse_markdown_heading_line(lines[index]) else {
+    if !is_short_running_heading_fragment(lines[index]) {
+        return false;
+    }
+    let Some((level, body)) = parse_markdown_heading_line(lines[index]) else {
         return false;
     };
     let normalized_owned = strip_markdown_probe_chars(body);
@@ -400,9 +521,12 @@ fn should_drop_duplicate_heading_fragment(lines: &[&str], index: usize) -> bool 
         if lookahead > 4 {
             break;
         }
-        let Some((_, next_body)) = parse_markdown_heading_line(trimmed) else {
+        let Some((next_level, next_body)) = parse_markdown_heading_line(trimmed) else {
             continue;
         };
+        if next_level != level {
+            continue;
+        }
         let next_compact = strip_markdown_probe_chars(next_body)
             .chars()
             .filter(|ch| ch.is_ascii_alphanumeric())
@@ -436,84 +560,11 @@ fn split_decorative_heading_line(line: &str) -> Option<(String, String)> {
     (!heading.is_empty() && !body.is_empty()).then_some((heading, body))
 }
 
-fn short_running_heading_fragment_run(lines: &[&str], start: usize) -> Option<(usize, String)> {
-    if start >= lines.len() || !is_short_running_heading_fragment(lines[start].trim()) {
-        return None;
-    }
-
-    let mut cursor = start;
-    let mut fragments = Vec::new();
-
-    while cursor < lines.len() {
-        let trimmed = lines[cursor].trim();
-        if trimmed.is_empty() {
-            cursor += 1;
-            continue;
-        }
-        if !is_short_running_heading_fragment(trimmed) {
-            break;
-        }
-        if let Some((_, body)) = parse_markdown_heading_line(trimmed) {
-            let compact = compact_markdown_probe_text(body);
-            if !compact.is_empty() {
-                fragments.push(compact);
-            }
-        }
-        cursor += 1;
-    }
-
-    if fragments.is_empty() {
-        return None;
-    }
-
-    let compact = fragments.join("");
-    (compact.len() >= 4).then_some((cursor, compact))
-}
-
-fn has_recent_matching_heading(lines: &[&str], index: usize, compact: &str) -> bool {
-    if compact.len() < 4 || index == 0 {
-        return false;
-    }
-
-    let start = index.saturating_sub(400);
-    let mut heading_hits = 0usize;
-    for candidate in lines[start..index].iter().rev() {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((_, body)) = parse_markdown_heading_line(trimmed) else {
-            continue;
-        };
-        heading_hits += 1;
-        if heading_hits > 20 {
-            break;
-        }
-
-        let candidate_compact = compact_markdown_probe_text(body);
-        if candidate_compact.len() < 4 {
-            continue;
-        }
-        if candidate_compact == compact
-            || candidate_compact.contains(compact)
-            || compact.contains(candidate_compact.as_str())
-        {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn compact_markdown_probe_text(text: &str) -> String {
-    strip_markdown_probe_chars(text)
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase()
-}
-
-pub(super) fn merge_plain_markdown_fragments(previous: &str, current: &str) -> Option<String> {
+pub(super) fn merge_plain_markdown_fragments(
+    previous: &str,
+    current: &str,
+    vocabulary: &HashSet<String>,
+) -> Option<String> {
     let previous = previous.trim();
     let current = current.trim();
     if previous.is_empty()
@@ -531,7 +582,7 @@ pub(super) fn merge_plain_markdown_fragments(previous: &str, current: &str) -> O
 
     let previous_len = previous.chars().count();
     let current_len = current.chars().count();
-    if let Some(merged) = merge_split_word_across_markdown_break(previous, current) {
+    if let Some(merged) = merge_split_word_across_markdown_break(previous, current, vocabulary) {
         return Some(merged);
     }
     if previous_len + current_len > 1200 {
@@ -560,7 +611,7 @@ fn plain_markdown_front_matter_label_boundary(line: &str) -> bool {
     )
 }
 
-fn plain_markdown_code_fragment_boundary(line: &str) -> bool {
+pub(super) fn plain_markdown_code_fragment_boundary(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 180 {
         return false;
@@ -589,7 +640,7 @@ fn markdown_import_literal_token(token: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '.'))
 }
 
-pub(super) fn short_spaced_dotted_call_fragment(line: &str) -> bool {
+fn short_spaced_dotted_call_fragment(line: &str) -> bool {
     if line.split_whitespace().count() > 8 || !line.contains('.') || !line.contains('(') {
         return false;
     }
@@ -597,7 +648,7 @@ pub(super) fn short_spaced_dotted_call_fragment(line: &str) -> bool {
     DOTTED_CALL_RE.is_match(compact.as_str())
 }
 
-pub(super) fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
+fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
     line.split_whitespace().count() <= 8
         && (line.contains(":=")
             || line.contains('`')
@@ -605,7 +656,11 @@ pub(super) fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
             || line.starts_with('}'))
 }
 
-fn merge_split_word_across_markdown_break(previous: &str, current: &str) -> Option<String> {
+fn merge_split_word_across_markdown_break(
+    previous: &str,
+    current: &str,
+    vocabulary: &HashSet<String>,
+) -> Option<String> {
     let previous_token = trailing_alpha_token(previous)?;
     if previous_token.len() > 3 || fused_alpha_boundary_stopword(previous_token) {
         return None;
@@ -621,7 +676,10 @@ fn merge_split_word_across_markdown_break(previous: &str, current: &str) -> Opti
     }
 
     let combined = format!("{previous_token}{current_token}").to_ascii_lowercase();
-    if combined.len() < 4 || fused_alpha_boundary_stopword(combined.as_str()) {
+    if combined.len() < 4
+        || fused_alpha_boundary_stopword(combined.as_str())
+        || !vocabulary.contains(&combined)
+    {
         return None;
     }
 
@@ -634,10 +692,7 @@ fn merge_split_word_across_markdown_break(previous: &str, current: &str) -> Opti
         return None;
     }
     let mut merged = String::with_capacity(previous.len() + current.len());
-    merged.push_str(previous[..split_at].trim_end());
-    if !merged.is_empty() && !merged.ends_with(char::is_whitespace) {
-        merged.push(' ');
-    }
+    merged.push_str(&previous[..split_at]);
     merged.push_str(previous_token);
     merged.push_str(current);
     Some(normalize_spaces(&tighten_punctuation_spacing(

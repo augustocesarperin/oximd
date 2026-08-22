@@ -6,14 +6,6 @@ pub(super) use page_fragments::*;
 mod positioned_tables;
 pub(super) use positioned_tables::*;
 
-pub(super) fn augment_document_with_engine_tables_from_path(
-    _input_pdf: &str,
-    _pdf_password: Option<&str>,
-    pages: StructuredDocumentRecord,
-) -> Result<StructuredDocumentRecord, Error> {
-    Ok(pages)
-}
-
 pub(super) fn append_image_refs_text(markdown: &str, mappings: &[(usize, Vec<String>)]) -> String {
     if mappings.is_empty() {
         return markdown.to_string();
@@ -97,9 +89,6 @@ fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool 
     let mut multiline_tableish_blocks = 0usize;
     for block in page {
         let text = block.text.as_str();
-        if text_contains_shareholding_table_signal(text) {
-            return true;
-        }
         if block.raw_lines.len() >= 2
             && block.raw_lines.iter().any(|line| {
                 line.contains('\t')
@@ -124,18 +113,6 @@ fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool 
     multiline_tableish_blocks > 0
         || (positioned_blocks >= 6 && numericish_blocks >= 2)
         || (short_positioned_blocks >= 6 && numericish_blocks >= 1)
-        || (short_positioned_blocks >= 8 && numericish_blocks >= 1)
-}
-
-fn text_contains_shareholding_table_signal(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("shareholding")
-        || lower.contains("shareholder")
-        || lower.contains("share holder")
-        || lower.contains("non-promoter")
-        || lower.contains("promoter")
-        || lower.contains("fully paid")
-        || lower.contains("partly paid")
 }
 
 fn apply_line_table_patches(
@@ -159,12 +136,27 @@ pub(super) fn detect_line_table_grid(block: &StructuredBlockRecord) -> Option<Ve
         return None;
     }
     let grid = detect_table_grid_from_lines(block.raw_lines.as_slice())?;
+    if alphanumeric_count(grid.iter().flatten()) < alphanumeric_count(&block.raw_lines) {
+        return None;
+    }
     let evidence = table_candidate_block_evidence(block, grid.as_slice());
     if evidence.rejects_table_candidate() {
         None
     } else {
         Some(grid)
     }
+}
+
+fn alphanumeric_count<S: AsRef<str>>(texts: impl IntoIterator<Item = S>) -> usize {
+    texts
+        .into_iter()
+        .map(|text| {
+            text.as_ref()
+                .chars()
+                .filter(|ch| ch.is_alphanumeric())
+                .count()
+        })
+        .sum()
 }
 
 pub(super) fn table_candidate_block_evidence(
@@ -394,15 +386,16 @@ pub(super) fn detect_pipe_table_grid(lines: &[&str]) -> Option<Vec<Vec<String>>>
     let mut rows = Vec::new();
     let mut expected_cols: Option<usize> = None;
 
-    for trimmed in lines {
-        let cells: Vec<String> = trimmed
+    for line in lines {
+        let line = line.trim();
+        let inner = line.strip_prefix('|').unwrap_or(line);
+        let inner = inner.strip_suffix('|').unwrap_or(inner);
+        let cells: Vec<String> = inner
             .split('|')
-            .map(str::trim)
-            .filter(|cell| !cell.is_empty())
-            .map(str::to_string)
+            .map(|cell| cell.trim().to_string())
             .collect();
 
-        if cells.len() < 2 {
+        if cells.len() < 2 || cells.iter().all(|cell| is_pipe_separator_cell(cell)) {
             continue;
         }
 
@@ -419,6 +412,10 @@ pub(super) fn detect_pipe_table_grid(lines: &[&str]) -> Option<Vec<Vec<String>>>
     } else {
         None
     }
+}
+
+fn is_pipe_separator_cell(cell: &str) -> bool {
+    cell.contains('-') && cell.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
 }
 
 pub(super) fn detect_gap_table_grid(lines: &[&str]) -> Option<Vec<Vec<String>>> {
@@ -720,29 +717,25 @@ pub(super) fn split_line_into_gap_segments(line: &str) -> Vec<GapCellSegment> {
     let mut start = 0usize;
 
     for gap in TABLE_SPLIT_RE.find_iter(line) {
-        let slice = &line[start..gap.start()];
-        let trimmed = slice.trim();
-        if !trimmed.is_empty() {
-            let offset = slice.find(|ch: char| !ch.is_whitespace()).unwrap_or(0);
-            segments.push(GapCellSegment {
-                start: start + offset,
-                text: trimmed.to_string(),
-            });
-        }
+        push_gap_segment(&mut segments, line, start, gap.start());
         start = gap.end();
     }
-
-    let slice = &line[start..];
-    let trimmed = slice.trim();
-    if !trimmed.is_empty() {
-        let offset = slice.find(|ch: char| !ch.is_whitespace()).unwrap_or(0);
-        segments.push(GapCellSegment {
-            start: start + offset,
-            text: trimmed.to_string(),
-        });
-    }
+    push_gap_segment(&mut segments, line, start, line.len());
 
     segments
+}
+
+fn push_gap_segment(segments: &mut Vec<GapCellSegment>, line: &str, start: usize, end: usize) {
+    let slice = &line[start..end];
+    let trimmed = slice.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let offset = slice.find(|ch: char| !ch.is_whitespace()).unwrap_or(0);
+    segments.push(GapCellSegment {
+        start: line[..start + offset].chars().count(),
+        text: trimmed.to_string(),
+    });
 }
 
 pub(super) fn recurring_column_starts(
@@ -992,10 +985,7 @@ pub(super) fn demote_mirrored_diagram_table_blocks(pages: &mut [StructuredPageRe
             if !table_grid_is_mirrored_diagram(grid) {
                 continue;
             }
-            let lines: Vec<String> = grid
-                .iter()
-                .filter_map(|row| mirrored_row_label(row))
-                .collect();
+            let lines: Vec<String> = grid.iter().filter_map(|row| row_text(row)).collect();
             if lines.len() < 2 {
                 continue;
             }
@@ -1067,13 +1057,19 @@ fn normalize_mirror_cell(cell: &str) -> String {
         .collect()
 }
 
-fn mirrored_row_label(row: &[String]) -> Option<String> {
-    let cells: Vec<&str> = row
+fn row_text(row: &[String]) -> Option<String> {
+    let mut cells: Vec<&str> = row
         .iter()
         .map(|cell| cell.trim())
         .filter(|cell| !cell.is_empty())
         .collect();
-    cells.first().map(|cell| (*cell).to_string())
+    if cells
+        .iter()
+        .all(|cell| normalize_mirror_cell(cell) == normalize_mirror_cell(cells[0]))
+    {
+        cells.truncate(1);
+    }
+    (!cells.is_empty()).then(|| cells.join(" "))
 }
 
 fn is_support_matrix_marker_token(token: &str) -> bool {

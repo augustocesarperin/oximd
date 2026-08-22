@@ -100,25 +100,26 @@ pub fn convert_epub_to_markdown(
     let mut markdown = front_matter(&doc);
     let mut chapters = 0usize;
 
-    let mut pages = Vec::new();
-    for id in spine {
-        let Some(path) = doc
-            .resources
-            .get(&id)
-            .map(|item| html::normalize_path(&item.path.to_string_lossy().replace('\\', "/")))
-        else {
-            continue;
-        };
-        let Some((content, mime)) = doc.get_resource_str(&id) else {
-            continue;
-        };
-        if mime.contains("html") || mime.contains("xml") {
-            pages.push((path, dom::parse(&content, true)));
-        }
-    }
-    let generic_alts = html::generic_alt_texts(pages.iter().map(|(_, page)| page));
+    let documents: Vec<(String, String)> = spine
+        .into_iter()
+        .filter_map(|id| {
+            let item = doc.resources.get(&id)?;
+            let markup = item.mime.contains("html") || item.mime.contains("xml");
+            let path = html::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
+            markup.then_some((path, id))
+        })
+        .collect();
+    let generic_alts = html::generic_alt_texts(
+        documents
+            .iter()
+            .filter_map(|(_, id)| parse_chapter(&mut doc, id)),
+    );
 
-    for (path, page) in &pages {
+    for (path, id) in &documents {
+        let Some(page) = parse_chapter(&mut doc, id) else {
+            continue;
+        };
+        let page = &page;
         let path = path.as_str();
         let inline = html::style_sources(page);
         let mut chapter_style = style.clone();
@@ -171,6 +172,11 @@ pub fn convert_epub_to_markdown(
         return Err("EPUB spine contained no convertible XHTML chapters.".into());
     }
     Ok(markdown.trim_end().to_string())
+}
+
+fn parse_chapter<R: Read + Seek>(doc: &mut EpubDoc<R>, id: &str) -> Option<dom::Dom> {
+    doc.get_resource_str(id)
+        .map(|(content, _)| dom::parse(&content, true))
 }
 
 fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> String {

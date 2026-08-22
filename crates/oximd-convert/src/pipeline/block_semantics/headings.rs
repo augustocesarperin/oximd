@@ -1,5 +1,4 @@
 use super::*;
-use oximd_structured::SAME_STYLE_SIZE_RATIO;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pipeline) struct HeadingStyleSignatureNative {
@@ -148,14 +147,12 @@ fn looks_codeish_heading_native(text: &str) -> bool {
         || text.contains("::")
         || text.contains("->")
         || text.contains("#include")
-        || text.contains('/')
         || text.contains('\\')
         || text.contains('_')
-        || text.contains(".c")
-        || text.contains(".h")
-        || text.contains(".so")
-        || text.contains(".o")
-        || text.contains('|');
+        || text.contains('|')
+        || text
+            .split_whitespace()
+            .any(|token| is_path(token) || names_a_source_file(token));
     if explicit_code_marker {
         return true;
     }
@@ -167,6 +164,25 @@ fn looks_codeish_heading_native(text: &str) -> bool {
             ch.is_ascii_alphanumeric()
                 || matches!(ch, '_' | '-' | '(' | ')' | '[' | ']' | '.' | '/' | '\\')
         })
+}
+
+fn is_path(token: &str) -> bool {
+    let file = token.rsplit('/').next().unwrap_or_default();
+    token.contains('/')
+        && (token.starts_with(['/', '.', '~'])
+            || token.matches('/').count() >= 2
+            || (file.contains('.') && !file.ends_with('.')))
+}
+
+fn names_a_source_file(token: &str) -> bool {
+    let token = token.trim_end_matches([',', ';', ':', ')']);
+    token.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && stem
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+            && matches!(extension, "c" | "h" | "so" | "o")
+    })
 }
 
 fn looks_early_front_matter_heading_noise_native(text: &str, page_index: usize) -> bool {
@@ -355,7 +371,7 @@ fn reads_like_a_title(text: &str) -> bool {
     (1..=14).contains(&words)
         && !text.ends_with(['.', ',', ';', ':', '-'])
         && !text.contains(['{', '}', '=', ';', '<', '>', '$', '|', '`'])
-        && first_letter.is_some_and(char::is_uppercase)
+        && first_letter.is_some_and(|ch| !ch.is_lowercase())
         && digits * 5 <= visible * 2
 }
 
@@ -601,13 +617,7 @@ pub(super) fn normalize_leading_mixed_heading_block_native(
     }
 
     let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level_native(
-            avg_line_size,
-            page_body_size,
-            profile_body_size,
-            profile_heading_sizes,
-            heading_by_caps,
-        )
+        resolve_heading_level_native(avg_line_size, page_body_size, profile_heading_sizes)
     });
     let joined = heading_candidate.joined_text;
     let source =
@@ -690,9 +700,7 @@ pub(in crate::pipeline) fn promote_repeated_heading_style_native(
     block: &StructuredBlockRecord,
     semantics: &BlockSemanticsNative,
     page_body_size: f64,
-    profile_body_size: f64,
     profile_heading_sizes: &[f64],
-    caps_to_headings: bool,
     repeated_heading_styles: &HashMap<HeadingStyleSignatureNative, usize>,
 ) -> Option<BlockSemanticsNative> {
     if semantics.kind != BlockKind::Paragraph || block.table_grid.is_some() {
@@ -724,20 +732,8 @@ pub(in crate::pipeline) fn promote_repeated_heading_style_native(
     ) {
         return None;
     }
-    let (caps_letters, caps_upper) = if caps_to_headings {
-        caps_counts_lines_native(heading_candidate.lines.as_slice())
-    } else {
-        (0usize, 0usize)
-    };
-    let heading_by_caps = caps_to_headings && caps_look_headingish(caps_letters, caps_upper);
     let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level_native(
-            avg_line_size,
-            page_body_size,
-            profile_body_size,
-            profile_heading_sizes,
-            heading_by_caps,
-        )
+        resolve_heading_level_native(avg_line_size, page_body_size, profile_heading_sizes)
     });
 
     let joined = heading_candidate.joined_text;
@@ -752,6 +748,8 @@ pub(in crate::pipeline) fn promote_repeated_heading_style_native(
     })
 }
 
+const SIZE_ROUNDING: f64 = 0.01;
+const MAX_HEADING_LEVEL: usize = 6;
 const BOLD_TITLE_MAX_LINES: usize = 2;
 
 const BOLD_TITLE_MAX_WORDS: usize = 12;
@@ -832,7 +830,11 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
             heading_level: Some(
                 explicit_heading_level_hint_native(&title).unwrap_or(deepest_level + 1),
             ),
-            heading_source: heading_source_for_explicit(Some(deepest_level + 1), &title),
+            heading_source: Some(if explicit_heading_level_hint_native(&title).is_some() {
+                "numbering"
+            } else {
+                "style"
+            }),
             heading_text: Some(title),
             heading_line_count: line_count,
         };
@@ -840,19 +842,51 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
 }
 
 fn opens_with_section_number(title: &str) -> bool {
-    let Some((number, rest)) = title.split_once(char::is_whitespace) else {
+    let Some((token, rest)) = title.split_once(char::is_whitespace) else {
         return false;
     };
-    let number = number.trim_end_matches(['.', ')', ':', '-']);
+    let number = token.trim_end_matches(['.', ')', ':', '-']);
     let arabic = !number.is_empty()
         && number
             .split('.')
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    let roman = !number.is_empty() && number.bytes().all(|b| b"IVXLC".contains(&b));
+    let lettered = number.len() == 1 && number.bytes().all(|b| b.is_ascii_uppercase());
+    let roman = token.ends_with(['.', ')']) && (lettered || is_roman_numeral(number));
     (arabic || roman)
         && rest
             .trim_start_matches(['-', '\u{2013}', ':', ' '])
             .starts_with(char::is_uppercase)
+}
+
+fn is_roman_numeral(text: &str) -> bool {
+    const NUMERALS: [(usize, &str); 9] = [
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut value = 0usize;
+    let mut rest = text;
+    for (amount, numeral) in NUMERALS {
+        while let Some(tail) = rest.strip_prefix(numeral) {
+            value += amount;
+            rest = tail;
+        }
+    }
+    let mut canonical = String::new();
+    let mut left = value;
+    for (amount, numeral) in NUMERALS {
+        while left >= amount {
+            canonical.push_str(numeral);
+            left -= amount;
+        }
+    }
+    value > 0 && rest.is_empty() && canonical == text
 }
 
 fn continues_a_sentence(text: &str) -> bool {
@@ -897,7 +931,13 @@ fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
         return None;
     };
     let line = normalize_spaces(line);
-    opens_with_section_number(&line).then_some(line)
+    let plain_title = !line.ends_with(['?', '!'])
+        && !line.contains('|')
+        && line.split_whitespace().count() <= 14
+        && !STRUCT_ISBN_RE.is_match(&line)
+        && !STRUCT_URLISH_RE.is_match(&line)
+        && !STRUCT_PRICE_RE.is_match(&line);
+    (opens_with_section_number(&line) && plain_title).then_some(line)
 }
 
 fn spans_run_contiguously(block: &StructuredBlockRecord) -> bool {
@@ -986,23 +1026,20 @@ pub(in crate::pipeline) fn normalize_document_heading_levels_native(
 pub(in crate::pipeline) fn resolve_heading_level_native(
     avg_line_size: f64,
     page_body_size: f64,
-    profile_body_size: f64,
     profile_heading_sizes: &[f64],
-    heading_by_caps: bool,
 ) -> usize {
-    for (idx, size) in profile_heading_sizes.iter().enumerate() {
-        if avg_line_size * SAME_STYLE_SIZE_RATIO >= *size {
-            return idx + 1;
-        }
+    if let Some(level) = profile_heading_sizes
+        .iter()
+        .position(|&smallest| avg_line_size + SIZE_ROUNDING >= smallest)
+    {
+        return level + 1;
+    }
+    if !profile_heading_sizes.is_empty() {
+        return (profile_heading_sizes.len() + 1).min(MAX_HEADING_LEVEL);
     }
     if avg_line_size >= page_body_size * 1.6 {
-        return 1;
+        1
+    } else {
+        2
     }
-    if avg_line_size >= (page_body_size * 1.25).max(profile_body_size * 1.15) {
-        return 2;
-    }
-    if heading_by_caps {
-        return 2;
-    }
-    2
 }

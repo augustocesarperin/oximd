@@ -55,9 +55,18 @@ fn load_document(input_pdf: &str, password: Option<&str>) -> Result<lopdf::Docum
         Err(err @ (lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_))) => {
             return Err(decryption_error(err, password.is_none_or(str::is_empty)));
         }
-        Err(err) => repair::rebuild_cross_reference(&data)
-            .and_then(|repaired| parse(&repaired).ok())
-            .ok_or_else(|| Error::Damaged(err.to_string()))?,
+        Err(err) => {
+            let Some(repaired) = repair::rebuild_cross_reference(&data) else {
+                return Err(Error::Damaged(err.to_string()));
+            };
+            match parse(&repaired) {
+                Ok(doc) => doc,
+                Err(err @ (lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_))) => {
+                    return Err(decryption_error(err, password.is_none_or(str::is_empty)));
+                }
+                Err(_) => return Err(Error::Damaged(err.to_string())),
+            }
+        }
     };
     if !doc.is_encrypted() {
         repair::pin_compressed_objects(&mut doc);

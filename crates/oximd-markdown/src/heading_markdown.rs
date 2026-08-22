@@ -23,10 +23,25 @@ pub(crate) fn parse_markdown_heading_line(line: &str) -> Option<(usize, &str)> {
 }
 
 fn looks_like_false_atx_code_directive(body: &str) -> bool {
-    let directive = body
-        .split(|ch: char| ch.is_whitespace() || ch == '<' || ch == '"' || ch == '(')
-        .next()
-        .unwrap_or_default();
+    let mut tokens = body.split_whitespace();
+    let first = tokens.next().unwrap_or_default();
+    let directive = first.split(['<', '"', '(']).next().unwrap_or_default();
+    if !is_preprocessor_directive(directive) {
+        return false;
+    }
+    let attached_syntax = directive.len() < first.len();
+    attached_syntax
+        || directive == "pragma"
+        || tokens.next().is_none_or(|next| {
+            next.starts_with(['<', '"', '('])
+                || next.contains('(')
+                || next.starts_with(|ch: char| {
+                    ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'
+                })
+        })
+}
+
+fn is_preprocessor_directive(directive: &str) -> bool {
     matches!(
         directive,
         "include"
@@ -71,8 +86,14 @@ pub(crate) fn is_promotable_bold_heading(title: &str) -> bool {
     let chapter = title
         .strip_prefix("Chapter ")
         .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit()));
+    let titled_loose_number = looks_loose_numbered_heading(title)
+        && title
+            .split_whitespace()
+            .nth(1)
+            .and_then(|word| word.chars().next())
+            .is_some_and(char::is_uppercase);
     !crate::ends_with_page_number(title)
-        && (chapter || looks_numbered_heading(title) || looks_loose_numbered_heading(title))
+        && (chapter || looks_numbered_heading(title) || titled_loose_number)
 }
 
 pub(crate) fn inferred_markdown_heading_level(title: &str) -> usize {

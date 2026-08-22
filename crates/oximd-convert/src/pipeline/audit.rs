@@ -272,6 +272,7 @@ impl PageCounts {
         for PageFindings {
             audit,
             high_risk_table,
+            ..
         } in pages
         {
             counts.ocr += usize::from(audit.needs_ocr);
@@ -289,6 +290,7 @@ impl PageCounts {
 struct PageFindings {
     audit: PageAudit,
     high_risk_table: bool,
+    table_search_failed: bool,
 }
 
 impl PageFindings {
@@ -301,6 +303,7 @@ impl PageFindings {
             || page.suspicious_math
             || has_suspicious_spacing(page)
             || self.high_risk_table
+            || self.table_search_failed
     }
 }
 
@@ -489,6 +492,7 @@ fn audit_page(
     };
     let trivial_decorative_text = text_chars > 0 && is_trivial_decorative_page_text(text);
     let suspicious_encoding = detect_encoding_issues_crate(text);
+    let table_error = signals.and_then(|signals| signals.table_error.as_deref());
     let (suspicious_tables, high_risk_table) = table_risk_profile(page.as_slice());
     let suspicious_math = page_is_math_dense(page, text, suspicious_tables);
 
@@ -575,7 +579,6 @@ fn audit_page(
         warnings: Vec::new(),
         recommendations: Vec::new(),
     };
-    let table_error = signals.and_then(|signals| signals.table_error.as_deref());
     (audit.warnings, audit.recommendations) = page_warnings(
         &audit,
         extraction_error,
@@ -587,6 +590,7 @@ fn audit_page(
     PageFindings {
         audit,
         high_risk_table,
+        table_search_failed: table_error.is_some(),
     }
 }
 
@@ -920,7 +924,6 @@ fn document_text_layer_untrusted_for_ai(
         || spacing_ratio >= 0.25
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_document_risk_confidence_adjustments(
     confidence: f64,
     total_pages: usize,

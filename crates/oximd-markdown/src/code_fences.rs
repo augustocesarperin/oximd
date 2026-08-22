@@ -202,7 +202,7 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
         let line = lines[i];
         let trimmed = line.trim_end();
 
-        if trimmed.starts_with("```") {
+        if trimmed.trim_start().starts_with("```") {
             if !in_fence && buffer_can_prefix_following_fence(&buf, code_lines, structural_lines) {
                 let open = if trimmed.trim() == "```" {
                     code_fence_open(buf.as_slice())
@@ -298,8 +298,23 @@ fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {
     out.push(close.to_string());
 }
 
+fn escape_block_start(line: &str) -> String {
+    let body = line.trim_start();
+    let indent = &line[..line.len() - body.len()];
+    let opens_block = parse_markdown_heading_line(body).is_some()
+        || body.starts_with('>')
+        || ["- ", "* ", "+ "]
+            .iter()
+            .any(|marker| body.starts_with(marker));
+    if opens_block {
+        format!("{indent}\\{body}")
+    } else {
+        line.to_string()
+    }
+}
+
 fn code_before_trailing_comment(line: &str) -> &str {
-    [" //", " /*", " #"]
+    [" //", " /*", " # "]
         .iter()
         .filter_map(|marker| line.find(marker))
         .min()
@@ -327,7 +342,7 @@ pub(crate) fn vet_rendered_fences(rendered: Vec<String>, set_in_code_font: bool)
         let reads_as_prose = (fence.trim() == "```" && short_fenced_body_looks_like_prose(&body))
             || (!set_in_code_font && buffer_looks_like_wrapped_prose(&body));
         if reads_as_prose {
-            out.append(&mut body);
+            out.extend(body.drain(..).map(|line| escape_block_start(&line)));
         } else if let Some(split) = (!set_in_code_font)
             .then(|| split_mixed_fenced_code_and_prose(&Some(fence.clone()), &body, &line))
             .flatten()
@@ -432,9 +447,7 @@ fn short_fenced_body_looks_like_prose(lines: &[String]) -> bool {
     let lower = joined.to_ascii_lowercase();
     lower.contains(" the ")
         || lower.contains(" and ")
-        || lower.contains(" around ")
         || lower.contains(" with ")
-        || lower.contains(" rust")
         || joined.ends_with('.')
         || joined.ends_with(',')
         || joined.ends_with(':')
@@ -520,8 +533,6 @@ fn short_fenced_body_looks_like_subtitle_label(lines: &[&str]) -> bool {
         || lower.starts_with("without ")
         || lower.starts_with("from ")
         || lower.starts_with("to ")
-        || lower.contains(" beginner")
-        || lower.contains(" beginners")
 }
 
 fn short_line_has_strong_code_signal(line: &str) -> bool {
@@ -680,7 +691,7 @@ fn malformed_fence_payload(line: &str) -> Option<String> {
     if rest.is_empty()
         || rest
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ',' | '+' | '.'))
     {
         return None;
     }
@@ -698,36 +709,63 @@ fn malformed_fence_payload(line: &str) -> Option<String> {
 const UNTITLED_INDEX_LEVEL: usize = 2;
 
 pub(crate) fn drop_code_fences_in_backmatter_index(text: &str) -> String {
-    let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::with_capacity(lines.len());
     let mut index_level: Option<usize> = None;
     let mut in_code = false;
 
-    for line in text.lines() {
+    for (position, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.starts_with("```") {
+            in_code = !in_code;
             if index_level.is_none() {
-                in_code = !in_code;
                 out.push(line.to_string());
             }
             continue;
         }
         if !in_code {
+            let enter_at = |level: usize| Some(index_level.map_or(level, |open| open.min(level)));
             if let Some((level, body)) = parse_markdown_heading_line(trimmed) {
                 let body_lower = strip_markdown_probe_chars(body).to_ascii_lowercase();
-                if is_backmatter_heading(body_lower.as_str()) {
-                    index_level = Some(level);
+                if opens_backmatter(body_lower.as_str(), &lines[position + 1..]) {
+                    index_level = enter_at(level);
                 } else if index_level.is_some_and(|index| level <= index) {
                     index_level = None;
                 }
             } else if is_backmatter_title(&strip_markdown_probe_chars(trimmed).to_ascii_lowercase())
             {
-                index_level = Some(UNTITLED_INDEX_LEVEL);
+                index_level = enter_at(UNTITLED_INDEX_LEVEL);
             }
         }
         out.push(line.to_string());
     }
 
     out.join("\n")
+}
+
+fn opens_backmatter(heading: &str, following: &[&str]) -> bool {
+    let heading = heading.trim().trim_end_matches(':');
+    if matches!(heading, "index" | "glossary")
+        || heading
+            .strip_prefix("index ")
+            .is_some_and(|letter| letter.chars().count() == 1)
+    {
+        return true;
+    }
+    let names_a_back_section = heading.starts_with("index of ")
+        || heading.starts_with("glossary of ")
+        || heading.ends_with(" index");
+    if !names_a_back_section {
+        return false;
+    }
+    let entries: Vec<&str> = following
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty() && !line.starts_with("```"))
+        .take_while(|line| parse_markdown_heading_line(line).is_none())
+        .take(12)
+        .collect();
+    buffer_looks_like_backmatter_index(&entries)
 }
 
 fn tail_looks_like_unclosed_prose_or_markup(lines: &[String]) -> bool {
@@ -747,7 +785,7 @@ fn tail_looks_like_unclosed_prose_or_markup(lines: &[String]) -> bool {
     let mut markup_lines = 0usize;
     for line in &non_empty {
         let stripped = strip_markdown_probe_chars(line).to_ascii_lowercase();
-        if line.starts_with('#')
+        if parse_markdown_heading_line(line).is_some()
             || is_markdown_table_line(line)
             || is_backmatter_title(stripped.as_str())
         {
@@ -763,17 +801,6 @@ fn tail_looks_like_unclosed_prose_or_markup(lines: &[String]) -> bool {
 
 fn is_backmatter_title(text: &str) -> bool {
     matches!(text.trim().trim_end_matches(':'), "index" | "glossary")
-}
-
-fn is_backmatter_heading(text: &str) -> bool {
-    let normalized = text.trim().trim_end_matches(':');
-    matches!(normalized, "index" | "glossary")
-        || normalized.starts_with("index of ")
-        || normalized
-            .strip_prefix("index ")
-            .is_some_and(|letter| letter.chars().count() == 1)
-        || normalized.starts_with("glossary of ")
-        || normalized.ends_with(" index")
 }
 
 fn buffer_looks_like_wrapped_prose(lines: &[String]) -> bool {

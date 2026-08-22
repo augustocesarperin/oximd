@@ -38,6 +38,7 @@ const MAX_SPANNING_HEADER_WORDS: usize = 10;
 const MAX_PAGE_NUMBER_DIGITS: usize = 4;
 const MIN_INDEX_ENTRY_SHARE: f64 = 0.6;
 const MAX_BAND_TESTS: usize = 4_000;
+const MAX_BAND_RULE_SCAN: usize = 4_000_000;
 const MAX_NARROW_BAND_SHARE: f64 = 0.5;
 const MIN_ALIGNED_TABLE_ROWS: usize = 4;
 const MIN_ALIGNED_TABLE_CELLS: usize = 3;
@@ -269,6 +270,7 @@ fn rule_bounded_tables(
     rules.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     let mut tables: Vec<NativeTable> = Vec::new();
     let mut tests = 0usize;
+    let mut scanned = 0usize;
     for (index, top) in rules.iter().enumerate() {
         let inside_a_table = tables.iter().any(|table| {
             table
@@ -277,6 +279,10 @@ fn rule_bounded_tables(
         });
         if inside_a_table {
             continue;
+        }
+        scanned += rules.len() - index;
+        if scanned > MAX_BAND_RULE_SCAN {
+            return tables;
         }
         let same_width: Vec<&Ruling> = rules[index + 1..]
             .iter()
@@ -437,8 +443,7 @@ fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
         }
         let end = index + 1;
         index = end;
-        if end - start < MIN_ALIGNED_TABLE_ROWS
-            || shares_a_page_gutter(&sized, start, end, &follows)
+        if end - start < MIN_ALIGNED_TABLE_ROWS || shares_a_page_gutter(&sized, start, end, follows)
         {
             continue;
         }

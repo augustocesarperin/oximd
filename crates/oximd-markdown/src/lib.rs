@@ -1,6 +1,7 @@
 mod code_detection;
 mod code_fences;
 mod code_language;
+mod document;
 mod heading_markdown;
 mod heading_repair;
 mod markdown_readability;
@@ -16,6 +17,7 @@ use std::sync::LazyLock;
 
 use oximd_core::BlockKind;
 use oximd_core::StructuredLineRecord;
+use oximd_core::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
 use regex::Regex;
 
 use self::block_rendering::*;
@@ -24,26 +26,21 @@ use code_detection::{
     code_line_flags, has_structural_code_signal, line_monospace_ratio,
     looks_like_code_continuation_line, looks_like_shell_command_signal,
 };
-use code_fences::{
-    drop_code_fences_in_backmatter_index, fence_code_blocks, repair_unbalanced_code_fences,
-    tidy_fenced_blocks,
-};
+use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_fenced_blocks};
 use heading_repair::{
-    compact_false_tabular_heading_runs, is_short_tabular_heading_label,
-    looks_heading_continuation_fragment, merge_adjacent_markdown_heading_label_runs,
-    merge_leading_markdown_heading_continuations, merge_leading_plain_title_continuation,
-    normalize_markdown_heading_lines, promote_bold_heading_leads,
-    repair_markdown_heading_word_continuations, strip_page_prefix_from_markdown_headings,
+    merge_adjacent_markdown_heading_label_runs, normalize_markdown_heading_lines,
+    promote_bold_heading_leads,
 };
 use markdown_readability::polish_markdown_for_ai_readability;
 
 pub use self::block_rendering::render_structured_payload_markdown;
 pub use self::finalize::{
     FinalizeMarkdownOptions, finalize_markdown_output, finalize_markdown_output_with_options,
-    finalize_markdown_output_with_titles, repair_plain_text_for_structured_output,
+    repair_plain_text_for_structured_output,
 };
 pub use code_detection::set_in_code_font;
 pub use code_language::label_code_fences;
+pub use document::{Block, render_blocks};
 pub(crate) use heading_markdown::*;
 pub use prose_spacing::tidy_prose_spacing;
 pub(crate) use table_rendering::normalize_table_cell_spacing;
@@ -76,9 +73,6 @@ static FOOTER_PAGENUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\s
 static FOOTER_PAGE_LABEL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*#{0,6}\s*\*?\s*Page\s+\d+\s*\*?\s*$").unwrap());
 
-static MARKDOWN_HEADING_PAGE_PREFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(#{1,6})\s+Page\s+\d+\s+(.+)$").unwrap());
-
 static FRONT_MATTER_PAGE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*\*{0,2}(?:[ivxlcdm]{2,8}|\d{1,4})\*{0,2}\s+(?:preface|foreword|contents|acknowledgments?|index)\b\s*").unwrap()
 });
@@ -91,15 +85,12 @@ static FRONT_MATTER_PAGE_HEADER_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s+\*{0,2}(?:[ivxlcdm]{2,8}|\d{1,4})\*{0,2}\s+(?:preface|foreword|contents|acknowledgments?|index)\s*$").unwrap()
 });
 
-static FINALIZE_FOOTER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^-+\s*-+\s*\d*$").unwrap());
-
 static STRAY_QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^["'`“”‘’]+$"#).unwrap());
 
 static MARKDOWN_LIST_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[-*+]\s+|\d+\.\s+)").unwrap());
 
-static HYHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
+static HYPHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(\p{Alphabetic}{2,})([-\x{2010}\x{AD}])\n\s*(\p{Alphabetic}{2,})\b").unwrap()
 });
 

@@ -10,40 +10,30 @@ pub(super) fn build_ai_chunk_document(
 ) -> AiChunkDocumentOut {
     let budget = options.budget();
     let mut chunks = Vec::new();
-    let mut current: Option<ChunkBuilder> = None;
+    let mut run: Vec<BlockChunkPiece> = Vec::new();
 
     for block in document.pages.iter().flat_map(|page| &page.blocks) {
         if should_skip_chunk_block(block) {
             continue;
         }
         if block.table.is_some() {
-            flush_chunk(document, &mut current, &mut chunks);
+            flush_run(document, &mut run, budget, &mut chunks);
             chunks.extend(build_table_chunks(document, block, budget, chunks.len()));
             continue;
         }
         if block.kind == BlockKind::Code {
-            flush_chunk(document, &mut current, &mut chunks);
+            flush_run(document, &mut run, budget, &mut chunks);
             chunks.push(build_code_chunk(document, block, chunks.len()));
             continue;
         }
         for piece in build_textual_chunk_pieces(block, budget) {
-            let starts_new_chunk = current.as_ref().is_some_and(|chunk| {
-                chunk.heading_path != piece.heading_path
-                    || chunk.kind != piece.kind
-                    || piece.page > chunk.page_end + 1
-                    || chunk.overflows(&piece.text, budget)
-            });
-            if starts_new_chunk {
-                flush_chunk(document, &mut current, &mut chunks);
+            if run.last().is_some_and(|last| !continues_run(last, &piece)) {
+                flush_run(document, &mut run, budget, &mut chunks);
             }
-            current
-                .get_or_insert_with(|| {
-                    ChunkBuilder::new(piece.kind, piece.heading_path.clone(), piece.page)
-                })
-                .push_piece(&piece);
+            run.push(piece);
         }
     }
-    flush_chunk(document, &mut current, &mut chunks);
+    flush_run(document, &mut run, budget, &mut chunks);
 
     if options.merge_peers {
         chunks = merge_peer_chunks(chunks, budget);
@@ -283,14 +273,67 @@ fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
     }
 }
 
-fn flush_chunk(
+fn continues_run(last: &BlockChunkPiece, next: &BlockChunkPiece) -> bool {
+    last.heading_path == next.heading_path && last.kind == next.kind && next.page <= last.page + 1
+}
+
+fn flush_run(
     document: &StructuredDocumentOut,
-    current: &mut Option<ChunkBuilder>,
+    run: &mut Vec<BlockChunkPiece>,
+    budget: ChunkBudget,
     chunks: &mut Vec<AiChunkOut>,
 ) {
-    if let Some(chunk) = current.take() {
-        chunks.push(finalize_chunk(document, chunk, chunks.len()));
+    let mut groups = pack_run(std::mem::take(run), budget);
+    balance_last_group(&mut groups, budget);
+    for group in groups {
+        let first = &group[0];
+        let mut builder = ChunkBuilder::new(first.kind, first.heading_path.clone(), first.page);
+        for piece in &group {
+            builder.push_piece(piece);
+        }
+        chunks.push(finalize_chunk(document, builder, chunks.len()));
     }
+}
+
+fn pack_run(run: Vec<BlockChunkPiece>, budget: ChunkBudget) -> Vec<Vec<BlockChunkPiece>> {
+    let mut groups: Vec<Vec<BlockChunkPiece>> = Vec::new();
+    let mut size = TextSize::default();
+    for piece in run {
+        let piece_size = TextSize::of(&piece.text);
+        match groups.last_mut() {
+            Some(group) if budget.admits(size.joined(CHUNK_SEPARATOR, piece_size)) => {
+                size = size.joined(CHUNK_SEPARATOR, piece_size);
+                group.push(piece);
+            }
+            _ => {
+                size = piece_size;
+                groups.push(vec![piece]);
+            }
+        }
+    }
+    groups
+}
+
+fn balance_last_group(groups: &mut [Vec<BlockChunkPiece>], budget: ChunkBudget) {
+    let [.., previous, last] = groups else {
+        return;
+    };
+    while group_size(last).tokens() < MIN_PROSE_CHUNK_TOKENS && previous.len() > 1 {
+        let moved = &previous[previous.len() - 1];
+        let grown = TextSize::of(&moved.text).joined(CHUNK_SEPARATOR, group_size(last));
+        let shrunk = group_size(&previous[..previous.len() - 1]);
+        if !budget.admits(grown) || shrunk.tokens() < grown.tokens() {
+            break;
+        }
+        let piece = previous.pop().expect("previous holds more than one piece");
+        last.insert(0, piece);
+    }
+}
+
+fn group_size(group: &[BlockChunkPiece]) -> TextSize {
+    group.iter().fold(TextSize::default(), |size, piece| {
+        size.joined(CHUNK_SEPARATOR, TextSize::of(&piece.text))
+    })
 }
 
 fn chunk_id(index: usize) -> String {
@@ -794,10 +837,6 @@ impl ChunkBuilder {
             heading_source: block.heading_source.clone(),
             bbox: block.bbox.clone(),
         }
-    }
-
-    fn overflows(&self, text: &str, budget: ChunkBudget) -> bool {
-        !budget.admits(self.size.joined(CHUNK_SEPARATOR, TextSize::of(text)))
     }
 
     fn push_piece(&mut self, piece: &BlockChunkPiece) {

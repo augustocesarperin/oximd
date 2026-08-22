@@ -4,7 +4,6 @@ const MAX_PROJECTION_SIZE: usize = 100_000;
 
 pub struct XYCutStrategy {
     pub min_spans_for_split: usize,
-
     pub min_valley_width: f32,
 }
 
@@ -17,287 +16,202 @@ impl Default for XYCutStrategy {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Axis {
+    X,
+    Y,
+}
+
+impl Axis {
+    fn extent(self, span: &LayoutSpan) -> (f32, f32) {
+        match self {
+            Self::X => (span.x0, span.x1),
+            Self::Y => (span.y0, span.y1),
+        }
+    }
+
+    fn weight(self, span: &LayoutSpan) -> f32 {
+        match self {
+            Self::X => span.height(),
+            Self::Y => span.width(),
+        }
+    }
+
+    fn lies_before(self, span: &LayoutSpan, cut: f32) -> bool {
+        match self {
+            Self::X => span.x1 <= cut,
+            Self::Y => span.y0 <= cut,
+        }
+    }
+}
+
 impl XYCutStrategy {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn partition_region(&self, spans: &[LayoutSpan]) -> Vec<Vec<LayoutSpan>> {
-        let indices: Vec<usize> = (0..spans.len()).collect();
-        let index_groups = self.partition_indexed(spans, &indices);
-        index_groups
-            .into_iter()
-            .map(|group| group.into_iter().map(|i| spans[i]).collect())
-            .collect()
-    }
-
-    fn partition_indexed(&self, all_spans: &[LayoutSpan], indices: &[usize]) -> Vec<Vec<usize>> {
-        if indices.is_empty() {
-            return Vec::new();
-        }
-
-        if indices.len() < self.min_spans_for_split {
-            return vec![self.sort_indices(all_spans, indices)];
-        }
-
-        if let Some((left, right)) = self.find_horizontal_split_indexed(all_spans, indices) {
-            let mut result = self.partition_indexed(all_spans, &left);
-            result.extend(self.partition_indexed(all_spans, &right));
-            return result;
-        }
-
-        if let Some((top, bottom)) = self.find_vertical_split_indexed(all_spans, indices) {
-            let mut result = self.partition_indexed(all_spans, &top);
-            result.extend(self.partition_indexed(all_spans, &bottom));
-            return result;
-        }
-
-        vec![self.sort_indices(all_spans, indices)]
-    }
-
-    fn find_horizontal_split_indexed(
-        &self,
-        all_spans: &[LayoutSpan],
-        indices: &[usize],
-    ) -> Option<(Vec<usize>, Vec<usize>)> {
-        let profile = self.horizontal_projection_indexed(all_spans, indices)?;
-        let (valley_start, valley_end, valley_width) = self.find_valley(&profile)?;
-
-        if valley_width < self.min_valley_width {
-            return None;
-        }
-
-        let split_x = profile.origin + (valley_start + valley_end) as f32 / 2.0;
-
-        let (left, right): (Vec<usize>, Vec<usize>) = indices
-            .iter()
-            .partition(|&&i| all_spans[i].right() <= split_x);
-
-        if left.is_empty() || right.is_empty() {
-            return None;
-        }
-
-        Some((left, right))
-    }
-
-    fn find_vertical_split_indexed(
-        &self,
-        all_spans: &[LayoutSpan],
-        indices: &[usize],
-    ) -> Option<(Vec<usize>, Vec<usize>)> {
-        let profile = self.vertical_projection_indexed(all_spans, indices)?;
-        let (valley_start, valley_end, valley_width) = self.find_valley(&profile)?;
-
-        if valley_width < self.min_valley_width {
-            return None;
-        }
-
-        let split_y = profile.origin + (valley_start + valley_end) as f32 / 2.0;
-
-        let (top, bottom): (Vec<usize>, Vec<usize>) = indices
-            .iter()
-            .partition(|&&i| all_spans[i].top() <= split_y);
-
-        if top.is_empty() || bottom.is_empty() {
-            return None;
-        }
-
-        Some((top, bottom))
-    }
-
-    fn horizontal_projection_indexed(
-        &self,
-        all_spans: &[LayoutSpan],
-        indices: &[usize],
-    ) -> Option<ProjectionProfile> {
-        let (x_min, x_max, _, _) = bounds(all_spans, indices)?;
-
-        let width = (x_max - x_min).ceil() as usize;
-        if width == 0 || width > MAX_PROJECTION_SIZE {
-            return None;
-        }
-        let mut density = vec![0.0f32; width];
-
-        for &i in indices {
-            let span = &all_spans[i];
-            let x_start = (span.left() - x_min).max(0.0).ceil() as usize;
-            let x_end = (span.right() - x_min).ceil() as usize;
-            let height = span.height();
-
-            for bin in density.iter_mut().take(x_end.min(width)).skip(x_start) {
-                *bin += height;
+        let mut groups = Vec::new();
+        let mut pending = vec![(0..spans.len()).collect::<Vec<usize>>()];
+        while let Some(indices) = pending.pop() {
+            if indices.is_empty() {
+                continue;
             }
-        }
-
-        Some(ProjectionProfile {
-            density,
-            origin: x_min,
-        })
-    }
-
-    fn vertical_projection_indexed(
-        &self,
-        all_spans: &[LayoutSpan],
-        indices: &[usize],
-    ) -> Option<ProjectionProfile> {
-        let (_, _, y_min, y_max) = bounds(all_spans, indices)?;
-
-        let height = (y_max - y_min).ceil() as usize;
-        if height == 0 || height > MAX_PROJECTION_SIZE {
-            return None;
-        }
-        let mut density = vec![0.0f32; height];
-
-        for &i in indices {
-            let span = &all_spans[i];
-            let y_start = (span.top() - y_min).max(0.0).ceil() as usize;
-            let y_end = (span.bottom() - y_min).ceil() as usize;
-            let width = span.width();
-
-            for bin in density.iter_mut().take(y_end.min(height)).skip(y_start) {
-                *bin += width;
-            }
-        }
-
-        Some(ProjectionProfile {
-            density,
-            origin: y_min,
-        })
-    }
-
-    fn find_valley(&self, profile: &ProjectionProfile) -> Option<(usize, usize, f32)> {
-        if profile.density.is_empty() {
-            return None;
-        }
-
-        let mut valleys = Vec::new();
-        let mut in_valley = false;
-        let mut valley_start = 0;
-
-        for (i, &density) in profile.density.iter().enumerate() {
-            if density == 0.0 {
-                if !in_valley {
-                    valley_start = i;
-                    in_valley = true;
+            let split = (indices.len() >= self.min_spans_for_split)
+                .then(|| {
+                    self.split(spans, &indices, Axis::X)
+                        .or_else(|| self.split(spans, &indices, Axis::Y))
+                })
+                .flatten();
+            match split {
+                Some((before, after)) => {
+                    pending.push(after);
+                    pending.push(before);
                 }
-            } else if in_valley {
-                valleys.push((valley_start, i));
-                in_valley = false;
+                None => groups.push(sorted(spans, indices)),
             }
         }
-        if in_valley {
-            valleys.push((valley_start, profile.density.len()));
-        }
-
-        valleys
-            .into_iter()
-            .map(|(start, end)| (start, end, (end - start) as f32))
-            .max_by(|a, b| a.2.total_cmp(&b.2))
+        groups
     }
 
-    fn sort_indices(&self, all_spans: &[LayoutSpan], indices: &[usize]) -> Vec<usize> {
-        let mut sorted: Vec<usize> = indices.to_vec();
-        sorted.sort_by(|&a, &b| {
-            all_spans[a]
-                .top()
-                .total_cmp(&all_spans[b].top())
-                .then(all_spans[a].left().total_cmp(&all_spans[b].left()))
-                .then(all_spans[a].sequence.cmp(&all_spans[b].sequence))
-        });
-        sorted
+    fn split(
+        &self,
+        spans: &[LayoutSpan],
+        indices: &[usize],
+        axis: Axis,
+    ) -> Option<(Vec<usize>, Vec<usize>)> {
+        let (origin, density) = projection(spans, indices, axis)?;
+        let (start, end) = widest_empty_run(&density)?;
+        if ((end - start) as f32) < self.min_valley_width {
+            return None;
+        }
+        let cut = origin + (start + end) as f32 / 2.0;
+        let (before, after): (Vec<usize>, Vec<usize>) = indices
+            .iter()
+            .partition(|&&index| axis.lies_before(&spans[index], cut));
+        (!before.is_empty() && !after.is_empty()).then_some((before, after))
     }
 }
 
-fn bounds(all_spans: &[LayoutSpan], indices: &[usize]) -> Option<(f32, f32, f32, f32)> {
-    if indices.is_empty() {
+fn projection(spans: &[LayoutSpan], indices: &[usize], axis: Axis) -> Option<(f32, Vec<f32>)> {
+    let (low, high) = indices
+        .iter()
+        .map(|&index| axis.extent(&spans[index]))
+        .fold((f32::MAX, f32::MIN), |(low, high), (start, end)| {
+            (low.min(start), high.max(end))
+        });
+    let size = (high - low).ceil() as usize;
+    if size == 0 || size > MAX_PROJECTION_SIZE {
         return None;
     }
-
-    let mut x_min = f32::MAX;
-    let mut x_max = f32::MIN;
-    let mut y_min = f32::MAX;
-    let mut y_max = f32::MIN;
-
-    for &i in indices {
-        let span = &all_spans[i];
-        x_min = x_min.min(span.left());
-        x_max = x_max.max(span.right());
-        y_min = y_min.min(span.top());
-        y_max = y_max.max(span.bottom());
+    let mut density = vec![0.0f32; size];
+    for &index in indices {
+        let span = &spans[index];
+        let (start, end) = axis.extent(span);
+        let first = (start - low).max(0.0).ceil() as usize;
+        let last = ((end - low).ceil() as usize).min(size);
+        for bin in density.iter_mut().take(last).skip(first) {
+            *bin += axis.weight(span);
+        }
     }
-
-    Some((x_min, x_max, y_min, y_max))
+    Some((low, density))
 }
 
-struct ProjectionProfile {
-    density: Vec<f32>,
-    origin: f32,
+fn widest_empty_run(density: &[f32]) -> Option<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (index, &value) in density.iter().enumerate() {
+        match (value == 0.0, start) {
+            (true, None) => start = Some(index),
+            (false, Some(run_start)) => {
+                runs.push((run_start, index));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(run_start) = start {
+        runs.push((run_start, density.len()));
+    }
+    runs.into_iter().max_by_key(|(start, end)| end - start)
+}
+
+fn sorted(spans: &[LayoutSpan], mut indices: Vec<usize>) -> Vec<LayoutSpan> {
+    indices.sort_by(|&a, &b| {
+        let (a, b) = (&spans[a], &spans[b]);
+        a.y0.total_cmp(&b.y0)
+            .then(a.x0.total_cmp(&b.x0))
+            .then(a.sequence.cmp(&b.sequence))
+    });
+    indices.into_iter().map(|index| spans[index]).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout_span_from_points;
 
     fn span(index: usize, x: f32, y: f32, w: f32, h: f32) -> LayoutSpan {
-        layout_span_from_points(index, x, y, x + w, y + h)
+        LayoutSpan::new(index, x, y, x + w, y + h)
+    }
+
+    fn order(strategy: &XYCutStrategy, spans: &[LayoutSpan]) -> Vec<usize> {
+        strategy
+            .partition_region(spans)
+            .into_iter()
+            .flatten()
+            .map(|span| span.sequence)
+            .collect()
     }
 
     #[test]
     fn single_column_stays_one_group() {
-        let strategy = XYCutStrategy::new();
         let spans = vec![
             span(0, 10.0, 10.0, 50.0, 10.0),
             span(1, 10.0, 25.0, 50.0, 10.0),
             span(2, 10.0, 40.0, 50.0, 10.0),
         ];
-        let groups = strategy.partition_region(&spans);
+        let groups = XYCutStrategy::new().partition_region(&spans);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 3);
     }
 
     #[test]
-    fn two_columns_split_and_preserve_all_spans() {
-        let mut strategy = XYCutStrategy::new();
-        strategy.min_spans_for_split = 2;
+    fn two_columns_read_left_column_first() {
+        let strategy = XYCutStrategy {
+            min_spans_for_split: 2,
+            ..XYCutStrategy::default()
+        };
         let spans = vec![
-            span(0, 10.0, 10.0, 50.0, 10.0),
-            span(1, 10.0, 25.0, 50.0, 10.0),
-            span(2, 100.0, 10.0, 50.0, 10.0),
-            span(3, 100.0, 25.0, 50.0, 10.0),
+            span(0, 100.0, 10.0, 50.0, 10.0),
+            span(1, 10.0, 10.0, 50.0, 10.0),
+            span(2, 100.0, 25.0, 50.0, 10.0),
+            span(3, 10.0, 25.0, 50.0, 10.0),
         ];
-        let groups = strategy.partition_region(&spans);
-        let total: usize = groups.iter().map(|g| g.len()).sum();
-        assert_eq!(total, 4);
+        assert_eq!(order(&strategy, &spans), vec![1, 3, 0, 2]);
     }
 
     #[test]
-    fn reading_order_is_top_then_left() {
-        let strategy = XYCutStrategy::new();
+    fn unsplit_groups_read_top_then_left() {
         let spans = vec![
             span(0, 100.0, 40.0, 50.0, 10.0),
             span(1, 10.0, 10.0, 50.0, 10.0),
             span(2, 100.0, 10.0, 50.0, 10.0),
             span(3, 10.0, 40.0, 50.0, 10.0),
         ];
-        let ordered = strategy.sort_indices(&spans, &[0, 1, 2, 3]);
-        assert_eq!(ordered, vec![1, 2, 3, 0]);
+        assert_eq!(order(&XYCutStrategy::new(), &spans), vec![1, 2, 3, 0]);
     }
 
     #[test]
     fn narrow_gap_is_not_a_column_boundary() {
-        let strategy = XYCutStrategy::new();
         let spans = vec![
             span(0, 10.0, 10.0, 30.0, 10.0),
             span(1, 45.0, 10.0, 30.0, 10.0),
         ];
-        let groups = strategy.partition_region(&spans);
-        assert_eq!(groups.len(), 1);
+        assert_eq!(XYCutStrategy::new().partition_region(&spans).len(), 1);
     }
 
     #[test]
     fn ragged_lines_of_one_column_keep_their_order() {
-        let strategy = XYCutStrategy::new();
         let spans = vec![
             span(0, 148.0, 42.0, 259.0, 61.0),
             span(1, 148.0, 116.0, 191.0, 8.0),
@@ -307,29 +221,42 @@ mod tests {
             span(5, 148.0, 357.0, 259.0, 9.0),
             span(6, 395.0, 628.0, 114.0, 9.0),
         ];
-        let order: Vec<usize> = strategy
-            .partition_region(&spans)
-            .into_iter()
-            .flatten()
-            .map(|span| span.sequence)
-            .collect();
-        assert_eq!(order, vec![0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            order(&XYCutStrategy::new(), &spans),
+            vec![0, 1, 2, 3, 4, 5, 6]
+        );
     }
 
     #[test]
     fn degenerate_ctm_does_not_abort() {
-        let strategy = XYCutStrategy::new();
         let degenerate: f32 = 99_992_777_785_344.0;
-        let spans = vec![
-            span(0, 10.0, 10.0, 30.0, 10.0),
-            span(1, 10.0, 25.0, 30.0, 10.0),
-            span(2, 10.0, 40.0, 30.0, 10.0),
-            span(3, 10.0, 55.0, 30.0, 10.0),
-            span(4, 10.0, 70.0, 30.0, 10.0),
-            span(5, degenerate, 10.0, 30.0, 10.0),
-        ];
-        let groups = strategy.partition_region(&spans);
-        let total: usize = groups.iter().map(|g| g.len()).sum();
+        let mut spans: Vec<LayoutSpan> = (0..5)
+            .map(|index| span(index, 10.0, 10.0 + 15.0 * index as f32, 30.0, 10.0))
+            .collect();
+        spans.push(span(5, degenerate, 10.0, 30.0, 10.0));
+        let total: usize = XYCutStrategy::new()
+            .partition_region(&spans)
+            .iter()
+            .map(Vec::len)
+            .sum();
         assert_eq!(total, spans.len());
+    }
+
+    #[test]
+    fn a_staircase_of_many_spans_does_not_exhaust_the_stack() {
+        let spans: Vec<LayoutSpan> = (0..2_000)
+            .map(|index| span(index, 0.0, 26.0 * index as f32, 10.0, 10.0))
+            .collect();
+        let strategy = XYCutStrategy {
+            min_spans_for_split: 2,
+            ..XYCutStrategy::default()
+        };
+        let order = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || order(&strategy, &spans))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

@@ -5,18 +5,20 @@ use super::*;
 pub(super) fn compact_markdown_for_ai(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
-            out.push(trimmed.to_string());
-            continue;
-        }
-        if in_code_fence {
-            out.push(line.to_string());
-            continue;
+        match fences.classify(line) {
+            FenceLine::Opening | FenceLine::Closing => {
+                out.push(trimmed.to_string());
+                continue;
+            }
+            FenceLine::Code => {
+                out.push(line.to_string());
+                continue;
+            }
+            FenceLine::Text => {}
         }
         if trimmed.is_empty() {
             let previous = out
@@ -104,24 +106,24 @@ pub(super) fn is_markdown_heading_line(line: &str) -> bool {
 
 pub(super) fn normalize_plain_markdown_lines(text: &str) -> String {
     let mut out = Vec::new();
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
 
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
+        let kind = fences.classify(line);
+        if kind.is_delimiter() {
             out.push(line.to_string());
             continue;
         }
 
-        if !in_code_fence {
+        if !kind.is_code() {
             if let Some(normalized) = normalize_fused_markdown_bullet_line(line) {
                 out.push(normalized);
                 continue;
             }
         }
 
-        if in_code_fence
+        if kind.is_code()
             || trimmed.is_empty()
             || trimmed.starts_with('|')
             || trimmed.starts_with('#')
@@ -184,50 +186,18 @@ fn normalize_fused_markdown_bullet_line(line: &str) -> Option<String> {
     (!body.is_empty()).then(|| format!("{leading}- {body}"))
 }
 
-pub(super) fn normalize_fused_markdown_bullet_lines(text: &str) -> String {
-    let mut changed = false;
-    let mut in_code_fence = false;
-    let lines = text
-        .lines()
-        .map(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with("```") {
-                in_code_fence = !in_code_fence;
-                return line.to_string();
-            }
-            if in_code_fence {
-                return line.to_string();
-            }
-            if let Some(normalized) = normalize_fused_markdown_bullet_line(line) {
-                changed = true;
-                normalized
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>();
-    if changed {
-        lines.join("\n")
-    } else {
-        text.to_string()
-    }
-}
-
 pub(super) fn cleanup_bookish_markdown_artifacts(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut after_page_marker = false;
     let mut index = 0usize;
 
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
 
     while index < lines.len() {
         let line = lines[index];
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
-        }
-        if in_code_fence || trimmed.starts_with("```") {
+        if fences.classify(line).is_code() {
             after_page_marker = false;
             out.push(line.to_string());
             index += 1;
@@ -375,16 +345,16 @@ pub(super) fn merge_fragmented_plain_markdown_blocks(text: &str) -> String {
     let vocabulary = document_vocabulary(text);
     let mut out: Vec<String> = Vec::new();
     let mut pending_blank = false;
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
 
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
+        let kind = fences.classify(line);
+        if kind.is_delimiter() {
             if pending_blank && !out.last().is_some_and(|line| line.is_empty()) {
                 out.push(String::new());
             }
             pending_blank = false;
-            in_code_fence = !in_code_fence;
             out.push(line.to_string());
             continue;
         }
@@ -394,7 +364,7 @@ pub(super) fn merge_fragmented_plain_markdown_blocks(text: &str) -> String {
             continue;
         }
 
-        if !in_code_fence && pending_blank {
+        if !kind.is_code() && pending_blank {
             if let Some(previous) = out.last_mut() {
                 if let Some(merged) = merge_plain_markdown_fragments(previous, trimmed, &vocabulary)
                 {
@@ -831,7 +801,7 @@ fn c1_control_text_replacement(ch: char) -> Option<&'static str> {
 pub(super) fn unwrap_plain_hard_break_runs(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut buf: Vec<String> = Vec::new();
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
 
     let flush = |out: &mut Vec<String>, buf: &mut Vec<String>| {
         if buf.is_empty() {
@@ -847,13 +817,10 @@ pub(super) fn unwrap_plain_hard_break_runs(text: &str) -> String {
 
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            flush(&mut out, &mut buf);
-            in_code_fence = !in_code_fence;
-            out.push(line.to_string());
-            continue;
-        }
-        if in_code_fence || trimmed.is_empty() || !is_plain_markdown_reflow_candidate(trimmed) {
+        if fences.classify(line).is_code()
+            || trimmed.is_empty()
+            || !is_plain_markdown_reflow_candidate(trimmed)
+        {
             flush(&mut out, &mut buf);
             out.push(line.to_string());
             continue;

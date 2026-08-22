@@ -4,8 +4,7 @@ use std::process::Command;
 use oximd_cache as cache;
 pub use oximd_core::Error;
 use oximd_core::{
-    CacheStats, ConvertPaths, ConvertRequest, DocumentAudit, DocumentInfo, Options, PdfAnalysis,
-    ReadRequest,
+    ConvertPaths, ConvertRequest, DocumentAudit, DocumentInfo, Options, PdfAnalysis, ReadRequest,
 };
 use oximd_document as pdf;
 
@@ -132,29 +131,19 @@ pub fn cache_store_markdown(
     input_pdf: &Path,
     markdown: &str,
     options_hash: Option<&str>,
-    metadata: Option<serde_json::Value>,
     max_cache_size_mb: u64,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     Ok(cache::cache_store_markdown(
         cache_dir,
         input_pdf,
         markdown,
         options_hash,
-        metadata,
         max_cache_size_mb,
     )?)
 }
 
-pub fn cache_invalidate_path(cache_dir: &Path, input_pdf: &Path) -> Result<bool, Error> {
-    Ok(cache::cache_invalidate_path(cache_dir, input_pdf)?)
-}
-
-pub fn cache_clear_all(cache_dir: &Path) -> Result<bool, Error> {
+pub fn cache_clear_all(cache_dir: &Path) -> Result<(), Error> {
     Ok(cache::cache_clear_all(cache_dir)?)
-}
-
-pub fn cache_get_stats(cache_dir: &Path) -> Result<CacheStats, Error> {
-    Ok(cache::cache_get_stats(cache_dir)?)
 }
 
 pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {

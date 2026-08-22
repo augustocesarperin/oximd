@@ -46,14 +46,16 @@ pub(crate) fn median_size(mut values: Vec<f64>) -> f64 {
 pub(super) fn apply_basic_table_heuristics(
     pages: &[StructuredPageRecord],
 ) -> StructuredDocumentRecord {
+    let writes_in_monospace = document_writes_in_monospace(pages);
     pages
         .par_iter()
-        .map(|page| apply_basic_table_heuristics_to_page(page.as_slice()))
+        .map(|page| apply_basic_table_heuristics_to_page(page.as_slice(), writes_in_monospace))
         .collect()
 }
 
 pub(super) fn apply_basic_table_heuristics_to_page(
     page: &[StructuredBlockRecord],
+    writes_in_monospace: bool,
 ) -> StructuredPageRecord {
     if !page_may_need_basic_table_heuristics(page) {
         return page.to_vec();
@@ -61,7 +63,7 @@ pub(super) fn apply_basic_table_heuristics_to_page(
 
     let mut line_table_patches: Vec<(usize, Vec<Vec<String>>)> = Vec::new();
     for (index, block) in page.iter().enumerate() {
-        if let Some(grid) = detect_line_table_grid(block) {
+        if let Some(grid) = detect_line_table_grid(block, writes_in_monospace) {
             line_table_patches.push((index, grid));
         }
     }
@@ -131,8 +133,11 @@ fn apply_line_table_patches(
     updated
 }
 
-pub(super) fn detect_line_table_grid(block: &StructuredBlockRecord) -> Option<Vec<Vec<String>>> {
-    if block.table_grid.is_some() || block_monospace_ratio(block) >= 0.6 {
+pub(super) fn detect_line_table_grid(
+    block: &StructuredBlockRecord,
+    writes_in_monospace: bool,
+) -> Option<Vec<Vec<String>>> {
+    if block.table_grid.is_some() || (writes_in_monospace && block_monospace_ratio(block) >= 0.6) {
         return None;
     }
     let grid = detect_table_grid_from_lines(block.raw_lines.as_slice())?;
@@ -700,7 +705,8 @@ pub(super) fn looks_like_numeric_or_code_cell(token: &str) -> bool {
 pub(crate) fn benchmark_apply_basic_table_heuristics(
     page: &[StructuredBlockRecord],
 ) -> (usize, usize) {
-    let page = apply_basic_table_heuristics_to_page(page);
+    let writes_in_monospace = document_writes_in_monospace(&[page.to_vec()]);
+    let page = apply_basic_table_heuristics_to_page(page, writes_in_monospace);
     let table_blocks = page
         .iter()
         .filter(|block| block.table_grid.is_some())

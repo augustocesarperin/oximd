@@ -10,23 +10,22 @@ use oximd_core::Error;
 use oximd_core::{
     BlockKind, ConvertPaths, ConvertRequest, DocumentAudit, DocumentRoutingProfileOut,
     LayoutInspectBlock, LayoutInspectDocument, LayoutInspectMetadata, LayoutInspectPage, PageAudit,
-    PageRoutingKindOut, PageRoutingProfileOut, PdfAnalysis, ReadRequest, StructuredBlockInput,
-    StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
-    StructuredSpanRecord, TextSpacingAudit, structured_page_from_wire,
-    structured_page_from_wire_owned, structured_page_to_wire,
+    PageRoutingKindOut, PageRoutingProfileOut, PdfAnalysis, ReadRequest, StructuredBlockRecord,
+    StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
+    TextSpacingAudit,
 };
 use oximd_document::{
     NativeDocument, detect_math_signal as detect_math_signal_crate,
     export_pdf_images as export_pdf_images_crate,
 };
-use oximd_layout::{LayoutSpan, XYCutStrategy, layout_span_from_points};
-use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_titles};
+use oximd_layout::{LayoutSpan, XYCutStrategy};
+use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
 use oximd_structured::{
     ChunkOptions, StructuredExport,
     build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate,
     export_structured_document,
 };
-use oximd_transform::apply_document_transform_records as apply_document_transform_records_crate;
+use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
 use rayon::prelude::*;
 use regex::Regex;
 
@@ -90,8 +89,8 @@ use self::math::is_explicit_math_line;
 use self::quality_notice::extraction_quality_notice_signals;
 #[cfg(test)]
 use self::structured_output::{
-    build_document_outline_from_structured_pages, build_structured_block_output_records,
-    structured_plan_from_records_with_flags,
+    DocumentPlan, PlannedBlock, build_document_outline_from_structured_pages,
+    build_structured_block_output_records, structured_plan_from_records_with_flags,
 };
 pub(crate) use self::text_normalization::normalize_spaces;
 pub(crate) use table_processing::{benchmark_apply_basic_table_heuristics, median_size};
@@ -242,7 +241,6 @@ struct CompiledDocumentOutputs {
     audit_text: Option<String>,
     audit: Option<DocumentAudit>,
     large_document_scale: bool,
-    heading_titles: Vec<String>,
 }
 
 struct StructuredCompileRequest<'a> {
@@ -430,7 +428,7 @@ fn extract_pdftotext_document_bundle(
     input_pdf: &str,
     pdf_password: Option<&str>,
     limit: usize,
-) -> Result<Vec<Vec<StructuredBlockInput>>, Error> {
+) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
     let mut command = Command::new("pdftotext");
     command.arg("-layout");
     if let Some(password) = pdf_password.filter(|value| !value.is_empty()) {
@@ -465,64 +463,67 @@ fn extract_pdftotext_document_bundle(
     Ok(pages)
 }
 
-fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockInput> {
+fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockRecord> {
     page_text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .enumerate()
-        .map(|(index, line)| {
-            StructuredBlockRecord {
-                index,
+        .map(|(index, line)| StructuredBlockRecord {
+            index,
+            text: line.to_string(),
+            raw_lines: vec![line.to_string()],
+            line_sizes: vec![10.0],
+            lines: vec![StructuredLineRecord {
                 text: line.to_string(),
-                raw_lines: vec![line.to_string()],
-                line_sizes: vec![10.0],
-                lines: vec![StructuredLineRecord {
+                spans: vec![StructuredSpanRecord {
                     text: line.to_string(),
-                    spans: vec![StructuredSpanRecord {
-                        text: line.to_string(),
-                        size: 10.0,
-                        bold: false,
-                        italic: false,
-                        is_monospace: false,
-                        bbox: None,
-                    }],
-                    math_kind: None,
-                    math_tex: None,
+                    size: 10.0,
+                    bold: false,
+                    italic: false,
+                    is_monospace: false,
+                    bbox: None,
                 }],
-                bbox: None,
-                table_grid: None,
-                table_type: None,
-                table_score: 0.0,
-                semantic_role: None,
-            }
-            .to_wire()
+                math_kind: None,
+                math_tex: None,
+            }],
+            bbox: None,
+            table_grid: None,
+            table_type: None,
+            table_score: 0.0,
+            semantic_role: None,
         })
         .collect()
 }
 
 fn prepare_document_records(
-    extracted: Vec<Vec<StructuredBlockInput>>,
+    extracted: Vec<Vec<StructuredBlockRecord>>,
     options: &oximd_core::Options,
 ) -> Result<PreparedDocumentRecords, Error> {
     let phase = Instant::now();
     let extracted_records: StructuredDocumentRecord = extracted
         .into_iter()
-        .map(|page| reorder_structured_page_for_reading(structured_page_from_wire_owned(page)))
+        .map(reorder_structured_page_for_reading)
         .collect();
-    log_phase_timing("prepare.wire_and_reorder", phase);
+    log_phase_timing("prepare.reading_order", phase);
     let large_document = oximd_core::is_large_document(extracted_records.len());
     let source_pages: Vec<Vec<String>> = extracted_records
         .iter()
         .map(|page| page.iter().map(|block| block.text.clone()).collect())
         .collect();
     let phase = Instant::now();
-    let (mut transformed, header, footer) = apply_document_transform_records_crate(
-        extracted_records.as_slice(),
-        options.caps_to_headings,
-        options.content_mode.as_str(),
-        should_remove_repeating_edges(options),
-    )?;
+    let TransformedDocument {
+        pages: mut transformed,
+        header,
+        footer,
+    } = transform_document(
+        &extracted_records,
+        &TransformOptions {
+            strip_drop_caps: options.caps_to_headings,
+            wide_edge_bands: options.content_mode == "llm",
+            remove_running_edges: should_remove_repeating_edges(options),
+        },
+    );
     log_phase_timing("prepare.transform", phase);
     let phase = Instant::now();
     transformed = reorder_structured_document_for_reading(transformed);
@@ -659,7 +660,6 @@ fn compile_prepared_document_outputs(
             audit_text: None,
             audit: Some(audit),
             large_document_scale,
-            heading_titles: outline_titles(pdf_outline),
         });
     }
 
@@ -676,7 +676,6 @@ fn compile_prepared_document_outputs(
             audit_text,
             audit: Some(audit),
             large_document_scale,
-            heading_titles: outline_titles(pdf_outline),
         });
     }
     let page_routing = classify_page_routing_records(processed.as_slice(), Some(&audit));
@@ -720,19 +719,11 @@ fn compile_prepared_document_outputs(
         audit_text,
         audit: Some(audit),
         large_document_scale,
-        heading_titles: outline_titles(pdf_outline),
     })
 }
 
-fn outline_titles(pdf_outline: &[oximd_pdf::PdfOutlineEntry]) -> Vec<String> {
-    pdf_outline
-        .iter()
-        .map(|entry| entry.title.clone())
-        .collect()
-}
-
 fn compile_extracted_document_outputs_for_request(
-    extracted: Vec<Vec<StructuredBlockInput>>,
+    extracted: Vec<Vec<StructuredBlockRecord>>,
     options: &oximd_core::Options,
     include_structured: bool,
 ) -> Result<CompiledDocumentOutputs, Error> {
@@ -741,7 +732,7 @@ fn compile_extracted_document_outputs_for_request(
 }
 
 fn compile_extracted_document_outputs_for_request_with_outline(
-    extracted: Vec<Vec<StructuredBlockInput>>,
+    extracted: Vec<Vec<StructuredBlockRecord>>,
     page_images: Vec<oximd_core::PageSignals>,
     options: &oximd_core::Options,
     include_structured: bool,
@@ -761,7 +752,7 @@ fn compile_extracted_document_outputs_for_request_with_outline(
 }
 
 pub fn compile_extracted_document_outputs(
-    extracted: Vec<Vec<StructuredBlockInput>>,
+    extracted: Vec<Vec<StructuredBlockRecord>>,
     options: &oximd_core::Options,
 ) -> Result<(String, String, String), Error> {
     let outputs = compile_extracted_document_outputs_for_request(extracted, options, true)?;
@@ -995,7 +986,6 @@ fn write_outputs(
         audit_text,
         audit,
         large_document_scale,
-        heading_titles,
     } = outputs;
     let image_refs = if options.export_images {
         export_pdf_images_crate(
@@ -1009,7 +999,7 @@ fn write_outputs(
         Vec::new()
     };
     let phase = Instant::now();
-    let mut finalized = finalize_markdown_output_with_titles(
+    let mut finalized = finalize_markdown_output_with_options(
         &markdown,
         options.defragment_short,
         options.orphan_max_len,
@@ -1017,7 +1007,6 @@ fn write_outputs(
             options.content_mode.as_str(),
             large_document_scale,
         ),
-        &heading_titles,
     );
     log_phase_timing("finalize.render_crate", phase);
     finalized = apply_format_independent_cleanups(finalized.as_str());

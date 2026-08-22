@@ -1,5 +1,7 @@
 use std::sync::LazyLock;
 
+use oximd_core::{CodeFences, FenceLine};
+
 use super::*;
 
 static ESCAPED_PTR_IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -9,11 +11,6 @@ static ESCAPED_PTR_IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CLICK_HERE_CODE_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\s*(?:\[\s*)?Click here to view code image(?:\s*\]\([^)]*\))?\s*:?\s*")
         .expect("valid click-here regex")
-});
-
-static INDD_FURNITURE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\s*\b[a-z]{1,7}[0-9]{0,3}\.indd\b(?:\s+[0-9ivxlcIVXLC]{1,6}\b)?\s*")
-        .expect("valid indd regex")
 });
 
 static ASM_FUSED_INSTR_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -53,11 +50,9 @@ pub(super) fn split_fused_assembly_comment_instructions(markdown: &str) -> Strin
         return markdown.to_string();
     }
     let mut out = String::with_capacity(markdown.len());
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
     for line in markdown.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            in_code_fence = !in_code_fence;
-        } else if in_code_fence && line.contains(';') {
+        if fences.classify(line) == FenceLine::Code && line.contains(';') {
             let split = ASM_FUSED_INSTR_RE.replace_all(line, |caps: &regex::Captures| {
                 format!("{}\n{} {}", &caps[1], caps[2].to_lowercase(), &caps[3])
             });
@@ -72,7 +67,6 @@ pub(super) fn split_fused_assembly_comment_instructions(markdown: &str) -> Strin
 pub(super) fn apply_format_independent_cleanups(markdown: &str) -> String {
     let mut out = strip_zero_width_noise(markdown);
     out = strip_click_here_code_links(out.as_str());
-    out = strip_indd_furniture(out.as_str());
     out = normalize_exotic_bullet_glyphs(out.as_str());
     out = split_fused_assembly_comment_instructions(out.as_str());
     out = render_escaped_identifiers_as_inline_code(out.as_str());
@@ -110,16 +104,10 @@ pub(super) fn normalize_exotic_bullet_glyphs(markdown: &str) -> String {
         return markdown.to_string();
     }
     let mut out = String::with_capacity(markdown.len());
-    let mut in_fence = false;
+    let mut fences = CodeFences::default();
     for line in markdown.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        if in_fence
+        if fences.classify(line).is_code()
             || trimmed.starts_with('|')
             || !line.contains(|ch| splits_into_bullets(ch, trimmed))
         {
@@ -165,37 +153,12 @@ fn splits_into_bullets(ch: char, line: &str) -> bool {
     }
 }
 
-pub(super) fn strip_indd_furniture(markdown: &str) -> String {
-    if !markdown.contains(".indd") {
-        return markdown.to_string();
-    }
-    let mut out = String::with_capacity(markdown.len());
-    for line in markdown.split_inclusive('\n') {
-        let cleaned = INDD_FURNITURE_RE.replace_all(line, " ");
-        if cleaned.trim().is_empty() && !line.trim().is_empty() {
-            continue;
-        }
-        out.push_str(cleaned.trim_end_matches([' ', '\t']));
-        if line.ends_with('\n') && !cleaned.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    out
-}
-
 pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
     for line in markdown.split_inclusive('\n') {
         let (content, newline) = split_line_ending(line);
-        if content.trim_start().starts_with("```") {
-            in_code_fence = !in_code_fence;
-            out.push_str(content);
-            out.push_str(newline);
-            continue;
-        }
-
-        if in_code_fence
+        if fences.classify(content).is_code()
             || !(content.contains("\\*") || content.contains("\\_") || content.contains("\\<"))
         {
             out.push_str(content);
@@ -255,16 +218,10 @@ fn names_a_pointer(ident: &str, rest: &str) -> bool {
 
 pub(super) fn unescape_markdown_noise_in_code_fences(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
     for line in markdown.split_inclusive('\n') {
         let (content, newline) = split_line_ending(line);
-        if content.trim_start().starts_with("```") {
-            in_code_fence = !in_code_fence;
-            out.push_str(content);
-            out.push_str(newline);
-            continue;
-        }
-        if !in_code_fence || !content.contains('\\') {
+        if fences.classify(content) != FenceLine::Code || !content.contains('\\') {
             out.push_str(content);
             out.push_str(newline);
             continue;
@@ -618,31 +575,6 @@ mul rcx;rax = a * b * c * dmul r8;rax = product
 }
 
 #[cfg(test)]
-mod indd_tests {
-    use super::strip_indd_furniture as strip;
-
-    #[test]
-    fn removes_indd_stamp_inline() {
-        let md = "some text c03.indd 64 more text";
-        assert_eq!(strip(md), "some text more text");
-    }
-
-    #[test]
-    fn drops_indd_only_line() {
-        let md = "Real paragraph.\nftoc.indd xiii\nNext paragraph.";
-        let out = strip(md);
-        assert!(!out.contains(".indd"), "stamp gone: {out}");
-        assert!(out.contains("Real paragraph.") && out.contains("Next paragraph."));
-    }
-
-    #[test]
-    fn keeps_text_without_indd() {
-        let md = "No print furniture here, just prose.";
-        assert_eq!(strip(md), md);
-    }
-}
-
-#[cfg(test)]
 mod bullet_glyph_tests {
     use super::normalize_exotic_bullet_glyphs as norm;
 
@@ -686,10 +618,9 @@ mod format_independent_cleanup_tests {
     }
 
     #[test]
-    fn shared_chain_normalizes_publisher_bullets_and_stamps() {
-        let md = "c03.indd 64\n\n\u{274d} first item\n\u{274d} second item\n";
+    fn shared_chain_normalizes_publisher_bullets() {
+        let md = "\u{274d} first item\n\u{274d} second item\n";
         let out = clean(md);
-        assert!(!out.contains(".indd"), "InDesign stamp dropped: {out}");
         assert!(!out.contains('\u{274d}'), "exotic bullet converted: {out}");
         assert!(out.contains("first item"), "list text kept: {out}");
     }

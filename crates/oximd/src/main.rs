@@ -1,12 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
-
-#[global_allocator]
-static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use clap::Parser;
 use oximd_convert::{
@@ -14,13 +11,14 @@ use oximd_convert::{
     cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
     inspect_ocr_environment, inspect_path, is_markup_document,
 };
-use oximd_core::{
-    DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, PUBLIC_MODE_CHOICES, build_options,
-    normalize_mode,
-};
+use oximd_core::{DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, build_options};
 use rayon::prelude::*;
+use serde::Serialize;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "render-chunks-v1";
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+const CLI_CACHE_SCHEMA_VERSION: &str = "script-marks-v1";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -43,7 +41,7 @@ struct Args {
     /// Convert again instead of reusing a cached result
     #[arg(long)]
     no_cache: bool,
-    /// Print how long each conversion phase takes
+    /// Print how long each conversion phase takes (or set OXIMD_PHASE_TIMINGS)
     #[arg(short, long)]
     verbose: bool,
     /// OCR no pages, only pages without usable text, or every page
@@ -148,6 +146,10 @@ struct Args {
     layout_inspect: bool,
 }
 
+const PHASE_TIMINGS_VAR: &str = "OXIMD_PHASE_TIMINGS";
+const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
+const AUDIT_SAMPLE_PAGES: usize = 5;
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
@@ -161,7 +163,7 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, String> {
     let args = Args::parse();
     if args.verbose {
-        std::env::set_var("OXIMD_PHASE_TIMINGS", "1");
+        std::env::set_var(PHASE_TIMINGS_VAR, "1");
     }
 
     let setup_command = args.input.as_deref() == Some("setup") && !Path::new("setup").exists();
@@ -169,184 +171,118 @@ fn run() -> Result<ExitCode, String> {
         println!("{{\n  \"oximd\": {{\n    \"command\": \"oximd-mcp\"\n  }}\n}}");
         return Ok(ExitCode::SUCCESS);
     }
-
     if args.clear_cache {
         let cache_dir = default_cache_dir();
         cache_clear_all(&cache_dir).map_err(|err| err.to_string())?;
         println!("Cleared cache at {}", cache_dir.display());
         return Ok(ExitCode::SUCCESS);
     }
-
     if args.ocr_doctor {
         print_ocr_doctor(&inspect_ocr_environment());
         return Ok(ExitCode::SUCCESS);
     }
 
-    let input = args
-        .input
-        .as_deref()
-        .ok_or_else(|| "input file or folder is required".to_string())?;
+    let input = PathBuf::from(
+        args.input
+            .as_deref()
+            .ok_or("input file or folder is required")?,
+    );
     let options = build_cli_options(&args)?;
-
-    let input_path = PathBuf::from(input);
+    let password = args.password.as_deref();
     if args.layout_inspect {
-        return run_layout_inspect(&input_path, args.password.as_deref(), &options, args.batch);
-    }
-    if args.audit {
-        return run_audit(&input_path, args.password.as_deref(), args.batch);
-    }
-    if args.batch {
-        let folder = if input_path.is_dir() {
-            input_path
-        } else {
-            return Err("batch mode requires a folder input".to_string());
-        };
-        run_batch(&folder, args.output.as_deref(), &options, &args)
+        report_each(&input, args.batch, |path| {
+            inspect_layout_path(path, password, &options)
+        })
+    } else if args.audit {
+        report_each(&input, args.batch, |path| {
+            inspect_path(path, password, AUDIT_SAMPLE_PAGES)
+        })
+    } else if args.batch {
+        run_batch(&input, args.output.as_deref(), &options, &args)
     } else {
-        let output_path = output_for_single(&input_path, args.output.as_deref());
-        convert_one(&input_path, &output_path, &options, &args)
-            .map_err(|err| format_typed_runtime_error(&input_path, &err))?;
+        let output = output_for_single(&input, args.output.as_deref());
+        convert_guarded(&input, &output, &options, &args)
+            .map_err(|err| format_typed_runtime_error(&input, &err))?;
         Ok(ExitCode::SUCCESS)
     }
 }
 
-fn run_audit(input_path: &Path, password: Option<&str>, batch: bool) -> Result<ExitCode, String> {
-    if batch {
-        let folder = if input_path.is_dir() {
-            input_path.to_path_buf()
-        } else {
-            return Err("batch mode requires a folder input".to_string());
-        };
-        let mut payload = Vec::new();
-        let mut pdfs: Vec<PathBuf> = fs::read_dir(folder)
-            .map_err(|err| err.to_string())?
-            .filter_map(|entry| entry.ok().map(|value| value.path()))
-            .filter(|path| {
-                path.extension()
-                    .map(|value| value.to_string_lossy().eq_ignore_ascii_case("pdf"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        pdfs.sort();
-        for pdf in pdfs {
-            payload.push(
-                inspect_path(&pdf.to_string_lossy(), password, 5)
-                    .map_err(|err| format_typed_runtime_error(&pdf, &err))?,
-            );
-        }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let info = inspect_path(&input_path.to_string_lossy(), password, 5)
-        .map_err(|err| format_typed_runtime_error(input_path, &err))?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&info).map_err(|err| err.to_string())?
-    );
+fn report_each<T: Serialize>(
+    input: &Path,
+    batch: bool,
+    inspect: impl Fn(&str) -> Result<T, Error>,
+) -> Result<ExitCode, String> {
+    let inspect_one = |path: &Path| {
+        inspect(&path.to_string_lossy()).map_err(|err| format_typed_runtime_error(path, &err))
+    };
+    let json = if batch {
+        let reports = documents_in(input, &["pdf"])?
+            .iter()
+            .map(|path| inspect_one(path))
+            .collect::<Result<Vec<T>, String>>()?;
+        serde_json::to_string_pretty(&reports)
+    } else {
+        serde_json::to_string_pretty(&inspect_one(input)?)
+    };
+    println!("{}", json.map_err(|err| err.to_string())?);
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_layout_inspect(
-    input_path: &Path,
-    password: Option<&str>,
-    options: &Options,
-    batch: bool,
-) -> Result<ExitCode, String> {
-    if batch {
-        let folder = if input_path.is_dir() {
-            input_path.to_path_buf()
-        } else {
-            return Err("batch mode requires a folder input".to_string());
-        };
-        let mut payload = Vec::new();
-        let mut pdfs: Vec<PathBuf> = fs::read_dir(folder)
-            .map_err(|err| err.to_string())?
-            .filter_map(|entry| entry.ok().map(|value| value.path()))
-            .filter(|path| {
-                path.extension()
-                    .map(|value| value.to_string_lossy().eq_ignore_ascii_case("pdf"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        pdfs.sort();
-        for pdf in pdfs {
-            payload.push(
-                inspect_layout_path(&pdf.to_string_lossy(), password, options)
-                    .map_err(|err| format_typed_runtime_error(&pdf, &err))?,
-            );
-        }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?
-        );
-        return Ok(ExitCode::SUCCESS);
+fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
+    if !folder.is_dir() {
+        return Err("batch mode requires a folder input".to_string());
     }
-
-    let info = inspect_layout_path(&input_path.to_string_lossy(), password, options)
-        .map_err(|err| format_typed_runtime_error(input_path, &err))?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&info).map_err(|err| err.to_string())?
-    );
-    Ok(ExitCode::SUCCESS)
+    let mut documents: Vec<PathBuf> = fs::read_dir(folder)
+        .map_err(|err| err.to_string())?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension().is_some_and(|extension| {
+                let extension = extension.to_string_lossy();
+                extensions
+                    .iter()
+                    .any(|wanted| extension.eq_ignore_ascii_case(wanted))
+            })
+        })
+        .collect();
+    documents.sort();
+    Ok(documents)
 }
 
 fn build_cli_options(args: &Args) -> Result<Options, String> {
-    if let Some(mode) = args.mode.as_deref() {
-        let normalized = normalize_mode(Some(mode))?;
-        if normalized != "standard" && !PUBLIC_MODE_CHOICES.contains(&normalized) {
-            return Err(format!(
-                "invalid mode '{mode}' (choose from: {})",
-                PUBLIC_MODE_CHOICES.join(", ")
-            ));
-        }
-    }
-
-    build_options(
+    let mut options = build_options(
         args.mode.as_deref(),
-        Some(args.ocr.as_str()),
-        Some(args.ocr_backend.as_str()),
+        Some(&args.ocr),
+        Some(&args.ocr_backend),
         args.profile.as_deref(),
         args.content_mode.as_deref(),
         args.export_images,
-        args.export_json,
-        args.export_chunks,
-    )
-    .map(|mut options| {
-        options.ocr_language = non_empty_option(args.ocr_language.as_deref());
-        options.tesseract_data_dir = non_empty_option(args.tesseract_data_dir.as_deref());
-        options.preview_only = args.preview_only;
-        options.caps_to_headings = args.caps_to_headings;
-        options.defragment_short = args.defragment_short;
-        options.heading_size_ratio = args.heading_size_ratio;
-        options.orphan_max_len = args.orphan_max_len;
-        options.remove_headers_footers = args.remove_headers_footers;
-        options.insert_page_breaks = args.insert_page_breaks;
-        options.chunk_max_chars = args.chunk_max_chars;
-        options.chunk_max_tokens = args.chunk_max_tokens;
-        options.chunk_merge_peers = !args.no_chunk_merge_peers;
-        options.export_audit = args.export_audit;
-        options.strict_quality = args.strict_quality;
-        options.quality_notice = args.quality_notice;
-        options.strict_embed = args.strict_embed;
-        options.ai_rag = args.ai_rag;
-        if args.ai_rag {
-            options.export_json = true;
-            options.export_chunks = true;
-            options.export_audit = true;
-            if args.content_mode.is_none() {
-                options.content_mode = "llm".to_string();
-            }
-        }
-        options
-    })
+        args.export_json || args.ai_rag,
+        args.export_chunks || args.ai_rag,
+    )?;
+    options.ocr_language = non_empty(args.ocr_language.as_deref());
+    options.tesseract_data_dir = non_empty(args.tesseract_data_dir.as_deref());
+    options.preview_only = args.preview_only;
+    options.caps_to_headings = args.caps_to_headings;
+    options.defragment_short = args.defragment_short;
+    options.heading_size_ratio = args.heading_size_ratio;
+    options.orphan_max_len = args.orphan_max_len;
+    options.remove_headers_footers = args.remove_headers_footers;
+    options.insert_page_breaks = args.insert_page_breaks;
+    options.chunk_max_chars = args.chunk_max_chars;
+    options.chunk_max_tokens = args.chunk_max_tokens;
+    options.chunk_merge_peers = !args.no_chunk_merge_peers;
+    options.export_audit = args.export_audit || args.ai_rag;
+    options.strict_quality = args.strict_quality;
+    options.quality_notice = args.quality_notice;
+    options.strict_embed = args.strict_embed;
+    options.ai_rag = args.ai_rag;
+    if args.ai_rag && args.content_mode.is_none() {
+        options.content_mode = "llm".to_string();
+    }
+    Ok(options)
 }
 
-fn non_empty_option(value: Option<&str>) -> Option<String> {
+fn non_empty(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -385,9 +321,32 @@ fn options_cache_hash(options: &Options) -> Result<String, String> {
 }
 
 fn output_for_single(input_path: &Path, output: Option<&str>) -> PathBuf {
-    output
-        .map(PathBuf::from)
-        .unwrap_or_else(|| input_path.with_extension("md"))
+    output.map_or_else(|| input_path.with_extension("md"), PathBuf::from)
+}
+
+fn batch_output_paths(inputs: &[PathBuf], output_dir: &Path) -> Vec<PathBuf> {
+    let stem_key = |input: &PathBuf| {
+        input
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    let mut stem_counts: HashMap<String, usize> = HashMap::new();
+    for input in inputs {
+        *stem_counts.entry(stem_key(input)).or_default() += 1;
+    }
+    inputs
+        .iter()
+        .map(|input| {
+            let name = if stem_counts[&stem_key(input)] > 1 {
+                input.file_name()
+            } else {
+                input.file_stem()
+            };
+            output_dir.join(format!("{}.md", name.unwrap_or_default().to_string_lossy()))
+        })
+        .collect()
 }
 
 fn format_typed_runtime_error(path: &Path, err: &Error) -> String {
@@ -416,14 +375,25 @@ fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, Error)]) -> 
     ))
 }
 
+fn convert_guarded(
+    input_path: &Path,
+    output_path: &Path,
+    options: &Options,
+    args: &Args,
+) -> Result<(), Error> {
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        convert_one(input_path, output_path, options, args)
+    }))
+    .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())))
+}
+
 fn convert_one(
     input_path: &Path,
     output_path: &Path,
     options: &Options,
     args: &Args,
 ) -> Result<(), Error> {
-    let timings = cli_timings_enabled();
-    let total_started = Instant::now();
+    let timer = StageTimer::new(input_path);
     if !input_path.exists() {
         return Err(Error::NotFound(input_path.to_path_buf()));
     }
@@ -432,47 +402,40 @@ fn convert_one(
     }
 
     let cache_dir = default_cache_dir();
-    let use_cache = !args.no_cache;
     let needs_side_outputs = options.export_images
         || options.export_json
         || options.export_chunks
         || options.export_audit;
-    let hash_started = Instant::now();
+    let use_cache = !args.no_cache && !needs_side_outputs;
     let options_hash = options_cache_hash(options)?;
-    log_cli_timing(timings, input_path, "options_hash", hash_started);
 
-    if use_cache && !needs_side_outputs {
-        let cache_lookup_started = Instant::now();
-        if let Some(markdown) = cache_get_markdown(&cache_dir, input_path, Some(&options_hash))? {
-            log_cli_timing(
-                timings,
-                input_path,
-                "cache_lookup_hit",
-                cache_lookup_started,
-            );
-            let write_started = Instant::now();
+    if use_cache {
+        let started = Instant::now();
+        let cached = cache_get_markdown(&cache_dir, input_path, Some(&options_hash))?;
+        timer.log(
+            if cached.is_some() {
+                "cache_lookup_hit"
+            } else {
+                "cache_lookup_miss"
+            },
+            started,
+        );
+        if let Some(markdown) = cached {
             fs::write(output_path, markdown.as_bytes())?;
-            log_cli_timing(timings, input_path, "write_cached_markdown", write_started);
-            log_cli_timing(timings, input_path, "total", total_started);
+            timer.log_total();
             println!("Cached -> {}", output_path.display());
             return Ok(());
         }
-        log_cli_timing(
-            timings,
-            input_path,
-            "cache_lookup_miss",
-            cache_lookup_started,
-        );
     }
 
-    let convert_started = Instant::now();
+    let started = Instant::now();
     let markdown = convert_path(
         &input_path.to_string_lossy(),
         &output_path.to_string_lossy(),
         args.password.as_deref(),
         options.clone(),
     )?;
-    log_cli_timing(timings, input_path, "convert_path", convert_started);
+    timer.log("convert_path", started);
     let pdf_only_outputs = options.export_json
         || options.export_chunks
         || options.export_audit
@@ -485,14 +448,13 @@ fn convert_one(
         );
     }
 
-    if use_cache && !needs_side_outputs {
-        let cache_store_started = Instant::now();
+    if use_cache {
+        let started = Instant::now();
         if let Err(err) = cache_store_markdown(
             &cache_dir,
             input_path,
             &markdown,
             Some(&options_hash),
-            None,
             DEFAULT_MAX_CACHE_SIZE_MB,
         ) {
             eprintln!(
@@ -500,33 +462,41 @@ fn convert_one(
                 input_path.display()
             );
         }
-        log_cli_timing(timings, input_path, "cache_store", cache_store_started);
+        timer.log("cache_store", started);
     }
 
-    log_cli_timing(timings, input_path, "total", total_started);
+    timer.log_total();
     println!("Saved -> {}", output_path.display());
     Ok(())
 }
 
-fn cli_timings_enabled() -> bool {
-    std::env::var("OXIMD_TIMINGS")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+struct StageTimer<'a> {
+    input: &'a Path,
+    started: Instant,
+    enabled: bool,
 }
 
-fn log_cli_timing(enabled: bool, input_path: &Path, stage: &str, started: Instant) {
-    if enabled {
-        eprintln!(
-            "[TIMING] {} stage={} ms={}",
-            input_path.display(),
-            stage,
-            started.elapsed().as_millis()
-        );
+impl<'a> StageTimer<'a> {
+    fn new(input: &'a Path) -> Self {
+        Self {
+            input,
+            started: Instant::now(),
+            enabled: std::env::var_os(PHASE_TIMINGS_VAR).is_some(),
+        }
+    }
+
+    fn log(&self, stage: &str, started: Instant) {
+        if self.enabled {
+            eprintln!(
+                "[TIMING] {} stage={stage} ms={}",
+                self.input.display(),
+                started.elapsed().as_millis()
+            );
+        }
+    }
+
+    fn log_total(&self) {
+        self.log("total", self.started);
     }
 }
 
@@ -536,68 +506,40 @@ fn run_batch(
     options: &Options,
     args: &Args,
 ) -> Result<ExitCode, String> {
-    let mut pdfs: Vec<PathBuf> = fs::read_dir(folder)
-        .map_err(|err| err.to_string())?
-        .filter_map(|entry| entry.ok().map(|value| value.path()))
-        .filter(|path| {
-            path.extension()
-                .map(|value| {
-                    let ext = value.to_string_lossy();
-                    ext.eq_ignore_ascii_case("pdf")
-                        || ext.eq_ignore_ascii_case("epub")
-                        || ext.eq_ignore_ascii_case("html")
-                        || ext.eq_ignore_ascii_case("htm")
-                        || ext.eq_ignore_ascii_case("xhtml")
-                })
-                .unwrap_or(false)
-        })
-        .collect();
-    pdfs.sort();
-
-    let output_dir = output
-        .map(PathBuf::from)
-        .unwrap_or_else(|| folder.to_path_buf());
+    let inputs = documents_in(folder, CONVERTIBLE_EXTENSIONS)?;
+    let output_dir = output.map_or_else(|| folder.to_path_buf(), PathBuf::from);
     fs::create_dir_all(&output_dir).map_err(|err| err.to_string())?;
+    let jobs: Vec<(&PathBuf, PathBuf)> = inputs
+        .iter()
+        .zip(batch_output_paths(&inputs, &output_dir))
+        .collect();
 
-    let convert = |pdf: &PathBuf| {
-        let output_path = output_dir.join(
-            pdf.file_stem()
-                .map(|value| format!("{}.md", value.to_string_lossy()))
-                .unwrap_or_else(|| "out.md".to_string()),
-        );
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            convert_one(pdf, &output_path, options, args)
-        }))
-        .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())));
-        (pdf.clone(), result)
+    let convert = |(input, output): &(&PathBuf, PathBuf)| {
+        convert_guarded(input, output, options, args)
+            .err()
+            .map(|err| (input.to_path_buf(), err))
     };
-
-    let results: Vec<_> = if args.workers > 1 {
+    let failures: Vec<(PathBuf, Error)> = if args.workers > 1 {
         rayon::ThreadPoolBuilder::new()
             .num_threads(args.workers)
             .build()
             .map_err(|err| err.to_string())?
-            .install(|| pdfs.par_iter().map(convert).collect())
+            .install(|| jobs.par_iter().filter_map(convert).collect())
     } else {
-        pdfs.iter().map(convert).collect()
+        jobs.iter().filter_map(convert).collect()
     };
 
-    let failures: Vec<(PathBuf, Error)> = results
-        .into_iter()
-        .filter_map(|(pdf, result)| result.err().map(|err| (pdf, err)))
-        .collect();
-    for (pdf, err) in failures.iter() {
-        eprintln!("[ERROR] {}", format_typed_runtime_error(pdf, err));
+    for (input, err) in &failures {
+        eprintln!("[ERROR] {}", format_typed_runtime_error(input, err));
     }
-    if let Some(summary) = format_batch_failure_summary(pdfs.len(), failures.as_slice()) {
+    if let Some(summary) = format_batch_failure_summary(inputs.len(), &failures) {
         eprintln!("{summary}");
     }
-
-    if failures.is_empty() {
-        Ok(ExitCode::SUCCESS)
+    Ok(if failures.is_empty() {
+        ExitCode::SUCCESS
     } else {
-        Ok(ExitCode::from(1))
-    }
+        ExitCode::from(1)
+    })
 }
 
 #[cfg(test)]

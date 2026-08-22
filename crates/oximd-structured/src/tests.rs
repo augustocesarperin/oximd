@@ -1531,3 +1531,24 @@ fn dot_leader_contents_lines_are_left_out_of_chunks() {
         .collect();
     assert_eq!(text, ["Body text that belongs in a chunk."]);
 }
+
+#[test]
+fn a_long_section_does_not_end_in_a_tiny_chunk() {
+    let paragraph_text =
+        "Measured words fill this paragraph to a steady size for packing. ".repeat(8);
+    let mut blocks: Vec<StructuredBlockOut> = (1..=7)
+        .map(|index| paragraph(&format!("p1-b{index}"), 1, &["Long"], &paragraph_text))
+        .collect();
+    blocks.push(paragraph("p1-b8", 1, &["Long"], "A short closing remark."));
+    let options = ChunkOptions {
+        max_chars: 0,
+        max_tokens: 700,
+        ..ChunkOptions::default()
+    };
+    let chunks = chunks_of(&document_of(blocks), &options);
+    assert!(chunks.len() >= 2);
+    for chunk in &chunks {
+        assert!(chunk["token_estimate"].as_u64().unwrap() >= 100, "{chunk}");
+        assert!(chunk["token_estimate"].as_u64().unwrap() <= 700, "{chunk}");
+    }
+}

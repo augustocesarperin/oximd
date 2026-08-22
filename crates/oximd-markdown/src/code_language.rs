@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use oximd_core::{CodeFences, FenceLine, backtick_run, closing_fence};
 use regex::bytes::{RegexSet, RegexSetBuilder};
 
 use crate::code_detection::looks_like_shell_command_signal;
@@ -446,25 +447,20 @@ struct Fence {
 
 fn find_fences(lines: &[&str]) -> Option<Vec<Fence>> {
     let mut fences = Vec::new();
-    let mut open: Option<usize> = None;
+    let mut tracker = CodeFences::default();
+    let mut open = 0;
     for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with("```") {
-            continue;
-        }
-        match open {
-            Some(start) if trimmed == "```" => {
-                fences.push(Fence {
-                    open: start,
-                    body_end: index,
-                });
-                open = None;
-            }
-            Some(_) => return None,
-            None => open = Some(index),
+        match tracker.classify(line) {
+            FenceLine::Opening => open = index,
+            FenceLine::Closing => fences.push(Fence {
+                open,
+                body_end: index,
+            }),
+            FenceLine::Code if backtick_run(line) >= backtick_run(lines[open]) => return None,
+            FenceLine::Code | FenceLine::Text => {}
         }
     }
-    open.is_none().then_some(fences)
+    (!tracker.is_open()).then_some(fences)
 }
 
 fn dominant_language(labels: impl Iterator<Item = CodeLanguage>) -> Option<CodeLanguage> {
@@ -508,8 +504,9 @@ pub fn label_code_fences(markdown: &str) -> String {
             .chars()
             .take_while(|ch| ch.is_whitespace())
             .collect();
+        let marker = closing_fence(lines[fence.open]);
         let tag = scores.resolve(prior).map_or("", CodeLanguage::tag);
-        relabeled[fence.open] = format!("{indent}```{tag}");
+        relabeled[fence.open] = format!("{indent}{marker}{tag}");
     }
     relabeled.join("\n")
 }

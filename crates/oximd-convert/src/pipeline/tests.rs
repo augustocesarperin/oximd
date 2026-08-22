@@ -4,7 +4,6 @@ use oximd_core::{
     Options, StructuredBlockOut, StructuredBlockRecord, StructuredLineOut, StructuredLineRecord,
     StructuredPageOut, StructuredSpanRecord,
 };
-use oximd_core::{StructuredPlanPages, structured_document_from_wire};
 
 use super::*;
 
@@ -41,7 +40,7 @@ pub(super) fn extract_native_document_bundle_from_pdf_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
     preview_only: bool,
-) -> Result<Vec<Vec<StructuredBlockInput>>, Error> {
+) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
     extract_native_document_from_pdf_path(input_pdf, pdf_password, preview_only)
         .map(|document| document.pages)
 }
@@ -53,7 +52,7 @@ fn structured_plan_from_records(
     heading_size_ratio: f64,
     caps_to_headings: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
-) -> StructuredPlanPages {
+) -> DocumentPlan {
     structured_plan_from_records_with_flags(
         pages,
         page_body_sizes,
@@ -609,18 +608,16 @@ fn isolated_low_text_pages_do_not_make_ocr_blocking_when_document_text_is_reliab
 
 #[test]
 fn test_semantic_role_propagation_correctly() {
-    let plan_item = (
-        0,
-        BlockKind::Heading,
-        Some(1),
-        Some("Test Heading".to_string()),
-        1,
-        vec!["Test Heading".to_string()],
-        Some("Test Heading".to_string()),
-        Some(1),
-        None,
-        Some("body".to_string()),
-    );
+    let plan_item = PlannedBlock {
+        kind: BlockKind::Heading,
+        heading_level: Some(1),
+        heading_text: Some("Test Heading".to_string()),
+        heading_line_count: 1,
+        section_path: vec!["Test Heading".to_string()],
+        section_title: Some("Test Heading".to_string()),
+        section_level: Some(1),
+        heading_source: None,
+    };
     let block = StructuredBlockRecord {
         index: 0,
         text: "Test Heading".to_string(),
@@ -674,18 +671,16 @@ fn structured_output_keeps_block_line_and_span_boundaries_consistent() {
         table_score: 0.0,
         semantic_role: Some("paragraph".to_string()),
     };
-    let plan = (
-        0,
-        BlockKind::Paragraph,
-        None,
-        None,
-        0,
-        Vec::new(),
-        None,
-        None,
-        None,
-        None,
-    );
+    let plan = PlannedBlock {
+        kind: BlockKind::Paragraph,
+        heading_level: None,
+        heading_text: None,
+        heading_line_count: 0,
+        section_path: Vec::new(),
+        section_title: None,
+        section_level: None,
+        heading_source: None,
+    };
 
     let output = build_structured_block_output_records(0, &block, &plan).unwrap();
 
@@ -1192,9 +1187,9 @@ fn structured_plan_marks_captions_and_footnotes_as_distinct_blocks() {
     ];
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Caption);
-    assert_eq!(plan[0][1].1, BlockKind::Paragraph);
-    assert_eq!(plan[0][2].1, BlockKind::Footnote);
+    assert_eq!(plan[0][0].kind, BlockKind::Caption);
+    assert_eq!(plan[0][1].kind, BlockKind::Paragraph);
+    assert_eq!(plan[0][2].kind, BlockKind::Footnote);
 
     let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
     assert!(markdown.contains("*Figure 2. The ingestion pipeline preserves page order.*"));
@@ -1230,8 +1225,8 @@ fn structured_plan_marks_code_blocks_and_renders_language_fence() {
 
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Paragraph);
-    assert_eq!(plan[0][1].1, BlockKind::Code);
+    assert_eq!(plan[0][0].kind, BlockKind::Paragraph);
+    assert_eq!(plan[0][1].kind, BlockKind::Code);
 
     let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
     assert!(
@@ -1398,7 +1393,7 @@ fn a_sentence_wrapping_into_a_lowercase_line_is_not_a_heading() {
     )];
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
-    assert_ne!(plan[0][0].1, BlockKind::Heading, "{plan:?}");
+    assert_ne!(plan[0][0].kind, BlockKind::Heading, "{plan:?}");
 }
 
 #[test]
@@ -1423,10 +1418,10 @@ fn render_document_promotes_leading_heading_line_with_paragraph_tail() {
 
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Heading);
-    assert!(plan[0][0].2.is_some());
-    assert_eq!(plan[0][0].3.as_deref(), Some("FORWARD"));
-    assert_eq!(plan[0][0].4, 1);
+    assert_eq!(plan[0][0].kind, BlockKind::Heading);
+    assert!(plan[0][0].heading_level.is_some());
+    assert_eq!(plan[0][0].heading_text.as_deref(), Some("FORWARD"));
+    assert_eq!(plan[0][0].heading_line_count, 1);
 
     let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
     assert!(
@@ -1454,12 +1449,12 @@ fn render_document_promotes_multiline_chapter_heading_with_paragraph_tail() {
 
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Heading);
+    assert_eq!(plan[0][0].kind, BlockKind::Heading);
     assert_eq!(
-        plan[0][0].3.as_deref(),
+        plan[0][0].heading_text.as_deref(),
         Some("CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
     );
-    assert_eq!(plan[0][0].4, 2);
+    assert_eq!(plan[0][0].heading_line_count, 2);
 
     let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
     assert!(
@@ -1621,9 +1616,9 @@ fn table_adjacent_caption_and_footnote_are_typed_before_rendering() {
 
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Caption);
-    assert_eq!(plan[0][1].1, BlockKind::Table);
-    assert_eq!(plan[0][2].1, BlockKind::Footnote);
+    assert_eq!(plan[0][0].kind, BlockKind::Caption);
+    assert_eq!(plan[0][1].kind, BlockKind::Table);
+    assert_eq!(plan[0][2].kind, BlockKind::Footnote);
 
     let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
     assert!(markdown.contains("*Table 1. Latency Results*"));
@@ -1793,9 +1788,9 @@ fn structured_plan_promotes_explicit_numbered_heading_without_size_signal() {
 
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Heading);
-    assert_eq!(plan[0][0].3.as_deref(), Some("1. Overview"));
-    assert_eq!(plan[0][0].2, Some(1));
+    assert_eq!(plan[0][0].kind, BlockKind::Heading);
+    assert_eq!(plan[0][0].heading_text.as_deref(), Some("1. Overview"));
+    assert_eq!(plan[0][0].heading_level, Some(1));
 
     let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
     assert!(
@@ -1851,8 +1846,8 @@ fn single_word_section_headings_survive_on_a_dense_first_page() {
     ];
     let plan =
         structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].1, BlockKind::Heading, "{plan:?}");
-    assert_eq!(plan[0][2].1, BlockKind::Heading, "{plan:?}");
+    assert_eq!(plan[0][0].kind, BlockKind::Heading, "{plan:?}");
+    assert_eq!(plan[0][2].kind, BlockKind::Heading, "{plan:?}");
 }
 
 #[test]
@@ -1917,9 +1912,12 @@ fn structured_plan_promotes_repeated_heading_style_across_pages() {
 
     let pages = vec![page_one.clone(), page_two.clone(), page_three.clone()];
     let plan = structured_plan_from_records(&pages, &[12.0, 12.0, 12.0], 4, 1.15, true, &[]);
-    assert_eq!(plan[2][0].1, BlockKind::Heading);
-    assert_eq!(plan[2][0].3.as_deref(), Some("Implementation Details"));
-    assert_eq!(plan[2][0].4, 1);
+    assert_eq!(plan[2][0].kind, BlockKind::Heading);
+    assert_eq!(
+        plan[2][0].heading_text.as_deref(),
+        Some("Implementation Details")
+    );
+    assert_eq!(plan[2][0].heading_line_count, 1);
 
     let markdown =
         render_document_markdown_records(&pages, &[12.0, 12.0, 12.0], 4, 1.15, true, false, &[]);
@@ -2261,7 +2259,7 @@ fn two_column_plan_reorders_interleaved_fixture_geometry() {
 }
 
 #[test]
-fn reorder_native_page_for_reading_handles_wide_column_layout_without_dropping_blocks() {
+fn reading_order_handles_wide_column_layout_without_dropping_blocks() {
     let page = vec![
         record_block(
             0,
@@ -2322,15 +2320,13 @@ fn reorder_native_page_for_reading_handles_wide_column_layout_without_dropping_b
         .collect();
     assert!(layout_supports_xycut_reorder(layout.as_slice()));
 
-    let reordered =
-        reorder_native_page_for_reading(structured_page_to_wire(page.as_slice()).as_slice());
-    let reordered = structured_page_from_wire(reordered.as_slice());
+    let reordered = reorder_structured_page_for_reading(page);
     let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
     assert_eq!(texts, vec!["C1", "C1b", "C2", "C3", "C2b", "C3b"]);
 }
 
 #[test]
-fn reorder_native_page_for_reading_sorts_single_column_visual_blocks() {
+fn reading_order_sorts_single_column_visual_blocks() {
     let page = vec![
         record_block(
             0,
@@ -2422,9 +2418,7 @@ fn reorder_native_page_for_reading_sorts_single_column_visual_blocks() {
         ),
     ];
 
-    let reordered =
-        reorder_native_page_for_reading(structured_page_to_wire(page.as_slice()).as_slice());
-    let reordered = structured_page_from_wire(reordered.as_slice());
+    let reordered = reorder_structured_page_for_reading(page);
     let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
 
     assert_eq!(
@@ -2446,7 +2440,7 @@ fn reorder_native_page_for_reading_sorts_single_column_visual_blocks() {
 }
 
 #[test]
-fn reorder_native_page_for_reading_keeps_paragraph_columns_under_centered_title() {
+fn reading_order_keeps_paragraph_columns_under_centered_title() {
     let block =
         |index, text: &str, bbox| record_block(index, text, vec![text], Some(bbox), None, 0.0);
     let page = vec![
@@ -2457,9 +2451,7 @@ fn reorder_native_page_for_reading_keeps_paragraph_columns_under_centered_title(
         block(4, "Left paragraph two.", (54.0, 210.0, 290.0, 300.0)),
     ];
 
-    let reordered =
-        reorder_native_page_for_reading(structured_page_to_wire(page.as_slice()).as_slice());
-    let reordered = structured_page_from_wire(reordered.as_slice());
+    let reordered = reorder_structured_page_for_reading(page);
     let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
 
     assert_eq!(
@@ -2500,7 +2492,7 @@ fn reorder_keeps_top_to_bottom_order_on_a_full_letter_page() {
 }
 
 #[test]
-fn reorder_native_page_for_reading_sorts_single_column_with_table_block() {
+fn reading_order_sorts_single_column_with_table_block() {
     let page = vec![
         record_block(
             0,
@@ -2547,9 +2539,7 @@ fn reorder_native_page_for_reading_sorts_single_column_with_table_block() {
         ),
     ];
 
-    let reordered =
-        reorder_native_page_for_reading(structured_page_to_wire(page.as_slice()).as_slice());
-    let reordered = structured_page_from_wire(reordered.as_slice());
+    let reordered = reorder_structured_page_for_reading(page);
     let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
 
     assert_eq!(
@@ -2600,7 +2590,7 @@ fn compile_extracted_outputs_preserves_single_column_visual_reading_order() {
             0.0,
         ),
     ];
-    let extracted = vec![structured_page_to_wire(page.as_slice())];
+    let extracted = vec![page];
     let outputs =
         compile_extracted_document_outputs_for_request(extracted, &Options::default(), false)
             .expect("compile outputs");
@@ -2719,8 +2709,7 @@ fn native_bundle_reorders_interleaved_multicolumn_fixture() {
         false,
     )
     .expect("native bundle");
-    let records = structured_document_from_wire(pages.as_slice());
-    let text = records[0]
+    let text = pages[0]
         .iter()
         .map(|block| block.text.as_str())
         .collect::<Vec<_>>()
@@ -3016,6 +3005,74 @@ fn pre_render_processor_removes_toc_from_structured_pages() {
 
     assert!(!text.contains("A Tale of Two Values"));
     assert!(text.contains("This chapter body is real prose"));
+}
+
+#[test]
+fn a_dropped_contents_page_keeps_later_pages_at_their_numbers() {
+    let entries = [
+        "1 Getting Started ........ 1",
+        "2 Values and Types ........ 9",
+        "3 Control Flow ........ 21",
+        "4 Functions ........ 34",
+        "5 Modules ........ 47",
+        "6 Testing ........ 58",
+    ];
+    let mut contents = vec![multiline_block(
+        0,
+        vec![("Contents", 16.0, true)],
+        Some((40.0, 40.0, 220.0, 70.0)),
+    )];
+    for (index, entry) in entries.iter().enumerate() {
+        let top = 90.0 + 30.0 * index as f64;
+        contents.push(record_block(
+            index + 1,
+            entry,
+            vec![*entry],
+            Some((40.0, top, 420.0, top + 20.0)),
+            None,
+            0.0,
+        ));
+    }
+    let chapter = |title: &str| {
+        vec![
+            multiline_block(
+                0,
+                vec![(title, 16.0, true)],
+                Some((40.0, 50.0, 380.0, 80.0)),
+            ),
+            record_block(
+                1,
+                "This chapter opens with ordinary prose that is long enough to read as a body paragraph.",
+                vec![
+                    "This chapter opens with ordinary prose that is long enough to read as a body paragraph.",
+                ],
+                Some((40.0, 120.0, 500.0, 200.0)),
+                None,
+                0.0,
+            ),
+        ]
+    };
+    let pages = vec![
+        contents,
+        chapter("1 Getting Started"),
+        chapter("2 Values and Types"),
+    ];
+    let routing = DocumentRoutingProfileOut {
+        document_kind: "book".to_string(),
+        front_matter_likely: true,
+        back_matter_likely: false,
+        multi_column: false,
+        table_heavy: false,
+        code_heavy: false,
+        aggressive_cleanup: true,
+    };
+
+    let processed = apply_structured_pre_render_processors(&pages, &routing, false);
+
+    assert_eq!(processed.len(), pages.len());
+    assert!(processed[0].is_empty(), "{:?}", processed[0]);
+    assert_eq!(processed[1][0].text, "1 Getting Started");
+    assert_eq!(processed[2][0].text, "2 Values and Types");
 }
 
 #[test]
@@ -3379,7 +3436,7 @@ fn compact_positioned_table_blocks_do_not_promote_two_column_prose() {
         ),
     ];
 
-    let processed = apply_basic_table_heuristics_to_page(page.as_slice());
+    let processed = apply_basic_table_heuristics_to_page(page.as_slice(), false);
 
     assert_eq!(processed.len(), 6);
     assert!(processed.iter().all(|block| block.table_grid.is_none()));
@@ -3456,7 +3513,7 @@ fn semantic_two_column_table_blocks_do_not_promote_parallel_prose_columns() {
         ),
     ];
 
-    let processed = apply_basic_table_heuristics_to_page(page.as_slice());
+    let processed = apply_basic_table_heuristics_to_page(page.as_slice(), false);
 
     assert_eq!(processed.len(), 8);
     assert!(processed.iter().all(|block| block.table_grid.is_none()));
@@ -4028,4 +4085,63 @@ fn a_page_of_short_code_lines_keeps_the_body_size_of_the_book() {
     ];
     let sizes = estimate_body_sizes_from_structured_document_records(&[prose_page, code_page]);
     assert_eq!(sizes, [11.0, 11.0]);
+}
+
+#[test]
+fn a_literal_fence_in_prose_does_not_open_a_code_block() {
+    let line = |text: &str| StructuredLineRecord {
+        text: text.to_string(),
+        spans: vec![StructuredSpanRecord {
+            text: text.to_string(),
+            size: 10.5,
+            bold: false,
+            italic: false,
+            is_monospace: false,
+            bbox: None,
+        }],
+        math_kind: None,
+        math_tex: None,
+    };
+    let block = |index: usize, texts: &[&str], role: &str| StructuredBlockRecord {
+        index,
+        text: texts.join("\n"),
+        raw_lines: texts.iter().map(|text| text.to_string()).collect(),
+        line_sizes: vec![10.5; texts.len()],
+        lines: texts.iter().map(|text| line(text)).collect(),
+        bbox: None,
+        table_grid: None,
+        table_type: None,
+        table_score: 0.0,
+        semantic_role: Some(role.to_string()),
+    };
+    let page = vec![
+        block(
+            0,
+            &["To mark a snippet, wrap it in backticks like this:"],
+            "paragraph",
+        ),
+        block(1, &["```python"], "paragraph"),
+        block(2, &["print(total)"], "paragraph"),
+        block(3, &["```"], "paragraph"),
+        block(4, &["Later the build runs these commands:"], "paragraph"),
+        block(5, &["$ make build", "$ make install"], "code"),
+        block(
+            6,
+            &["Both commands must succeed before release."],
+            "paragraph",
+        ),
+    ];
+
+    let markdown = render_document_markdown_records(&[page], &[10.5], 6, 1.15, true, false, &[]);
+
+    let fences: Vec<&str> = markdown
+        .lines()
+        .filter(|line| line.starts_with("```"))
+        .collect();
+    assert_eq!(fences.len(), 2, "{markdown}");
+    assert!(markdown.contains("\\```python"), "{markdown}");
+    assert!(markdown.lines().any(|line| line == "\\```"), "{markdown}");
+    let commands = markdown.find("$ make build").expect("commands");
+    let fence = markdown[..commands].rfind("```").expect("opening fence");
+    assert!(!markdown[fence..commands].contains("\n\n"), "{markdown}");
 }

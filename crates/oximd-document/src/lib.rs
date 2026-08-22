@@ -1,142 +1,64 @@
-use oximd_core::Error;
 use std::fs;
 use std::io::Cursor;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use image::{ColorType as RustColorType, ImageFormat as RustImageFormat, write_buffer_with_format};
-use lopdf::{
-    Document as LoDocument, Object as LoObject, decode_text_string as lopdf_decode_text_string,
-};
+use image::{ColorType, ImageFormat, write_buffer_with_format};
+use lopdf::xobject::PdfImage;
+use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string};
 use oximd_cache::file_hash_prefix_from_path;
 use oximd_core::{
-    DocumentInfo, PageRoutingKindOut, PageRoutingProfileOut, PdfAnalysis, StructuredBlockInput,
+    DocumentInfo, Error, PageRoutingKindOut, PageRoutingProfileOut, PageSignals, PdfAnalysis,
+    StructuredBlockRecord,
 };
+use oximd_pdf::PageExtractSignals;
 
-mod detector;
+const GARBLED_TEXT_RATIO: f64 = 0.05;
+const MIN_IMAGE_DIMENSION: i64 = 24;
+const MAX_IMAGES_PER_PAGE: usize = 40;
+const MAX_IMAGES_PER_DOCUMENT: usize = 2000;
+const PREVIEW_PAGES: usize = 3;
 
-pub use detector::{
-    FastPdfDetection, FastPdfDetectionConfig, FastPdfKind, FastPdfPageSignal, FastPdfScanStrategy,
-    detect_pdf_kind, detect_pdf_kind_from_document,
-};
-
-#[derive(Debug, Clone, Default)]
-struct PdfMetadataNative {
-    title: Option<String>,
-    author: Option<String>,
-    subject: Option<String>,
-    creator: Option<String>,
-    producer: Option<String>,
-    keywords: Option<String>,
-    format: Option<String>,
-    encryption: Option<String>,
-    creation_date: Option<String>,
-    mod_date: Option<String>,
-}
-
-fn analyze_pdf_complexity_native(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    sample_pages: usize,
-) -> Result<PdfAnalysis, Error> {
-    let doc = oximd_pdf::open_document(input_pdf, pdf_password)?;
-    let page_count = doc.get_pages().len();
-    let signals = oximd_pdf::probe_page_signals(input_pdf, pdf_password, sample_pages.max(1))?;
-    let chars: usize = signals.iter().map(|s| s.text_chars).sum();
-    let avg = if signals.is_empty() {
-        0
-    } else {
-        chars / signals.len()
-    };
-    let has_images = signals.iter().any(|s| s.image_op_count > 0);
-    let is_scanned = oximd_pdf::sample_needs_ocr(&signals);
-    let has_encoding_issues = signals.iter().any(|s| s.replacement_char_ratio() >= 0.05);
-    let mut risk_signals = Vec::new();
-    if is_scanned {
-        risk_signals.push("ocr_recommended".to_string());
-    }
-    if has_encoding_issues {
-        risk_signals.push("encoding_suspect".to_string());
-    }
-    let confidence = if is_scanned {
-        0.45
-    } else if has_encoding_issues {
-        0.62
-    } else {
-        0.88
-    };
-    let recommended = if is_scanned {
-        "ocr".to_string()
-    } else {
-        "native".to_string()
-    };
-    let page_routing = signals
-        .iter()
-        .enumerate()
-        .map(|(idx, s)| PageRoutingProfileOut {
-            page: idx + 1,
-            kind: if s.likely_needs_ocr() {
-                PageRoutingKindOut::ScannedPage
-            } else if s.image_op_count > 0 && s.text_op_density() < 0.4 {
-                PageRoutingKindOut::HybridPage
-            } else {
-                PageRoutingKindOut::NativeText
-            },
-            garbled_text: s.replacement_char_ratio() >= 0.05,
-            multi_column: false,
-            table_heavy: false,
-            code_heavy: false,
-            likely_needs_ocr: s.likely_needs_ocr(),
-        })
-        .collect();
-    Ok(PdfAnalysis {
-        page_count,
-        has_images,
-        is_scanned,
-        has_tables: false,
-        has_encoding_issues,
-        avg_chars_per_page: avg,
-        recommended_processing: recommended,
-        risk_signals,
-        confidence,
-        audit: None,
-        page_routing,
-        error: None,
-    })
-}
+const NATIVE_CAPABILITIES: [&str; 11] = [
+    "native_text",
+    "native_audit",
+    "page_routing",
+    "structured_json",
+    "chunks_jsonl",
+    "image_export",
+    "encrypted_pdf",
+    "fast_pdf_detection",
+    "ocr_tesseract",
+    "table_heuristics",
+    "math_annotation",
+];
 
 pub fn inspect_path(
     input_path: &str,
     pdf_password: Option<&str>,
     sample_pages: usize,
 ) -> Result<DocumentInfo, Error> {
-    inspect_path_impl(input_path, pdf_password, sample_pages)
-}
-
-fn inspect_path_impl(
-    input_path: &str,
-    pdf_password: Option<&str>,
-    sample_pages: usize,
-) -> Result<DocumentInfo, Error> {
-    let path = PathBuf::from(input_path);
-    let metadata = fs::metadata(&path).map_err(|err| Error::opening(&path, err))?;
-    let filename = path
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let path = Path::new(input_path);
+    let size_bytes = fs::metadata(path)
+        .map_err(|err| Error::opening(path, err))?
+        .len();
     let extension = path
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy().to_ascii_lowercase()))
         .unwrap_or_default();
-
     let mut info = DocumentInfo {
-        filename,
-        path: absolute_display_path(input_path),
-        size_bytes: metadata.len(),
-        size_mb: (metadata.len() as f64) / (1024.0 * 1024.0),
-        extension: extension.clone(),
+        filename: path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path: absolute_display_path(path),
+        size_bytes,
+        size_mb: size_bytes as f64 / (1024.0 * 1024.0),
+        extension,
         file_hash: file_hash_prefix_from_path(input_path)?,
-        native_capabilities: native_capabilities(),
+        native_capabilities: NATIVE_CAPABILITIES
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
         title: None,
         author: None,
         subject: None,
@@ -149,37 +71,119 @@ fn inspect_path_impl(
         mod_date: None,
         analysis: None,
     };
-
-    if extension == ".pdf" {
-        if let Ok(pdf_metadata) = read_pdf_metadata(input_path, pdf_password) {
-            info.title = pdf_metadata.title;
-            info.author = pdf_metadata.author;
-            info.subject = pdf_metadata.subject;
-            info.creator = pdf_metadata.creator;
-            info.producer = pdf_metadata.producer;
-            info.keywords = pdf_metadata.keywords;
-            info.format = pdf_metadata.format;
-            info.encryption = pdf_metadata.encryption;
-            info.creation_date = pdf_metadata.creation_date;
-            info.mod_date = pdf_metadata.mod_date;
-        }
-
-        info.analysis = Some(analyze_pdf_complexity(
-            input_path,
-            pdf_password,
-            sample_pages,
-        )?);
+    if info.extension == ".pdf" {
+        let doc = oximd_pdf::open_document(input_path, pdf_password)?;
+        fill_metadata(&mut info, &doc);
+        let signals = oximd_pdf::probe_page_signals(input_path, pdf_password, sample_pages.max(1))?;
+        info.analysis = Some(analyze(doc.get_pages().len(), &signals));
     }
-
     Ok(info)
 }
 
-pub fn analyze_pdf_complexity(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    sample_pages: usize,
-) -> Result<PdfAnalysis, Error> {
-    analyze_pdf_complexity_native(input_pdf, pdf_password, sample_pages)
+fn analyze(page_count: usize, signals: &[PageExtractSignals]) -> PdfAnalysis {
+    let chars: usize = signals.iter().map(|signal| signal.text_chars).sum();
+    let is_scanned = oximd_pdf::sample_needs_ocr(signals);
+    let has_encoding_issues = signals.iter().any(is_garbled);
+    let mut risk_signals = Vec::new();
+    if is_scanned {
+        risk_signals.push("ocr_recommended".to_string());
+    }
+    if has_encoding_issues {
+        risk_signals.push("encoding_suspect".to_string());
+    }
+    let confidence = match (is_scanned, has_encoding_issues) {
+        (true, _) => 0.45,
+        (false, true) => 0.62,
+        (false, false) => 0.88,
+    };
+    PdfAnalysis {
+        page_count,
+        has_images: signals.iter().any(|signal| signal.image_op_count > 0),
+        is_scanned,
+        has_tables: false,
+        has_encoding_issues,
+        avg_chars_per_page: chars / signals.len().max(1),
+        recommended_processing: if is_scanned { "ocr" } else { "native" }.to_string(),
+        risk_signals,
+        confidence,
+        audit: None,
+        page_routing: signals
+            .iter()
+            .enumerate()
+            .map(|(index, signal)| page_routing(index + 1, signal))
+            .collect(),
+        error: None,
+    }
+}
+
+fn is_garbled(signal: &PageExtractSignals) -> bool {
+    signal.replacement_char_ratio() >= GARBLED_TEXT_RATIO
+}
+
+fn page_routing(page: usize, signal: &PageExtractSignals) -> PageRoutingProfileOut {
+    let kind = if signal.likely_needs_ocr() {
+        PageRoutingKindOut::ScannedPage
+    } else if signal.image_op_count > 0 && signal.text_op_density() < 0.4 {
+        PageRoutingKindOut::HybridPage
+    } else {
+        PageRoutingKindOut::NativeText
+    };
+    PageRoutingProfileOut {
+        page,
+        kind,
+        garbled_text: is_garbled(signal),
+        multi_column: false,
+        table_heavy: false,
+        code_heavy: false,
+        likely_needs_ocr: signal.likely_needs_ocr(),
+    }
+}
+
+fn fill_metadata(info: &mut DocumentInfo, doc: &Document) {
+    info.format = Some(doc.version.clone());
+    info.encryption = Some(
+        if doc.is_encrypted() {
+            "encrypted"
+        } else {
+            "none"
+        }
+        .to_string(),
+    );
+    let Some(dict) = doc
+        .trailer
+        .get(b"Info")
+        .and_then(Object::as_reference)
+        .and_then(|id| doc.get_dictionary(id))
+        .ok()
+    else {
+        return;
+    };
+    info.title = info_value(dict, b"Title");
+    info.author = info_value(dict, b"Author");
+    info.subject = info_value(dict, b"Subject");
+    info.creator = info_value(dict, b"Creator");
+    info.producer = info_value(dict, b"Producer");
+    info.keywords = info_value(dict, b"Keywords");
+    info.creation_date = info_value(dict, b"CreationDate");
+    info.mod_date = info_value(dict, b"ModDate");
+}
+
+fn info_value(dict: &Dictionary, key: &[u8]) -> Option<String> {
+    let object = dict.get(key).ok()?;
+    let text = match object {
+        Object::String(..) => decode_text_string(object).ok()?,
+        Object::Name(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn absolute_display_path(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn needs_ocr_probe(
@@ -189,15 +193,6 @@ pub fn needs_ocr_probe(
 ) -> Result<bool, Error> {
     let signals = oximd_pdf::probe_page_signals(input_pdf, pdf_password, pages_to_check)?;
     Ok(oximd_pdf::sample_needs_ocr(&signals))
-}
-
-pub fn prepare_ocr_input(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    tmpdir: &Path,
-) -> Result<String, Error> {
-    let _ = pdf_password;
-    oximd_pdf::prepare_ocr_input_copy(input_pdf, tmpdir)
 }
 
 pub fn render_pdf_pages_to_png_for_ocr(
@@ -222,8 +217,8 @@ pub fn render_pdf_selected_pages_to_png_for_ocr(
 }
 
 pub struct NativeDocument {
-    pub pages: Vec<Vec<StructuredBlockInput>>,
-    pub page_signals: Vec<oximd_core::PageSignals>,
+    pub pages: Vec<Vec<StructuredBlockRecord>>,
+    pub page_signals: Vec<PageSignals>,
     pub outline: Vec<oximd_pdf::PdfOutlineEntry>,
     pub struct_tree_used: bool,
 }
@@ -252,428 +247,47 @@ pub fn extract_native_document(
     })
 }
 
-fn native_capabilities() -> Vec<String> {
-    vec![
-        "native_text".to_string(),
-        "native_audit".to_string(),
-        "page_routing".to_string(),
-        "structured_json".to_string(),
-        "chunks_jsonl".to_string(),
-        "image_export".to_string(),
-        "encrypted_pdf".to_string(),
-        "fast_pdf_detection".to_string(),
-        "ocr_tesseract".to_string(),
-        "table_heuristics".to_string(),
-        "math_annotation".to_string(),
-    ]
-}
-
 pub fn detect_math_signal(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let math_like_lines = trimmed
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter(|line| line_looks_math_heavy(line))
-        .count();
-    math_like_lines >= 1
+    content_lines(text).any(line_looks_math_heavy)
 }
 
 pub fn detect_document_math_signal(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    let mut explicit_lines = 0usize;
     let mut implicit_lines = 0usize;
-    for line in trimmed
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
+    for line in content_lines(text) {
         if contains_explicit_math_markup(line) {
-            explicit_lines += 1;
-        } else if line_looks_math_heavy(line) {
+            return true;
+        }
+        if line_looks_math_heavy(line) {
             implicit_lines += 1;
         }
     }
+    implicit_lines >= 2
+}
 
-    explicit_lines >= 1 || implicit_lines >= 2
+fn content_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty())
 }
 
 fn line_looks_math_heavy(line: &str) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if contains_explicit_math_markup(trimmed) {
+    if contains_explicit_math_markup(line) {
         return true;
     }
-
-    let letters = trimmed.chars().filter(|ch| ch.is_alphabetic()).count();
-    if letters == 0 {
-        return false;
-    }
-
-    let has_relation = trimmed
+    let has_relation = line
         .chars()
         .any(|ch| matches!(ch, '=' | '<' | '>' | '≤' | '≥'));
-    let has_power = trimmed.contains('^') || trimmed.contains("_{") || trimmed.contains("^{");
-    let operator_count = trimmed
+    let has_power = line.contains('^') || line.contains("_{");
+    let has_operator = line
         .chars()
-        .filter(|ch| matches!(ch, '=' | '<' | '>' | '^' | '_' | '±' | '×' | '÷'))
-        .count();
-
-    (has_relation || has_power) && operator_count >= 1
+        .any(|ch| matches!(ch, '=' | '<' | '>' | '^' | '_' | '±' | '×' | '÷'));
+    line.chars().any(char::is_alphabetic) && (has_relation || has_power) && has_operator
 }
 
 fn contains_explicit_math_markup(text: &str) -> bool {
-    text.contains("$$")
-        || text.contains("\\(")
-        || text.contains("\\)")
-        || text.contains("\\[")
-        || text.contains("\\]")
-        || text.contains("\\int")
-        || text.contains("\\sum")
-        || text.contains("\\frac")
-        || text.contains("\\sqrt")
-}
-
-pub fn export_pdf_images(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    output_md: &str,
-    preview_only: bool,
-) -> Result<Vec<(usize, Vec<String>)>, Error> {
-    export_pdf_images_impl(input_pdf, pdf_password, output_md, preview_only)
-}
-
-pub fn extract_tables_from_path(
-    _input_pdf: &str,
-    _pdf_password: Option<&str>,
-    _page_indices: &[usize],
-) -> Result<Vec<(usize, Vec<()>)>, Error> {
-    Ok(Vec::new())
-}
-
-fn export_pdf_images_impl(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    output_md: &str,
-    preview_only: bool,
-) -> Result<Vec<(usize, Vec<String>)>, Error> {
-    let output_path = PathBuf::from(output_md);
-    let stem = output_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| "Invalid output markdown path.".to_string())?;
-    let assets_dir = output_path.with_file_name(format!("{stem}_assets"));
-    fs::create_dir_all(&assets_dir)?;
-    let assets_dir_name = assets_dir
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| "Invalid assets directory path.".to_string())?
-        .to_string();
-
-    let doc = match load_lopdf_document(input_pdf, pdf_password) {
-        Ok(doc) => doc,
-        Err(Error::PasswordRequired | Error::WrongPassword | Error::Damaged(_)) => {
-            return Ok(Vec::new());
-        }
-        Err(err) => return Err(err),
-    };
-    let pages = doc.get_pages();
-    let total = pages.len();
-    let limit = if preview_only { total.min(3) } else { total };
-    let mut mappings = Vec::new();
-
-    const MIN_IMAGE_DIMENSION: i64 = 24;
-    const MAX_IMAGES_PER_PAGE: usize = 40;
-    const MAX_IMAGES_PER_DOCUMENT: usize = 2000;
-    let mut exported_total = 0usize;
-
-    for (page_index, (_, page_id)) in pages.into_iter().take(limit).enumerate() {
-        if exported_total >= MAX_IMAGES_PER_DOCUMENT {
-            break;
-        }
-        let mut rels = Vec::new();
-
-        let images = doc.get_page_images(page_id).unwrap_or_default();
-        let content_images: Vec<_> = images
-            .iter()
-            .filter(|image| {
-                image.width >= MIN_IMAGE_DIMENSION && image.height >= MIN_IMAGE_DIMENSION
-            })
-            .collect();
-        if content_images.len() > MAX_IMAGES_PER_PAGE {
-            continue;
-        }
-        for (image_index, image) in content_images.into_iter().enumerate() {
-            if exported_total >= MAX_IMAGES_PER_DOCUMENT {
-                break;
-            }
-            let Ok((extension, bytes)) = decode_lopdf_page_image(&doc, image) else {
-                continue;
-            };
-            let file_name = format!(
-                "img_{:03}_{:02}.{extension}",
-                page_index + 1,
-                image_index + 1
-            );
-            let output_file = assets_dir.join(&file_name);
-            fs::write(&output_file, bytes)?;
-            rels.push(format!("{assets_dir_name}/{file_name}"));
-            exported_total += 1;
-        }
-
-        if !rels.is_empty() {
-            mappings.push((page_index, rels));
-        }
-    }
-
-    Ok(mappings)
-}
-
-fn decode_lopdf_page_image(
-    doc: &LoDocument,
-    image: &lopdf::xobject::PdfImage<'_>,
-) -> Result<(String, Vec<u8>), Error> {
-    let filters = image.filters.as_deref().unwrap_or(&[]);
-    if has_terminal_filter(filters, "DCTDecode") {
-        let bytes = decode_image_stream_except_terminal_filter(doc, image.id, "DCTDecode")?;
-        return Ok(("jpg".to_string(), bytes));
-    }
-    if has_terminal_filter(filters, "JPXDecode") {
-        let bytes = decode_image_stream_except_terminal_filter(doc, image.id, "JPXDecode")?;
-        return Ok(("jpx".to_string(), bytes));
-    }
-
-    let raw = decode_image_stream_except_terminal_filter(doc, image.id, "")?;
-    let png = encode_raw_image_to_png(image, raw.as_slice())?;
-    Ok(("png".to_string(), png))
-}
-
-fn has_terminal_filter(filters: &[String], expected: &str) -> bool {
-    filters
-        .last()
-        .map(|value| value == expected)
-        .unwrap_or(false)
-}
-
-fn decode_image_stream_except_terminal_filter(
-    doc: &LoDocument,
-    image_id: lopdf::ObjectId,
-    terminal_filter: &str,
-) -> Result<Vec<u8>, String> {
-    let stream = doc
-        .get_object(image_id)
-        .map_err(|err| err.to_string())?
-        .as_stream()
-        .map_err(|err| err.to_string())?;
-    let mut stream = stream.clone();
-    stream.dict.remove(b"Subtype");
-
-    if !terminal_filter.is_empty() {
-        strip_terminal_filter(stream.dict.get_mut(b"Filter").ok(), terminal_filter)?;
-        strip_terminal_filter_params(stream.dict.get_mut(b"DecodeParms").ok())?;
-        if matches!(stream.dict.get(b"Filter"), Ok(LoObject::Null)) {
-            stream.dict.remove(b"Filter");
-        }
-        if matches!(stream.dict.get(b"DecodeParms"), Ok(LoObject::Null)) {
-            stream.dict.remove(b"DecodeParms");
-        }
-    }
-
-    if stream.dict.has(b"Filter") {
-        stream.decompressed_content().map_err(|err| err.to_string())
-    } else {
-        Ok(stream.content.clone())
-    }
-}
-
-fn strip_terminal_filter(
-    value: Option<&mut LoObject>,
-    terminal_filter: &str,
-) -> Result<(), String> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    match value {
-        LoObject::Name(name) if name.as_slice() == terminal_filter.as_bytes() => {
-            *value = LoObject::Null;
-        }
-        LoObject::Array(items) => {
-            if matches!(
-                items.last(),
-                Some(LoObject::Name(name)) if name.as_slice() == terminal_filter.as_bytes()
-            ) {
-                items.pop();
-                if items.is_empty() {
-                    *value = LoObject::Null;
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn strip_terminal_filter_params(value: Option<&mut LoObject>) -> Result<(), String> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    match value {
-        LoObject::Array(items) => {
-            items.pop();
-            if items.is_empty() {
-                *value = LoObject::Null;
-            }
-        }
-        _ => {
-            *value = LoObject::Null;
-        }
-    }
-    Ok(())
-}
-
-fn encode_raw_image_to_png(
-    image: &lopdf::xobject::PdfImage<'_>,
-    raw: &[u8],
-) -> Result<Vec<u8>, String> {
-    let width = u32::try_from(image.width).map_err(|err| err.to_string())?;
-    let height = u32::try_from(image.height).map_err(|err| err.to_string())?;
-    let bits = image.bits_per_component.unwrap_or(8);
-    if bits != 8 {
-        return Err(format!("Unsupported image BitsPerComponent: {bits}"));
-    }
-
-    let (pixels, color_type) = match image.color_space.as_deref() {
-        Some("DeviceGray") => (raw.to_vec(), RustColorType::L8),
-        Some("DeviceRGB") => (raw.to_vec(), RustColorType::Rgb8),
-        Some("DeviceCMYK") => (convert_cmyk8_to_rgb8(raw), RustColorType::Rgb8),
-        other => {
-            return Err(format!(
-                "Unsupported image color space for Rust export: {:?}",
-                other
-            ));
-        }
-    };
-
-    let expected = expected_buffer_len(width, height, color_type);
-    if pixels.len() != expected {
-        return Err(format!(
-            "Unexpected image payload size: got {}, expected {}",
-            pixels.len(),
-            expected
-        ));
-    }
-
-    let mut png = Cursor::new(Vec::new());
-    write_buffer_with_format(
-        &mut png,
-        pixels.as_slice(),
-        width,
-        height,
-        color_type,
-        RustImageFormat::Png,
-    )
-    .map_err(|err| err.to_string())?;
-    Ok(png.into_inner())
-}
-
-fn expected_buffer_len(width: u32, height: u32, color_type: RustColorType) -> usize {
-    let channels = match color_type {
-        RustColorType::L8 => 1usize,
-        RustColorType::Rgb8 => 3usize,
-        _ => 0usize,
-    };
-    width as usize * height as usize * channels
-}
-
-fn convert_cmyk8_to_rgb8(raw: &[u8]) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity(raw.len() / 4 * 3);
-    for chunk in raw.as_chunks::<4>().0 {
-        let c = chunk[0] as f32 / 255.0;
-        let m = chunk[1] as f32 / 255.0;
-        let y = chunk[2] as f32 / 255.0;
-        let k = chunk[3] as f32 / 255.0;
-        let r = ((1.0 - c) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
-        let g = ((1.0 - m) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
-        let b = ((1.0 - y) * (1.0 - k) * 255.0).round().clamp(0.0, 255.0) as u8;
-        rgb.extend_from_slice(&[r, g, b]);
-    }
-    rgb
-}
-
-fn read_pdf_metadata(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-) -> Result<PdfMetadataNative, Error> {
-    read_pdf_metadata_rust(input_pdf, pdf_password)
-}
-
-fn load_lopdf_document(input_pdf: &str, pdf_password: Option<&str>) -> Result<LoDocument, Error> {
-    oximd_pdf::open_document(input_pdf, pdf_password)
-}
-
-fn count_lopdf_page_images(doc: &LoDocument, page_id: lopdf::ObjectId) -> usize {
-    doc.get_page_images(page_id)
-        .map(|images| images.len())
-        .unwrap_or_default()
-}
-
-fn read_pdf_metadata_rust(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-) -> Result<PdfMetadataNative, Error> {
-    let doc = load_lopdf_document(input_pdf, pdf_password)?;
-    let info_dict = doc
-        .trailer
-        .get(b"Info")
-        .ok()
-        .and_then(|object| object.as_reference().ok())
-        .and_then(|object_id| doc.get_dictionary(object_id).ok());
-
-    Ok(PdfMetadataNative {
-        title: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"Title").ok())),
-        author: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"Author").ok())),
-        subject: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"Subject").ok())),
-        creator: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"Creator").ok())),
-        producer: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"Producer").ok())),
-        keywords: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"Keywords").ok())),
-        format: Some(doc.version.clone()),
-        encryption: if doc.is_encrypted() {
-            Some("encrypted".to_string())
-        } else {
-            Some("none".to_string())
-        },
-        creation_date: info_dict
-            .and_then(|dict| decode_lopdf_info_value(dict.get(b"CreationDate").ok())),
-        mod_date: info_dict.and_then(|dict| decode_lopdf_info_value(dict.get(b"ModDate").ok())),
-    })
-}
-
-fn decode_lopdf_info_value(value: Option<&LoObject>) -> Option<String> {
-    let object = value?;
-    let decoded = match object {
-        LoObject::String(_, _) => lopdf_decode_text_string(object).ok(),
-        LoObject::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
-        _ => None,
-    }?;
-    normalize_metadata_value(decoded)
-}
-
-fn normalize_metadata_value(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    [
+        "$$", "\\(", "\\)", "\\[", "\\]", "\\int", "\\sum", "\\frac", "\\sqrt",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 pub fn detect_encoding_issues(text: &str) -> bool {
@@ -686,10 +300,248 @@ pub fn detect_encoding_issues(text: &str) -> bool {
     (replacement >= 2 && replacement * 100 > chars) || (control >= 3 && control * 100 > chars * 3)
 }
 
-fn absolute_display_path(path: &str) -> String {
-    let input = PathBuf::from(path);
-    if let Ok(canonical) = fs::canonicalize(&input) {
-        return canonical.to_string_lossy().into_owned();
+pub fn export_pdf_images(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    output_md: &str,
+    preview_only: bool,
+) -> Result<Vec<(usize, Vec<String>)>, Error> {
+    let output_path = PathBuf::from(output_md);
+    let stem = output_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| Error::from("Invalid output markdown path.".to_string()))?;
+    let assets_dir_name = format!("{stem}_assets");
+    let assets_dir = output_path.with_file_name(&assets_dir_name);
+
+    let doc = match oximd_pdf::open_document(input_pdf, pdf_password) {
+        Ok(doc) => doc,
+        Err(Error::PasswordRequired | Error::WrongPassword | Error::Damaged(_)) => {
+            return Ok(Vec::new());
+        }
+        Err(err) => return Err(err),
+    };
+    fs::create_dir_all(&assets_dir)?;
+    let pages = doc.get_pages();
+    let limit = if preview_only {
+        PREVIEW_PAGES
+    } else {
+        pages.len()
+    };
+    let mut mappings = Vec::new();
+    let mut exported_total = 0usize;
+
+    for (page_index, page_id) in pages.into_values().take(limit).enumerate() {
+        let images = doc.get_page_images(page_id).unwrap_or_default();
+        let content_images: Vec<_> = images
+            .iter()
+            .filter(|image| {
+                image.width >= MIN_IMAGE_DIMENSION && image.height >= MIN_IMAGE_DIMENSION
+            })
+            .collect();
+        if content_images.len() > MAX_IMAGES_PER_PAGE {
+            continue;
+        }
+        let mut rels = Vec::new();
+        for (image_index, image) in content_images.into_iter().enumerate() {
+            if exported_total >= MAX_IMAGES_PER_DOCUMENT {
+                break;
+            }
+            let Ok((extension, bytes)) = encode_page_image(&doc, image) else {
+                continue;
+            };
+            let file_name = format!(
+                "img_{:03}_{:02}.{extension}",
+                page_index + 1,
+                image_index + 1
+            );
+            fs::write(assets_dir.join(&file_name), bytes)?;
+            rels.push(format!("{assets_dir_name}/{file_name}"));
+            exported_total += 1;
+        }
+        if !rels.is_empty() {
+            mappings.push((page_index, rels));
+        }
+        if exported_total >= MAX_IMAGES_PER_DOCUMENT {
+            break;
+        }
     }
-    input.to_string_lossy().into_owned()
+    Ok(mappings)
+}
+
+fn encode_page_image(
+    doc: &Document,
+    image: &PdfImage<'_>,
+) -> Result<(&'static str, Vec<u8>), String> {
+    let filters = image.filters.as_deref().unwrap_or_default();
+    for (filter, extension) in [("DCTDecode", "jpg"), ("JPXDecode", "jpx")] {
+        if filters.last().is_some_and(|last| last == filter) {
+            return Ok((
+                extension,
+                decode_stream_before(doc, image.id, Some(filter))?,
+            ));
+        }
+    }
+    let raw = decode_stream_before(doc, image.id, None)?;
+    Ok(("png", encode_raw_image_to_png(image, &raw)?))
+}
+
+fn decode_stream_before(
+    doc: &Document,
+    image_id: ObjectId,
+    terminal_filter: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let mut stream = doc
+        .get_object(image_id)
+        .and_then(Object::as_stream)
+        .map_err(|err| err.to_string())?
+        .clone();
+    stream.dict.remove(b"Subtype");
+    if let Some(filter) = terminal_filter {
+        drop_last_filter(&mut stream.dict, filter);
+    }
+    if stream.dict.has(b"Filter") {
+        stream.decompressed_content().map_err(|err| err.to_string())
+    } else {
+        Ok(stream.content)
+    }
+}
+
+fn drop_last_filter(dict: &mut Dictionary, filter: &str) {
+    let removed = match dict.get_mut(b"Filter") {
+        Ok(Object::Name(name)) if name.as_slice() == filter.as_bytes() => true,
+        Ok(Object::Array(items)) if matches!(items.last(), Some(Object::Name(name)) if name.as_slice() == filter.as_bytes()) =>
+        {
+            items.pop();
+            items.is_empty()
+        }
+        _ => return,
+    };
+    if removed {
+        dict.remove(b"Filter");
+    }
+    let params_emptied = match dict.get_mut(b"DecodeParms") {
+        Ok(Object::Array(items)) => {
+            items.pop();
+            items.is_empty()
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    if params_emptied {
+        dict.remove(b"DecodeParms");
+    }
+}
+
+fn encode_raw_image_to_png(image: &PdfImage<'_>, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let width = u32::try_from(image.width).map_err(|err| err.to_string())?;
+    let height = u32::try_from(image.height).map_err(|err| err.to_string())?;
+    let bits = image.bits_per_component.unwrap_or(8);
+    if bits != 8 {
+        return Err(format!("unsupported BitsPerComponent {bits}"));
+    }
+    let (pixels, color_type) = match image.color_space.as_deref() {
+        Some("DeviceGray") => (raw.to_vec(), ColorType::L8),
+        Some("DeviceRGB") => (raw.to_vec(), ColorType::Rgb8),
+        Some("DeviceCMYK") => (cmyk_to_rgb(raw), ColorType::Rgb8),
+        other => return Err(format!("unsupported color space {other:?}")),
+    };
+    let expected = width as usize * height as usize * usize::from(color_type.channel_count());
+    if pixels.len() != expected {
+        return Err(format!(
+            "image payload is {} bytes, expected {expected}",
+            pixels.len()
+        ));
+    }
+    let mut png = Cursor::new(Vec::new());
+    write_buffer_with_format(
+        &mut png,
+        &pixels,
+        width,
+        height,
+        color_type,
+        ImageFormat::Png,
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(png.into_inner())
+}
+
+fn cmyk_to_rgb(raw: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(raw.len() / 4 * 3);
+    for &[c, m, y, k] in raw.as_chunks::<4>().0 {
+        let ink = |value: u8| (255 - u16::from(value)) * (255 - u16::from(k));
+        rgb.extend([c, m, y].map(|value| ((u32::from(ink(value)) + 127) / 255) as u8));
+    }
+    rgb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn math_signal_needs_a_relation_or_markup_beside_letters() {
+        assert!(detect_math_signal("Let x = y + 2"));
+        assert!(detect_math_signal("\\frac{a}{b}"));
+        assert!(!detect_math_signal("Plain prose without symbols."));
+        assert!(!detect_math_signal("1 = 1"));
+    }
+
+    #[test]
+    fn document_math_signal_wants_markup_or_two_formula_lines() {
+        assert!(detect_document_math_signal("$$a+b$$"));
+        assert!(!detect_document_math_signal("Only x = 1 here.\nAnd prose."));
+        assert!(detect_document_math_signal("x = 1\ny < 2"));
+    }
+
+    #[test]
+    fn encoding_issues_track_replacement_and_control_density() {
+        assert!(detect_encoding_issues("ab\u{fffd}\u{fffd}cd"));
+        assert!(!detect_encoding_issues(&format!(
+            "{}\u{fffd}\u{fffd}",
+            "a".repeat(500)
+        )));
+        assert!(detect_encoding_issues("a\u{1}b\u{2}c\u{3}"));
+        assert!(!detect_encoding_issues("tabs\tand\nnewlines\r\n"));
+    }
+
+    #[test]
+    fn cmyk_converts_by_subtracting_ink() {
+        assert_eq!(cmyk_to_rgb(&[0, 0, 0, 0]), [255, 255, 255]);
+        assert_eq!(cmyk_to_rgb(&[0, 0, 0, 255]), [0, 0, 0]);
+        assert_eq!(cmyk_to_rgb(&[255, 0, 255, 0, 9]), [0, 255, 0]);
+    }
+
+    #[test]
+    fn the_terminal_image_filter_is_stripped_with_its_parameters() {
+        let mut dict = Dictionary::new();
+        dict.set(
+            "Filter",
+            Object::Array(vec![
+                Object::Name(b"FlateDecode".to_vec()),
+                Object::Name(b"DCTDecode".to_vec()),
+            ]),
+        );
+        dict.set(
+            "DecodeParms",
+            Object::Array(vec![Object::Null, Object::Null]),
+        );
+        drop_last_filter(&mut dict, "DCTDecode");
+        assert_eq!(dict.get(b"Filter").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            dict.get(b"DecodeParms").unwrap().as_array().unwrap().len(),
+            1
+        );
+
+        let mut single = Dictionary::new();
+        single.set("Filter", Object::Name(b"DCTDecode".to_vec()));
+        single.set("DecodeParms", Object::Dictionary(Dictionary::new()));
+        drop_last_filter(&mut single, "DCTDecode");
+        assert!(!single.has(b"Filter") && !single.has(b"DecodeParms"));
+
+        let mut other = Dictionary::new();
+        other.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+        drop_last_filter(&mut other, "DCTDecode");
+        assert!(other.has(b"Filter"));
+    }
 }

@@ -243,7 +243,7 @@ fn build_xycut_reading_order(blocks: &[(usize, f64, f64, f64, f64)]) -> Option<V
         .iter()
         .copied()
         .map(|(index, x0, y0, x1, y1)| {
-            layout_span_from_points(index, x0 as f32, y0 as f32, x1 as f32, y1 as f32)
+            LayoutSpan::new(index, x0 as f32, y0 as f32, x1 as f32, y1 as f32)
         })
         .collect();
     let groups = XYCutStrategy::new().partition_region(spans.as_slice());
@@ -409,14 +409,6 @@ fn build_single_column_visual_order(
     (ordered != current_order).then_some(ordered)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn reorder_native_page_for_reading(
-    native_page: &[StructuredBlockInput],
-) -> Vec<StructuredBlockInput> {
-    let records = structured_page_from_wire(native_page);
-    structured_page_to_wire(reorder_structured_page_for_reading(records).as_slice())
-}
-
 pub(super) fn reorder_structured_page_for_reading(
     records: StructuredPageRecord,
 ) -> StructuredPageRecord {
@@ -498,14 +490,10 @@ pub(super) fn extract_native_document_from_pdf_path(
     let phase = std::time::Instant::now();
     let mut document = oximd_document::extract_native_document(input_pdf, pdf_password, limit)?;
     log_phase_timing("extract.native_pages", phase);
-    let mut pages: StructuredDocumentRecord = std::mem::take(&mut document.pages)
+    let pages = std::mem::take(&mut document.pages)
         .into_iter()
-        .map(|page| reorder_structured_page_for_reading(structured_page_from_wire_owned(page)))
+        .map(reorder_structured_page_for_reading)
         .collect();
-    pages = page_furniture::remove_repeated_page_furniture(pages);
-    document.pages = pages
-        .into_iter()
-        .map(|page| structured_page_to_wire(page.as_slice()))
-        .collect();
+    document.pages = page_furniture::remove_repeated_page_furniture(pages);
     Ok(document)
 }

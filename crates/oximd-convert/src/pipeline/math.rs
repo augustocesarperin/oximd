@@ -135,6 +135,14 @@ fn is_display_candidate(text: &str) -> bool {
     contains_explicit_latex(trimmed) && math_density(trimmed) >= 0.35 && trimmed.len() <= 120
 }
 
+fn is_delimited_display_math(text: &str) -> bool {
+    [("$$", "$$"), ("\\[", "\\]")].iter().any(|(open, close)| {
+        text.strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(|body| !body.trim().is_empty() && !body.contains(open))
+    })
+}
+
 pub(super) fn annotate_math_document_records(
     pages: &[StructuredPageRecord],
 ) -> StructuredDocumentRecord {
@@ -143,35 +151,25 @@ pub(super) fn annotate_math_document_records(
         .map(|page| {
             let mut page = page.clone();
             for block in &mut page {
-                if block.table_grid.is_some() || block_is_codeish_for_routing(block) {
+                if block.table_grid.is_some() {
                     continue;
                 }
+                let codeish = block_is_codeish_for_routing(block);
                 for line in &mut block.lines {
                     let raw = line.text.trim();
                     if raw.is_empty() {
                         continue;
                     }
                     let line_mono_ratio = line_monospace_ratio_native(line);
-                    let (is_code_line, is_strong_code_line) =
-                        code_line_flags_native(raw, line_mono_ratio);
-                    if is_code_line || is_strong_code_line {
-                        continue;
-                    }
-                    if looks_table_like_numeric_row(raw) {
-                        continue;
-                    }
-                    if contains_explicit_latex(raw) {
-                        line.math_kind = Some(if is_display_candidate(raw) {
-                            "display".to_string()
-                        } else {
-                            "inline".to_string()
-                        });
-                        line.math_tex = Some(raw.to_string());
-                    } else if is_display_candidate(raw) {
-                        line.math_kind = Some("display".to_string());
-                        line.math_tex = Some(raw.to_string());
-                    } else if looks_math_heavy_inline(raw) {
-                        line.math_kind = Some("inline".to_string());
+                    let kind = if line_mono_ratio < 0.6 && is_delimited_display_math(raw) {
+                        Some("display")
+                    } else if codeish {
+                        None
+                    } else {
+                        math_kind_of_line(raw, line_mono_ratio)
+                    };
+                    if let Some(kind) = kind {
+                        line.math_kind = Some(kind.to_string());
                         line.math_tex = Some(raw.to_string());
                     }
                 }
@@ -179,6 +177,19 @@ pub(super) fn annotate_math_document_records(
             page
         })
         .collect()
+}
+
+fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<&'static str> {
+    let (is_code_line, is_strong_code_line) = code_line_flags_native(raw, line_mono_ratio);
+    if is_code_line || is_strong_code_line || looks_table_like_numeric_row(raw) {
+        None
+    } else if is_display_candidate(raw) {
+        Some("display")
+    } else if contains_explicit_latex(raw) || looks_math_heavy_inline(raw) {
+        Some("inline")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -193,5 +204,15 @@ mod dollar_tests {
         assert!(!contains_explicit_latex("Set $PATH and $HOME first"));
         assert!(contains_explicit_latex("where $x^2$ grows"));
         assert!(contains_explicit_latex("$$a + b$$"));
+    }
+
+    #[test]
+    fn only_a_whole_line_between_display_delimiters_is_display_math() {
+        use super::is_delimited_display_math;
+        assert!(is_delimited_display_math("$$\\int_0^1 f(x) \\, dx$$"));
+        assert!(is_delimited_display_math("\\[ a^2 + b^2 \\]"));
+        assert!(!is_delimited_display_math("$$"));
+        assert!(!is_delimited_display_math("echo $$"));
+        assert!(!is_delimited_display_math("$$a$$ and $$b$$"));
     }
 }

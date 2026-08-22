@@ -28,7 +28,7 @@ const TRACKED_WORD_GAP_EM: f64 = 0.12;
 const MIN_LETTER_GAPS: usize = 3;
 
 pub struct ExtractedPage {
-    pub blocks: Vec<oximd_core::StructuredBlockInput>,
+    pub blocks: Vec<oximd_core::StructuredBlockRecord>,
     pub signals: PageSignals,
 }
 
@@ -65,7 +65,7 @@ pub fn extract_document_bundle(
     input_pdf: &str,
     pdf_password: Option<&str>,
     limit: usize,
-) -> Result<Vec<Vec<oximd_core::StructuredBlockInput>>, oximd_core::Error> {
+) -> Result<Vec<Vec<oximd_core::StructuredBlockRecord>>, oximd_core::Error> {
     Ok(extract_document(input_pdf, pdf_password, limit)?
         .pages
         .into_iter()
@@ -891,7 +891,7 @@ fn spans_to_blocks(
     spans: &[TextSpanOut],
     mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
     page_top: f64,
-) -> Vec<oximd_core::StructuredBlockInput> {
+) -> Vec<oximd_core::StructuredBlockRecord> {
     if spans.is_empty() {
         return Vec::new();
     }
@@ -935,6 +935,7 @@ fn spans_to_blocks(
         lines.push((span.y, vec![span]));
         staggered.push(None);
     }
+    attach_script_marks(&mut lines, &mut staggered);
     for (_, line_spans) in &mut lines {
         line_spans.sort_by(|a, b| {
             let x = compare_f64_asc(a.x, b.x);
@@ -1002,6 +1003,11 @@ fn spans_to_blocks(
 const GUTTER_MIN_EM: f64 = 0.4;
 const SAME_BASELINE_EM: f64 = 0.35;
 const STAGGERED_ROW_EM: f64 = 0.7;
+const SCRIPT_MARK_MAX_CHARS: usize = 4;
+const SCRIPT_MAX_SIZE_RATIO: f64 = 0.85;
+const SUPERSCRIPT_MAX_RISE_EM: f64 = 0.6;
+const SUBSCRIPT_MAX_DROP_EM: f64 = 0.4;
+const SCRIPT_MAX_GAP_EM: f64 = 0.3;
 const STAGGERED_GUTTER_EM: f64 = 1.0;
 const COLUMN_MARGIN_TOLERANCE_EM: f64 = 0.25;
 const COLUMN_MIN_WORDS: usize = 3;
@@ -1052,6 +1058,48 @@ impl Band {
     fn center(self) -> f64 {
         (self.left + self.right) * 0.5
     }
+}
+
+fn attach_script_marks(
+    lines: &mut Vec<(f64, Vec<&TextSpanOut>)>,
+    staggered: &mut Vec<Option<f64>>,
+) {
+    let mut index = 0;
+    while index < lines.len() {
+        let host = [index + 1, index.wrapping_sub(1)]
+            .into_iter()
+            .find(|&host| {
+                host < lines.len()
+                    && staggered[index].is_none()
+                    && staggered[host].is_none()
+                    && is_script_mark_of(&lines[index], &lines[host])
+            });
+        let Some(host) = host else {
+            index += 1;
+            continue;
+        };
+        let (_, marks) = lines.remove(index);
+        staggered.remove(index);
+        lines[host.min(index)].1.extend(marks);
+    }
+}
+
+fn is_script_mark_of(
+    (mark_y, marks): &(f64, Vec<&TextSpanOut>),
+    (host_y, host): &(f64, Vec<&TextSpanOut>),
+) -> bool {
+    let size = dominant_line_style(host).size;
+    let rise = (mark_y - host_y) / size;
+    let mark_chars: usize = marks.iter().map(|span| visible_chars(span)).sum();
+    let (mark_left, _) = side_extent(marks);
+    (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
+        && marks
+            .iter()
+            .all(|span| span.size <= size * SCRIPT_MAX_SIZE_RATIO)
+        && (-SUBSCRIPT_MAX_DROP_EM..=SUPERSCRIPT_MAX_RISE_EM).contains(&rise)
+        && host
+            .iter()
+            .any(|span| (mark_left - span_end(span)).abs() <= size * SCRIPT_MAX_GAP_EM)
 }
 
 fn beside_row(span: &TextSpanOut, row_y: f64, row: &[&TextSpanOut]) -> bool {
@@ -1275,7 +1323,7 @@ struct BuiltLine {
 #[derive(Default)]
 struct BlockBuilder<'a> {
     tags: Option<&'a std::collections::BTreeMap<u32, TaggedContent>>,
-    blocks: Vec<oximd_core::StructuredBlockInput>,
+    blocks: Vec<oximd_core::StructuredBlockRecord>,
     lines: Vec<BuiltLine>,
     prev_y: Option<f64>,
     prev_style: Option<LineStyle>,
@@ -1489,13 +1537,13 @@ impl BlockBuilder<'_> {
             table_score: 0.0,
             semantic_role,
         };
-        self.blocks.push(block.to_wire());
+        self.blocks.push(block);
     }
 
-    fn finish(mut self) -> Vec<oximd_core::StructuredBlockInput> {
+    fn finish(mut self) -> Vec<oximd_core::StructuredBlockRecord> {
         self.flush();
         for (index, block) in self.blocks.iter_mut().enumerate() {
-            block.0 = index;
+            block.index = index;
         }
         self.blocks
     }

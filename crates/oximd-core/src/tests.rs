@@ -1,9 +1,15 @@
 use super::*;
 
 #[test]
-fn mode_aliases_normalize() {
-    assert_eq!(normalize_mode(Some("ai")).unwrap(), "clean");
-    assert_eq!(normalize_mode(Some("default")).unwrap(), "standard");
+fn mode_aliases_choose_the_same_defaults() {
+    let options = |mode| build_options(Some(mode), None, None, None, None, false, false, false);
+    assert_eq!(options(" AI "), options("clean"));
+    assert_eq!(options("default"), options("standard"));
+    assert_eq!(options(""), options("standard"));
+    assert_eq!(
+        options("turbo").unwrap_err(),
+        "invalid mode 'turbo' (choose from: standard, clean, ai, fast)"
+    );
 }
 
 #[test]

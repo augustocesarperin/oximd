@@ -48,54 +48,16 @@ pub fn finalize_markdown_output_with_options(
     orphan_max_len: usize,
     options: FinalizeMarkdownOptions,
 ) -> String {
-    finalize_markdown_output_with_titles(markdown, defragment_short, orphan_max_len, options, &[])
-}
-
-pub fn finalize_markdown_output_with_titles(
-    markdown: &str,
-    defragment_short: bool,
-    orphan_max_len: usize,
-    options: FinalizeMarkdownOptions,
-    known_titles: &[String],
-) -> String {
-    let mut text = timed_finalize_pass("collapse_blank_runs", || {
-        collapse_markdown_blank_runs(markdown)
-    });
+    let mut text = markdown.to_string();
     if defragment_short && may_have_orphan_fragment(text.as_str(), orphan_max_len) {
         text = timed_finalize_pass("defragment_orphans", || {
             defragment_orphans_text(&text, orphan_max_len)
         });
     }
-    if may_have_leading_markdown_heading_continuation(text.as_str()) {
-        text = timed_finalize_pass("heading_continuations", || {
-            merge_leading_markdown_heading_continuations(&text)
-        });
-    }
     if may_have_promotable_bold_heading_leads(text.as_str()) {
         text = timed_finalize_pass("bold_heading_leads", || promote_bold_heading_leads(&text));
     }
-    if may_have_false_tabular_heading_runs(text.as_str()) {
-        text = timed_finalize_pass("false_tabular_headings", || {
-            compact_false_tabular_heading_runs(&text)
-        });
-    }
-    let filtered = if may_have_finalize_footer_noise(text.as_str()) {
-        let mut in_code_fence = false;
-        text.lines()
-            .filter(|line| {
-                let trimmed = line.trim();
-                if trimmed.starts_with("```") {
-                    in_code_fence = !in_code_fence;
-                }
-                let rule = trimmed.len() >= 3 && trimmed.chars().all(|ch| ch == '-');
-                in_code_fence || rule || !FINALIZE_FOOTER_RE.is_match(trimmed)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        text
-    };
-    let sanitized = timed_finalize_pass("sanitize_c1", || sanitize_c1_control_text(&filtered));
+    let sanitized = timed_finalize_pass("sanitize_c1", || sanitize_c1_control_text(&text));
     let prose_normalized = timed_finalize_pass("normalize_plain_1", || {
         normalize_plain_markdown_lines(&sanitized)
     });
@@ -158,19 +120,14 @@ pub fn finalize_markdown_output_with_titles(
     } else {
         fenced
     };
-    let repaired = if compacted.contains("```") {
-        repair_unbalanced_code_fences(&compacted)
-    } else {
-        compacted
-    };
     let polished = if !options.large_document_scale
-        && may_have_polish_markdown_candidates(repaired.as_str())
+        && may_have_polish_markdown_candidates(compacted.as_str())
     {
         timed_finalize_pass("polish_readability", || {
-            polish_markdown_for_ai_readability(&repaired)
+            polish_markdown_for_ai_readability(&compacted)
         })
     } else {
-        repaired
+        compacted
     };
     let normalized = if !options.large_document_scale
         && may_need_plain_markdown_normalization(polished.as_str())
@@ -181,25 +138,8 @@ pub fn finalize_markdown_output_with_titles(
     } else {
         polished
     };
-    let normalized = if may_have_markdown_heading_page_prefix(normalized.as_str()) {
-        strip_page_prefix_from_markdown_headings(&normalized)
-    } else {
-        normalized
-    };
-    let normalized = normalize_markdown_heading_lines(&normalized);
-    let normalized = if may_have_markdown_heading_word_continuation(normalized.as_str()) {
-        repair_markdown_heading_word_continuations(&normalized, known_titles)
-    } else {
-        normalized
-    };
-    let normalized = if may_have_leading_plain_title_continuation(normalized.as_str()) {
-        merge_leading_plain_title_continuation(&normalized)
-    } else {
-        normalized
-    };
     let normalized = normalized.trim().to_string();
     let normalized = merge_adjacent_markdown_heading_label_runs(&normalized);
-    let normalized = normalize_fused_markdown_bullet_lines(&normalized);
     normalize_markdown_heading_lines(&normalized)
         .trim()
         .to_string()
@@ -230,53 +170,6 @@ fn may_have_orphan_fragment(text: &str, max_len: usize) -> bool {
     false
 }
 
-fn may_have_leading_plain_title_continuation(text: &str) -> bool {
-    let mut blocks = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty());
-    let Some(first) = blocks.next() else {
-        return false;
-    };
-    let Some(second) = blocks.next() else {
-        return false;
-    };
-    let Some((_, body)) = parse_markdown_heading_line(first) else {
-        return false;
-    };
-    body.split_whitespace().last().is_some_and(|last| {
-        matches!(
-            last.to_ascii_lowercase().as_str(),
-            "and" | "&" | "de" | "da" | "do" | "dos" | "das" | "for" | "of" | "to" | "with"
-        )
-    }) && second.lines().count() == 1
-        && parse_markdown_heading_line(second).is_none()
-}
-
-fn may_have_leading_markdown_heading_continuation(text: &str) -> bool {
-    let mut blocks = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty());
-    let Some(first) = blocks.next() else {
-        return false;
-    };
-    let Some(second) = blocks.next() else {
-        return false;
-    };
-    let Some((first_level, first_body)) = parse_markdown_heading_line(first) else {
-        return false;
-    };
-    let Some((second_level, second_body)) = parse_markdown_heading_line(second) else {
-        return false;
-    };
-    first_level == second_level
-        && looks_heading_continuation_fragment(
-            normalize_heading_markdown(first_body).as_str(),
-            normalize_heading_markdown(second_body).as_str(),
-        )
-}
-
 fn may_have_promotable_bold_heading_leads(text: &str) -> bool {
     text.contains("**")
         && text.lines().any(|line| {
@@ -286,31 +179,6 @@ fn may_have_promotable_bold_heading_leads(text: &str) -> bool {
             };
             is_promotable_bold_heading(normalize_heading_markdown(&title).as_str())
         })
-}
-
-fn may_have_false_tabular_heading_runs(text: &str) -> bool {
-    let mut run = 0usize;
-    for block in text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|block| !block.is_empty())
-    {
-        if let Some((_, body)) = parse_markdown_heading_line(block) {
-            if is_short_tabular_heading_label(body) {
-                run += 1;
-                if run >= 3 {
-                    return true;
-                }
-                continue;
-            }
-        }
-        run = 0;
-    }
-    false
-}
-
-fn may_have_finalize_footer_noise(text: &str) -> bool {
-    text.contains("--") || text.contains("- -")
 }
 
 fn may_have_bookish_markdown_artifacts(text: &str) -> bool {
@@ -331,18 +199,17 @@ fn may_have_fragmented_plain_markdown_blocks(text: &str) -> bool {
     let vocabulary = document_vocabulary(text);
     let mut previous: Option<&str> = None;
     let mut pending_blank = false;
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
+        let kind = fences.classify(line);
+        if kind.is_delimiter() {
             previous = None;
             pending_blank = false;
+        }
+        if kind.is_code() {
             continue;
         }
-        if in_code_fence {
-            continue;
-        }
+        let trimmed = line.trim();
         if trimmed.is_empty() {
             pending_blank = true;
             continue;
@@ -377,15 +244,13 @@ fn may_have_code_fence_candidates(text: &str) -> bool {
 
 fn may_have_plain_hard_break_run(text: &str) -> bool {
     let mut run = 0usize;
-    let mut in_code_fence = false;
+    let mut fences = CodeFences::default();
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
-            run = 0;
-            continue;
-        }
-        if in_code_fence || trimmed.is_empty() || !is_plain_markdown_reflow_candidate(trimmed) {
+        if fences.classify(line).is_code()
+            || trimmed.is_empty()
+            || !is_plain_markdown_reflow_candidate(trimmed)
+        {
             run = 0;
             continue;
         }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use oximd_core::{AuditSeverity, AuditWarning, DocumentAudit, TextCoverageAudit};
+use oximd_core::{AuditSeverity, AuditWarning, CodeFences, DocumentAudit, TextCoverageAudit};
 use regex::Regex;
 
 const MIN_RECALL: f64 = 0.97;
@@ -44,8 +44,9 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 fn markdown_words(markdown: &str) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
+    let mut fences = CodeFences::default();
     for line in markdown.lines() {
-        if line.trim_start().starts_with("```") {
+        if fences.classify(line).is_delimiter() {
             continue;
         }
         let without_targets = LINK_TARGET_RE.replace_all(line, "]");

@@ -15,29 +15,14 @@ pub struct TableHonestyAuditOut {
     pub large_document_scale: bool,
 }
 
-pub fn empty_table_honesty_audit(large_document_scale: bool) -> TableHonestyAuditOut {
-    TableHonestyAuditOut {
-        schema_version: TABLE_HONESTY_SCHEMA_VERSION.to_string(),
-        grid_blocks: 0,
-        grid_rows: 0,
-        prose_column_demotions: 0,
-        md_pipe_rows: None,
-        large_document_scale,
-    }
-}
-
 pub fn count_markdown_pipe_rows(markdown: &str) -> usize {
-    let mut in_fence = false;
+    let mut fences = crate::CodeFences::default();
     let mut count = 0usize;
     for line in markdown.lines() {
+        if fences.classify(line).is_code() {
+            continue;
+        }
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 3 {
             count += 1;
         }

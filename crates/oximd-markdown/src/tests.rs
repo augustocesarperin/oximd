@@ -124,12 +124,6 @@ fn table_render_preserves_cell_text() {
 }
 
 #[test]
-fn finalize_markdown_collapses_footer_noise() {
-    let markdown = "Hello\n\n--- -- 1\n";
-    assert_eq!(finalize_markdown_output(markdown, false, 40), "Hello");
-}
-
-#[test]
 fn finalize_markdown_repairs_common_c1_book_punctuation() {
     let markdown = "For starters, I\u{0090}ll quote \u{008d}architecture\u{008e}\u{0084}carefully.";
     assert_eq!(
@@ -516,28 +510,6 @@ fn finalize_markdown_normalizes_spaced_numbered_prose_lines() {
         "rendered={rendered}"
     );
     assert!(!rendered.contains("       "));
-}
-
-#[test]
-fn finalize_markdown_compacts_false_tabular_heading_runs() {
-    let markdown = concat!(
-        "# Documento\n\n",
-        "Este parágrafo já estabelece corpo normal antes do trecho tabular.\n\n",
-        "ATENÇÃO!\n\n",
-        "## JAN\n\n",
-        "## FEV\n\n",
-        "## MAR\n\n",
-        "## ABR\n\n",
-        "50.000 50.000 100.000 100.000\n\n",
-        "Texto seguinte.\n",
-    );
-    let rendered = finalize_markdown_output(markdown, false, 40);
-    assert!(rendered.contains("JAN FEV MAR ABR"), "rendered={rendered}");
-    assert!(!rendered.contains("## JAN"), "rendered={rendered}");
-    assert!(
-        rendered.contains("50.000 50.000 100.000 100.000"),
-        "rendered={rendered}"
-    );
 }
 
 #[test]
@@ -1525,43 +1497,6 @@ fn finalize_markdown_output_strips_page_markers_and_running_book_headers() {
 }
 
 #[test]
-fn finalize_markdown_output_repairs_page_prefixed_headings_and_title_continuations() {
-    let markdown = [
-        "# Contents",
-        "",
-        "2 Getting Started 15",
-        "",
-        "# 2 Getting",
-        "",
-        "Started This chapter sets up the toolchain and walks through a first program.",
-        "",
-        "## Page 57 The loop keyword gives us an infinite loop.",
-    ]
-    .join("\n");
-
-    let finalized = finalize_markdown_output_with_options(
-        &markdown,
-        true,
-        45,
-        FinalizeMarkdownOptions {
-            compact_for_ai: false,
-            large_document_scale: false,
-        },
-    );
-
-    assert!(finalized.contains("# 2 Getting Started"), "{finalized}");
-    assert!(
-        finalized.contains("This chapter sets up the toolchain and walks through a first program."),
-        "{finalized}"
-    );
-    assert!(
-        finalized.contains("## The loop keyword gives us an infinite loop."),
-        "{finalized}"
-    );
-    assert!(!finalized.contains("## Page 57"));
-}
-
-#[test]
 fn finalize_markdown_output_does_not_merge_short_code_fragments_across_blocks() {
     let markdown = [
         "\"fmt\"",
@@ -2008,26 +1943,6 @@ fn sentence_fragments_guessed_as_code_are_unfenced() {
 }
 
 #[test]
-fn an_unfenced_title_line_joins_the_heading_it_continues() {
-    let rendered = render_code_block(&["Python PDF"], false);
-    let document = format!("# Architecture Patterns with\n\n{rendered}\n\n## Jane Example\n");
-    let finalized = finalize_markdown_output_with_options(
-        &document,
-        false,
-        45,
-        FinalizeMarkdownOptions {
-            compact_for_ai: false,
-            large_document_scale: false,
-        },
-    );
-    assert!(
-        finalized.starts_with("# Architecture Patterns with Python"),
-        "{finalized}"
-    );
-    assert!(finalized.contains("## Jane Example"), "{finalized}");
-}
-
-#[test]
 fn guessed_code_sheds_a_prose_tail() {
     let rendered = render_code_block(
         &[
@@ -2217,24 +2132,6 @@ fn unfenced_labels_cannot_turn_into_headings() {
 }
 
 #[test]
-fn heading_passes_keep_code_indentation_after_a_blank_line() {
-    let markdown =
-        "# Title\n\nIntro text here.\n\n```python\ndef f():\n    x = 1\n\n    return x\n```";
-    let passes: [fn(&str) -> String; 3] = [
-        |text| heading_repair::repair_markdown_heading_word_continuations(text, &[]),
-        heading_repair::merge_leading_plain_title_continuation,
-        heading_repair::compact_false_tabular_heading_runs,
-    ];
-    for pass in passes {
-        assert!(
-            pass(markdown).contains("\n    return x\n"),
-            "{}",
-            pass(markdown)
-        );
-    }
-}
-
-#[test]
 fn paragraphs_split_at_a_blank_keep_their_word_boundary() {
     let merged = merge_fragmented_plain_markdown_blocks("We can\n\nuse this approach to parse it.");
     assert!(!merged.contains("canuse"), "{merged}");
@@ -2253,18 +2150,6 @@ fn acronyms_are_not_roman_page_numbers() {
 fn compact_mode_keeps_two_tables_apart() {
     let markdown = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| X | Y |\n| --- | --- |\n| 3 | 4 |";
     assert!(compact_markdown_for_ai(markdown).contains("| 1 | 2 |\n\n| X | Y |"));
-}
-
-#[test]
-fn options_and_numbers_are_not_fused_bullets() {
-    assert_eq!(
-        normalize_fused_markdown_bullet_lines("-v, --verbose Print more"),
-        "-v, --verbose Print more"
-    );
-    assert_eq!(
-        normalize_fused_markdown_bullet_lines("-5 °C overnight"),
-        "-5 °C overnight"
-    );
 }
 
 #[test]
@@ -2316,47 +2201,6 @@ When I started this project, nothing worked at all.";
 }
 
 #[test]
-fn a_bookmark_title_rejoins_a_heading_split_from_its_last_word() {
-    let markdown = "# 3 Getting
-
-Started This chapter covers the toolchain and the compiler.";
-    let options = FinalizeMarkdownOptions::default();
-    let without = finalize_markdown_output_with_titles(markdown, false, 45, options, &[]);
-    assert!(
-        without.starts_with(
-            "# 3 Getting
-"
-        ),
-        "{without}"
-    );
-    let titles = ["3 Getting Started".to_string()];
-    let with = finalize_markdown_output_with_titles(markdown, false, 45, options, &titles);
-    assert!(
-        with.starts_with(
-            "# 3 Getting Started
-"
-        ),
-        "{with}"
-    );
-    assert!(with.contains("This chapter covers"), "{with}");
-}
-
-#[test]
-fn a_heading_ending_in_a_preposition_takes_the_next_word() {
-    let markdown = "# 4 Introduction to
-
-Parsers This chapter builds a small parser by hand.";
-    let finalized = finalize_markdown_output(markdown, false, 45);
-    assert!(
-        finalized.starts_with(
-            "# 4 Introduction to Parsers
-"
-        ),
-        "{finalized}"
-    );
-}
-
-#[test]
 fn a_running_header_with_a_page_number_is_dropped_after_its_section_heading() {
     let markdown = [
         "### Targeted Testing",
@@ -2385,4 +2229,19 @@ fn a_numbered_bold_lead_becomes_a_heading_before_a_carried_over_sentence() {
     assert!(promoted.contains("they had no plans yet."), "{promoted}");
     let kept = heading_repair::promote_bold_heading_leads("**Rust** is a systems language.");
     assert_eq!(kept, "**Rust** is a systems language.");
+}
+
+#[test]
+fn code_that_shows_a_fence_is_wrapped_in_a_longer_one() {
+    let block = render_code_block(&["```js", "const total = items.length;", "```"], true);
+    let markdown = format!("Before the listing.\n\n{block}\nAfter the listing.");
+    let finalized = finalize_markdown_output(&markdown, false, 45);
+    assert!(
+        finalized.contains("````\n```js\nconst total = items.length;\n```\n````\n"),
+        "{finalized}"
+    );
+    assert!(
+        finalized.ends_with("````\n\nAfter the listing."),
+        "{finalized}"
+    );
 }

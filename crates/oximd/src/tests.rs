@@ -21,48 +21,7 @@ fn temp_output_dir(prefix: &str) -> PathBuf {
 }
 
 fn base_args() -> Args {
-    Args {
-        input: None,
-        output: None,
-        batch: false,
-        workers: 1,
-        no_cache: false,
-        verbose: false,
-        ocr: "off".to_string(),
-        ocr_backend: "auto".to_string(),
-        ocr_language: None,
-        tesseract_data_dir: None,
-        mode: None,
-        profile: None,
-        content_mode: None,
-        preview_only: false,
-        caps_to_headings: true,
-        _no_caps_to_headings: false,
-        defragment_short: true,
-        _no_defragment_short: false,
-        heading_size_ratio: 1.15,
-        orphan_max_len: 45,
-        remove_headers_footers: true,
-        _no_remove_headers_footers: false,
-        insert_page_breaks: false,
-        export_images: false,
-        export_json: false,
-        export_chunks: false,
-        export_audit: false,
-        strict_quality: false,
-        quality_notice: false,
-        strict_embed: false,
-        ai_rag: false,
-        chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
-        chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
-        no_chunk_merge_peers: false,
-        password: None,
-        clear_cache: false,
-        setup: false,
-        ocr_doctor: false,
-        audit: false,
-        layout_inspect: false,
-    }
+    Args::try_parse_from(["oximd"]).expect("default args")
 }
 
 #[test]
@@ -135,6 +94,37 @@ fn build_cli_options_applies_tesseract_language_options() {
     let options = build_cli_options(&args).expect("options");
     assert_eq!(options.ocr_language.as_deref(), Some("chi_sim+eng"));
     assert_eq!(options.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
+}
+
+#[test]
+fn an_unknown_mode_names_the_valid_choices() {
+    let mut args = base_args();
+    args.mode = Some("xyz".to_string());
+
+    let err = build_cli_options(&args).expect_err("unknown mode");
+
+    assert!(err.contains("invalid mode 'xyz'"), "{err}");
+    assert!(err.contains("clean"), "{err}");
+}
+
+#[test]
+fn batch_outputs_of_documents_sharing_a_name_do_not_collide() {
+    let inputs = [
+        PathBuf::from("in/report.pdf"),
+        PathBuf::from("in/Report.epub"),
+        PathBuf::from("in/notes.html"),
+    ];
+
+    let outputs = batch_output_paths(&inputs, Path::new("out"));
+
+    assert_eq!(
+        outputs,
+        [
+            PathBuf::from("out/report.pdf.md"),
+            PathBuf::from("out/Report.epub.md"),
+            PathBuf::from("out/notes.md"),
+        ]
+    );
 }
 
 #[test]

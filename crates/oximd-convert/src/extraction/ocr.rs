@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use oximd_core::{
-    Error, StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord,
-};
+use oximd_core::{Error, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord};
 use oximd_document::{
     render_pdf_pages_to_png_for_ocr as render_pdf_pages_to_png_for_ocr_crate,
     render_pdf_selected_pages_to_png_for_ocr as render_pdf_selected_pages_to_png_for_ocr_crate,
@@ -80,7 +78,7 @@ pub(crate) fn extract_tesseract_document_from_pdf_path(
     pdf_password: Option<&str>,
     tmpdir: &Path,
     options: TesseractExtractionOptions<'_>,
-) -> Result<Vec<Vec<StructuredBlockInput>>, Error> {
+) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
     let limit = if options.preview_only { 3 } else { usize::MAX };
     let dpi = if options.preview_only { 200 } else { 300 };
     let image_jobs =
@@ -91,7 +89,7 @@ pub(crate) fn extract_tesseract_document_from_pdf_path(
         .map(|(page_index, image_path)| {
             let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
             let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
-            Ok::<(usize, Vec<StructuredBlockInput>), Error>((page_index, page_struct))
+            Ok::<(usize, Vec<StructuredBlockRecord>), Error>((page_index, page_struct))
         })
         .collect::<Result<Vec<_>, Error>>()?;
     page_results.sort_by_key(|(page_index, _)| *page_index);
@@ -107,7 +105,7 @@ pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
     page_indexes: &[usize],
     tmpdir: &Path,
     options: TesseractExtractionOptions<'_>,
-) -> Result<Vec<(usize, Vec<StructuredBlockInput>)>, Error> {
+) -> Result<Vec<(usize, Vec<StructuredBlockRecord>)>, Error> {
     let dpi = if options.preview_only { 200 } else { 300 };
     let image_jobs = render_pdf_selected_pages_to_png_for_ocr_crate(
         input_pdf,
@@ -122,14 +120,14 @@ pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
         .map(|(page_index, image_path)| {
             let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
             let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
-            Ok::<(usize, Vec<StructuredBlockInput>), Error>((page_index, page_struct))
+            Ok::<(usize, Vec<StructuredBlockRecord>), Error>((page_index, page_struct))
         })
         .collect::<Result<Vec<_>, Error>>()?;
     page_results.sort_by_key(|(page_index, _)| *page_index);
     Ok(page_results)
 }
 
-pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>, Vec<f64>) {
+pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>, Vec<f64>) {
     let mut lines = tsv.lines();
     let Some(header) = lines.next() else {
         return (Vec::new(), Vec::new());
@@ -206,21 +204,18 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>,
         }
         if current_block_num != Some(block_num) {
             if !native_lines.is_empty() {
-                page.push(
-                    StructuredBlockRecord {
-                        index: block_index,
-                        text: raw_lines.join("\n").trim().to_string(),
-                        raw_lines: std::mem::take(&mut raw_lines),
-                        line_sizes: std::mem::take(&mut line_sizes),
-                        lines: std::mem::take(&mut native_lines),
-                        bbox: None,
-                        table_grid: None,
-                        table_type: None,
-                        table_score: 0.0,
-                        semantic_role: None,
-                    }
-                    .to_wire(),
-                );
+                page.push(StructuredBlockRecord {
+                    index: block_index,
+                    text: raw_lines.join("\n").trim().to_string(),
+                    raw_lines: std::mem::take(&mut raw_lines),
+                    line_sizes: std::mem::take(&mut line_sizes),
+                    lines: std::mem::take(&mut native_lines),
+                    bbox: None,
+                    table_grid: None,
+                    table_type: None,
+                    table_score: 0.0,
+                    semantic_role: None,
+                });
                 block_index += 1;
             }
             current_block_num = Some(block_num);
@@ -243,21 +238,18 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockInput>,
         });
     }
     if !native_lines.is_empty() {
-        page.push(
-            StructuredBlockRecord {
-                index: block_index,
-                text: raw_lines.join("\n").trim().to_string(),
-                raw_lines,
-                line_sizes,
-                lines: native_lines,
-                bbox: None,
-                table_grid: None,
-                table_type: None,
-                table_score: 0.0,
-                semantic_role: None,
-            }
-            .to_wire(),
-        );
+        page.push(StructuredBlockRecord {
+            index: block_index,
+            text: raw_lines.join("\n").trim().to_string(),
+            raw_lines,
+            line_sizes,
+            lines: native_lines,
+            bbox: None,
+            table_grid: None,
+            table_type: None,
+            table_score: 0.0,
+            semantic_role: None,
+        });
     }
     (page, page_sizes)
 }

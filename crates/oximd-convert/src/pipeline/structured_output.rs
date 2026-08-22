@@ -22,9 +22,8 @@ use super::{outline_hierarchy, tagged_roles};
 use oximd_core::{
     BlockKind, CompiledStructuredArtifacts, Error, StructuredBlockOut, StructuredBlockRecord,
     StructuredDocumentOut, StructuredLineOut, StructuredLineRecord, StructuredMetadataOut,
-    StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord, StructuredPlanItem,
-    StructuredPlanPages, StructuredSpanOut, StructuredSpanRecord, StructuredTableOut,
-    compute_readiness_score,
+    StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord, StructuredSpanOut,
+    StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
 };
 use oximd_markdown::render_structured_payload_markdown as render_structured_payload_markdown_crate;
 use oximd_structured::build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate;
@@ -73,6 +72,20 @@ fn weighted_median_size(mut sized: Vec<(f64, usize)>) -> Option<f64> {
         .map(|(size, _)| size)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PlannedBlock {
+    pub(super) kind: BlockKind,
+    pub(super) heading_level: Option<usize>,
+    pub(super) heading_text: Option<String>,
+    pub(super) heading_line_count: usize,
+    pub(super) section_path: Vec<String>,
+    pub(super) section_title: Option<String>,
+    pub(super) section_level: Option<usize>,
+    pub(super) heading_source: Option<&'static str>,
+}
+
+pub(super) type DocumentPlan = Vec<Vec<PlannedBlock>>;
+
 pub(super) fn structured_plan_from_records_with_flags(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
@@ -80,7 +93,7 @@ pub(super) fn structured_plan_from_records_with_flags(
     heading_size_ratio: f64,
     caps_to_headings: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
-) -> (StructuredPlanPages, bool) {
+) -> (DocumentPlan, bool) {
     let oximd_structured::SizeProfile {
         body_size: profile_body_size,
         heading_sizes: profile_heading_sizes,
@@ -280,18 +293,16 @@ pub(super) fn structured_plan_from_records_with_flags(
             let section_title = section_stack.last().map(|(_, title, _)| title.clone());
             let section_level = section_stack.last().map(|(level, _, _)| *level);
 
-            planned_page.push((
-                block.index,
-                semantics.kind,
-                semantics.heading_level,
-                semantics.heading_text,
-                semantics.heading_line_count,
+            planned_page.push(PlannedBlock {
+                kind: semantics.kind,
+                heading_level: semantics.heading_level,
+                heading_text: semantics.heading_text,
+                heading_line_count: semantics.heading_line_count,
                 section_path,
                 section_title,
                 section_level,
-                semantics.heading_source.map(|source| source.to_string()),
-                Some(region_for_semantics_kind(semantics.kind).to_string()),
-            ));
+                heading_source: semantics.heading_source,
+            });
         }
 
         planned_pages.push(planned_page);
@@ -303,10 +314,9 @@ pub(super) fn structured_plan_from_records_with_flags(
 pub(super) fn build_structured_block_output_records(
     page_index: usize,
     block: &StructuredBlockRecord,
-    plan_item: &StructuredPlanItem,
+    plan_item: &PlannedBlock,
 ) -> Result<StructuredBlockOut, Error> {
-    let (
-        _,
+    let PlannedBlock {
         kind,
         heading_level,
         heading_text,
@@ -315,8 +325,7 @@ pub(super) fn build_structured_block_output_records(
         section_title,
         section_level,
         heading_source,
-        region,
-    ) = plan_item;
+    } = plan_item;
 
     let mut line_outputs: Vec<StructuredLineOut> = block
         .lines
@@ -388,9 +397,7 @@ pub(super) fn build_structured_block_output_records(
         }
     }
 
-    let region = region
-        .clone()
-        .unwrap_or_else(|| region_for_semantics_kind(*kind).to_string());
+    let region = region_for_semantics_kind(*kind).to_string();
 
     Ok(StructuredBlockOut {
         id: format!("p{}-b{}", page_index + 1, block.index + 1),
@@ -415,7 +422,7 @@ pub(super) fn build_structured_block_output_records(
         section_title: section_title.clone(),
         section_level: *section_level,
         semantic_role: Some(kind.as_str().to_string()),
-        heading_source: heading_source.clone(),
+        heading_source: heading_source.map(str::to_string),
         region: Some(region),
     })
 }
@@ -668,10 +675,10 @@ pub(super) fn render_document_markdown_records_with_flags(
                 let Some(plan_item) = page_plan.and_then(|items| items.get(item_index)) else {
                     continue;
                 };
-                let heading_override = if plan_item.1 == BlockKind::Heading {
-                    plan_item.3.as_ref().map(|title| {
+                let heading_override = if plan_item.kind == BlockKind::Heading {
+                    plan_item.heading_text.as_ref().map(|title| {
                         let size = block.line_sizes.first().copied().unwrap_or(12.0);
-                        let tail_start = match plan_item.4 {
+                        let tail_start = match plan_item.heading_line_count {
                             0 => block.lines.len(),
                             count => count.min(block.lines.len()),
                         };
@@ -698,18 +705,18 @@ pub(super) fn render_document_markdown_records_with_flags(
                     .as_deref()
                     .unwrap_or(block.lines.as_slice());
                 let reconciled_lines = if heading_override.is_none() {
-                    reconcile_structured_lines_for_render(render_lines, plan_item.1)
+                    reconcile_structured_lines_for_render(render_lines, plan_item.kind)
                 } else {
                     None
                 };
                 let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
                 lines.extend(render_structured_payload_markdown_crate(
-                    plan_item.1,
-                    plan_item.2,
+                    plan_item.kind,
+                    plan_item.heading_level,
                     if heading_override.is_some() {
                         1
                     } else {
-                        plan_item.4
+                        plan_item.heading_line_count
                     },
                     render_lines,
                     block.table_grid.as_ref(),

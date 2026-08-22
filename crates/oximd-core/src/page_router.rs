@@ -1,17 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-pub const PAGE_ROUTER_SCHEMA_VERSION: &str = "oximd.page_router.v1";
+const PAGE_ROUTER_SCHEMA_VERSION: &str = "oximd.page_router.v1";
 
-pub const REASON_BLANK_PAGE: &str = "blank_page";
-pub const REASON_HAS_IMAGES_NO_TEXT: &str = "has_images_no_text";
-pub const REASON_LOW_DENSITY: &str = "low_density";
-pub const REASON_REPLACEMENT_CHARS: &str = "replacement_chars";
-pub const REASON_SUSPICIOUS_ENCODING: &str = "suspicious_encoding";
-pub const REASON_NEEDS_OCR_HINT: &str = "needs_ocr_hint";
-pub const REASON_TABLEY_SKIP: &str = "tabley_skip_ocr";
-pub const REASON_NATIVE_CLEAN: &str = "native_clean";
-pub const REASON_MIXED_CONTENT: &str = "mixed_content";
-pub const REASON_LOW_CONFIDENCE: &str = "low_confidence";
+const REASON_BLANK_PAGE: &str = "blank_page";
+const REASON_HAS_IMAGES_NO_TEXT: &str = "has_images_no_text";
+const REASON_LOW_DENSITY: &str = "low_density";
+const REASON_REPLACEMENT_CHARS: &str = "replacement_chars";
+const REASON_SUSPICIOUS_ENCODING: &str = "suspicious_encoding";
+const REASON_NEEDS_OCR_HINT: &str = "needs_ocr_hint";
+const REASON_TABLEY_SKIP: &str = "tabley_skip_ocr";
+const REASON_NATIVE_CLEAN: &str = "native_clean";
+const REASON_MIXED_CONTENT: &str = "mixed_content";
+const REASON_LOW_CONFIDENCE: &str = "low_confidence";
 pub const REASON_FORCE_PAGE_UNRESOLVED: &str = "force_page_unresolved";
 
 const BLANK_TEXT_CHARS: usize = 0;
@@ -124,7 +124,7 @@ impl PageRouterAuditOut {
     }
 }
 
-pub fn classify_page(page: usize, signals: &PageRouteSignals) -> PageRouteOut {
+fn classify_page(page: usize, signals: &PageRouteSignals) -> PageRouteOut {
     if signals.text_chars == BLANK_TEXT_CHARS && signals.image_op_count == 0 {
         if signals.needs_ocr_hint {
             return route(
@@ -268,7 +268,7 @@ fn shows_page_sized_images(signals: &PageRouteSignals) -> bool {
     }
 }
 
-pub fn signals_from_page_audit(page: &crate::PageAudit) -> PageRouteSignals {
+fn signals_from_page_audit(page: &crate::PageAudit) -> PageRouteSignals {
     PageRouteSignals {
         text_chars: page.text_chars,
         text_density: page.text_density,

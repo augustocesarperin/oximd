@@ -6,11 +6,14 @@ use oximd_core::Error;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
-fn extract_stream(stream: &[u8]) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+fn extract_stream(stream: &[u8]) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     extract_stream_pages(stream, 1)
 }
 
-fn extract_stream_pages(stream: &[u8], count: usize) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+fn extract_stream_pages(
+    stream: &[u8],
+    count: usize,
+) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     extract_stream_with_page_boxes(
         stream,
         count,
@@ -24,7 +27,7 @@ fn extract_stream_with_page_boxes(
     count: usize,
     page_boxes: Vec<(&str, Vec<Object>)>,
     inherited_boxes: Vec<(&str, Vec<Object>)>,
-) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     let mut doc = Document::with_version("1.7");
     let pages = doc.new_object_id();
     let font = doc.add_object(dictionary! {
@@ -86,7 +89,7 @@ fn extract_stream_with_page_boxes(
     extract_saved(doc, count)
 }
 
-fn extract_saved(mut doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+fn extract_saved(mut doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     let path = std::env::temp_dir().join(format!(
         "oximd-contract-audit-{}-{}.pdf",
         std::process::id(),
@@ -104,11 +107,11 @@ fn extract_saved(mut doc: Document, count: usize) -> Vec<Vec<oximd_core::Structu
     result.unwrap()
 }
 
-fn text_of(pages: Vec<Vec<oximd_core::StructuredBlockInput>>) -> String {
+fn text_of(pages: Vec<Vec<oximd_core::StructuredBlockRecord>>) -> String {
     pages
         .into_iter()
         .flatten()
-        .map(|block| block.1)
+        .map(|block| block.text)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -117,10 +120,9 @@ fn rect(values: [i64; 4]) -> Vec<Object> {
     values.into_iter().map(Object::Integer).collect()
 }
 
-fn block_y_extent(block: &oximd_core::StructuredBlockInput) -> (String, f64, f64) {
-    let record = oximd_core::StructuredBlockRecord::from_wire(block);
-    let (_, top, _, bottom) = record.bbox.expect("native blocks carry a bbox");
-    (record.text, top, bottom)
+fn block_y_extent(block: &oximd_core::StructuredBlockRecord) -> (String, f64, f64) {
+    let (_, top, _, bottom) = block.bbox.expect("native blocks carry a bbox");
+    (block.text.clone(), top, bottom)
 }
 
 #[test]
@@ -189,7 +191,7 @@ fn audit_snapshot_control_visible_text() {
 fn ai_structure_preserves_span_geometry_style_and_spacing() {
     let pages =
         extract_stream(b"BT /F1 12 Tf 40 700 Td [(fi) 0 (delity) -500] TJ /F2 12 Tf (word) Tj ET");
-    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let block = &pages[0][0];
     assert_eq!(block.text, "fidelity word");
     let spans = &block.lines[0].spans;
     assert_eq!(spans.len(), 3);
@@ -209,8 +211,39 @@ fn ai_structure_separates_heading_and_keeps_wrapped_prose() {
         b"BT /F2 18 Tf 40 700 Td (Overview) Tj /F1 12 Tf 0 -18 Td (First prose line) Tj 0 -14 Td (continues here.) Tj ET",
     );
     assert_eq!(pages[0].len(), 2);
-    assert_eq!(pages[0][0].1, "Overview");
-    assert_eq!(pages[0][1].1, "First prose line\ncontinues here.");
+    assert_eq!(pages[0][0].text, "Overview");
+    assert_eq!(pages[0][1].text, "First prose line\ncontinues here.");
+}
+
+#[test]
+fn a_raised_note_mark_stays_in_its_line() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (The rule is stated in the next) Tj 0 -14 Td (chapter of this book.) Tj /F1 7 Tf 5 Ts (4) Tj /F1 12 Tf 0 Ts ( It holds) Tj 0 -14 Td (for every case we meet.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1, "{:?}", pages[0]);
+    let lines: Vec<&str> = pages[0][0].text.lines().collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[1].starts_with("chapter of this book.4"), "{lines:?}");
+}
+
+#[test]
+fn a_lowered_index_stays_in_its_line() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (Each value x) Tj /F1 7 Tf -3 Ts (i) Tj /F1 12 Tf 0 Ts ( is read once,) Tj 0 -14 Td (then stored for later use.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1, "{:?}", pages[0]);
+    let lines: Vec<&str> = pages[0][0].text.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("Each value xi"), "{lines:?}");
+}
+
+#[test]
+fn a_note_label_at_the_start_of_a_line_is_not_a_script_mark() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (Body text closes the page.) Tj ET BT /F1 7 Tf 40 680 Td (4) Tj /F1 10 Tf -4 Ts ( The note explains the claim.) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(!text.contains("4The"), "{text}");
 }
 
 #[test]
@@ -219,14 +252,14 @@ fn ai_structure_blank_pdf_lines_separate_paragraphs() {
         b"BT /F1 12 Tf 14 TL 40 700 Td (First paragraph.) Tj T* ( ) Tj T* (Second paragraph.) Tj ET",
     );
     assert_eq!(pages[0].len(), 2);
-    assert_eq!(pages[0][0].1, "First paragraph.");
-    assert_eq!(pages[0][1].1, "Second paragraph.");
+    assert_eq!(pages[0][0].text, "First paragraph.");
+    assert_eq!(pages[0][1].text, "Second paragraph.");
 }
 
 #[test]
 fn ai_structure_preserves_monospace_and_italic_font() {
     let pages = extract_stream(b"BT /F3 12 Tf 40 700 Td (let n = 42;) Tj ET");
-    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let block = &pages[0][0];
     assert!(
         block.lines[0]
             .spans
@@ -250,13 +283,13 @@ fn ai_structure_tables_preserve_surrounding_text_without_duplicates() {
     );
     let output = crate::apply_tables_to_page(&pages[0], &tables);
     assert_eq!(output.len(), 3);
-    assert_eq!(output[0].1, "Before table.");
-    assert!(output[1].6.is_some());
-    assert_eq!(output[2].1, "After table.");
+    assert_eq!(output[0].text, "Before table.");
+    assert!(output[1].table_grid.is_some());
+    assert_eq!(output[2].text, "After table.");
     assert_eq!(
         output
             .iter()
-            .map(|block| block.1.as_str())
+            .map(|block| block.text.as_str())
             .collect::<String>()
             .matches("Alpha")
             .count(),
@@ -303,16 +336,16 @@ fn ai_structure_indented_paragraphs_are_not_a_page_wide_table() {
 fn standard_14_font_without_widths_uses_builtin_metrics() {
     let pages =
         extract_stream(b"BT /F4 10 Tf 40 700 Td (Hello) Tj ET BT /F5 10 Tf 40 600 Td (Wide) Tj ET");
-    let first = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
-    let second = oximd_core::StructuredBlockRecord::from_wire(&pages[0][1]);
+    let first = &pages[0][0];
+    let second = &pages[0][1];
     let end_x = |block: &oximd_core::StructuredBlockRecord| block.lines[0].spans[0].bbox.unwrap().2;
     assert!(
-        (end_x(&first) - 62.78).abs() < 0.01,
+        (end_x(first) - 62.78).abs() < 0.01,
         "{:?}",
         first.lines[0].spans
     );
     assert!(
-        (end_x(&second) - 62.78).abs() < 0.01,
+        (end_x(second) - 62.78).abs() < 0.01,
         "{:?}",
         second.lines[0].spans
     );
@@ -328,7 +361,7 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
           -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj \
           -280 -100 Td (Outro.) Tj ET",
     );
-    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
@@ -338,7 +371,7 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
             "Outro.",
         ]
     );
-    let right = oximd_core::StructuredBlockRecord::from_wire(&pages[0][2]);
+    let right = &pages[0][2];
     assert_eq!(right.bbox.unwrap().0, 320.0);
 }
 
@@ -350,7 +383,7 @@ fn headings_side_by_side_over_two_columns_stay_with_their_column() {
           -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
           -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
     );
-    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
@@ -370,7 +403,7 @@ fn a_sidebar_set_a_little_lower_keeps_its_own_lines() {
           BT /F1 10 Tf 30 696 Td (Sidebars carry) Tj 0 -14 Td (shorter notes) Tj \
           0 -14 Td (alongside the) Tj 0 -14 Td (running text.) Tj ET",
     );
-    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
@@ -390,7 +423,7 @@ fn a_narrow_gutter_still_separates_columns() {
           -131 -12 Td (Left six gamma words here) Tj 131 0 Td (Right six gamma words here) Tj \
           -131 -12 Td (Left ten delta words here) Tj 131 0 Td (Right ten delta words) Tj ET",
     );
-    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
@@ -456,7 +489,7 @@ fn single_wide_gap_line_is_not_split_into_columns() {
     );
     assert_eq!(pages[0].len(), 1);
     assert_eq!(
-        pages[0][0].1,
+        pages[0][0].text,
         "Some words on the left. Some words on the right."
     );
 }
@@ -481,14 +514,14 @@ fn audit_snapshot_actualtext_utf16be() {
 fn audit_snapshot_q_restores_font_size() {
     let input = b"BT /F1 12 Tf 40 700 Td (a) Tj q /F1 24 Tf (b) Tj Q (c) Tj ET";
     let pages = extract_stream(input);
-    assert_eq!(pages[0][0].5.unwrap().2, 64.0);
+    assert_eq!(pages[0][0].bbox.unwrap().2, 64.0);
 }
 
 #[test]
 fn actualtext_survives_nested_content_and_preserves_text_advance() {
     let input = b"BT /F1 12 Tf 40 700 Td /Span << /ActualText (AB) >> BDC (a) Tj /Span BMC (b) Tj EMC EMC (c) Tj ET";
     let pages = extract_stream(input);
-    assert_eq!(pages[0][0].5.unwrap().2, 58.0);
+    assert_eq!(pages[0][0].bbox.unwrap().2, 58.0);
     assert_eq!(text_of(pages).replace(' ', ""), "ABc");
 }
 
@@ -506,7 +539,7 @@ fn parallel_and_serial_extraction_preserve_all_pages() {
     let serial = serial_pool.install(|| extract_stream_pages(input, 25));
     let parallel = parallel_pool.install(|| extract_stream_pages(input, 25));
     assert_eq!(serial.len(), 25);
-    assert!(serial.iter().all(|page| page[0].1 == "parallel page"));
+    assert!(serial.iter().all(|page| page[0].text == "parallel page"));
     assert_eq!(serial, parallel);
 }
 
@@ -574,11 +607,11 @@ fn inline_image_markers_inside_strings_are_text() {
     );
 }
 
-fn table_grids(pages: &[Vec<oximd_core::StructuredBlockInput>]) -> Vec<Vec<Vec<String>>> {
+fn table_grids(pages: &[Vec<oximd_core::StructuredBlockRecord>]) -> Vec<Vec<Vec<String>>> {
     pages
         .iter()
         .flatten()
-        .filter_map(|block| oximd_core::StructuredBlockRecord::from_wire(block).table_grid)
+        .filter_map(|block| block.table_grid.clone())
         .collect()
 }
 
@@ -607,10 +640,7 @@ fn ruled_grid_becomes_a_table_in_reading_order() {
             ["Pear", "5", "0.80"],
         ])]
     );
-    let texts: Vec<String> = pages[0]
-        .iter()
-        .map(|block| oximd_core::StructuredBlockRecord::from_wire(block).text)
-        .collect();
+    let texts: Vec<String> = pages[0].iter().map(|block| block.text.clone()).collect();
     assert_eq!(texts.first().map(String::as_str), Some("Prices this week."));
     assert_eq!(
         texts.last().map(String::as_str),
@@ -692,7 +722,7 @@ fn single_page_document(
 fn extract_page_with_resources(
     resources: impl FnOnce(&mut Document) -> lopdf::Dictionary,
     content: &[u8],
-) -> Vec<Vec<oximd_core::StructuredBlockInput>> {
+) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     extract_saved(single_page_document(resources, content).0, 1)
 }
 
@@ -740,7 +770,7 @@ fn form_xobject_uses_its_own_fonts_and_matrix() {
         |doc| dictionary! { "XObject" => dictionary! { "Fm1" => doc.add_object(form) } },
         b"q /Fm1 Do Q",
     );
-    let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let record = &pages[0][0];
     assert_eq!(record.text, "Inside the form.");
     assert_eq!(record.bbox.map(|bbox| bbox.0), Some(100.0));
 }
@@ -789,7 +819,7 @@ fn missing_xobject_does_not_lose_the_page() {
 fn text_matrix_scale_sets_the_font_size() {
     let pages =
         extract_stream(b"BT /F1 1 Tf 12 0 0 12 72 700 Tm [(Ker)-30(ning)-250(works)] TJ ET");
-    let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let record = &pages[0][0];
     assert_eq!(record.text, "Kerning works");
     assert_eq!(record.line_sizes, vec![12.0]);
 }
@@ -797,7 +827,7 @@ fn text_matrix_scale_sets_the_font_size() {
 #[test]
 fn current_transformation_scale_sets_the_font_size() {
     let pages = extract_stream(b"q 2 0 0 2 0 0 cm BT /F1 5 Tf 36 350 Td (Scaled) Tj ET Q");
-    let record = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let record = &pages[0][0];
     assert_eq!(record.line_sizes, vec![10.0]);
     assert_eq!(record.bbox.map(|bbox| bbox.3 - bbox.1), Some(10.0));
 }
@@ -987,7 +1017,7 @@ fn monospace_flags(font: lopdf::Dictionary, text: &[u8]) -> Vec<bool> {
         move |_| dictionary! { "Font" => dictionary! { "F1" => font } },
         &content,
     );
-    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let block = &pages[0][0];
     block.lines[0]
         .spans
         .iter()
@@ -1016,18 +1046,18 @@ fn monospace_runs_of_spaces_keep_code_indentation() {
     let pages = extract_stream(
         b"BT /F3 10 Tf 12 TL 72 700 Td (fn main() {) Tj T* (    let x = 1;) Tj T* (}) Tj ET",
     );
-    let block = oximd_core::StructuredBlockRecord::from_wire(&pages[0][0]);
+    let block = &pages[0][0];
     assert_eq!(block.raw_lines, ["fn main() {", "    let x = 1;", "}"]);
 }
 
 #[test]
 fn proportional_runs_of_spaces_collapse() {
     let pages = extract_stream(b"BT /F4 10 Tf 72 700 Td (wide    gap) Tj ET");
-    assert_eq!(pages[0][0].1, "wide gap");
+    assert_eq!(pages[0][0].text, "wide gap");
 }
 
-fn block_texts(pages: &[Vec<oximd_core::StructuredBlockInput>]) -> Vec<String> {
-    pages[0].iter().map(|block| block.1.clone()).collect()
+fn block_texts(pages: &[Vec<oximd_core::StructuredBlockRecord>]) -> Vec<String> {
+    pages[0].iter().map(|block| block.text.clone()).collect()
 }
 
 #[test]
@@ -1078,7 +1108,7 @@ fn a_wider_gap_after_a_finished_sentence_starts_a_paragraph() {
           0 -12 Td (after a little space) Tj 0 -12 Td (and goes on) Tj 0 -12 Td (to the end.) Tj ET",
     );
     assert_eq!(pages[0].len(), 2);
-    assert!(pages[0][1].1.starts_with("The next one begins"));
+    assert!(pages[0][1].text.starts_with("The next one begins"));
 }
 
 #[test]
@@ -1115,7 +1145,7 @@ fn a_listing_keeps_its_blank_lines_in_one_block() {
     let blocks = &pages[0];
     assert_eq!(blocks.len(), 1);
     assert_eq!(
-        blocks[0].2,
+        blocks[0].raw_lines,
         vec!["int total;", "int count;", "", "total = 0;", "count = 0;"]
     );
 }
@@ -1262,7 +1292,7 @@ fn tagged_elements_split_blocks_and_carry_their_role_through_the_role_map() {
     let blocks: Vec<(String, Option<String>)> = extract_saved(doc, 1)
         .into_iter()
         .flatten()
-        .map(|block| (block.1, block.9))
+        .map(|block| (block.text, block.semantic_role))
         .collect();
     assert_eq!(
         blocks,
@@ -1342,7 +1372,7 @@ fn a_heading_in_small_capitals_is_not_merged_into_the_paragraph_below() {
         b"BT /F1 14 Tf 72 740 Td (3. R) Tj /F1 11 Tf (ESULTS AND ) Tj /F1 14 Tf (F) Tj /F1 11 Tf (INDINGS) Tj ET \
           BT /F1 11 Tf 72 716 Td (Partners were asked to describe what changed.) Tj ET",
     );
-    let texts: Vec<&str> = pages[0].iter().map(|block| block.1.as_str()).collect();
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![

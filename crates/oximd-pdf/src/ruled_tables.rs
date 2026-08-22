@@ -885,19 +885,18 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
         }
         cells[row][col].push(piece);
     }
-    let grid: Vec<Vec<String>> = cells
-        .into_iter()
-        .map(|row| row.into_iter().map(cell_text).collect())
-        .collect();
-    let keep_cols: Vec<usize> = (0..cols)
-        .filter(|&col| grid.iter().any(|row| !row[col].is_empty()))
-        .collect();
-    let grid: Vec<Vec<String>> = grid
-        .into_iter()
+    let ruled_bands = cells
+        .iter()
         .filter(|row| row.iter().any(|cell| !cell.is_empty()))
-        .map(|row| keep_cols.iter().map(|&col| row[col].clone()).collect())
+        .count();
+    let split_cells: Vec<Vec<Vec<&TextPiece>>> = cells
+        .iter()
+        .cloned()
+        .flat_map(|row| split_unruled_rows(row, ruled_bands))
         .collect();
-    let cells_total = grid.len() * keep_cols.len();
+    let grid = text_grid(cells, cols);
+    let columns = grid.first().map_or(0, Vec::len);
+    let cells_total = grid.len() * columns;
     let filled = grid
         .iter()
         .flatten()
@@ -908,19 +907,91 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
         .iter()
         .filter(|row| row.iter().filter(|cell| !cell.is_empty()).count() >= 2)
         .count();
-    let fullest_column = (0..keep_cols.len())
+    let fullest_column = (0..columns)
         .map(|col| grid.iter().filter(|row| !row[col].is_empty()).count())
         .max()
         .unwrap_or(0);
     let columns_are_real = multi_cell_rows * 4 >= grid.len() || fullest_column * 3 > grid.len() * 2;
     let cells_hold_the_text = crossing as f64 <= placed as f64 * MAX_CROSSING_SHARE;
-    (cells_hold_the_text && columns_are_real && grid.len() >= 2 && keep_cols.len() >= 2 && occupied)
-        .then_some(NativeTable {
+    (cells_hold_the_text && columns_are_real && grid.len() >= 2 && columns >= 2 && occupied).then(
+        || NativeTable {
             bbox: Some(bbox),
-            cells: grid,
+            cells: text_grid(split_cells, cols),
             score: 1.0,
             table_type: "ruled",
-        })
+        },
+    )
+}
+
+fn text_grid(cells: Vec<Vec<Vec<&TextPiece>>>, cols: usize) -> Vec<Vec<String>> {
+    let grid: Vec<Vec<String>> = cells
+        .into_iter()
+        .map(|row| row.into_iter().map(cell_text).collect())
+        .collect();
+    let keep_cols: Vec<usize> = (0..cols)
+        .filter(|&col| grid.iter().any(|row| !row[col].is_empty()))
+        .collect();
+    grid.into_iter()
+        .filter(|row| row.iter().any(|cell| !cell.is_empty()))
+        .map(|row| keep_cols.iter().map(|&col| row[col].clone()).collect())
+        .collect()
+}
+
+fn split_unruled_rows<'p>(
+    row: Vec<Vec<&'p TextPiece<'p>>>,
+    ruled_bands: usize,
+) -> Vec<Vec<Vec<&'p TextPiece<'p>>>> {
+    let Some(key) = row.iter().position(|cell| !cell.is_empty()) else {
+        return vec![row];
+    };
+    let starts = line_centers(&row[key]);
+    let other_columns: Vec<Vec<(f64, f64)>> = row
+        .iter()
+        .enumerate()
+        .filter(|&(col, cell)| col != key && !cell.is_empty())
+        .map(|(_, cell)| line_centers(cell))
+        .collect();
+    let each_start_is_shared = !other_columns.is_empty()
+        && starts.iter().all(|&(start, height)| {
+            other_columns.iter().all(|lines| {
+                lines.iter().any(|&(other, other_height)| {
+                    (other - start).abs() <= height.min(other_height) / 2.0
+                })
+            })
+        });
+    if starts.len() < 2 || starts.len() <= ruled_bands || !each_start_is_shared {
+        return vec![row];
+    }
+    let mut rows = vec![vec![Vec::new(); row.len()]; starts.len()];
+    for (col, cell) in row.into_iter().enumerate() {
+        for piece in cell {
+            let (y, height) = (center(piece.bbox).1, piece_height(piece));
+            let index = starts
+                .partition_point(|&(start, _)| start <= y + height / 2.0)
+                .saturating_sub(1);
+            rows[index][col].push(piece);
+        }
+    }
+    rows
+}
+
+fn line_centers(pieces: &[&TextPiece]) -> Vec<(f64, f64)> {
+    let mut sorted: Vec<&TextPiece> = pieces.to_vec();
+    sorted.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
+    let mut lines: Vec<&TextPiece> = Vec::new();
+    for piece in sorted {
+        if lines.last().is_none_or(|first| !same_line(first, piece)) {
+            lines.push(piece);
+        }
+    }
+    lines
+        .into_iter()
+        .map(|piece| (center(piece.bbox).1, piece_height(piece)))
+        .collect()
+}
+
+fn piece_height(piece: &TextPiece) -> f64 {
+    piece.bbox.3 - piece.bbox.1
 }
 
 fn extend_to_crossing_rulings(boundaries: &mut Vec<f64>, crossing: &[Ruling]) {
@@ -1433,5 +1504,161 @@ mod tests {
             .collect();
         assert_eq!(rule_bounded_tables(&rules, &[], &pieces).len(), 1);
         assert!(rule_bounded_tables(&rules, &boxes, &pieces).is_empty());
+    }
+
+    fn column_rules_without_row_rules() -> (Vec<Ruling>, Vec<Ruling>) {
+        let horizontal = vec![
+            ruling(100.0, 40.0, 330.0),
+            ruling(118.0, 40.0, 330.0),
+            ruling(176.0, 40.0, 330.0),
+        ];
+        let vertical = vec![
+            ruling(40.0, 100.0, 176.0),
+            ruling(80.0, 100.0, 176.0),
+            ruling(250.0, 100.0, 176.0),
+            ruling(330.0, 100.0, 176.0),
+        ];
+        (horizontal, vertical)
+    }
+
+    #[test]
+    fn lines_aligned_across_columns_split_a_band_without_row_rules() {
+        let (horizontal, vertical) = column_rules_without_row_rules();
+        let pieces = vec![
+            piece("No.", 45.0, 104.0),
+            piece("Member", 85.0, 104.0),
+            piece("Votes", 255.0, 104.0),
+            piece("1", 45.0, 122.0),
+            piece("Northern alliance", 85.0, 122.0),
+            piece("410", 255.0, 122.0),
+            piece("2", 45.0, 136.0),
+            piece("River district", 85.0, 136.0),
+            piece("party", 85.0, 150.0),
+            piece("385", 255.0, 136.0),
+            piece("3", 45.0, 162.0),
+            piece("Coastal union", 85.0, 162.0),
+            piece("97", 255.0, 162.0),
+        ];
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(
+            table.cells,
+            vec![
+                vec!["No.", "Member", "Votes"],
+                vec!["1", "Northern alliance", "410"],
+                vec!["2", "River district party", "385"],
+                vec!["3", "Coastal union", "97"],
+            ]
+        );
+    }
+
+    #[test]
+    fn cells_that_all_wrap_together_stay_one_row() {
+        let (horizontal, vertical) = column_rules_without_row_rules();
+        let pieces = vec![
+            piece("Source", 45.0, 104.0),
+            piece("Description", 85.0, 104.0),
+            piece("Year", 255.0, 104.0),
+            piece("Green", 45.0, 122.0),
+            piece("A program that teaches", 85.0, 122.0),
+            piece("2005", 255.0, 122.0),
+            piece("schools", 45.0, 136.0),
+            piece("children to sort waste", 85.0, 136.0),
+            piece("program", 45.0, 150.0),
+            piece("and save energy", 85.0, 150.0),
+        ];
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(table.cells.len(), 2);
+        assert_eq!(table.cells[1][0], "Green schools program");
+        assert_eq!(table.cells[1][2], "2005");
+    }
+
+    #[test]
+    fn a_table_that_rules_off_its_rows_keeps_wrapped_rows_whole() {
+        let horizontal: Vec<Ruling> = [100.0, 118.0, 132.0, 146.0, 174.0, 188.0]
+            .into_iter()
+            .map(|y| ruling(y, 40.0, 330.0))
+            .collect();
+        let vertical: Vec<Ruling> = [40.0, 160.0, 250.0, 330.0]
+            .into_iter()
+            .map(|x| ruling(x, 100.0, 188.0))
+            .collect();
+        let pieces = vec![
+            piece("Recipe", 45.0, 104.0),
+            piece("Crates", 165.0, 104.0),
+            piece("Tags", 255.0, 104.0),
+            piece("Sort a list", 45.0, 121.0),
+            piece("rayon", 165.0, 121.0),
+            piece("parallel", 255.0, 121.0),
+            piece("Hash a file", 45.0, 135.0),
+            piece("ring", 165.0, 135.0),
+            piece("crypto", 255.0, 135.0),
+            piece("Draw a fractal", 45.0, 149.0),
+            piece("threadpool", 165.0, 149.0),
+            piece("science", 255.0, 149.0),
+            piece("in parallel", 45.0, 161.0),
+            piece("image", 165.0, 161.0),
+            piece("render", 255.0, 161.0),
+            piece("Walk a tree", 45.0, 177.0),
+            piece("walkdir", 165.0, 177.0),
+            piece("files", 255.0, 177.0),
+        ];
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(table.cells.len(), 5);
+        assert_eq!(
+            table.cells[3],
+            vec![
+                "Draw a fractal in parallel",
+                "threadpool image",
+                "science render"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_single_ruled_row_whose_cells_all_wrap_stays_one_row() {
+        let (horizontal, vertical) = column_rules_without_row_rules();
+        let pieces = vec![
+            piece("Recipe", 45.0, 104.0),
+            piece("Crates", 85.0, 104.0),
+            piece("Tags", 255.0, 104.0),
+            piece("Make", 45.0, 122.0),
+            piece("bitflags-", 85.0, 122.0),
+            piece("no-std-", 255.0, 122.0),
+            piece("bits", 45.0, 136.0),
+            piece("badge", 85.0, 136.0),
+            piece("badge", 255.0, 136.0),
+        ];
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(table.cells.len(), 2);
+        assert_eq!(table.cells[1][0], "Make bits");
+    }
+
+    #[test]
+    fn a_cell_that_wraps_alone_stays_one_row() {
+        let (horizontal, vertical) = column_rules_without_row_rules();
+        let pieces = vec![
+            piece("No.", 45.0, 104.0),
+            piece("Member", 85.0, 104.0),
+            piece("Votes", 255.0, 104.0),
+            piece("1", 45.0, 122.0),
+            piece("A long member name that", 85.0, 122.0),
+            piece("wraps over three lines", 85.0, 136.0),
+            piece("inside its own cell", 85.0, 150.0),
+            piece("410", 255.0, 122.0),
+        ];
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(table.cells.len(), 2);
+        assert_eq!(table.cells[1][0], "1");
+        assert_eq!(table.cells[1][2], "410");
     }
 }

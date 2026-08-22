@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use lopdf::{Document, Object, ObjectId};
 
@@ -993,89 +994,27 @@ fn glyph_name_to_char(name: &str) -> Option<char> {
 }
 
 fn standard_glyph(name: &str) -> Option<char> {
-    let ch = match name {
-        "space" => ' ',
-        "exclam" => '!',
-        "quotedbl" => '"',
-        "numbersign" => '#',
-        "dollar" => '$',
-        "percent" => '%',
-        "ampersand" => '&',
-        "quotesingle" => '\'',
-        "quoteright" => '\u{2019}',
-        "quoteleft" => '\u{2018}',
-        "parenleft" => '(',
-        "parenright" => ')',
-        "asterisk" => '*',
-        "plus" => '+',
-        "comma" => ',',
-        "hyphen" | "sfthyphen" => '-',
-        "period" => '.',
-        "slash" => '/',
-        "zero" => '0',
-        "one" => '1',
-        "two" => '2',
-        "three" => '3',
-        "four" => '4',
-        "five" => '5',
-        "six" => '6',
-        "seven" => '7',
-        "eight" => '8',
-        "nine" => '9',
-        "colon" => ':',
-        "semicolon" => ';',
-        "less" => '<',
-        "equal" => '=',
-        "greater" => '>',
-        "question" => '?',
-        "at" => '@',
-        "bracketleft" => '[',
-        "backslash" => '\\',
-        "bracketright" => ']',
-        "asciicircum" => '^',
-        "underscore" => '_',
-        "grave" => '`',
-        "braceleft" => '{',
-        "bar" => '|',
-        "braceright" => '}',
-        "asciitilde" => '~',
-        "bullet" => '\u{2022}',
-        "ellipsis" => '\u{2026}',
-        "emdash" => '\u{2014}',
-        "endash" => '\u{2013}',
-        "quotedblleft" => '\u{201C}',
-        "quotedblright" => '\u{201D}',
-        "quotesinglbase" => '\u{201A}',
-        "quotedblbase" => '\u{201E}',
-        "dagger" => '\u{2020}',
-        "daggerdbl" => '\u{2021}',
-        "perthousand" => '\u{2030}',
-        "trademark" => '\u{2122}',
-        "fi" => '\u{FB01}',
-        "fl" => '\u{FB02}',
-        "ff" => '\u{FB00}',
-        "ffi" => '\u{FB03}',
-        "ffl" => '\u{FB04}',
-        "florin" => '\u{0192}',
-        "guilsinglleft" => '\u{2039}',
-        "guilsinglright" => '\u{203A}',
-        "guillemotleft" => '\u{00AB}',
-        "guillemotright" => '\u{00BB}',
-        "degree" => '\u{00B0}',
-        "plusminus" => '\u{00B1}',
-        "copyright" => '\u{00A9}',
-        "registered" => '\u{00AE}',
-        "paragraph" => '\u{00B6}',
-        "section" => '\u{00A7}',
-        "periodcentered" => '\u{00B7}',
-        "nbspace" | "nonbreakingspace" => '\u{00A0}',
-        "minus" => '\u{2212}',
-        "multiply" => '\u{00D7}',
-        "divide" => '\u{00F7}',
-        "Euro" | "euro" => '\u{20AC}',
-        _ => return None,
-    };
-    Some(ch)
+    if name == "sfthyphen" {
+        return Some('-');
+    }
+    adobe_glyph_list().get(name).copied()
+}
+
+fn adobe_glyph_list() -> &'static HashMap<&'static str, char> {
+    static LIST: OnceLock<HashMap<&'static str, char>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        include_str!("../data/glyphlist.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let (name, code) = line.split_once(';')?;
+                let ch = u32::from_str_radix(code, 16)
+                    .ok()
+                    .and_then(char::from_u32)?;
+                Some((name, ch))
+            })
+            .collect()
+    })
 }
 
 const MONOSPACE_FAMILIES: [&str; 9] = [
@@ -1128,6 +1067,11 @@ mod tests {
         assert_eq!(glyph_name_to_char("fi"), Some('\u{FB01}'));
         assert_eq!(glyph_name_to_char("uni00E9"), Some('é'));
         assert_eq!(glyph_name_to_char("a.sc"), Some('a'));
+        assert_eq!(glyph_name_to_char("eacute"), Some('é'));
+        assert_eq!(glyph_name_to_char("Ccedilla.sc"), Some('Ç'));
+        assert_eq!(glyph_name_to_char("afii10017"), Some('А'));
+        assert_eq!(glyph_name_to_char("germandbls"), Some('ß'));
+        assert_eq!(glyph_name_to_char("sfthyphen"), Some('-'));
         assert_eq!(glyph_name_to_char(".notdef"), None);
     }
 

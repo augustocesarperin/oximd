@@ -1,5 +1,4 @@
 use super::*;
-use oximd_core::structured_document_from_wire;
 
 #[test]
 fn gap_table_detector_tracks_recurring_boundaries() {
@@ -472,7 +471,7 @@ fn audit_does_not_promote_math_fragments_to_table_review() {
         None,
         0.0,
     );
-    assert!(detect_line_table_grid(&math_block).is_none());
+    assert!(detect_line_table_grid(&math_block, false).is_none());
 }
 
 #[test]
@@ -495,7 +494,6 @@ fn raw_extraction_keeps_numeric_units_in_positioned_table_fixture() {
         false,
     )
     .expect("extract fixture");
-    let extracted = structured_document_from_wire(extracted.as_slice());
     let page_text = extracted[0]
         .iter()
         .map(|block| block.text.as_str())
@@ -542,10 +540,15 @@ fn transform_stage_keeps_numeric_units_in_positioned_table_fixture() {
         false,
     )
     .expect("extract fixture");
-    let extracted = structured_document_from_wire(extracted.as_slice());
-    let (transformed, _, _) =
-        apply_document_transform_records_crate(extracted.as_slice(), true, "smart", true)
-            .expect("transform");
+    let transformed = oximd_transform::transform_document(
+        &extracted,
+        &oximd_transform::TransformOptions {
+            strip_drop_caps: true,
+            wide_edge_bands: false,
+            remove_running_edges: true,
+        },
+    )
+    .pages;
     let page_text = transformed[0]
         .iter()
         .map(|block| block.text.as_str())
@@ -676,9 +679,10 @@ fn aligned_block(monospace: bool) -> StructuredBlockRecord {
 }
 
 #[test]
-fn space_aligned_columns_are_a_table_unless_the_block_is_code() {
-    assert!(detect_line_table_grid(&aligned_block(false)).is_some());
-    assert!(detect_line_table_grid(&aligned_block(true)).is_none());
+fn space_aligned_monospace_is_a_table_only_where_monospace_is_rare() {
+    assert!(detect_line_table_grid(&aligned_block(false), true).is_some());
+    assert!(detect_line_table_grid(&aligned_block(true), true).is_none());
+    assert!(detect_line_table_grid(&aligned_block(true), false).is_some());
 }
 
 #[test]

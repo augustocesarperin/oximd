@@ -2,14 +2,13 @@ use oximd_core::BlockKind;
 use std::borrow::Cow;
 
 use super::{
-    ALPHA_PREFIX_RE, BULLET_PREFIX_RE, HYHENATION_RE, INLINE_HYPHENATION_RE,
-    MARKDOWN_HEADING_PAGE_PREFIX_RE, MARKDOWN_LIST_RE, NUMBERED_PREFIX_RE, SENTENCE_END_RE,
-    STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_LIST_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE,
-    is_footer_noise, line_has_hard_code_signal_for_reflow,
+    ALPHA_PREFIX_RE, BULLET_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, MARKDOWN_LIST_RE,
+    NUMBERED_PREFIX_RE, SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_LIST_RE,
+    STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE, is_footer_noise,
+    line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::StructuredLineRecord;
 
-use crate::heading_markdown::parse_markdown_heading_line;
 use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
 pub(crate) fn escape_markdown_text(text: &str) -> String {
@@ -125,7 +124,7 @@ pub(crate) fn safe_join_texts(parts: &[String]) -> String {
 }
 
 pub(crate) fn fix_hyphenation_text(text: &str) -> String {
-    let repaired = HYHENATION_RE
+    let repaired = HYPHENATION_RE
         .replace_all(text, |caps: &regex::Captures| {
             let (left, hyphen, right) = (&caps[1], &caps[2], &caps[3]);
             join_hyphenated_parts(left, hyphen, right).unwrap_or_else(|| format!("{left}-{right}"))
@@ -307,20 +306,6 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
     }
 
     out.join("\n")
-}
-
-pub(crate) fn may_have_markdown_heading_page_prefix(text: &str) -> bool {
-    text.contains("Page ")
-        && text
-            .lines()
-            .any(|line| MARKDOWN_HEADING_PAGE_PREFIX_RE.is_match(line.trim()))
-}
-
-pub(crate) fn may_have_markdown_heading_word_continuation(text: &str) -> bool {
-    text.contains("\n\n#")
-        || text
-            .lines()
-            .any(|line| parse_markdown_heading_line(line).is_some())
 }
 
 pub(crate) fn unwrap_hard_breaks_text(lines: &[String]) -> String {
@@ -559,15 +544,27 @@ pub(crate) fn is_plain_line_record(line: &StructuredLineRecord) -> bool {
 
 pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -> String {
     let trimmed = text.trim();
-    if trimmed.is_empty() || is_footer_noise(trimmed) || STRAY_QUOTE_RE.is_match(trimmed) {
+    let stray_quote = STRAY_QUOTE_RE.is_match(trimmed) && !trimmed.starts_with("```");
+    if trimmed.is_empty() || is_footer_noise(trimmed) || stray_quote {
         return String::new();
     }
-    if kind == BlockKind::List {
-        return normalize_list_line_text(trimmed);
+    let para = if kind == BlockKind::List {
+        normalize_list_line_text(trimmed)
+    } else {
+        let para = normalize_spaces(&tighten_punctuation_spacing(trimmed));
+        linkify_urls_text(&normalize_punctuation_text(&para))
+    };
+    escape_fence_marker(para)
+}
+
+fn escape_fence_marker(line: String) -> String {
+    let body = line.trim_start();
+    if body.starts_with("```") || body.starts_with("~~~") {
+        let indent = &line[..line.len() - body.len()];
+        format!("{indent}\\{body}")
+    } else {
+        line
     }
-    let para = normalize_spaces(&tighten_punctuation_spacing(trimmed));
-    let para = normalize_punctuation_text(&para);
-    linkify_urls_text(&para)
 }
 
 pub(crate) fn heading_text_from_structured_line_records(

@@ -1,19 +1,67 @@
 use std::io::{self, BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
-
-#[global_allocator]
-static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::path::Path;
 
 use oximd_convert::{Error, convert_path, inspect_path, read_path};
-use oximd_core::build_options;
+use oximd_core::{DocumentInfo, Options, build_options};
 use serde_json::{Value, json};
 
-fn main() {
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-    for line in stdin.lock().lines() {
+const PROTOCOL_VERSION: &str = "2024-11-05";
+const DEFAULT_SAMPLE_PAGES: usize = 5;
+const INFO_SAMPLE_PAGES: usize = 3;
+
+#[derive(Debug)]
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+impl RpcError {
+    const PARSE: i64 = -32700;
+    const METHOD_NOT_FOUND: i64 = -32601;
+    const INVALID_PARAMS: i64 = -32602;
+    const INTERNAL: i64 = -32603;
+
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn into_response(self, id: Value) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": self.code, "message": self.message },
+        })
+    }
+}
+
+#[derive(Debug)]
+enum ToolFailure {
+    Request(RpcError),
+    Document(Error),
+}
+
+impl From<RpcError> for ToolFailure {
+    fn from(error: RpcError) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl From<Error> for ToolFailure {
+    fn from(error: Error) -> Self {
+        Self::Document(error)
+    }
+}
+
+fn main() {
+    let mut stdout = io::stdout();
+    for line in io::stdin().lock().lines() {
         let Ok(line) = line else {
             continue;
         };
@@ -24,348 +72,285 @@ fn main() {
             Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request)))
                 .unwrap_or_else(|_| {
                     request.get("id").cloned().map(|id| {
-                        error_response(id, -32603, "internal error while handling the request")
+                        RpcError::new(
+                            RpcError::INTERNAL,
+                            "internal error while handling the request",
+                        )
+                        .into_response(id)
                     })
                 }),
-            Err(err) => Some(error_response(Value::Null, -32700, &err.to_string())),
+            Err(err) => {
+                Some(RpcError::new(RpcError::PARSE, err.to_string()).into_response(Value::Null))
+            }
         };
         if let Some(response) = response {
-            if writeln!(stdout, "{}", response).is_err() {
+            if writeln!(stdout, "{response}").is_err() || stdout.flush().is_err() {
                 break;
             }
-            let _ = stdout.flush();
         }
     }
 }
 
 fn handle_request(request: &Value) -> Option<Value> {
+    let id = request.get("id").cloned()?;
     let method = request
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let request_id = request.get("id").cloned();
-    let is_notification = request_id.is_none();
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-
+    let params = request.get("params").unwrap_or(&Value::Null);
     let result = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
-            "serverInfo": {
-                "name": "oximd",
-                "version": env!("CARGO_PKG_VERSION"),
-                "description": "PDF to Markdown converter powered by oximd native runtime",
-            }
+            "serverInfo": { "name": "oximd", "version": env!("CARGO_PKG_VERSION") },
         })),
-        "initialized" | "notifications/initialized" => return None,
         "tools/list" => Ok(list_tools()),
-        "tools/call" => handle_tool_call(&params),
+        "tools/call" => call_tool(params),
         "ping" => Ok(json!({})),
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
-        _ => Err((-32601, format!("Method not found: {method}"))),
-    };
-
-    if is_notification {
-        return None;
-    }
-
-    match result {
-        Ok(result) => Some(json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": result,
-        })),
-        Err((code, message)) => Some(error_response(
-            request_id.unwrap_or(Value::Null),
-            code,
-            &message,
+        _ => Err(RpcError::new(
+            RpcError::METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
         )),
-    }
+    };
+    Some(match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => error.into_response(id),
+    })
 }
 
 fn list_tools() -> Value {
+    let path =
+        json!({ "type": "string", "description": "Absolute path to the PDF, EPUB or HTML file" });
+    let password = json!({ "type": "string", "description": "Password for encrypted PDFs" });
+    let ocr_mode = json!({ "type": "string", "enum": ["off", "auto", "force"], "default": "off" });
+    let ocr_backend = json!({ "type": "string", "enum": ["auto", "tesseract"], "default": "auto" });
     json!({
         "tools": [
             {
                 "name": "read_pdf",
-                "description": "Read content from a PDF file and return as Markdown.",
+                "description": "Read a document and return it as Markdown.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Absolute path to the PDF file" },
-                        "password": { "type": "string", "description": "Password for encrypted PDFs" },
-                        "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "off" },
-                        "ocr_backend": { "type": "string", "enum": ["auto", "rust", "tesseract"], "default": "auto" }
+                        "path": path,
+                        "password": password,
+                        "ocr_mode": ocr_mode,
+                        "ocr_backend": ocr_backend,
                     },
-                    "required": ["path"]
-                }
+                    "required": ["path"],
+                },
             },
             {
                 "name": "analyze_pdf",
-                "description": "Analyze PDF confidence, warnings, and pages that need attention.",
+                "description": "Report conversion confidence, warnings and pages that need attention.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Absolute path to the PDF file" },
-                        "password": { "type": "string", "description": "Password for encrypted PDFs" },
-                        "sample_pages": { "type": "integer", "description": "Number of pages to sample for coarse inspection", "default": 5 }
+                        "path": path,
+                        "password": password,
+                        "sample_pages": {
+                            "type": "integer",
+                            "description": "Number of pages to sample for coarse inspection",
+                            "default": DEFAULT_SAMPLE_PAGES,
+                        },
                     },
-                    "required": ["path"]
-                }
+                    "required": ["path"],
+                },
             },
             {
                 "name": "convert_pdf",
-                "description": "Convert PDF to a local Markdown file.",
+                "description": "Convert a document to a local Markdown file.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Absolute path to the PDF file" },
-                        "output": { "type": "string", "description": "Output path for markdown file" },
-                        "password": { "type": "string", "description": "Password for encrypted PDFs" },
-                        "ocr_mode": { "type": "string", "enum": ["off", "auto", "force"], "default": "off" },
-                        "ocr_backend": { "type": "string", "enum": ["auto", "rust", "tesseract"], "default": "auto" }
+                        "path": path,
+                        "output": { "type": "string", "description": "Output path for the Markdown file" },
+                        "password": password,
+                        "ocr_mode": ocr_mode,
+                        "ocr_backend": ocr_backend,
                     },
-                    "required": ["path"]
-                }
+                    "required": ["path"],
+                },
             },
             {
                 "name": "get_document_info",
-                "description": "Get PDF metadata, page count, and complexity analysis.",
+                "description": "Get document metadata, page count and complexity analysis.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "Absolute path to the document" },
-                        "password": { "type": "string", "description": "Password for encrypted PDFs" }
-                    },
-                    "required": ["path"]
-                }
-            }
+                    "properties": { "path": path, "password": password },
+                    "required": ["path"],
+                },
+            },
         ]
     })
 }
 
-fn handle_tool_call(params: &Value) -> Result<Value, (i64, String)> {
-    let tool_name = params
+fn call_tool(params: &Value) -> Result<Value, RpcError> {
+    let name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-
-    match tool_name {
-        "read_pdf" => tool_read_pdf(&args),
-        "analyze_pdf" => tool_analyze_pdf(&args),
-        "convert_pdf" => tool_convert_pdf(&args),
-        "get_document_info" => tool_get_document_info(&args),
-        _ => Err((-32602, format!("Unknown tool: {tool_name}"))),
-    }
-}
-
-fn tool_error(err: &Error) -> Value {
-    json!({
-        "content": [{ "type": "text", "text": format!("[{}] {err}", err.kind()) }],
-        "isError": true
-    })
-}
-
-fn tool_read_pdf(args: &Value) -> Result<Value, (i64, String)> {
-    let path = get_required_string(args, "path")?;
-    if !Path::new(&path).exists() {
-        return Ok(tool_error(&Error::NotFound(path.into())));
-    }
-    let options = build_options(
-        None,
-        args.get("ocr_mode").and_then(Value::as_str),
-        args.get("ocr_backend").and_then(Value::as_str),
-        None,
-        None,
-        false,
-        false,
-        false,
-    )
-    .map_err(|err| (-32602, err))?;
-    let markdown = match read_path(&path, args.get("password").and_then(Value::as_str), options) {
-        Ok(markdown) => markdown,
-        Err(err) => return Ok(tool_error(&err)),
+    let args = params.get("arguments").unwrap_or(&Value::Null);
+    let outcome = match name {
+        "read_pdf" => read_tool(args),
+        "analyze_pdf" => analyze_tool(args),
+        "convert_pdf" => convert_tool(args),
+        "get_document_info" => info_tool(args),
+        _ => {
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                format!("Unknown tool: {name}"),
+            ));
+        }
     };
-    Ok(json!({
-        "content": [{ "type": "text", "text": markdown }],
-        "isError": false
-    }))
+    match outcome {
+        Ok(result) => Ok(result),
+        Err(ToolFailure::Request(error)) => Err(error),
+        Err(ToolFailure::Document(error)) => Ok(json!({
+            "content": [{ "type": "text", "text": format!("[{}] {error}", error.kind()) }],
+            "isError": true,
+        })),
+    }
 }
 
-fn tool_convert_pdf(args: &Value) -> Result<Value, (i64, String)> {
-    let path = get_required_string(args, "path")?;
-    if !Path::new(&path).exists() {
-        return Ok(tool_error(&Error::NotFound(path.into())));
-    }
-    let output = args
-        .get("output")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            let source = Path::new(&path);
-            source.with_extension("md").to_string_lossy().into_owned()
-        });
-    let options = build_options(
-        None,
-        args.get("ocr_mode").and_then(Value::as_str),
-        args.get("ocr_backend").and_then(Value::as_str),
-        None,
-        None,
-        false,
-        false,
-        false,
-    )
-    .map_err(|err| (-32602, err))?;
-    let markdown = match convert_path(
-        &path,
-        &output,
-        args.get("password").and_then(Value::as_str),
-        options,
-    ) {
-        Ok(markdown) => markdown,
-        Err(err) => return Ok(tool_error(&err)),
-    };
-    Ok(json!({
-        "content": [{
-            "type": "text",
-            "text": format!("Converted {} to {}\nWords: {}", path, output, markdown.split_whitespace().count())
-        }],
-        "isError": false
-    }))
+fn read_tool(args: &Value) -> Result<Value, ToolFailure> {
+    let path = existing_path(args)?;
+    let markdown = read_path(path, password(args), conversion_options(args)?)?;
+    Ok(text_result(markdown))
 }
 
-fn tool_analyze_pdf(args: &Value) -> Result<Value, (i64, String)> {
-    let path = get_required_string(args, "path")?;
-    if !Path::new(&path).exists() {
-        return Ok(tool_error(&Error::NotFound(path.into())));
-    }
+fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
+    let path = existing_path(args)?;
+    let output = string_arg(args, "output").map_or_else(
+        || {
+            Path::new(path)
+                .with_extension("md")
+                .to_string_lossy()
+                .into_owned()
+        },
+        str::to_string,
+    );
+    let markdown = convert_path(path, &output, password(args), conversion_options(args)?)?;
+    let words = markdown.split_whitespace().count();
+    Ok(text_result(format!(
+        "Converted {path} to {output}\nWords: {words}"
+    )))
+}
+
+fn analyze_tool(args: &Value) -> Result<Value, ToolFailure> {
+    let path = existing_path(args)?;
     let sample_pages = args
         .get("sample_pages")
         .and_then(Value::as_u64)
-        .map(|value| value as usize)
-        .unwrap_or(5);
-    let info = match inspect_path(
-        &path,
-        args.get("password").and_then(Value::as_str),
-        sample_pages,
-    ) {
-        Ok(info) => info,
-        Err(err) => return Ok(tool_error(&err)),
-    };
-    let summary = summarize_audit(&info);
-    Ok(json!({
-        "content": [{ "type": "text", "text": summary }],
-        "analysis": info,
-        "isError": false
-    }))
+        .map_or(DEFAULT_SAMPLE_PAGES, |pages| {
+            usize::try_from(pages).unwrap_or(usize::MAX)
+        });
+    let info = inspect_path(path, password(args), sample_pages)?;
+    let mut result = text_result(summarize_audit(&info));
+    result["analysis"] = serde_json::to_value(&info)
+        .map_err(|err| RpcError::new(RpcError::INTERNAL, err.to_string()))?;
+    Ok(result)
 }
 
-fn tool_get_document_info(args: &Value) -> Result<Value, (i64, String)> {
-    let path = get_required_string(args, "path")?;
-    if !Path::new(&path).exists() {
-        return Ok(tool_error(&Error::NotFound(path.into())));
-    }
-    let info = match inspect_path(&path, args.get("password").and_then(Value::as_str), 3) {
-        Ok(info) => info,
-        Err(err) => return Ok(tool_error(&err)),
-    };
-    let payload = serde_json::to_string_pretty(&info).map_err(|err| (-32603, err.to_string()))?;
-    Ok(json!({
-        "content": [{ "type": "text", "text": payload }],
-        "isError": false
-    }))
+fn info_tool(args: &Value) -> Result<Value, ToolFailure> {
+    let path = existing_path(args)?;
+    let info = inspect_path(path, password(args), INFO_SAMPLE_PAGES)?;
+    let payload = serde_json::to_string_pretty(&info)
+        .map_err(|err| RpcError::new(RpcError::INTERNAL, err.to_string()))?;
+    Ok(text_result(payload))
 }
 
-fn summarize_audit(info: &oximd_core::DocumentInfo) -> String {
-    let mut lines = vec![format!(
-        "Document: {}",
-        if info.filename.is_empty() {
-            info.path.as_str()
-        } else {
-            info.filename.as_str()
-        }
-    )];
-
-    match info.analysis.as_ref() {
-        Some(analysis) => {
-            let audit = analysis.audit.as_ref();
-            let confidence = audit
-                .map(|value| value.confidence)
-                .unwrap_or(analysis.confidence);
-            lines.push(format!("Confidence: {:.2}", confidence));
-            lines.push(format!(
-                "Recommended processing: {}",
-                analysis.recommended_processing
-            ));
-            if !analysis.risk_signals.is_empty() {
-                lines.push(format!(
-                    "Risk signals: {}",
-                    analysis.risk_signals.join(", ")
-                ));
-            }
-            lines.push(format!(
-                "OCR recommended: {}",
-                audit
-                    .map(|value| value.ocr_recommended)
-                    .unwrap_or(analysis.is_scanned)
-            ));
-            if let Some(audit) = audit {
-                if !audit.pages_requiring_attention.is_empty() {
-                    lines.push(format!(
-                        "Pages needing attention: {}",
-                        audit
-                            .pages_requiring_attention
-                            .iter()
-                            .map(|page| page.to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                if !audit.warnings.is_empty() {
-                    lines.push("Warnings:".to_string());
-                    for warning in audit.warnings.iter().take(8) {
-                        let prefix = match warning.page {
-                            Some(page) => format!("- [page {page}]"),
-                            None => "-".to_string(),
-                        };
-                        lines.push(format!("{prefix} {}", warning.message));
-                    }
-                }
-                if !audit.recommendations.is_empty() {
-                    lines.push("Recommendations:".to_string());
-                    for recommendation in audit.recommendations.iter().take(5) {
-                        lines.push(format!("- {recommendation}"));
-                    }
-                }
-            }
-        }
-        None => lines.push("No analysis available.".to_string()),
+fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
+    let path = string_arg(args, "path")
+        .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "path is required"))?;
+    if Path::new(path).exists() {
+        Ok(path)
+    } else {
+        Err(Error::NotFound(path.into()).into())
     }
+}
 
+fn conversion_options(args: &Value) -> Result<Options, RpcError> {
+    build_options(
+        None,
+        string_arg(args, "ocr_mode"),
+        string_arg(args, "ocr_backend"),
+        None,
+        None,
+        false,
+        false,
+        false,
+    )
+    .map_err(|message| RpcError::new(RpcError::INVALID_PARAMS, message))
+}
+
+fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+fn password(args: &Value) -> Option<&str> {
+    string_arg(args, "password")
+}
+
+fn text_result(text: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+}
+
+fn summarize_audit(info: &DocumentInfo) -> String {
+    let name = if info.filename.is_empty() {
+        &info.path
+    } else {
+        &info.filename
+    };
+    let mut lines = vec![format!("Document: {name}")];
+    let Some(analysis) = info.analysis.as_ref() else {
+        lines.push("No analysis available.".to_string());
+        return lines.join("\n");
+    };
+    let audit = analysis.audit.as_ref();
+    let confidence = audit.map_or(analysis.confidence, |audit| audit.confidence);
+    lines.push(format!("Confidence: {confidence:.2}"));
+    lines.push(format!(
+        "Recommended processing: {}",
+        analysis.recommended_processing
+    ));
+    if !analysis.risk_signals.is_empty() {
+        lines.push(format!(
+            "Risk signals: {}",
+            analysis.risk_signals.join(", ")
+        ));
+    }
+    let ocr_recommended = audit.map_or(analysis.is_scanned, |audit| audit.ocr_recommended);
+    lines.push(format!("OCR recommended: {ocr_recommended}"));
+    let Some(audit) = audit else {
+        return lines.join("\n");
+    };
+    if !audit.pages_requiring_attention.is_empty() {
+        let pages: Vec<String> = audit
+            .pages_requiring_attention
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        lines.push(format!("Pages needing attention: {}", pages.join(", ")));
+    }
+    if !audit.warnings.is_empty() {
+        lines.push("Warnings:".to_string());
+        for warning in audit.warnings.iter().take(8) {
+            lines.push(match warning.page {
+                Some(page) => format!("- [page {page}] {}", warning.message),
+                None => format!("- {}", warning.message),
+            });
+        }
+    }
+    if !audit.recommendations.is_empty() {
+        lines.push("Recommendations:".to_string());
+        for recommendation in audit.recommendations.iter().take(5) {
+            lines.push(format!("- {recommendation}"));
+        }
+    }
     lines.join("\n")
-}
-
-fn get_required_string(args: &Value, key: &str) -> Result<String, (i64, String)> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| (-32602, format!("{key} is required")))
-}
-
-fn error_response(request_id: Value, code: i64, message: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "error": {
-            "code": code,
-            "message": message,
-        }
-    })
 }
 
 #[cfg(test)]
@@ -435,7 +420,7 @@ mod tests {
             "path": fixture_path("dummy.pdf"),
         });
 
-        let response = tool_analyze_pdf(&args).expect("analyze tool");
+        let response = analyze_tool(&args).expect("analyze tool");
         let text = response["content"][0]["text"].as_str().unwrap_or_default();
         assert!(text.contains("Confidence:"), "{text}");
         assert!(text.contains("Recommended processing:"));
@@ -453,7 +438,7 @@ mod tests {
             "output": output.to_string_lossy(),
         });
 
-        let response = tool_convert_pdf(&args).expect("convert tool");
+        let response = convert_tool(&args).expect("convert tool");
         assert!(output.exists(), "{response}");
         let markdown = fs::read_to_string(&output).expect("markdown");
         assert!(!markdown.trim().is_empty());
@@ -467,5 +452,51 @@ mod tests {
 
         let _ = fs::remove_file(&output);
         let _ = output.parent().map(fs::remove_dir_all);
+    }
+
+    #[test]
+    fn notifications_get_no_response() {
+        let request = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert!(handle_request(&request).is_none());
+    }
+
+    #[test]
+    fn a_missing_file_is_a_tool_error_not_a_protocol_error() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "read_pdf", "arguments": { "path": "/no/such/file.pdf" } },
+        });
+        let response = handle_request(&request).expect("response");
+        assert_eq!(response["result"]["isError"], true);
+    }
+
+    #[test]
+    fn an_unknown_ocr_backend_is_rejected_as_invalid_params() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "read_pdf",
+                "arguments": { "path": fixture_path("dummy.pdf"), "ocr_backend": "rust" },
+            },
+        });
+        let response = handle_request(&request).expect("response");
+        assert_eq!(response["error"]["code"], RpcError::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn every_advertised_ocr_backend_is_accepted() {
+        let tools = list_tools();
+        let backends = tools["tools"][0]["inputSchema"]["properties"]["ocr_backend"]["enum"]
+            .as_array()
+            .expect("backends")
+            .clone();
+        for backend in backends {
+            let args = json!({ "ocr_backend": backend });
+            assert!(conversion_options(&args).is_ok(), "{backend}");
+        }
     }
 }

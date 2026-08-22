@@ -5,8 +5,8 @@ use super::code_detection::{
     looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
 };
 use super::{
-    CODE_OPERATOR_RE, CODE_PROMPT_RE, INDEX_PAGE_REF_RE, code_fence_open, is_markdown_table_line,
-    parse_markdown_heading_line, strip_markdown_probe_chars,
+    CODE_OPERATOR_RE, CODE_PROMPT_RE, CodeFences, FenceLine, INDEX_PAGE_REF_RE, backtick_run,
+    closing_fence, code_fence_open, parse_markdown_heading_line, strip_markdown_probe_chars,
 };
 
 pub(crate) fn map_prose_lines(
@@ -14,27 +14,12 @@ pub(crate) fn map_prose_lines(
     mut repair: impl for<'a> FnMut(&'a str) -> Cow<'a, str>,
 ) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut open_fence: Option<usize> = None;
+    let mut fences = CodeFences::default();
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             out.push('\n');
         }
-        let trimmed = line.trim_start();
-        let ticks = trimmed.bytes().take_while(|&byte| byte == b'`').count();
-        let in_code = match open_fence {
-            Some(open) => {
-                if ticks >= open && trimmed[ticks..].trim().is_empty() {
-                    open_fence = None;
-                }
-                true
-            }
-            None if ticks >= 3 => {
-                open_fence = Some(ticks);
-                true
-            }
-            None => false,
-        };
-        if in_code {
+        if fences.classify(line).is_code() {
             out.push_str(line);
         } else {
             out.push_str(&repair(line));
@@ -43,45 +28,19 @@ pub(crate) fn map_prose_lines(
     out
 }
 
-pub(crate) fn repair_unbalanced_code_fences(text: &str) -> String {
-    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
-    let mut in_fence = false;
-    let mut last_open = None;
-
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim().starts_with("```") {
-            in_fence = !in_fence;
-            if in_fence {
-                last_open = Some(index);
-            }
-        }
-    }
-
-    if !in_fence {
-        return text.to_string();
-    }
-
-    let Some(open_index) = last_open else {
-        return text.to_string();
-    };
-    let tail: Vec<String> = lines.iter().skip(open_index + 1).cloned().collect();
-    if tail_looks_like_unclosed_prose_or_markup(tail.as_slice()) {
-        lines.remove(open_index);
-    } else {
-        lines.push("```".to_string());
-    }
-    lines.join("\n")
-}
-
 pub(crate) fn remove_empty_code_fence_blocks(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
-    let mut in_fence = false;
+    let mut fences = CodeFences::default();
     let mut open_fence = String::new();
     let mut fence_body: Vec<String> = Vec::new();
 
     for line in text.lines() {
-        if line.trim().starts_with("```") {
-            if in_fence {
+        match fences.classify(line) {
+            FenceLine::Opening => {
+                open_fence = line.to_string();
+                fence_body.clear();
+            }
+            FenceLine::Closing => {
                 if fence_body.iter().any(|body| !body.trim().is_empty()) {
                     out.push(open_fence.clone());
                     out.append(&mut fence_body);
@@ -89,26 +48,17 @@ pub(crate) fn remove_empty_code_fence_blocks(text: &str) -> String {
                 } else {
                     fence_body.clear();
                 }
-                in_fence = false;
-            } else {
-                in_fence = true;
-                open_fence = line.to_string();
-                fence_body.clear();
             }
-            continue;
-        }
-
-        if in_fence {
-            fence_body.push(line.to_string());
-        } else {
-            out.push(line.to_string());
+            FenceLine::Code => fence_body.push(line.to_string()),
+            FenceLine::Text => out.push(line.to_string()),
         }
     }
 
-    if in_fence && fence_body.iter().any(|body| !body.trim().is_empty()) {
+    if fences.is_open() && fence_body.iter().any(|body| !body.trim().is_empty()) {
+        let close = closing_fence(&open_fence);
         out.push(open_fence);
         out.append(&mut fence_body);
-        out.push("```".to_string());
+        out.push(close);
     }
 
     out.join("\n")
@@ -131,7 +81,7 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
     let mut code_lines = 0usize;
     let mut strong_lines = 0usize;
     let mut structural_lines = 0usize;
-    let mut in_fence = false;
+    let mut fences = CodeFences::default();
 
     let flush = |out: &mut Vec<String>,
                  buf: &mut Vec<String>,
@@ -202,8 +152,11 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
         let line = lines[i];
         let trimmed = line.trim_end();
 
-        if trimmed.trim_start().starts_with("```") {
-            if !in_fence && buffer_can_prefix_following_fence(&buf, code_lines, structural_lines) {
+        let kind = fences.classify(line);
+        if kind.is_delimiter() {
+            if kind == FenceLine::Opening
+                && buffer_can_prefix_following_fence(&buf, code_lines, structural_lines)
+            {
                 let open = if trimmed.trim() == "```" {
                     code_fence_open(buf.as_slice())
                 } else {
@@ -214,7 +167,6 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
                 code_lines = 0;
                 strong_lines = 0;
                 structural_lines = 0;
-                in_fence = true;
                 i += 1;
                 continue;
             }
@@ -226,11 +178,10 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
                 &mut structural_lines,
             );
             out.push(line.to_string());
-            in_fence = !in_fence;
             i += 1;
             continue;
         }
-        if in_fence {
+        if kind == FenceLine::Code {
             out.push(line.to_string());
             i += 1;
             continue;
@@ -285,9 +236,9 @@ fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {
         out.append(buf);
         return;
     }
-    let close = "```";
+    let close = closing_fence(&open);
     if let Some(split) =
-        split_mixed_fenced_code_and_prose(&Some(open.clone()), buf.as_slice(), close)
+        split_mixed_fenced_code_and_prose(&Some(open.clone()), buf.as_slice(), &close)
     {
         out.extend(split);
         buf.clear();
@@ -295,7 +246,7 @@ fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {
     }
     out.push(open);
     out.append(buf);
-    out.push(close.to_string());
+    out.push(close);
 }
 
 fn escape_block_start(line: &str) -> String {
@@ -327,18 +278,24 @@ pub(crate) fn vet_rendered_fences(rendered: Vec<String>, set_in_code_font: bool)
     let mut out = Vec::with_capacity(rendered.len());
     let mut body: Vec<String> = Vec::new();
     let mut open: Option<String> = None;
+    let mut fences = CodeFences::default();
     for line in rendered {
-        if !line.trim_start().starts_with("```") {
-            match open {
-                Some(_) => body.push(line),
-                None => out.push(line),
+        match fences.classify(&line) {
+            FenceLine::Text => {
+                out.push(line);
+                continue;
             }
-            continue;
+            FenceLine::Code => {
+                body.push(line);
+                continue;
+            }
+            FenceLine::Opening => {
+                open = Some(line);
+                continue;
+            }
+            FenceLine::Closing => {}
         }
-        let Some(fence) = open.take() else {
-            open = Some(line);
-            continue;
-        };
+        let fence = open.take().unwrap_or_default();
         let reads_as_prose = (fence.trim() == "```" && short_fenced_body_looks_like_prose(&body))
             || (!set_in_code_font && buffer_looks_like_wrapped_prose(&body));
         if reads_as_prose {
@@ -366,10 +323,14 @@ pub(crate) fn tidy_fenced_blocks(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut buf: Vec<String> = Vec::new();
     let mut fence_open: Option<String> = None;
+    let mut fences = CodeFences::default();
 
     for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(payload) = malformed_fence_payload(trimmed) {
+        let inside_longer_fence = fence_open
+            .as_deref()
+            .is_some_and(|open| backtick_run(line) < backtick_run(open));
+        if let Some(payload) = malformed_fence_payload(line.trim()).filter(|_| !inside_longer_fence)
+        {
             if fence_open.is_some() {
                 buf.push(payload);
             } else {
@@ -378,22 +339,18 @@ pub(crate) fn tidy_fenced_blocks(text: &str) -> String {
             continue;
         }
 
-        if trimmed.starts_with("```") {
-            if fence_open.is_none() {
+        match fences.classify(line) {
+            FenceLine::Opening => {
                 fence_open = Some(line.to_string());
                 buf.clear();
-            } else {
-                out.push(fence_open.take().unwrap_or_else(|| "```".to_string()));
+            }
+            FenceLine::Closing => {
+                out.push(fence_open.take().unwrap_or_default());
                 out.append(&mut buf);
                 out.push(line.to_string());
             }
-            continue;
-        }
-
-        if fence_open.is_some() {
-            buf.push(line.to_string());
-        } else {
-            out.push(line.to_string());
+            FenceLine::Code => buf.push(line.to_string()),
+            FenceLine::Text => out.push(line.to_string()),
         }
     }
 
@@ -401,9 +358,10 @@ pub(crate) fn tidy_fenced_blocks(text: &str) -> String {
         if buffer_looks_like_wrapped_prose(buf.as_slice()) {
             out.extend(buf);
         } else {
+            let close = closing_fence(&open);
             out.push(open);
             out.extend(buf);
-            out.push("```".to_string());
+            out.push(close);
         }
     }
 
@@ -712,18 +670,18 @@ pub(crate) fn drop_code_fences_in_backmatter_index(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::with_capacity(lines.len());
     let mut index_level: Option<usize> = None;
-    let mut in_code = false;
+    let mut fences = CodeFences::default();
 
     for (position, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code = !in_code;
+        let kind = fences.classify(line);
+        if kind.is_delimiter() {
             if index_level.is_none() {
                 out.push(line.to_string());
             }
             continue;
         }
-        if !in_code {
+        if !kind.is_code() {
             let enter_at = |level: usize| Some(index_level.map_or(level, |open| open.min(level)));
             if let Some((level, body)) = parse_markdown_heading_line(trimmed) {
                 let body_lower = strip_markdown_probe_chars(body).to_ascii_lowercase();
@@ -766,37 +724,6 @@ fn opens_backmatter(heading: &str, following: &[&str]) -> bool {
         .take(12)
         .collect();
     buffer_looks_like_backmatter_index(&entries)
-}
-
-fn tail_looks_like_unclosed_prose_or_markup(lines: &[String]) -> bool {
-    let non_empty: Vec<&str> = lines
-        .iter()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
-        .collect();
-    if non_empty.is_empty() {
-        return true;
-    }
-    if buffer_looks_like_wrapped_prose(lines) {
-        return true;
-    }
-
-    let mut prose_lines = 0usize;
-    let mut markup_lines = 0usize;
-    for line in &non_empty {
-        let stripped = strip_markdown_probe_chars(line).to_ascii_lowercase();
-        if parse_markdown_heading_line(line).is_some()
-            || is_markdown_table_line(line)
-            || is_backmatter_title(stripped.as_str())
-        {
-            markup_lines += 1;
-        }
-        if line_looks_like_wrapped_prose(line) {
-            prose_lines += 1;
-        }
-    }
-
-    markup_lines > 0 || prose_lines >= 2
 }
 
 fn is_backmatter_title(text: &str) -> bool {

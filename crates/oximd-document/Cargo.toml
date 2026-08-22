@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
 lopdf = "*"
-rayon = "1.11"
 oximd-pdf = { path = "../oximd-pdf" }
 oximd-cache = { path = "../oximd-cache" }
 oximd-core = { path = "../oximd-core" }

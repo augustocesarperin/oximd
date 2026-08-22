@@ -197,6 +197,15 @@ fn monospace_char_counts(block: &StructuredBlockRecord) -> (usize, usize) {
         })
 }
 
+pub(in crate::pipeline) fn document_writes_in_monospace(pages: &[StructuredPageRecord]) -> bool {
+    let monospace: usize = pages
+        .iter()
+        .flatten()
+        .map(|block| monospace_char_counts(block).0)
+        .sum();
+    monospace >= MIN_CODE_FONT_CHARS
+}
+
 pub(in crate::pipeline) fn document_sets_code_in_monospace(pages: &[StructuredPageRecord]) -> bool {
     let (monospace, total) = pages
         .iter()

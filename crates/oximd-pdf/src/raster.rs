@@ -61,12 +61,6 @@ pub fn render_pages_png(
     Ok(out)
 }
 
-pub fn prepare_ocr_input_copy(input_pdf: &str, tmpdir: &Path) -> Result<String, Error> {
-    let dest = tmpdir.join("ocr_input.pdf");
-    std::fs::copy(input_pdf, &dest)?;
-    Ok(dest.to_string_lossy().to_string())
-}
-
 fn pdf_page_count(input_pdf: &str, password: Option<&str>) -> Result<usize, Error> {
     let doc = crate::open_document(input_pdf, password)?;
     Ok(doc.get_pages().len().max(1))

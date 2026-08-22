@@ -339,9 +339,11 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
         if code_buffer.is_empty() {
             return;
         }
-        out.push(code_fence_open(code_buffer.as_slice()));
+        let open = code_fence_open(code_buffer.as_slice());
+        let close = closing_fence(&open);
+        out.push(open);
         out.append(code_buffer);
-        out.push("```".to_string());
+        out.push(close);
         out.push(String::new());
     };
 
@@ -451,10 +453,12 @@ fn render_explicit_code_block(lines: &[StructuredLineRecord]) -> Vec<String> {
         return Vec::new();
     }
 
+    let open = code_fence_open(rendered.as_slice());
+    let close = closing_fence(&open);
     let mut out = Vec::with_capacity(rendered.len() + 3);
-    out.push(code_fence_open(rendered.as_slice()));
+    out.push(open);
     out.extend(rendered);
-    out.push("```".to_string());
+    out.push(close);
     out.push(String::new());
     out
 }
@@ -572,10 +576,12 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
         return None;
     }
 
+    let open = code_fence_open(rendered.as_slice());
+    let close = closing_fence(&open);
     let mut out = Vec::with_capacity(rendered.len() + 3);
-    out.push(code_fence_open(rendered.as_slice()));
+    out.push(open);
     out.extend(rendered);
-    out.push("```".to_string());
+    out.push(close);
     out.push(String::new());
     Some(out)
 }
@@ -583,7 +589,8 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
 pub(super) fn code_fence_open(lines: &[String]) -> String {
     let language = code_language::detect_code_language(lines.iter().map(String::as_str));
     format!(
-        "```{}",
+        "{}{}",
+        fence_enclosing(lines.iter().map(String::as_str)),
         language.map_or("", code_language::CodeLanguage::tag)
     )
 }

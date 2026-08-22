@@ -8,7 +8,8 @@ use oximd_core::Error;
 
 use super::css::Stylesheet;
 use super::dom;
-use super::html::{self, Assets, Block, Notes, Page};
+use super::html::{self, Assets, Notes, Page};
+use oximd_markdown::{Block, render_blocks};
 
 const MAX_TOC_DEPTH: usize = 16;
 const MAX_UNPACKED_ENTRY: u64 = 256 << 20;
@@ -163,7 +164,7 @@ pub fn convert_epub_to_markdown(
                 },
             );
         }
-        markdown.push_str(&html::render(&blocks));
+        markdown.push_str(&render_blocks(&blocks));
         markdown.push_str("\n\n");
         chapters += 1;
     }

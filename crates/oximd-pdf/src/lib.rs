@@ -21,7 +21,7 @@ pub use extract::{
     extract_document_bundle, probe_page_signals, sample_needs_ocr,
 };
 pub use outline::PdfOutlineEntry;
-pub use raster::{prepare_ocr_input_copy, render_pages_png};
+pub use raster::render_pages_png;
 pub use stream::decoded_stream_bytes;
 pub use tables::{
     NativeTable, apply_tables_to_page, detect_tables_on_page, extract_tables_from_pages,
@@ -104,7 +104,7 @@ mod smoke {
     fn dummy_pdf_line_has_no_false_spaces() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/dummy.pdf");
         let pages = crate::extract_document_bundle(path, None, 1).expect("extract");
-        let text = &pages[0][0].1;
+        let text = &pages[0][0].text;
         assert_eq!(text, "Dummy PDF file");
     }
 }

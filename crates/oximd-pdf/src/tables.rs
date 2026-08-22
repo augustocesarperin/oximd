@@ -1,4 +1,4 @@
-use oximd_core::{StructuredBlockInput, StructuredBlockRecord, StructuredLineRecord};
+use oximd_core::{StructuredBlockRecord, StructuredLineRecord};
 use rayon::prelude::*;
 
 type Bbox = (f64, f64, f64, f64);
@@ -23,7 +23,7 @@ struct Row {
 }
 
 pub fn extract_tables_from_pages(
-    pages: &[Vec<StructuredBlockInput>],
+    pages: &[Vec<StructuredBlockRecord>],
 ) -> Vec<(usize, Vec<NativeTable>)> {
     pages
         .par_iter()
@@ -35,12 +35,12 @@ pub fn extract_tables_from_pages(
         .collect()
 }
 
-pub fn detect_tables_on_page(page: &[StructuredBlockInput]) -> Vec<NativeTable> {
+pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable> {
     let mut rows: Vec<Row> = page
         .iter()
-        .filter(|block| block.6.is_none())
-        .flat_map(|block| block.4.iter())
-        .filter_map(|line| positioned_row(&StructuredLineRecord::from_wire(line)))
+        .filter(|block| block.table_grid.is_none())
+        .flat_map(|block| block.lines.iter())
+        .filter_map(positioned_row)
         .collect();
     rows.sort_by(|a, b| {
         a.bbox
@@ -224,16 +224,16 @@ fn contains(outer: Bbox, inner: Bbox) -> bool {
 }
 
 pub fn apply_tables_to_page(
-    page: &[StructuredBlockInput],
+    page: &[StructuredBlockRecord],
     tables: &[NativeTable],
-) -> Vec<StructuredBlockInput> {
+) -> Vec<StructuredBlockRecord> {
     if tables.is_empty() {
         return page.to_vec();
     }
     let mut out: Vec<StructuredBlockRecord> = Vec::new();
     let mut inserted: Vec<Option<usize>> = vec![None; tables.len()];
     for input in page {
-        let block = StructuredBlockRecord::from_wire(input);
+        let block = input.clone();
         if block.table_grid.is_some() || block.lines.is_empty() {
             out.push(block);
             continue;
@@ -279,7 +279,7 @@ pub fn apply_tables_to_page(
         .enumerate()
         .map(|(index, mut block)| {
             block.index = index;
-            block.to_wire()
+            block
         })
         .collect()
 }

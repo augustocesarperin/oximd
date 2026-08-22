@@ -3,24 +3,22 @@ use sha2::{Digest, Sha256};
 
 mod block_kind;
 mod chunk_kind;
+mod code_fences;
 mod error;
 pub use block_kind::BlockKind;
 pub use chunk_kind::ChunkKind;
+pub use code_fences::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
 pub use error::Error;
 
 mod page_router;
 pub use page_router::{
-    OcrDecision, PAGE_ROUTER_SCHEMA_VERSION, PageClass, PageRouteOut, PageRouteSignals,
-    PageRouterAuditOut, REASON_BLANK_PAGE, REASON_FORCE_PAGE_UNRESOLVED, REASON_HAS_IMAGES_NO_TEXT,
-    REASON_LOW_CONFIDENCE, REASON_LOW_DENSITY, REASON_MIXED_CONTENT, REASON_NATIVE_CLEAN,
-    REASON_NEEDS_OCR_HINT, REASON_REPLACEMENT_CHARS, REASON_SUSPICIOUS_ENCODING,
-    REASON_TABLEY_SKIP, classify_page, classify_pages_from_audits, signals_from_page_audit,
+    OcrDecision, PageClass, PageRouteOut, PageRouteSignals, PageRouterAuditOut,
+    REASON_FORCE_PAGE_UNRESOLVED, classify_pages_from_audits,
 };
 
 mod table_honesty;
 pub use table_honesty::{
     TABLE_HONESTY_SCHEMA_VERSION, TableHonestyAuditOut, count_markdown_pipe_rows,
-    empty_table_honesty_audit,
 };
 
 pub const LARGE_DOCUMENT_PAGE_THRESHOLD: usize = 500;
@@ -29,7 +27,6 @@ pub fn is_large_document(page_count: usize) -> bool {
     page_count >= LARGE_DOCUMENT_PAGE_THRESHOLD
 }
 
-pub const PUBLIC_MODE_CHOICES: &[&str] = &["clean", "fast"];
 pub const DEFAULT_CHUNK_MAX_CHARS: usize = 3_200;
 pub const DEFAULT_CHUNK_MAX_TOKENS: usize = 700;
 
@@ -194,6 +191,8 @@ pub struct DocumentAudit {
     pub text_coverage: Option<TextCoverageAudit>,
 }
 
+const RELIABLE_PAGE_CONFIDENCE: f64 = 0.75;
+
 pub fn compute_readiness_score(audit: &DocumentAudit) -> f64 {
     let mut score = audit.confidence;
     if audit.ocr_recommended {
@@ -247,7 +246,7 @@ pub fn audit_reliable_page_confidence(audit: &DocumentAudit) -> Option<f64> {
     let mut sum = 0.0;
     let mut count = 0usize;
     for page in &audit.pages {
-        if page.confidence >= 0.75 {
+        if page.confidence >= RELIABLE_PAGE_CONFIDENCE {
             sum += page.confidence;
             count += 1;
         }
@@ -263,7 +262,7 @@ pub fn audit_low_confidence_pages(audit: &DocumentAudit) -> Vec<usize> {
     audit
         .pages
         .iter()
-        .filter(|page| page.confidence < 0.75)
+        .filter(|page| page.confidence < RELIABLE_PAGE_CONFIDENCE)
         .map(|page| page.page)
         .collect()
 }
@@ -287,7 +286,10 @@ pub fn audit_confidence_adjustment_reason(audit: &DocumentAudit) -> Option<&'sta
     }
 
     if !audit.pages_requiring_attention.is_empty()
-        && audit.pages.iter().any(|page| page.confidence < 0.75)
+        && audit
+            .pages
+            .iter()
+            .any(|page| page.confidence < RELIABLE_PAGE_CONFIDENCE)
     {
         return Some("low_confidence_pages");
     }
@@ -315,14 +317,6 @@ pub struct DocumentInfo {
     pub creation_date: Option<String>,
     pub mod_date: Option<String>,
     pub analysis: Option<PdfAnalysis>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CacheStats {
-    pub entries: usize,
-    pub total_size_bytes: u64,
-    pub total_size_mb: f64,
-    pub cache_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -389,47 +383,8 @@ fn default_chunk_merge_peers() -> bool {
     true
 }
 
-pub type RenderSpanInput = (String, f64, bool, bool, bool, Option<(f64, f64, f64, f64)>);
-pub type TransformSpanInput = (String, f64);
-pub type TransformLineInput = Vec<TransformSpanInput>;
-pub type TransformBlockInput = (Vec<TransformLineInput>, Option<(f64, f64, f64, f64)>, bool);
-pub type TransformDropBlockPlan = Vec<Vec<usize>>;
-pub type TransformBulletBlockPlan = Vec<(usize, bool, String)>;
-pub type TransformLineKeepBlockPlan = Vec<usize>;
-pub type TransformPagePlan = (
-    Vec<TransformDropBlockPlan>,
-    Vec<TransformBulletBlockPlan>,
-    Vec<TransformLineKeepBlockPlan>,
-    Vec<usize>,
-);
-pub type StructuredLinePayload = (String, Vec<RenderSpanInput>, Option<String>, Option<String>);
-pub type StructuredBlockInput = (
-    usize,
-    String,
-    Vec<String>,
-    Vec<f64>,
-    Vec<StructuredLinePayload>,
-    Option<(f64, f64, f64, f64)>,
-    Option<Vec<Vec<String>>>,
-    Option<String>,
-    f64,
-    Option<String>,
-);
 pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;
-pub type StructuredPlanItem = (
-    usize,
-    BlockKind,
-    Option<usize>,
-    Option<String>,
-    usize,
-    Vec<String>,
-    Option<String>,
-    Option<usize>,
-    Option<String>,
-    Option<String>,
-);
-pub type StructuredPlanPages = Vec<Vec<StructuredPlanItem>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredSpanRecord {
@@ -440,41 +395,6 @@ pub struct StructuredSpanRecord {
     pub is_monospace: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<(f64, f64, f64, f64)>,
-}
-
-impl StructuredSpanRecord {
-    pub fn to_wire(self) -> RenderSpanInput {
-        (
-            self.text,
-            self.size,
-            self.bold,
-            self.italic,
-            self.is_monospace,
-            self.bbox,
-        )
-    }
-
-    pub fn from_wire(value: &RenderSpanInput) -> Self {
-        Self {
-            text: value.0.clone(),
-            size: value.1,
-            bold: value.2,
-            italic: value.3,
-            is_monospace: value.4,
-            bbox: value.5,
-        }
-    }
-
-    pub fn from_wire_owned(value: RenderSpanInput) -> Self {
-        Self {
-            text: value.0,
-            size: value.1,
-            bold: value.2,
-            italic: value.3,
-            is_monospace: value.4,
-            bbox: value.5,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -497,44 +417,6 @@ impl StructuredLineRecord {
                 .trim()
                 == self.text.trim()
     }
-
-    pub fn to_wire(self) -> StructuredLinePayload {
-        (
-            self.text,
-            self.spans
-                .into_iter()
-                .map(StructuredSpanRecord::to_wire)
-                .collect(),
-            self.math_kind,
-            self.math_tex,
-        )
-    }
-
-    pub fn from_wire(value: &StructuredLinePayload) -> Self {
-        Self {
-            text: value.0.clone(),
-            spans: value
-                .1
-                .iter()
-                .map(StructuredSpanRecord::from_wire)
-                .collect(),
-            math_kind: value.2.clone(),
-            math_tex: value.3.clone(),
-        }
-    }
-
-    pub fn from_wire_owned(value: StructuredLinePayload) -> Self {
-        Self {
-            text: value.0,
-            spans: value
-                .1
-                .into_iter()
-                .map(StructuredSpanRecord::from_wire_owned)
-                .collect(),
-            math_kind: value.2,
-            math_tex: value.3,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -549,108 +431,6 @@ pub struct StructuredBlockRecord {
     pub table_type: Option<String>,
     pub table_score: f64,
     pub semantic_role: Option<String>,
-}
-
-impl StructuredBlockRecord {
-    pub fn from_wire(value: &StructuredBlockInput) -> Self {
-        Self {
-            index: value.0,
-            text: value.1.clone(),
-            raw_lines: value.2.clone(),
-            line_sizes: value.3.clone(),
-            lines: value
-                .4
-                .iter()
-                .map(StructuredLineRecord::from_wire)
-                .collect(),
-            bbox: value.5,
-            table_grid: value.6.clone(),
-            table_type: value.7.clone(),
-            table_score: value.8,
-            semantic_role: value.9.clone(),
-        }
-    }
-
-    pub fn from_wire_owned(value: StructuredBlockInput) -> Self {
-        Self {
-            index: value.0,
-            text: value.1,
-            raw_lines: value.2,
-            line_sizes: value.3,
-            lines: value
-                .4
-                .into_iter()
-                .map(StructuredLineRecord::from_wire_owned)
-                .collect(),
-            bbox: value.5,
-            table_grid: value.6,
-            table_type: value.7,
-            table_score: value.8,
-            semantic_role: value.9,
-        }
-    }
-
-    pub fn to_wire(self) -> StructuredBlockInput {
-        (
-            self.index,
-            self.text,
-            self.raw_lines,
-            self.line_sizes,
-            self.lines
-                .into_iter()
-                .map(StructuredLineRecord::to_wire)
-                .collect(),
-            self.bbox,
-            self.table_grid,
-            self.table_type,
-            self.table_score,
-            self.semantic_role,
-        )
-    }
-}
-
-pub fn structured_page_from_wire(page: &[StructuredBlockInput]) -> StructuredPageRecord {
-    page.iter().map(StructuredBlockRecord::from_wire).collect()
-}
-
-pub fn structured_page_from_wire_owned(page: Vec<StructuredBlockInput>) -> StructuredPageRecord {
-    page.into_iter()
-        .map(StructuredBlockRecord::from_wire_owned)
-        .collect()
-}
-
-pub fn structured_page_to_wire(page: &[StructuredBlockRecord]) -> Vec<StructuredBlockInput> {
-    page.iter()
-        .cloned()
-        .map(StructuredBlockRecord::to_wire)
-        .collect()
-}
-
-pub fn structured_document_from_wire(
-    pages: &[Vec<StructuredBlockInput>],
-) -> StructuredDocumentRecord {
-    pages
-        .iter()
-        .map(|page| structured_page_from_wire(page.as_slice()))
-        .collect()
-}
-
-pub fn structured_document_from_wire_owned(
-    pages: Vec<Vec<StructuredBlockInput>>,
-) -> StructuredDocumentRecord {
-    pages
-        .into_iter()
-        .map(structured_page_from_wire_owned)
-        .collect()
-}
-
-pub fn structured_document_to_wire(
-    pages: &[StructuredPageRecord],
-) -> Vec<Vec<StructuredBlockInput>> {
-    pages
-        .iter()
-        .map(|page| structured_page_to_wire(page.as_slice()))
-        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -853,16 +633,6 @@ pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v2";
 pub const AI_RAG_SCHEMA_VERSION: &str = "oximd.ai_rag.v2";
 pub const EMBED_READY_THRESHOLD: f64 = 0.70;
 pub const EMBED_REFUSE_THRESHOLD: f64 = 0.35;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredDocumentEnvelopeOut {
-    pub schema_version: String,
-    pub document_type: String,
-    pub metadata: StructuredMetadataOut,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_node: Option<DocumentAstNode>,
-    pub pages: Vec<StructuredPageOut>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CompiledStructuredArtifacts {
@@ -1082,33 +852,7 @@ impl Default for Options {
 
 impl Options {
     pub fn cache_key(&self) -> Result<String, String> {
-        let payload = serde_json::json!({
-            "ocr_mode": self.ocr_mode,
-            "ocr_backend": self.ocr_backend,
-            "ocr_language": self.ocr_language,
-            "tesseract_data_dir": self.tesseract_data_dir,
-            "profile": self.profile,
-            "content_mode": self.content_mode,
-            "preview_only": self.preview_only,
-            "caps_to_headings": self.caps_to_headings,
-            "defragment_short": self.defragment_short,
-            "heading_size_ratio": self.heading_size_ratio,
-            "orphan_max_len": self.orphan_max_len,
-            "remove_headers_footers": self.remove_headers_footers,
-            "insert_page_breaks": self.insert_page_breaks,
-            "export_images": self.export_images,
-            "export_json": self.export_json,
-            "export_chunks": self.export_chunks,
-            "export_audit": self.export_audit,
-            "strict_quality": self.strict_quality,
-            "quality_notice": self.quality_notice,
-            "chunk_max_chars": self.chunk_max_chars,
-            "chunk_max_tokens": self.chunk_max_tokens,
-            "chunk_merge_peers": self.chunk_merge_peers,
-            "ai_rag": self.ai_rag,
-            "strict_embed": self.strict_embed,
-        });
-        let encoded = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
+        let encoded = serde_json::to_vec(self).map_err(|err| err.to_string())?;
         let mut hasher = Sha256::new();
         hasher.update(&encoded);
         let digest = format!("{:x}", hasher.finalize());
@@ -1116,64 +860,28 @@ impl Options {
     }
 }
 
-pub fn normalize_mode(mode: Option<&str>) -> Result<&'static str, String> {
-    let normalized = match mode.map(|value| value.trim().to_ascii_lowercase()) {
-        None => "standard".to_string(),
-        Some(value) if value.is_empty() => "standard".to_string(),
-        Some(value) => match value.as_str() {
-            "faithful" | "normal" | "default" => "standard".to_string(),
-            "ai" => "clean".to_string(),
-            other => other.to_string(),
-        },
-    };
-    match normalized.as_str() {
-        "standard" => Ok("standard"),
-        "clean" => Ok("clean"),
-        "fast" => Ok("fast"),
-        _ => Err(mode.unwrap_or_default().to_string()),
+fn mode_defaults(mode: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match mode
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "standard" | "faithful" | "normal" | "default" => Some(("quality", "preserve")),
+        "clean" | "ai" => Some(("quality", "smart")),
+        "fast" => Some(("fast", "preserve")),
+        _ => None,
     }
 }
 
-pub fn resolve_mode(
-    mode: Option<&str>,
-    profile: Option<&str>,
-    content_mode: Option<&str>,
-) -> Result<(String, String), String> {
-    let normalized = normalize_mode(mode)?;
-    let (default_profile, default_content_mode) = match normalized {
-        "standard" => ("quality", "preserve"),
-        "clean" => ("quality", "smart"),
-        "fast" => ("fast", "preserve"),
-        _ => unreachable!(),
+fn choice(value: Option<&str>, default: &str, allowed: &[&str]) -> Option<String> {
+    let value = value.unwrap_or_default().trim().to_ascii_lowercase();
+    let value = if value.is_empty() {
+        default.to_string()
+    } else {
+        value
     };
-    Ok((
-        profile.unwrap_or(default_profile).to_string(),
-        content_mode.unwrap_or(default_content_mode).to_string(),
-    ))
-}
-
-fn normalize_ocr_mode(ocr_mode: Option<&str>) -> Result<String, String> {
-    let normalized = match ocr_mode.map(|value| value.trim().to_ascii_lowercase()) {
-        None => "off".to_string(),
-        Some(value) if value.is_empty() => "off".to_string(),
-        Some(value) => value,
-    };
-    match normalized.as_str() {
-        "off" | "auto" | "force" => Ok(normalized),
-        _ => Err(ocr_mode.unwrap_or_default().to_string()),
-    }
-}
-
-fn normalize_ocr_backend(ocr_backend: Option<&str>) -> Result<String, String> {
-    let normalized = match ocr_backend.map(|value| value.trim().to_ascii_lowercase()) {
-        None => "auto".to_string(),
-        Some(value) if value.is_empty() => "auto".to_string(),
-        Some(value) => value,
-    };
-    match normalized.as_str() {
-        "auto" | "tesseract" => Ok(normalized),
-        _ => Err(ocr_backend.unwrap_or_default().to_string()),
-    }
+    allowed.contains(&value.as_str()).then_some(value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1187,16 +895,23 @@ pub fn build_options(
     export_json: bool,
     export_chunks: bool,
 ) -> Result<Options, String> {
-    let (resolved_profile, resolved_content_mode) = resolve_mode(mode, profile, content_mode)?;
-    let resolved_ocr_mode = normalize_ocr_mode(ocr_mode)
-        .map_err(|value| format!("invalid ocr_mode '{value}' (choose from: off, auto, force)"))?;
-    let resolved_ocr_backend = normalize_ocr_backend(ocr_backend)
-        .map_err(|value| format!("invalid ocr_backend '{value}' (choose from: auto, tesseract)"))?;
+    let invalid = |name: &str, value: Option<&str>, choices: &str| {
+        format!(
+            "invalid {name} '{}' (choose from: {choices})",
+            value.unwrap_or_default()
+        )
+    };
+    let (default_profile, default_content_mode) =
+        mode_defaults(mode).ok_or_else(|| invalid("mode", mode, "standard, clean, ai, fast"))?;
+    let ocr_mode = choice(ocr_mode, "off", &["off", "auto", "force"])
+        .ok_or_else(|| invalid("ocr_mode", ocr_mode, "off, auto, force"))?;
+    let ocr_backend = choice(ocr_backend, "auto", &["auto", "tesseract"])
+        .ok_or_else(|| invalid("ocr_backend", ocr_backend, "auto, tesseract"))?;
     Ok(Options {
-        ocr_mode: resolved_ocr_mode,
-        ocr_backend: resolved_ocr_backend,
-        profile: resolved_profile,
-        content_mode: resolved_content_mode,
+        ocr_mode,
+        ocr_backend,
+        profile: profile.unwrap_or(default_profile).to_string(),
+        content_mode: content_mode.unwrap_or(default_content_mode).to_string(),
         export_images,
         export_json,
         export_chunks,

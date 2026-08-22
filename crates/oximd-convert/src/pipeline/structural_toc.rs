@@ -20,15 +20,19 @@ pub(super) fn apply_structured_pre_render_processors(
     preserve_toc: bool,
 ) -> StructuredDocumentRecord {
     let mut processed = pages.to_vec();
-    if !preserve_toc && should_select_structural_document_start_native(routing) {
-        processed = drop_leading_structural_toc_pages(processed.as_slice());
-    }
+    let select_start = !preserve_toc && should_select_structural_document_start_native(routing);
+    let body_start = if select_start {
+        clear_leading_structural_toc_pages(&mut processed)
+    } else {
+        0
+    };
+    let body = &mut processed[body_start..];
     if !preserve_toc && (routing.front_matter_likely || routing.document_kind != "article") {
-        suppress_early_toc_records(processed.as_mut_slice());
+        suppress_early_toc_records(body);
     }
-    normalize_remaining_toc_records(processed.as_mut_slice());
-    if !preserve_toc && should_select_structural_document_start_native(routing) {
-        processed = drop_leading_structural_toc_pages(processed.as_slice());
+    normalize_remaining_toc_records(body);
+    if select_start {
+        clear_leading_structural_toc_pages(body);
     }
     processed
 }
@@ -37,18 +41,16 @@ fn should_select_structural_document_start_native(routing: &DocumentRoutingProfi
     routing.front_matter_likely || routing.aggressive_cleanup || routing.document_kind != "article"
 }
 
-fn drop_leading_structural_toc_pages(pages: &[StructuredPageRecord]) -> StructuredDocumentRecord {
+fn clear_leading_structural_toc_pages(pages: &mut [StructuredPageRecord]) -> usize {
     let scan_page_limit = pages.len().min(20);
-    let mut start_page = 0usize;
-    while start_page < scan_page_limit
-        && structural_page_is_toc_only(start_page, &pages[start_page])
-    {
-        start_page += 1;
+    let toc_pages = (0..scan_page_limit)
+        .take_while(|&index| structural_page_is_toc_only(index, &pages[index]))
+        .count();
+    if toc_pages >= pages.len() {
+        return 0;
     }
-    if start_page == 0 || start_page >= pages.len() {
-        return pages.to_vec();
-    }
-    pages.iter().skip(start_page).cloned().collect()
+    pages[..toc_pages].iter_mut().for_each(Vec::clear);
+    toc_pages
 }
 
 fn structural_page_is_toc_only(page_index: usize, page: &StructuredPageRecord) -> bool {

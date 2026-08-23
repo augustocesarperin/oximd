@@ -226,6 +226,15 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
     for (i, slot) in winansi_base().iter().enumerate() {
         encoding[i] = *slot;
     }
+    if !declares_base_encoding(doc, dict) {
+        if let Some(builtin) = builtin_encoding(doc, dict) {
+            for (slot, glyph) in encoding.iter_mut().zip(builtin) {
+                if glyph.is_some() {
+                    *slot = glyph;
+                }
+            }
+        }
+    }
     apply_encoding(doc, dict, &mut encoding);
 
     let (mut widths, mut default_width) = simple_widths(doc, dict);
@@ -298,6 +307,50 @@ fn apply_encoding(doc: &Document, dict: &lopdf::Dictionary, encoding: &mut [Opti
         }
         _ => {}
     }
+}
+
+fn declares_base_encoding(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    match dict.get(b"Encoding").map(|encoding| resolve(doc, encoding)) {
+        Ok(Object::Name(_)) => true,
+        Ok(Object::Dictionary(encoding)) => encoding.has(b"BaseEncoding"),
+        _ => false,
+    }
+}
+
+// ISO 32000-1 9.6.6.1: without a base encoding, a Type 1 font starts from the built-in
+// encoding of its font program.
+fn builtin_encoding(doc: &Document, dict: &lopdf::Dictionary) -> Option<[Option<char>; 256]> {
+    let program = font_descriptor(doc, dict)?.get(b"FontFile").ok()?;
+    let program = match resolve(doc, program) {
+        Object::Stream(stream) => {
+            crate::stream::decoded_stream_bytes_up_to(stream, MAX_TYPE1_CLEARTEXT_BYTES)
+        }
+        _ => return None,
+    };
+    type1_builtin_encoding(&program)
+}
+
+pub(crate) fn type1_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 256]> {
+    let cleartext = program
+        .windows(b"eexec".len())
+        .position(|window| window == b"eexec")
+        .map_or(program, |end| &program[..end]);
+    let text = String::from_utf8_lossy(cleartext).replace('/', " /");
+    let (_, declaration) = text.split_once(" /Encoding")?;
+    let tokens: Vec<&str> = declaration
+        .split_ascii_whitespace()
+        .take_while(|token| *token != "def")
+        .collect();
+    let mut encoding = [None; 256];
+    for entry in tokens.windows(4) {
+        if let ["dup", code, name, "put"] = entry {
+            let code = code.parse::<usize>().ok().filter(|&code| code < 256);
+            if let (Some(code), Some(name)) = (code, name.strip_prefix('/')) {
+                encoding[code] = glyph_name_to_char(name);
+            }
+        }
+    }
+    encoding.iter().any(Option::is_some).then_some(encoding)
 }
 
 fn named_encoding(doc: &Document, name: &[u8]) -> [Option<char>; 256] {
@@ -703,6 +756,7 @@ impl CmapRange {
 }
 
 const MAX_CMAP_BYTES: usize = 8 << 20;
+const MAX_TYPE1_CLEARTEXT_BYTES: usize = 256 << 10;
 
 #[derive(Debug, PartialEq)]
 enum Tok<'a> {

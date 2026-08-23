@@ -2,7 +2,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use lopdf::content::Operation;
 use lopdf::{Document, Object, ObjectId};
-use oximd_core::PageSignals;
+use oximd_core::{PageSignals, PlacedImage};
 use rayon::prelude::*;
 
 use crate::content_stream;
@@ -26,6 +26,7 @@ const WORD_GAP_EM: f64 = 0.2;
 const MIN_WORD_GAP_EM: f64 = 0.08;
 const TRACKED_WORD_GAP_EM: f64 = 0.12;
 const MIN_LETTER_GAPS: usize = 3;
+const MAX_PLACED_IMAGES: usize = 256;
 
 pub struct ExtractedPage {
     pub blocks: Vec<oximd_core::StructuredBlockRecord>,
@@ -181,9 +182,16 @@ fn extract_page(
             span_end(span) > left && span.x < right && span.y + span.size > bottom && span.y < top
         });
     }
-    let images = image_signals(&interpreter, doc, page_id);
     let page_top =
         page_box_top(doc, page_id).unwrap_or_else(|| highest_span_top(&interpreter.spans));
+    let images = PageSignals {
+        images: interpreter
+            .placed_images
+            .iter()
+            .map(|image| screen_down_image(image, page_top))
+            .collect(),
+        ..image_signals(&interpreter, doc, page_id)
+    };
     let blocks = spans_to_blocks(&interpreter.spans, mcid_order, page_top);
     let pieces: Vec<TextPiece> = interpreter
         .spans
@@ -227,8 +235,15 @@ fn image_signals(interpreter: &Interpreter<'_>, doc: &Document, page_id: ObjectI
     PageSignals {
         image_count: interpreter.images_drawn,
         image_coverage: (interpreter.image_area / page_area(doc, page_id)).min(1.0),
-        extraction_error: None,
-        table_error: None,
+        ..PageSignals::default()
+    }
+}
+
+fn screen_down_image(image: &PlacedImage, page_top: f64) -> PlacedImage {
+    let (x0, y0, x1, y1) = image.bbox;
+    PlacedImage {
+        bbox: (x0, page_top - y1, x1, page_top - y0),
+        ..*image
     }
 }
 
@@ -378,6 +393,7 @@ struct TextSpanOut {
     x: f64,
     y: f64,
     end_x: f64,
+    sideways: bool,
     size: f64,
     bold: bool,
     italic: bool,
@@ -412,6 +428,7 @@ struct Interpreter<'a> {
     paths: PathCollector,
     images_drawn: usize,
     image_area: f64,
+    placed_images: Vec<PlacedImage>,
     shows: usize,
     invisible_shows: usize,
 }
@@ -463,6 +480,7 @@ impl<'a> Interpreter<'a> {
             paths: PathCollector::default(),
             images_drawn: 0,
             image_area: 0.0,
+            placed_images: Vec::new(),
             shows: 0,
             invisible_shows: 0,
         }
@@ -735,7 +753,7 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         let (tx, ty) = transform_point(translate_x(start_matrix, layout.ink_end), 0.0, self.rise);
-        let (end_x, _) = transform_point(self.ctm, tx, ty);
+        let (end_x, end_y) = transform_point(self.ctm, tx, ty);
         let style = self.fonts.style(&font);
         let seq = self.span_seq;
         self.span_seq += 1;
@@ -744,6 +762,7 @@ impl<'a> Interpreter<'a> {
             x,
             y,
             end_x,
+            sideways: (end_y - y).abs() > (end_x - x).abs(),
             size,
             bold: style.bold,
             italic: style.italic,
@@ -800,6 +819,24 @@ impl<'a> Interpreter<'a> {
         self.image_area += (self.ctm[0] * self.ctm[3] - self.ctm[1] * self.ctm[2]).abs();
     }
 
+    fn place_image(&mut self, object: ObjectId) {
+        if self.placed_images.len() >= MAX_PLACED_IMAGES {
+            return;
+        }
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .map(|(x, y)| transform_point(self.ctm, x, y));
+        let bbox = corners.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+        );
+        if [bbox.0, bbox.1, bbox.2, bbox.3]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            self.placed_images.push(PlacedImage { object, bbox });
+        }
+    }
+
     fn handle_do(&mut self, operands: &[Object]) -> Result<(), String> {
         if self.form_depth >= MAX_FORM_DEPTH {
             return Ok(());
@@ -817,6 +854,9 @@ impl<'a> Interpreter<'a> {
             Ok(Object::Name(n)) if n == b"Form" => {}
             Ok(Object::Name(n)) if n == b"Image" => {
                 self.record_image();
+                if let Some(id) = id {
+                    self.place_image(id);
+                }
                 return Ok(());
             }
             _ => return Ok(()),
@@ -1064,38 +1104,93 @@ fn attach_script_marks(
     lines: &mut Vec<(f64, Vec<&TextSpanOut>)>,
     staggered: &mut Vec<Option<f64>>,
 ) {
+    for (line, side) in lines.iter_mut().zip(staggered.iter_mut()) {
+        settle_staggered_marks(line, side);
+    }
     let mut index = 0;
     while index < lines.len() {
-        let host = [index + 1, index.wrapping_sub(1)]
-            .into_iter()
-            .find(|&host| {
-                host < lines.len()
-                    && staggered[index].is_none()
-                    && staggered[host].is_none()
-                    && is_script_mark_of(&lines[index], &lines[host])
-            });
-        let Some(host) = host else {
+        for host in [index + 1, index.wrapping_sub(1)] {
+            if host < lines.len() {
+                move_script_marks(lines, index, host);
+            }
+        }
+        if lines[index].1.is_empty() {
+            lines.remove(index);
+            staggered.remove(index);
+        } else {
             index += 1;
-            continue;
-        };
-        let (_, marks) = lines.remove(index);
-        staggered.remove(index);
-        lines[host.min(index)].1.extend(marks);
+        }
     }
 }
 
-fn is_script_mark_of(
-    (mark_y, marks): &(f64, Vec<&TextSpanOut>),
-    (host_y, host): &(f64, Vec<&TextSpanOut>),
-) -> bool {
-    let size = dominant_line_style(host).size;
-    let rise = (mark_y - host_y) / size;
+fn settle_staggered_marks(line: &mut (f64, Vec<&TextSpanOut>), side: &mut Option<f64>) {
+    let Some(side_y) = *side else {
+        return;
+    };
+    let (row_y, spans) = std::mem::take(line);
+    let (first, second): (Vec<_>, Vec<_>) = spans
+        .into_iter()
+        .partition(|span| (span.y - row_y).abs() <= (span.y - side_y).abs());
+    let mut rows = [(row_y, first), (side_y, second)];
+    move_script_marks(&mut rows, 0, 1);
+    move_script_marks(&mut rows, 1, 0);
+    let [(row_y, first), (side_y, second)] = rows;
+    *line = match (first.is_empty(), second.is_empty()) {
+        (true, false) => {
+            *side = None;
+            (side_y, second)
+        }
+        (false, true) => {
+            *side = None;
+            (row_y, first)
+        }
+        _ => (row_y, first.into_iter().chain(second).collect()),
+    };
+}
+
+fn move_script_marks(lines: &mut [(f64, Vec<&TextSpanOut>)], index: usize, host: usize) {
+    let mut spans = std::mem::take(&mut lines[index].1);
+    spans.sort_by(|a, b| compare_f64_asc(a.x, b.x));
+    let (host_y, host_spans) = &lines[host];
+    let size = dominant_line_style(host_spans).size;
+    let rise = (lines[index].0 - host_y) / size;
+    let mut kept = Vec::with_capacity(spans.len());
+    let mut moved = Vec::new();
+    for mark in touching_runs(spans) {
+        if is_script_mark_of(&mark, host_spans, size, rise) {
+            moved.extend(mark);
+        } else {
+            kept.extend(mark);
+        }
+    }
+    lines[host].1.extend(moved);
+    lines[index].1 = kept;
+}
+
+fn touching_runs(spans: Vec<&TextSpanOut>) -> Vec<Vec<&TextSpanOut>> {
+    let mut runs: Vec<Vec<&TextSpanOut>> = Vec::new();
+    for span in spans {
+        match runs.last_mut() {
+            Some(run)
+                if run.last().is_some_and(|previous| {
+                    span.x - span_end(previous) <= previous.size * SCRIPT_MAX_GAP_EM
+                }) =>
+            {
+                run.push(span)
+            }
+            _ => runs.push(vec![span]),
+        }
+    }
+    runs
+}
+
+fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], size: f64, rise: f64) -> bool {
     let mark_chars: usize = marks.iter().map(|span| visible_chars(span)).sum();
     let (mark_left, _) = side_extent(marks);
     (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
         && marks
             .iter()
-            .all(|span| span.size <= size * SCRIPT_MAX_SIZE_RATIO)
+            .all(|span| !span.sideways && span.size <= size * SCRIPT_MAX_SIZE_RATIO)
         && (-SUBSCRIPT_MAX_DROP_EM..=SUPERSCRIPT_MAX_RISE_EM).contains(&rise)
         && host
             .iter()

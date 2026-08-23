@@ -124,10 +124,18 @@ pub struct PageClassifierSignals {
     pub image_coverage: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct PlacedImage {
+    pub object: (u32, u16),
+    pub bbox: (f64, f64, f64, f64),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct PageSignals {
     pub image_count: usize,
     pub image_coverage: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PlacedImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extraction_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

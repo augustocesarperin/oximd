@@ -89,7 +89,13 @@ fn extract_stream_with_page_boxes(
     extract_saved(doc, count)
 }
 
-fn extract_saved(mut doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
+fn extract_saved(doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
+    with_saved(doc, |path| {
+        crate::extract::extract_document_bundle(path, None, count).unwrap()
+    })
+}
+
+fn with_saved<T>(mut doc: Document, read: impl FnOnce(&str) -> T) -> T {
     let path = std::env::temp_dir().join(format!(
         "oximd-contract-audit-{}-{}.pdf",
         std::process::id(),
@@ -102,9 +108,49 @@ fn extract_saved(mut doc: Document, count: usize) -> Vec<Vec<oximd_core::Structu
         .unwrap();
     doc.save_to(&mut file).unwrap();
     drop(file);
-    let result = crate::extract::extract_document_bundle(path.to_str().unwrap(), None, count);
+    let result = read(path.to_str().unwrap());
     std::fs::remove_file(&path).unwrap();
-    result.unwrap()
+    result
+}
+
+#[test]
+fn an_image_is_recorded_where_it_is_painted() {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let image = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        },
+        vec![0, 255, 255, 0],
+    ));
+    let contents = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 200 0 0 100 50 600 cm /Im1 Do Q".to_vec(),
+    ));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "MediaBox" => rect([0, 0, 612, 792]),
+        "Resources" => dictionary! { "XObject" => dictionary! { "Im1" => image } },
+        "Contents" => contents,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)],
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let document = with_saved(doc, |path| {
+        crate::extract::extract_document(path, None, 1).unwrap()
+    });
+    assert_eq!(
+        document.pages[0].signals.images,
+        [oximd_core::PlacedImage {
+            object: image,
+            bbox: (50.0, 92.0, 250.0, 192.0),
+        }]
+    );
 }
 
 fn text_of(pages: Vec<Vec<oximd_core::StructuredBlockRecord>>) -> String {
@@ -238,12 +284,44 @@ fn a_lowered_index_stays_in_its_line() {
 }
 
 #[test]
+fn two_exponents_on_one_line_each_stay_with_their_base() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (rate N) Tj /F1 7 Tf 5 Ts (-1/2) Tj /F1 12 Tf 0 Ts ( and M) Tj /F1 7 Tf 5 Ts (-1/2) Tj /F1 12 Tf 0 Ts ( hold) Tj 0 -14 Td (for every case we meet.) Tj ET",
+    );
+    let lines: Vec<String> = pages[0]
+        .iter()
+        .flat_map(|block| block.text.lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("rate N-1/2 and M-1/2"), "{lines:?}");
+}
+
+#[test]
+fn an_exponent_far_from_the_start_of_its_line_stays_in_it() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (of) Tj ( simulations is at worst O) Tj (N) Tj /F1 7 Tf 5 Ts (-1/2) Tj /F1 12 Tf 0 Ts (, which holds) Tj 0 -14 Td (for every case we meet.) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(text.contains("ON-1/2, which holds"), "{text}");
+    assert!(!text.lines().any(|line| line.trim() == "-1/2"), "{text}");
+}
+
+#[test]
 fn a_note_label_at_the_start_of_a_line_is_not_a_script_mark() {
     let pages = extract_stream(
         b"BT /F1 12 Tf 40 700 Td (Body text closes the page.) Tj ET BT /F1 7 Tf 40 680 Td (4) Tj /F1 10 Tf -4 Ts ( The note explains the claim.) Tj ET",
     );
     let text = text_of(pages);
     assert!(!text.contains("4The"), "{text}");
+}
+
+#[test]
+fn a_letter_of_sideways_margin_text_is_not_a_script_mark() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (First item of the list.) Tj ET BT /F1 8 Tf 0 1 -1 0 179 706 Tm (A) Tj ET BT /F1 12 Tf 40 686 Td (Second item of the list.) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(!text.contains("list.A"), "{text}");
 }
 
 #[test]

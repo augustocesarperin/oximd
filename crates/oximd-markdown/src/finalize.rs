@@ -68,21 +68,6 @@ pub fn finalize_markdown_output_with_options(
     } else {
         prose_normalized
     };
-    let prose_normalized = if options.large_document_scale {
-        timed_finalize_pass("merge_fragmented_1", || {
-            normalize_plain_markdown_lines(&merge_fragmented_plain_markdown_blocks(
-                &prose_normalized,
-            ))
-        })
-    } else if may_have_fragmented_plain_markdown_blocks(prose_normalized.as_str()) {
-        timed_finalize_pass("merge_fragmented_1", || {
-            normalize_plain_markdown_lines(&merge_fragmented_plain_markdown_blocks(
-                &prose_normalized,
-            ))
-        })
-    } else {
-        prose_normalized
-    };
     let collapsed = if may_have_space_before_punctuation(prose_normalized.as_str()) {
         code_fences::map_prose_lines(&prose_normalized, tighten_space_before_punctuation)
     } else {
@@ -103,15 +88,6 @@ pub fn finalize_markdown_output_with_options(
     };
     let fenced = if may_have_plain_hard_break_run(fenced.as_str()) {
         unwrap_plain_hard_break_runs(&fenced)
-    } else {
-        fenced
-    };
-    let fenced = if may_have_fragmented_plain_markdown_blocks(fenced.as_str())
-        && !options.large_document_scale
-    {
-        timed_finalize_pass("merge_fragmented_2", || {
-            normalize_plain_markdown_lines(&merge_fragmented_plain_markdown_blocks(&fenced))
-        })
     } else {
         fenced
     };
@@ -193,38 +169,6 @@ fn may_have_bookish_markdown_artifacts(text: &str) -> bool {
             || DECORATIVE_RULE_RE.is_match(trimmed)
             || is_short_running_heading_fragment(trimmed)
     })
-}
-
-fn may_have_fragmented_plain_markdown_blocks(text: &str) -> bool {
-    let vocabulary = document_vocabulary(text);
-    let mut previous: Option<&str> = None;
-    let mut pending_blank = false;
-    let mut fences = CodeFences::default();
-    for line in text.lines() {
-        let kind = fences.classify(line);
-        if kind.is_delimiter() {
-            previous = None;
-            pending_blank = false;
-        }
-        if kind.is_code() {
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            pending_blank = true;
-            continue;
-        }
-        if pending_blank
-            && previous.is_some_and(|candidate| {
-                merge_plain_markdown_fragments(candidate, trimmed, &vocabulary).is_some()
-            })
-        {
-            return true;
-        }
-        previous = Some(trimmed);
-        pending_blank = false;
-    }
-    false
 }
 
 fn may_have_space_before_punctuation(text: &str) -> bool {

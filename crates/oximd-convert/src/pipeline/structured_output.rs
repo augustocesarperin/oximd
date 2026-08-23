@@ -1,3 +1,16 @@
+use std::collections::HashSet;
+
+use oximd_core::{
+    BlockKind, CompiledStructuredArtifacts, Error, StructuredBlockOut, StructuredBlockRecord,
+    StructuredDocumentOut, StructuredLineOut, StructuredLineRecord, StructuredMetadataOut,
+    StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord, StructuredSpanOut,
+    StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
+};
+use oximd_document::ExportedImage;
+use oximd_markdown::render_structured_payload_markdown as render_structured_payload_markdown_crate;
+use oximd_structured::build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate;
+use rayon::prelude::*;
+
 use super::StructuredCompileRequest;
 use super::block_semantics::{
     BlockClassificationInput, BlockSemanticsNative, PageDocumentContextNative,
@@ -19,15 +32,6 @@ use super::page_router::{
 use super::structural_toc::structured_block_is_toc_heading;
 use super::text_normalization::normalize_spaces;
 use super::{outline_hierarchy, tagged_roles};
-use oximd_core::{
-    BlockKind, CompiledStructuredArtifacts, Error, StructuredBlockOut, StructuredBlockRecord,
-    StructuredDocumentOut, StructuredLineOut, StructuredLineRecord, StructuredMetadataOut,
-    StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord, StructuredSpanOut,
-    StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
-};
-use oximd_markdown::render_structured_payload_markdown as render_structured_payload_markdown_crate;
-use oximd_structured::build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate;
-use rayon::prelude::*;
 
 const DEFAULT_BODY_SIZE: f64 = 11.0;
 
@@ -652,8 +656,8 @@ pub(super) fn render_document_markdown_records_with_flags(
     max_heading_levels: usize,
     heading_size_ratio: f64,
     caps_to_headings: bool,
-    insert_page_breaks: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+    assembly: PageAssembly<'_>,
 ) -> (String, bool) {
     let (plan, outline_applied) = structured_plan_from_records_with_flags(
         pages,
@@ -665,12 +669,12 @@ pub(super) fn render_document_markdown_records_with_flags(
     );
 
     let total_pages = pages.len();
-    let rendered_pages: Vec<Vec<String>> = pages
+    let mut rendered_pages: Vec<Vec<RenderedBlock>> = pages
         .par_iter()
         .enumerate()
         .map(|(page_index, page)| {
             let page_plan = plan.get(page_index);
-            let mut lines = Vec::new();
+            let mut rendered = Vec::new();
             for (item_index, block) in page.iter().enumerate() {
                 let Some(plan_item) = page_plan.and_then(|items| items.get(item_index)) else {
                     continue;
@@ -710,35 +714,242 @@ pub(super) fn render_document_markdown_records_with_flags(
                     None
                 };
                 let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
-                lines.extend(render_structured_payload_markdown_crate(
-                    plan_item.kind,
-                    plan_item.heading_level,
-                    if heading_override.is_some() {
-                        1
-                    } else {
-                        plan_item.heading_line_count
-                    },
-                    render_lines,
-                    block.table_grid.as_ref(),
-                ));
+                rendered.push(RenderedBlock {
+                    kind: plan_item.kind,
+                    bbox: block.bbox,
+                    lines: render_structured_payload_markdown_crate(
+                        plan_item.kind,
+                        plan_item.heading_level,
+                        if heading_override.is_some() {
+                            1
+                        } else {
+                            plan_item.heading_line_count
+                        },
+                        render_lines,
+                        block.table_grid.as_ref(),
+                    ),
+                });
             }
-            lines
+            rendered
         })
         .collect();
+    join_paragraph_continuations(&mut rendered_pages);
+    for (page_blocks, page_images) in rendered_pages.iter_mut().zip(assembly.images) {
+        place_images(page_blocks, page_images);
+    }
 
     let mut markdown = String::new();
     let mut markdown_first = true;
-    for (page_index, page_lines) in rendered_pages.into_iter().enumerate() {
-        for line in page_lines {
-            append_joined_line(&mut markdown, &mut markdown_first, &line);
+    for (page_index, page_blocks) in rendered_pages.into_iter().enumerate() {
+        for line in page_blocks.iter().flat_map(|block| &block.lines) {
+            append_joined_line(&mut markdown, &mut markdown_first, line);
         }
-        if insert_page_breaks && page_index + 1 < total_pages {
+        if assembly.page_breaks && page_index + 1 < total_pages {
             append_joined_line(&mut markdown, &mut markdown_first, "---");
             append_joined_line(&mut markdown, &mut markdown_first, "");
         }
     }
 
     (markdown, outline_applied)
+}
+
+const MARGIN_LINE_MAX_CHARS: usize = 80;
+
+pub(super) struct PageAssembly<'a> {
+    pub(super) page_breaks: bool,
+    pub(super) images: &'a [Vec<ExportedImage>],
+}
+
+fn place_images(blocks: &mut Vec<RenderedBlock>, images: &[ExportedImage]) {
+    let mut placed: Vec<(usize, &ExportedImage)> = images
+        .iter()
+        .map(|image| {
+            let at = blocks
+                .iter()
+                .position(|block| block.follows_image(image.bbox))
+                .unwrap_or(blocks.len());
+            (at, image)
+        })
+        .collect();
+    placed.sort_by(|(a, first), (b, second)| {
+        a.cmp(b)
+            .then(first.bbox.1.total_cmp(&second.bbox.1))
+            .then(first.bbox.0.total_cmp(&second.bbox.0))
+    });
+    for (offset, (at, image)) in placed.into_iter().enumerate() {
+        blocks.insert(at + offset, RenderedBlock::image(image));
+    }
+}
+
+struct RenderedBlock {
+    kind: BlockKind,
+    bbox: Option<(f64, f64, f64, f64)>,
+    lines: Vec<String>,
+}
+
+impl RenderedBlock {
+    fn image(image: &ExportedImage) -> Self {
+        Self {
+            kind: BlockKind::Paragraph,
+            bbox: Some(image.bbox),
+            lines: vec![format!("![]({})", image.path), String::new()],
+        }
+    }
+
+    fn follows_image(&self, (left, top, right, _): (f64, f64, f64, f64)) -> bool {
+        self.bbox
+            .is_some_and(|(x0, y0, x1, y1)| (y0 + y1) / 2.0 > top && x0 < right && x1 > left)
+    }
+
+    fn holds_prose(&self) -> bool {
+        self.kind != BlockKind::Table
+    }
+
+    fn is_closed_caption(&self) -> bool {
+        self.kind == BlockKind::Caption
+            && self
+                .lines
+                .iter()
+                .rev()
+                .find(|line| !line.is_empty())
+                .and_then(|line| line.trim_end_matches(['*', '_', ' ']).chars().last())
+                .is_some_and(|last| matches!(last, '.' | '!' | '?' | ':'))
+    }
+
+    fn has_text(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|line| !line.trim().is_empty() && !line.starts_with("```"))
+    }
+
+    fn is_single_short_line(&self) -> bool {
+        let mut text = self.lines.iter().filter(|line| !line.is_empty());
+        matches!(
+            (text.next(), text.next()),
+            (Some(line), None) if line.chars().count() <= MARGIN_LINE_MAX_CHARS
+        )
+    }
+
+    fn opening_line(&self) -> Option<usize> {
+        if !self.holds_prose() {
+            return None;
+        }
+        self.lines
+            .iter()
+            .position(|line| !line.is_empty())
+            .filter(|&index| !self.lines[index].starts_with("```"))
+    }
+
+    fn join_own_lines(&mut self, vocabulary: &HashSet<String>) {
+        if !self.holds_prose() || self.lines.iter().any(|line| line.starts_with("```")) {
+            return;
+        }
+        let mut joined: Vec<String> = Vec::with_capacity(self.lines.len());
+        for line in self.lines.drain(..) {
+            let after_blank = joined.last().is_some_and(String::is_empty);
+            let previous = joined.iter_mut().rev().find(|line| !line.is_empty());
+            if let (true, false, Some(previous)) = (after_blank, line.is_empty(), previous) {
+                if append_continuation(previous, &line, vocabulary) {
+                    while joined.last().is_some_and(String::is_empty) {
+                        joined.pop();
+                    }
+                    continue;
+                }
+            }
+            joined.push(line);
+        }
+        self.lines = joined;
+    }
+
+    fn take_continuation(&mut self, tail: &str, vocabulary: &HashSet<String>) -> bool {
+        self.holds_prose()
+            && self
+                .lines
+                .iter_mut()
+                .rev()
+                .find(|line| !line.is_empty())
+                .is_some_and(|line| append_continuation(line, tail, vocabulary))
+    }
+}
+
+fn append_continuation(line: &mut String, tail: &str, vocabulary: &HashSet<String>) -> bool {
+    let (earlier, last) = line.rsplit_once('\n').unwrap_or(("", line.as_str()));
+    let Some(joined) = oximd_markdown::join_paragraph_continuation(last, tail, vocabulary) else {
+        return false;
+    };
+    *line = if earlier.is_empty() {
+        joined
+    } else {
+        format!("{earlier}\n{joined}")
+    };
+    true
+}
+
+fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
+    let text: String = pages
+        .iter()
+        .flatten()
+        .filter(|block| block.kind == BlockKind::Paragraph)
+        .flat_map(|block| &block.lines)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let vocabulary = oximd_markdown::document_vocabulary(&text);
+    pages
+        .iter_mut()
+        .flatten()
+        .for_each(|block| block.join_own_lines(&vocabulary));
+    let positions: Vec<(usize, usize)> = pages
+        .iter()
+        .enumerate()
+        .flat_map(|(page, blocks)| {
+            blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, block)| block.has_text())
+                .map(move |(index, _)| (page, index))
+        })
+        .collect();
+    let mut target: Option<(usize, usize)> = None;
+    let mut before_margin: Option<(usize, usize)> = None;
+    for (slot, &(page, index)) in positions.iter().enumerate() {
+        let at_page_edge = [slot.wrapping_sub(1), slot + 1]
+            .into_iter()
+            .any(|neighbour| {
+                positions
+                    .get(neighbour)
+                    .is_none_or(|&(other, _)| other != page)
+            });
+        let block = &pages[page][index];
+        if block.is_closed_caption() {
+            continue;
+        }
+        let margin_line = at_page_edge && block.is_single_short_line();
+        if let Some(opening) = block.opening_line() {
+            let tail = block.lines[opening].clone();
+            let joined =
+                [target, before_margin]
+                    .into_iter()
+                    .flatten()
+                    .any(|(target_page, target_index)| {
+                        pages[target_page][target_index].take_continuation(&tail, &vocabulary)
+                    });
+            if joined {
+                let block = &mut pages[page][index];
+                block.lines.drain(..=opening);
+                if block.lines.iter().all(String::is_empty) {
+                    block.lines.clear();
+                    continue;
+                }
+            }
+        }
+        before_margin = if margin_line {
+            before_margin.or(target)
+        } else {
+            None
+        };
+        target = Some((page, index));
+    }
 }
 
 fn reconcile_structured_lines_for_render(
@@ -778,4 +989,115 @@ fn style_runs(spans: impl Iterator<Item = StructuredSpanOut>) -> Vec<StructuredS
         }
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(kind: BlockKind, lines: &[&str]) -> RenderedBlock {
+        RenderedBlock {
+            kind,
+            bbox: None,
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        }
+    }
+
+    fn placed(kind: BlockKind, text: &str, bbox: (f64, f64, f64, f64)) -> RenderedBlock {
+        RenderedBlock {
+            bbox: Some(bbox),
+            ..block(kind, &[text, ""])
+        }
+    }
+
+    fn image(path: &str, bbox: (f64, f64, f64, f64)) -> ExportedImage {
+        ExportedImage {
+            bbox,
+            path: path.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_image_goes_before_the_first_block_below_it_in_its_column() {
+        let mut page = vec![
+            placed(
+                BlockKind::Paragraph,
+                "Left above.",
+                (50.0, 100.0, 290.0, 140.0),
+            ),
+            placed(BlockKind::Caption, "Figure 1.", (50.0, 400.0, 290.0, 420.0)),
+            placed(
+                BlockKind::Paragraph,
+                "Right column.",
+                (310.0, 100.0, 550.0, 600.0),
+            ),
+        ];
+        let figure = image("doc_assets/img_001_01.png", (60.0, 160.0, 280.0, 390.0));
+        let wide = image("doc_assets/img_001_02.png", (50.0, 650.0, 550.0, 750.0));
+        place_images(&mut page, &[wide, figure]);
+        assert_eq!(
+            markdown(&[page]),
+            [
+                "Left above.",
+                "![](doc_assets/img_001_01.png)",
+                "Figure 1.",
+                "Right column.",
+                "![](doc_assets/img_001_02.png)",
+            ]
+        );
+    }
+
+    fn markdown(pages: &[Vec<RenderedBlock>]) -> Vec<String> {
+        pages
+            .iter()
+            .flatten()
+            .flat_map(|block| block.lines.clone())
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn a_paragraph_continues_past_a_figure_on_the_next_page() {
+        let mut pages = vec![
+            vec![
+                block(BlockKind::Paragraph, &["The cache keeps the", ""]),
+                block(BlockKind::Caption, &["*Figure 1. Cache layout.*", ""]),
+            ],
+            vec![block(
+                BlockKind::Paragraph,
+                &["most recent entries in memory.", ""],
+            )],
+        ];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(
+            markdown(&pages),
+            [
+                "The cache keeps the most recent entries in memory.",
+                "*Figure 1. Cache layout.*"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_split_at_a_blank_line_is_joined_but_code_is_not_a_target() {
+        let mut pages = vec![vec![
+            block(
+                BlockKind::Paragraph,
+                &["P1. Describe how the", "", "server answers a request.", ""],
+            ),
+            block(BlockKind::Code, &["```", "run(server)", "```", ""]),
+            block(BlockKind::Paragraph, &["then it stops.", ""]),
+        ]];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(
+            markdown(&pages),
+            [
+                "P1. Describe how the server answers a request.",
+                "```",
+                "run(server)",
+                "```",
+                "then it stops."
+            ]
+        );
+    }
 }

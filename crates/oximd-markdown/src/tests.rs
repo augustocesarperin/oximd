@@ -445,18 +445,12 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
 }
 
 #[test]
-fn finalize_markdown_joins_split_word_across_blank_reflow() {
-    let markdown = concat!(
-        "Signals allow a process to react. Every program uses them. They al\n\n",
-        "low applications to perform tasks such as file I/O and process control.\n",
-    );
-    let rendered = finalize_markdown_output(markdown, false, 40);
-    assert!(
-        rendered.contains("They allow applications"),
-        "rendered={rendered}"
-    );
-    assert!(!rendered.contains("They al low"));
-    assert!(!rendered.contains("They al\n"));
+fn a_word_split_across_a_blank_line_is_rejoined() {
+    let previous = "Signals allow a process to react. Every program uses them. They al";
+    let current = "low applications to perform tasks such as file I/O and process control.";
+    let vocabulary = document_vocabulary(&format!("{previous}\n{current}\nallow"));
+    let joined = join_paragraph_continuation(previous, current, &vocabulary).unwrap_or_default();
+    assert!(joined.contains("They allow applications"), "{joined}");
 }
 
 #[test]
@@ -2133,7 +2127,10 @@ fn unfenced_labels_cannot_turn_into_headings() {
 
 #[test]
 fn paragraphs_split_at_a_blank_keep_their_word_boundary() {
-    let merged = merge_fragmented_plain_markdown_blocks("We can\n\nuse this approach to parse it.");
+    let vocabulary = document_vocabulary("We can use this approach to parse it.");
+    let merged =
+        join_paragraph_continuation("We can", "use this approach to parse it.", &vocabulary)
+            .unwrap_or_default();
     assert!(!merged.contains("canuse"), "{merged}");
 }
 

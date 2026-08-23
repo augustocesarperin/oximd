@@ -6,29 +6,6 @@ pub(super) use page_fragments::*;
 mod positioned_tables;
 pub(super) use positioned_tables::*;
 
-pub(super) fn append_image_refs_text(markdown: &str, mappings: &[(usize, Vec<String>)]) -> String {
-    if mappings.is_empty() {
-        return markdown.to_string();
-    }
-    let mut lines = vec![markdown.trim_end().to_string(), String::new()];
-    for (page_index, paths) in mappings {
-        if paths.is_empty() {
-            continue;
-        }
-        lines.push(format!("**Images from page {}:**", page_index + 1));
-        for (image_index, rel) in paths.iter().enumerate() {
-            lines.push(format!(
-                "- ![p{}-{}]({})",
-                page_index + 1,
-                image_index + 1,
-                rel
-            ));
-        }
-        lines.push(String::new());
-    }
-    format!("{}\n", lines.join("\n").trim_end())
-}
-
 pub(crate) fn median_size(mut values: Vec<f64>) -> f64 {
     values.retain(|value| value.is_finite() && *value > 0.0);
     if values.is_empty() {

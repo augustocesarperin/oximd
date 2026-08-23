@@ -15,7 +15,7 @@ use oximd_core::{
     TextSpacingAudit,
 };
 use oximd_document::{
-    NativeDocument, detect_math_signal as detect_math_signal_crate,
+    ExportedImage, NativeDocument, detect_math_signal as detect_math_signal_crate,
     export_pdf_images as export_pdf_images_crate,
 };
 use oximd_layout::{LayoutSpan, XYCutStrategy};
@@ -48,7 +48,8 @@ use self::quality_notice::{
 use self::reading_order::*;
 use self::structural_toc::*;
 use self::structured_output::{
-    compile_structured_document_records, estimate_body_sizes_from_structured_document_records,
+    PageAssembly, compile_structured_document_records,
+    estimate_body_sizes_from_structured_document_records,
     render_document_markdown_records_with_flags,
 };
 use self::table_processing::*;
@@ -231,6 +232,7 @@ struct PreparedDocumentRecords {
     prose_column_demotions: usize,
     large_document_scale: bool,
     page_images: Vec<oximd_core::PageSignals>,
+    exported_images: Vec<Vec<ExportedImage>>,
     source_pages: Vec<Vec<String>>,
 }
 
@@ -550,6 +552,7 @@ fn prepare_document_records(
         prose_column_demotions,
         large_document_scale: large_document && !is_fast_profile(options),
         page_images: Vec::new(),
+        exported_images: Vec::new(),
         source_pages,
     })
 }
@@ -619,8 +622,11 @@ fn compile_prepared_document_outputs(
         4usize,
         options.heading_size_ratio,
         options.caps_to_headings,
-        options.insert_page_breaks,
         pdf_outline,
+        PageAssembly {
+            page_breaks: options.insert_page_breaks,
+            images: prepared.exported_images.as_slice(),
+        },
     );
     log_phase_timing("compile.render_markdown", phase);
     let phase = Instant::now();
@@ -734,6 +740,7 @@ fn compile_extracted_document_outputs_for_request(
 fn compile_extracted_document_outputs_for_request_with_outline(
     extracted: Vec<Vec<StructuredBlockRecord>>,
     page_images: Vec<oximd_core::PageSignals>,
+    exported_images: Vec<Vec<ExportedImage>>,
     options: &oximd_core::Options,
     include_structured: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
@@ -741,6 +748,7 @@ fn compile_extracted_document_outputs_for_request_with_outline(
 ) -> Result<CompiledDocumentOutputs, Error> {
     let mut prepared = prepare_document_records(extracted, options)?;
     prepared.page_images = page_images;
+    prepared.exported_images = exported_images;
     compile_prepared_document_outputs(
         prepared,
         options,
@@ -928,6 +936,7 @@ pub fn benchmark_profile_document_phases(
                 compile_extracted_document_outputs_for_request_with_outline(
                     document.pages,
                     document.page_signals,
+                    Vec::new(),
                     options,
                     true,
                     document.outline.as_slice(),
@@ -961,20 +970,26 @@ fn compile_pdf_document_outputs_from_path_to_files(
 ) -> Result<String, Error> {
     let document =
         extract_native_document_with_text_fallback(input_pdf, pdf_password, options.preview_only)?;
+    let exported_images = export_page_images(
+        input_pdf,
+        pdf_password,
+        paths.output_md,
+        options,
+        &document.page_signals,
+    )?;
     let outputs = compile_extracted_document_outputs_for_request_with_outline(
         document.pages,
         document.page_signals,
+        exported_images,
         options,
         should_compile_sidecar_analysis(options),
         document.outline.as_slice(),
         document.struct_tree_used,
     )?;
-    write_outputs(input_pdf, pdf_password, paths, options, outputs)
+    write_outputs(paths, options, outputs)
 }
 
 fn write_outputs(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
     paths: ConvertPathsBorrowed<'_>,
     options: &oximd_core::Options,
     outputs: CompiledDocumentOutputs,
@@ -987,17 +1002,6 @@ fn write_outputs(
         audit,
         large_document_scale,
     } = outputs;
-    let image_refs = if options.export_images {
-        export_pdf_images_crate(
-            input_pdf,
-            pdf_password,
-            paths.output_md,
-            options.preview_only,
-        )?
-    } else {
-        remove_stale_image_assets(paths.output_md)?;
-        Vec::new()
-    };
     let phase = Instant::now();
     let mut finalized = finalize_markdown_output_with_options(
         &markdown,
@@ -1020,9 +1024,6 @@ fn write_outputs(
         .filter(|audit| options.quality_notice || has_blocking_ocr_need(audit));
     if let Some(audit) = notice {
         finalized = prepend_extraction_quality_notice(finalized.as_str(), audit, options);
-    }
-    if !image_refs.is_empty() {
-        finalized = append_image_refs_text(&finalized, &image_refs);
     }
     if let Some(error) = strict_quality_error(audit.as_ref(), options) {
         if let Some(path) = paths.output_audit {
@@ -1053,6 +1054,21 @@ fn write_outputs(
         fs::write(path, audit_text.as_bytes())?;
     }
     Ok(finalized)
+}
+
+fn export_page_images(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    output_md: &str,
+    options: &oximd_core::Options,
+    page_signals: &[oximd_core::PageSignals],
+) -> Result<Vec<Vec<ExportedImage>>, Error> {
+    if options.export_images {
+        export_pdf_images_crate(input_pdf, pdf_password, output_md, page_signals)
+    } else {
+        remove_stale_image_assets(output_md)?;
+        Ok(Vec::new())
+    }
 }
 
 fn remove_stale_image_assets(output_md: &str) -> Result<(), Error> {

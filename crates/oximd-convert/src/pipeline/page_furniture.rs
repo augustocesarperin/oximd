@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 
 const MIN_PAGES_FOR_DETECTION: usize = 4;
@@ -9,6 +11,8 @@ const RUNNING_HEAD_MIN_PAGES: usize = 3;
 const BODY_FURNITURE_MIN_PAGES: usize = 6;
 const BODY_FURNITURE_MIN_WORDS: usize = 5;
 const RUNNING_HEAD_HEIGHT_TOLERANCE_EM: f64 = 0.5;
+const PAGE_NUMBER_MAX_DIGITS: usize = 4;
+const NUMBERED_PAGES_MIN_SHARE: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PageBand {
@@ -49,6 +53,7 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
 
     let geometries: Vec<Option<PageBandGeometry>> =
         pages.iter().map(|page| page_band_geometry(page)).collect();
+    let numbered = mark_numbered_page_edges(pages, &geometries);
 
     let mut sightings: HashMap<FurnitureKey, Vec<(usize, f64, f64)>> = HashMap::new();
     for (page_index, (page, geometry)) in pages.iter().zip(&geometries).enumerate() {
@@ -94,10 +99,10 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
         })
         .collect();
     if furniture.is_empty() {
-        return 0;
+        return numbered;
     }
 
-    let mut marked = 0usize;
+    let mut marked = numbered;
     for (page, geometry) in pages.iter_mut().zip(&geometries) {
         let Some(geometry) = geometry else {
             continue;
@@ -115,6 +120,78 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
         }
     }
     marked
+}
+
+fn mark_numbered_page_edges(
+    pages: &mut [StructuredPageRecord],
+    geometries: &[Option<PageBandGeometry>],
+) -> usize {
+    let Some(offset) = page_number_offset(pages, geometries) else {
+        return 0;
+    };
+    let mut marked = 0;
+    for (page_index, (page, geometry)) in pages.iter_mut().zip(geometries).enumerate() {
+        let Some(geometry) = geometry else {
+            continue;
+        };
+        let number = page_index as i64 + offset;
+        for block in page.iter_mut() {
+            if edge_page_numbers(block, geometry).contains(&number) {
+                mark_block_furniture(block);
+                marked += 1;
+            }
+        }
+    }
+    marked
+}
+
+fn page_number_offset(
+    pages: &[StructuredPageRecord],
+    geometries: &[Option<PageBandGeometry>],
+) -> Option<i64> {
+    let mut votes: HashMap<i64, usize> = HashMap::new();
+    for (page_index, (page, geometry)) in pages.iter().zip(geometries).enumerate() {
+        let Some(geometry) = geometry else {
+            continue;
+        };
+        let offsets: HashSet<i64> = page
+            .iter()
+            .flat_map(|block| edge_page_numbers(block, geometry))
+            .map(|number| number - page_index as i64)
+            .collect();
+        for offset in offsets {
+            *votes.entry(offset).or_default() += 1;
+        }
+    }
+    let needed = (pages.len() / NUMBERED_PAGES_MIN_SHARE).max(MIN_PAGES_FOR_DETECTION);
+    votes
+        .into_iter()
+        .filter(|&(_, count)| count >= needed)
+        .max_by_key(|&(offset, count)| (count, -offset.abs()))
+        .map(|(offset, _)| offset)
+}
+
+fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry) -> Vec<i64> {
+    let Some((_, y0, _, y1)) = block.bbox else {
+        return Vec::new();
+    };
+    let text = block.text.trim();
+    let at_edge = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
+    if !at_edge || text.chars().count() > MAX_FURNITURE_CHARS || block.raw_lines.len() != 1 {
+        return Vec::new();
+    }
+    let words: Vec<&str> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    [words.first(), words.last()]
+        .into_iter()
+        .flatten()
+        .filter(|word| {
+            word.len() <= PAGE_NUMBER_MAX_DIGITS && word.bytes().all(|b| b.is_ascii_digit())
+        })
+        .filter_map(|word| word.parse().ok())
+        .collect()
 }
 
 fn steady_height(seen: &[(usize, f64, f64)], min_pages: usize) -> Option<FurnitureReach> {
@@ -399,6 +476,39 @@ mod running_head_tests {
             .collect();
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages[10..13]).iter().all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_head_carrying_the_page_number_is_furniture_whatever_its_title() {
+        let mut pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|number| {
+                let head = match number % 2 {
+                    0 => format!("{} | Chapter {}: Shapes", number + 12, number / 10 + 1),
+                    _ => format!("Section {number} Title | {}", number + 12),
+                };
+                page(line_block(&head, 40.0, 9.0, false))
+            })
+            .collect();
+        pages[5][1] = line_block("Chapter 17 opens here.", 40.0, 9.0, false);
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| *marked));
+        assert_eq!(pages[5][1].semantic_role, None);
+    }
+
+    #[test]
+    fn numbers_that_do_not_follow_the_pages_give_no_page_offset() {
+        let pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|number| {
+                page(line_block(
+                    &format!("Notes | {}", number * 7 % 13),
+                    40.0,
+                    9.0,
+                    false,
+                ))
+            })
+            .collect();
+        let geometries: Vec<_> = pages.iter().map(|page| page_band_geometry(page)).collect();
+        assert_eq!(page_number_offset(&pages, &geometries), None);
     }
 
     #[test]

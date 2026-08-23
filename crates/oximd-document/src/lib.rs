@@ -1,9 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::{ColorType, ImageFormat, write_buffer_with_format};
-use lopdf::xobject::PdfImage;
 use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string};
 use oximd_cache::file_hash_prefix_from_path;
 use oximd_core::{
@@ -16,7 +16,7 @@ const GARBLED_TEXT_RATIO: f64 = 0.05;
 const MIN_IMAGE_DIMENSION: i64 = 24;
 const MAX_IMAGES_PER_PAGE: usize = 40;
 const MAX_IMAGES_PER_DOCUMENT: usize = 2000;
-const PREVIEW_PAGES: usize = 3;
+const DECORATION_MIN_PAGES: usize = 3;
 
 const NATIVE_CAPABILITIES: [&str; 11] = [
     "native_text",
@@ -300,12 +300,175 @@ pub fn detect_encoding_issues(text: &str) -> bool {
     (replacement >= 2 && replacement * 100 > chars) || (control >= 3 && control * 100 > chars * 3)
 }
 
+pub struct ExportedImage {
+    pub bbox: (f64, f64, f64, f64),
+    pub path: String,
+}
+
+struct ImageObject {
+    id: ObjectId,
+    width: i64,
+    height: i64,
+    color: Option<ColorModel>,
+    filters: Vec<String>,
+    bits_per_component: Option<i64>,
+    soft_mask: Option<ObjectId>,
+}
+
+#[derive(Clone, Copy)]
+enum Components {
+    Gray,
+    Rgb,
+    Cmyk,
+}
+
+enum ColorModel {
+    Direct(Components),
+    Indexed { base: Components, palette: Vec<u8> },
+}
+
+impl Components {
+    fn named(name: &[u8]) -> Option<Self> {
+        match name {
+            b"DeviceGray" | b"CalGray" | b"G" => Some(Self::Gray),
+            b"DeviceRGB" | b"CalRGB" | b"RGB" => Some(Self::Rgb),
+            b"DeviceCMYK" | b"CMYK" => Some(Self::Cmyk),
+            _ => None,
+        }
+    }
+
+    fn counted(count: i64) -> Option<Self> {
+        match count {
+            1 => Some(Self::Gray),
+            3 => Some(Self::Rgb),
+            4 => Some(Self::Cmyk),
+            _ => None,
+        }
+    }
+
+    fn count(self) -> usize {
+        match self {
+            Self::Gray => 1,
+            Self::Rgb => 3,
+            Self::Cmyk => 4,
+        }
+    }
+
+    fn pixels(self, samples: &[u8]) -> (Vec<u8>, ColorType) {
+        match self {
+            Self::Gray => (samples.to_vec(), ColorType::L8),
+            Self::Rgb => (samples.to_vec(), ColorType::Rgb8),
+            Self::Cmyk => (cmyk_to_rgb(samples), ColorType::Rgb8),
+        }
+    }
+}
+
+impl ColorModel {
+    fn read(doc: &Document, space: &Object) -> Option<Self> {
+        let items = match resolve(doc, space)? {
+            Object::Name(name) => return Components::named(name).map(Self::Direct),
+            Object::Array(items) => items,
+            _ => return None,
+        };
+        match items.first()?.as_name().ok()? {
+            b"ICCBased" => {
+                let profile = resolve(doc, items.get(1)?)?.as_stream().ok()?;
+                Components::counted(profile.dict.get(b"N").ok()?.as_i64().ok()?).map(Self::Direct)
+            }
+            b"Indexed" | b"I" => {
+                let Self::Direct(base) = Self::read(doc, items.get(1)?)? else {
+                    return None;
+                };
+                let palette = match resolve(doc, items.get(3)?)? {
+                    Object::String(bytes, _) => bytes.clone(),
+                    Object::Stream(stream) => stream
+                        .decompressed_content()
+                        .unwrap_or_else(|_| stream.content.clone()),
+                    _ => return None,
+                };
+                Some(Self::Indexed { base, palette })
+            }
+            family => Components::named(family).map(Self::Direct),
+        }
+    }
+
+    fn pixels(&self, samples: &[u8]) -> (Vec<u8>, ColorType) {
+        match self {
+            Self::Direct(components) => components.pixels(samples),
+            Self::Indexed { base, palette } => {
+                let width = base.count();
+                let colors: Vec<u8> = samples
+                    .iter()
+                    .flat_map(|&index| {
+                        let start = usize::from(index) * width;
+                        palette
+                            .get(start..start + width)
+                            .map_or_else(|| vec![0; width], <[u8]>::to_vec)
+                    })
+                    .collect();
+                base.pixels(&colors)
+            }
+        }
+    }
+}
+
+fn resolve<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Object> {
+    match object {
+        Object::Reference(id) => doc.get_object(*id).ok(),
+        other => Some(other),
+    }
+}
+
+impl ImageObject {
+    fn read(doc: &Document, id: ObjectId) -> Option<Self> {
+        let dict = &doc.get_object(id).ok()?.as_stream().ok()?.dict;
+        let name = |object: &Object| {
+            object
+                .as_name()
+                .ok()
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        };
+        let filters = match dict.get(b"Filter") {
+            Ok(Object::Array(items)) => items.iter().filter_map(name).collect(),
+            Ok(other) => name(other).into_iter().collect(),
+            Err(_) => Vec::new(),
+        };
+        Some(Self {
+            id,
+            width: dict.get(b"Width").ok()?.as_i64().ok()?,
+            height: dict.get(b"Height").ok()?.as_i64().ok()?,
+            color: dict
+                .get(b"ColorSpace")
+                .ok()
+                .and_then(|space| ColorModel::read(doc, space)),
+            filters,
+            bits_per_component: dict.get(b"BitsPerComponent").and_then(Object::as_i64).ok(),
+            soft_mask: dict.get(b"SMask").and_then(Object::as_reference).ok(),
+        })
+    }
+
+    fn alpha(&self, doc: &Document) -> Option<Vec<u8>> {
+        let mask = Self::read(doc, self.soft_mask?)?;
+        let fits = mask.width == self.width
+            && mask.height == self.height
+            && mask.bits_per_component.unwrap_or(8) == 8;
+        let alpha = decode_stream_before(doc, mask.id, None)
+            .ok()
+            .filter(|_| fits)?;
+        (alpha.len() == pixel_count(self)).then_some(alpha)
+    }
+
+    fn is_content(&self) -> bool {
+        self.width >= MIN_IMAGE_DIMENSION && self.height >= MIN_IMAGE_DIMENSION
+    }
+}
+
 pub fn export_pdf_images(
     input_pdf: &str,
     pdf_password: Option<&str>,
     output_md: &str,
-    preview_only: bool,
-) -> Result<Vec<(usize, Vec<String>)>, Error> {
+    pages: &[PageSignals],
+) -> Result<Vec<Vec<ExportedImage>>, Error> {
     let output_path = PathBuf::from(output_md);
     let stem = output_path
         .file_stem()
@@ -321,61 +484,92 @@ pub fn export_pdf_images(
         }
         Err(err) => return Err(err),
     };
-    fs::create_dir_all(&assets_dir)?;
-    let pages = doc.get_pages();
-    let limit = if preview_only {
-        PREVIEW_PAGES
-    } else {
-        pages.len()
-    };
-    let mut mappings = Vec::new();
-    let mut exported_total = 0usize;
-
-    for (page_index, page_id) in pages.into_values().take(limit).enumerate() {
-        let images = doc.get_page_images(page_id).unwrap_or_default();
-        let content_images: Vec<_> = images
+    let decoration = repeated_images(pages);
+    let mut written: HashMap<ObjectId, Option<String>> = HashMap::new();
+    let mut exported = Vec::with_capacity(pages.len());
+    for (page_index, signals) in pages.iter().enumerate() {
+        let mut drawn = HashSet::new();
+        let content: Vec<_> = signals
+            .images
             .iter()
-            .filter(|image| {
-                image.width >= MIN_IMAGE_DIMENSION && image.height >= MIN_IMAGE_DIMENSION
+            .filter(|placed| drawn.insert(placed.object) && !decoration.contains(&placed.object))
+            .filter(|placed| {
+                ImageObject::read(&doc, placed.object).is_some_and(|image| image.is_content())
             })
             .collect();
-        if content_images.len() > MAX_IMAGES_PER_PAGE {
-            continue;
-        }
-        let mut rels = Vec::new();
-        for (image_index, image) in content_images.into_iter().enumerate() {
-            if exported_total >= MAX_IMAGES_PER_DOCUMENT {
-                break;
+        let mut page_images = Vec::new();
+        if content.len() <= MAX_IMAGES_PER_PAGE {
+            for placed in content {
+                if !written.contains_key(&placed.object) {
+                    if written.len() >= MAX_IMAGES_PER_DOCUMENT {
+                        break;
+                    }
+                    let file_name = write_image(
+                        &doc,
+                        placed.object,
+                        &assets_dir,
+                        page_index,
+                        page_images.len(),
+                    )?;
+                    written.insert(
+                        placed.object,
+                        file_name.map(|name| format!("{assets_dir_name}/{name}")),
+                    );
+                }
+                if let Some(Some(path)) = written.get(&placed.object) {
+                    page_images.push(ExportedImage {
+                        bbox: placed.bbox,
+                        path: path.clone(),
+                    });
+                }
             }
-            let Ok((extension, bytes)) = encode_page_image(&doc, image) else {
-                continue;
-            };
-            let file_name = format!(
-                "img_{:03}_{:02}.{extension}",
-                page_index + 1,
-                image_index + 1
-            );
-            fs::write(assets_dir.join(&file_name), bytes)?;
-            rels.push(format!("{assets_dir_name}/{file_name}"));
-            exported_total += 1;
         }
-        if !rels.is_empty() {
-            mappings.push((page_index, rels));
-        }
-        if exported_total >= MAX_IMAGES_PER_DOCUMENT {
-            break;
-        }
+        exported.push(page_images);
     }
-    Ok(mappings)
+    Ok(exported)
 }
 
-fn encode_page_image(
+fn repeated_images(pages: &[PageSignals]) -> HashSet<ObjectId> {
+    let mut pages_drawn: HashMap<ObjectId, usize> = HashMap::new();
+    for signals in pages {
+        let objects: HashSet<ObjectId> =
+            signals.images.iter().map(|placed| placed.object).collect();
+        for object in objects {
+            *pages_drawn.entry(object).or_default() += 1;
+        }
+    }
+    pages_drawn
+        .into_iter()
+        .filter(|&(_, count)| count >= DECORATION_MIN_PAGES)
+        .map(|(object, _)| object)
+        .collect()
+}
+
+fn write_image(
     doc: &Document,
-    image: &PdfImage<'_>,
-) -> Result<(&'static str, Vec<u8>), String> {
-    let filters = image.filters.as_deref().unwrap_or_default();
+    id: ObjectId,
+    assets_dir: &Path,
+    page_index: usize,
+    page_image_index: usize,
+) -> Result<Option<String>, Error> {
+    let Some(Ok((extension, bytes))) =
+        ImageObject::read(doc, id).map(|image| encode_image(doc, &image))
+    else {
+        return Ok(None);
+    };
+    let file_name = format!(
+        "img_{:03}_{:02}.{extension}",
+        page_index + 1,
+        page_image_index + 1
+    );
+    fs::create_dir_all(assets_dir)?;
+    fs::write(assets_dir.join(&file_name), bytes)?;
+    Ok(Some(file_name))
+}
+
+fn encode_image(doc: &Document, image: &ImageObject) -> Result<(&'static str, Vec<u8>), String> {
     for (filter, extension) in [("DCTDecode", "jpg"), ("JPXDecode", "jpx")] {
-        if filters.last().is_some_and(|last| last == filter) {
+        if image.filters.last().is_some_and(|last| last == filter) {
             return Ok((
                 extension,
                 decode_stream_before(doc, image.id, Some(filter))?,
@@ -383,7 +577,11 @@ fn encode_page_image(
         }
     }
     let raw = decode_stream_before(doc, image.id, None)?;
-    Ok(("png", encode_raw_image_to_png(image, &raw)?))
+    let alpha = image.alpha(doc);
+    Ok((
+        "png",
+        encode_raw_image_to_png(image, &raw, alpha.as_deref())?,
+    ))
 }
 
 fn decode_stream_before(
@@ -433,19 +631,30 @@ fn drop_last_filter(dict: &mut Dictionary, filter: &str) {
     }
 }
 
-fn encode_raw_image_to_png(image: &PdfImage<'_>, raw: &[u8]) -> Result<Vec<u8>, String> {
+fn pixel_count(image: &ImageObject) -> usize {
+    image
+        .width
+        .max(0)
+        .checked_mul(image.height.max(0))
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+}
+
+fn encode_raw_image_to_png(
+    image: &ImageObject,
+    raw: &[u8],
+    alpha: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     let width = u32::try_from(image.width).map_err(|err| err.to_string())?;
     let height = u32::try_from(image.height).map_err(|err| err.to_string())?;
     let bits = image.bits_per_component.unwrap_or(8);
     if bits != 8 {
         return Err(format!("unsupported BitsPerComponent {bits}"));
     }
-    let (pixels, color_type) = match image.color_space.as_deref() {
-        Some("DeviceGray") => (raw.to_vec(), ColorType::L8),
-        Some("DeviceRGB") => (raw.to_vec(), ColorType::Rgb8),
-        Some("DeviceCMYK") => (cmyk_to_rgb(raw), ColorType::Rgb8),
-        other => return Err(format!("unsupported color space {other:?}")),
+    let Some(color) = &image.color else {
+        return Err("unsupported color space".to_string());
     };
+    let (pixels, color_type) = color.pixels(raw);
     let expected = width as usize * height as usize * usize::from(color_type.channel_count());
     if pixels.len() != expected {
         return Err(format!(
@@ -453,6 +662,10 @@ fn encode_raw_image_to_png(image: &PdfImage<'_>, raw: &[u8]) -> Result<Vec<u8>, 
             pixels.len()
         ));
     }
+    let (pixels, color_type) = match alpha {
+        Some(alpha) => with_alpha(&pixels, color_type, alpha),
+        None => (pixels, color_type),
+    };
     let mut png = Cursor::new(Vec::new());
     write_buffer_with_format(
         &mut png,
@@ -464,6 +677,21 @@ fn encode_raw_image_to_png(image: &PdfImage<'_>, raw: &[u8]) -> Result<Vec<u8>, 
     )
     .map_err(|err| err.to_string())?;
     Ok(png.into_inner())
+}
+
+fn with_alpha(pixels: &[u8], color_type: ColorType, alpha: &[u8]) -> (Vec<u8>, ColorType) {
+    let channels = usize::from(color_type.channel_count());
+    let mut blended = Vec::with_capacity(pixels.len() + alpha.len());
+    for (pixel, &opacity) in pixels.chunks_exact(channels).zip(alpha) {
+        blended.extend_from_slice(pixel);
+        blended.push(opacity);
+    }
+    let blended_type = if channels == 1 {
+        ColorType::La8
+    } else {
+        ColorType::Rgba8
+    };
+    (blended, blended_type)
 }
 
 fn cmyk_to_rgb(raw: &[u8]) -> Vec<u8> {
@@ -478,6 +706,7 @@ fn cmyk_to_rgb(raw: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lopdf::dictionary;
 
     #[test]
     fn math_signal_needs_a_relation_or_markup_beside_letters() {
@@ -503,6 +732,120 @@ mod tests {
         )));
         assert!(detect_encoding_issues("a\u{1}b\u{2}c\u{3}"));
         assert!(!detect_encoding_issues("tabs\tand\nnewlines\r\n"));
+    }
+
+    #[test]
+    fn an_image_drawn_on_two_pages_is_written_once_and_placed_on_both() {
+        let mut doc = Document::with_version("1.7");
+        let image = doc.add_object(lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 24, "Height" => 24,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![128; 24 * 24],
+        ));
+        let pages = doc.new_object_id();
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)],
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let dir = std::env::temp_dir().join(format!("oximd-images-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.pdf");
+        doc.save(&input).unwrap();
+        let placed = |top| oximd_core::PlacedImage {
+            object: image,
+            bbox: (10.0, top, 110.0, top + 50.0),
+        };
+        let pages = [
+            PageSignals {
+                images: vec![placed(100.0), placed(300.0)],
+                ..PageSignals::default()
+            },
+            PageSignals {
+                images: vec![placed(200.0)],
+                ..PageSignals::default()
+            },
+        ];
+        let output = dir.join("out.md");
+        let exported = export_pdf_images(
+            input.to_str().unwrap(),
+            None,
+            output.to_str().unwrap(),
+            &pages,
+        )
+        .unwrap();
+        let paths: Vec<Vec<(f64, &str)>> = exported
+            .iter()
+            .map(|page| {
+                page.iter()
+                    .map(|image| (image.bbox.1, image.path.as_str()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                vec![(100.0, "out_assets/img_001_01.png")],
+                vec![(200.0, "out_assets/img_001_01.png")],
+            ]
+        );
+        assert_eq!(fs::read_dir(dir.join("out_assets")).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_image_drawn_on_many_pages_is_decoration() {
+        let placed = |object| oximd_core::PlacedImage {
+            object,
+            bbox: (0.0, 0.0, 10.0, 10.0),
+        };
+        let page = |objects: &[ObjectId]| PageSignals {
+            images: objects.iter().copied().map(placed).collect(),
+            ..PageSignals::default()
+        };
+        let pages = [
+            page(&[(1, 0), (2, 0), (1, 0)]),
+            page(&[(1, 0), (3, 0)]),
+            page(&[(1, 0), (3, 0)]),
+        ];
+        assert_eq!(repeated_images(&pages), HashSet::from([(1, 0)]));
+    }
+
+    #[test]
+    fn a_palette_image_with_a_soft_mask_keeps_its_colors_and_transparency() {
+        let mut doc = Document::with_version("1.7");
+        let mask = doc.add_object(lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 1,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![255, 0],
+        ));
+        let palette = Object::String(vec![255, 0, 0, 0, 0, 255], lopdf::StringFormat::Hexadecimal);
+        let image = doc.add_object(lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 1,
+                "ColorSpace" => vec![
+                    Object::Name(b"Indexed".to_vec()),
+                    Object::Name(b"DeviceRGB".to_vec()),
+                    Object::Integer(1),
+                    palette,
+                ],
+                "BitsPerComponent" => 8, "SMask" => mask,
+            },
+            vec![0, 1],
+        ));
+        let object = ImageObject::read(&doc, image).unwrap();
+        let (extension, png) = encode_image(&doc, &object).unwrap();
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(extension, "png");
+        assert_eq!(decoded.as_raw(), &[255, 0, 0, 255, 0, 0, 255, 0]);
     }
 
     #[test]

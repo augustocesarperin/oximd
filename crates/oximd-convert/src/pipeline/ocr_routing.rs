@@ -12,8 +12,8 @@ use super::{
     ConvertPathsBorrowed, compile_extracted_document_outputs_for_request,
     compile_extracted_document_outputs_for_request_with_outline,
     compile_pdf_document_outputs_from_path_to_files, compile_prepared_document_outputs,
-    default_probe_pages, extract_native_document_with_text_fallback, native_temp_dir_impl,
-    prepare_document_records, should_compile_sidecar_analysis, write_outputs,
+    default_probe_pages, export_page_images, extract_native_document_with_text_fallback,
+    native_temp_dir_impl, prepare_document_records, should_compile_sidecar_analysis, write_outputs,
 };
 use crate::extraction::ocr::{
     TesseractExtractionOptions, extract_selected_tesseract_pages_from_pdf_path,
@@ -62,6 +62,7 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
         );
     }
 
+    export_page_images(input_pdf, pdf_password, paths.output_md, options, &[])?;
     let tmpdir = native_temp_dir_impl("oximd_tesseract")?;
     let result = (|| -> Result<String, Error> {
         let mut resolved_options = options.clone();
@@ -81,7 +82,7 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
             &resolved_options,
             should_compile_sidecar_analysis(&resolved_options),
         )?;
-        write_outputs(input_pdf, pdf_password, paths, &resolved_options, outputs)
+        write_outputs(paths, &resolved_options, outputs)
     })();
     let _ = fs::remove_dir_all(&tmpdir);
     result
@@ -182,6 +183,13 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         outline: pdf_outline,
         struct_tree_used,
     } = extract_native_document_with_text_fallback(input_pdf, pdf_password, options.preview_only)?;
+    let exported_images = export_page_images(
+        input_pdf,
+        pdf_password,
+        paths.output_md,
+        options,
+        &page_images,
+    )?;
     let mut prepared = prepare_document_records(native_pages.clone(), options)?;
     prepared.page_images = page_images.clone();
     let mut audit = build_document_audit_records_with_images(
@@ -211,6 +219,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
     );
 
     if selected_page_indexes.is_empty() {
+        prepared.exported_images = exported_images;
         let outputs = compile_prepared_document_outputs(
             prepared,
             options,
@@ -219,7 +228,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
             struct_tree_used,
             None,
         )?;
-        return write_outputs(input_pdf, pdf_password, paths, options, outputs);
+        return write_outputs(paths, options, outputs);
     }
 
     let tmpdir = native_temp_dir_impl("oximd_tesseract_selective")?;
@@ -248,12 +257,13 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         let outputs = compile_extracted_document_outputs_for_request_with_outline(
             native_pages,
             page_images,
+            exported_images,
             &resolved_options,
             should_compile_sidecar_analysis(&resolved_options),
             pdf_outline.as_slice(),
             struct_tree_used,
         )?;
-        write_outputs(input_pdf, pdf_password, paths, &resolved_options, outputs)
+        write_outputs(paths, &resolved_options, outputs)
     })();
     let _ = fs::remove_dir_all(&tmpdir);
     result

@@ -334,55 +334,11 @@ fn strip_inline_front_matter_page_header(line: &str) -> String {
     }
 }
 
-pub(super) fn document_vocabulary(text: &str) -> HashSet<String> {
+pub fn document_vocabulary(text: &str) -> HashSet<String> {
     text.split(|ch: char| !ch.is_ascii_alphabetic())
         .filter(|word| word.len() >= 4)
         .map(str::to_ascii_lowercase)
         .collect()
-}
-
-pub(super) fn merge_fragmented_plain_markdown_blocks(text: &str) -> String {
-    let vocabulary = document_vocabulary(text);
-    let mut out: Vec<String> = Vec::new();
-    let mut pending_blank = false;
-    let mut fences = CodeFences::default();
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let kind = fences.classify(line);
-        if kind.is_delimiter() {
-            if pending_blank && !out.last().is_some_and(|line| line.is_empty()) {
-                out.push(String::new());
-            }
-            pending_blank = false;
-            out.push(line.to_string());
-            continue;
-        }
-
-        if trimmed.is_empty() {
-            pending_blank = true;
-            continue;
-        }
-
-        if !kind.is_code() && pending_blank {
-            if let Some(previous) = out.last_mut() {
-                if let Some(merged) = merge_plain_markdown_fragments(previous, trimmed, &vocabulary)
-                {
-                    *previous = merged;
-                    pending_blank = false;
-                    continue;
-                }
-            }
-        }
-
-        if pending_blank && !out.last().is_some_and(|line| line.is_empty()) {
-            out.push(String::new());
-        }
-        pending_blank = false;
-        out.push(line.to_string());
-    }
-
-    out.join("\n")
 }
 
 pub(super) fn is_short_running_heading_fragment(line: &str) -> bool {
@@ -530,7 +486,7 @@ fn split_decorative_heading_line(line: &str) -> Option<(String, String)> {
     (!heading.is_empty() && !body.is_empty()).then_some((heading, body))
 }
 
-pub(super) fn merge_plain_markdown_fragments(
+pub fn join_paragraph_continuation(
     previous: &str,
     current: &str,
     vocabulary: &HashSet<String>,
@@ -545,7 +501,6 @@ pub(super) fn merge_plain_markdown_fragments(
         || !is_plain_markdown_reflow_candidate(current)
         || plain_markdown_code_fragment_boundary(previous)
         || plain_markdown_code_fragment_boundary(current)
-        || plain_markdown_front_matter_label_boundary(current)
     {
         return None;
     }
@@ -568,17 +523,6 @@ pub(super) fn merge_plain_markdown_fragments(
         .is_some_and(|ch| !matches!(ch, '.' | '!' | '?' | ';' | ':'));
     (previous_open && current_starts_continuation || previous.ends_with(','))
         .then(|| normalize_spaces(&format!("{previous} {current}")))
-}
-
-fn plain_markdown_front_matter_label_boundary(line: &str) -> bool {
-    let Some((label, _rest)) = split_leading_bold_heading(line.trim()) else {
-        return false;
-    };
-    let normalized = normalize_spaces(&strip_markdown_probe_chars(&label)).to_ascii_lowercase();
-    matches!(
-        normalized.as_str(),
-        "about the book" | "about the author" | "about the authors" | "summary content list"
-    )
 }
 
 pub(super) fn plain_markdown_code_fragment_boundary(line: &str) -> bool {

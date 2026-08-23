@@ -22,8 +22,11 @@ fn render_document_markdown_records(
         max_heading_levels,
         heading_size_ratio,
         caps_to_headings,
-        insert_page_breaks,
         pdf_outline,
+        PageAssembly {
+            page_breaks: insert_page_breaks,
+            images: &[],
+        },
     )
     .0
 }

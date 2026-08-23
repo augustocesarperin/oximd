@@ -42,6 +42,7 @@ pub use code_detection::set_in_code_font;
 pub use code_language::label_code_fences;
 pub use document::{Block, render_blocks};
 pub(crate) use heading_markdown::*;
+pub use markdown_cleanup::{document_vocabulary, join_paragraph_continuation};
 pub use prose_spacing::tidy_prose_spacing;
 pub(crate) use table_rendering::normalize_table_cell_spacing;
 pub use table_rendering::{estimate_table_row_capacity, render_markdown_table};

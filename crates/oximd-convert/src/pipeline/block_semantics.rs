@@ -638,6 +638,215 @@ mod tests {
     }
 
     #[test]
+    fn a_short_bold_label_ending_in_a_colon_titles_the_list_below() {
+        let pages = vec![vec![
+            block(&["Before you start:"], true, 2.0),
+            block(&["1. Check the stage and the lamp."], false, 2.0),
+            block(&["Operands:"], true, 2.0),
+            block(&[BODY], false, 2.0),
+            block(&[BODY], false, 2.0),
+        ]];
+        let mut semantics: Vec<Vec<BlockSemanticsNative>> = vec![vec![paragraph(); 5]];
+        semantics[0][1].kind = BlockKind::List;
+        let contexts = vec![PageDocumentContextNative::default()];
+        promote_standalone_bold_titles_native(&pages, &mut semantics, &contexts);
+        assert_eq!(semantics[0][0].kind, BlockKind::Heading);
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("Before you start:")
+        );
+        assert_eq!(semantics[0][2].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn chart_values_and_scattered_labels_are_not_titles() {
+        let heading = |text: &str| BlockSemanticsNative {
+            kind: BlockKind::Heading,
+            heading_level: Some(2),
+            heading_text: Some(text.to_string()),
+            heading_line_count: 1,
+            heading_source: Some("style"),
+        };
+        let titles = [
+            "AutoEncoder 0.735",
+            "56% 36%",
+            "Strongly Agree",
+            "2.1 Diesel and Biodiesel Use",
+            "Results for 2023",
+            "Chapter 2",
+        ];
+        let page: Vec<StructuredBlockRecord> = titles
+            .iter()
+            .map(|title| {
+                let gap = if *title == "Strongly Agree" {
+                    40.0
+                } else {
+                    2.0
+                };
+                block(&title.split(' ').collect::<Vec<_>>(), true, gap)
+            })
+            .collect();
+        let mut semantics = vec![
+            titles
+                .iter()
+                .map(|title| heading(title))
+                .collect::<Vec<_>>(),
+        ];
+
+        demote_chart_label_headings_native(&[page], &mut semantics);
+
+        let kinds: Vec<BlockKind> = semantics[0]
+            .iter()
+            .map(|semantics| semantics.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Heading,
+                BlockKind::Heading,
+                BlockKind::Heading,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_small_line_at_the_foot_of_the_page_is_no_title() {
+        let placed = |text: &str, top: f64, size: f64| {
+            let mut placed = block(&[text], false, 2.0);
+            placed.bbox = Some((72.0, top, 400.0, top + size));
+            placed.line_sizes = vec![size];
+            for span in &mut placed.lines[0].spans {
+                span.size = size;
+            }
+            placed
+        };
+        let page = vec![
+            placed("Section Title", 60.0, 14.0),
+            placed(BODY, 90.0, 10.0),
+            placed(BODY, 400.0, 10.0),
+            placed(BODY, 740.0, 10.0),
+            placed("RUNNING FOOTER", 752.0, 7.0),
+        ];
+        let heading = || BlockSemanticsNative {
+            kind: BlockKind::Heading,
+            heading_level: Some(1),
+            heading_text: None,
+            heading_line_count: 1,
+            heading_source: Some("style"),
+        };
+        let mut semantics = vec![vec![
+            heading(),
+            paragraph(),
+            paragraph(),
+            paragraph(),
+            heading(),
+        ]];
+
+        demote_chart_label_headings_native(&[page], &mut semantics);
+
+        assert_eq!(semantics[0][0].kind, BlockKind::Heading);
+        assert_eq!(semantics[0][4].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn a_document_without_headings_gets_its_title_line_as_one() {
+        let pages = vec![vec![
+            block(&["Turnout and Trust"], false, 2.0),
+            block(&[BODY], false, 2.0),
+            block(&["A Second Short Line"], false, 2.0),
+            block(&[BODY], false, 2.0),
+        ]];
+        let mut semantics = vec![vec![paragraph(); 4]];
+
+        title_a_document_without_headings_native(&pages, &mut semantics);
+
+        let kinds: Vec<BlockKind> = semantics[0]
+            .iter()
+            .map(|semantics| semantics.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                BlockKind::Heading,
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+            ]
+        );
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("Turnout and Trust")
+        );
+    }
+
+    #[test]
+    fn a_legend_set_smaller_than_the_body_is_no_fallback_title() {
+        let sized = |text: &str, size: f64| {
+            let mut sized = block(&[text], false, 2.0);
+            sized.line_sizes = vec![size];
+            for span in &mut sized.lines[0].spans {
+                span.size = size;
+            }
+            sized
+        };
+        let pages = vec![vec![
+            sized("Yes No", 7.0),
+            sized(BODY, 10.0),
+            sized(BODY, 10.0),
+        ]];
+        let mut semantics = vec![vec![paragraph(); 3]];
+
+        title_a_document_without_headings_native(&pages, &mut semantics);
+
+        assert!(
+            semantics[0]
+                .iter()
+                .all(|semantics| semantics.kind == BlockKind::Paragraph)
+        );
+    }
+
+    #[test]
+    fn a_line_set_well_above_the_body_titles_a_document_without_headings() {
+        let sized = |lines: &[&str], size: f64| {
+            let mut sized = block(lines, false, 2.0);
+            sized.line_sizes = vec![size; lines.len()];
+            for line in &mut sized.lines {
+                for span in &mut line.spans {
+                    span.size = size;
+                }
+            }
+            sized
+        };
+        let pages = vec![vec![
+            sized(&[BODY], 9.0),
+            sized(&["Step 4. Measuring the change in the sample."], 14.0),
+            sized(&[BODY, BODY], 9.0),
+        ]];
+        let mut semantics = vec![vec![paragraph(); 3]];
+
+        title_a_document_without_headings_native(&pages, &mut semantics);
+
+        assert_eq!(semantics[0][1].kind, BlockKind::Heading);
+    }
+
+    #[test]
+    fn a_document_with_headings_gets_no_extra_title() {
+        let pages = vec![vec![
+            block(&["Turnout and Trust"], false, 2.0),
+            block(&[BODY], false, 2.0),
+        ]];
+        let mut semantics = vec![vec![paragraph(); 2]];
+        semantics[0][1].kind = BlockKind::Heading;
+
+        title_a_document_without_headings_native(&pages, &mut semantics);
+
+        assert_eq!(semantics[0][0].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
     fn a_bold_margin_note_inside_a_sentence_stays_a_paragraph() {
         let page = vec![
             block(

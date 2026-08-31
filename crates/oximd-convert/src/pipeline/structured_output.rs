@@ -17,10 +17,11 @@ use super::block_semantics::{
     PageHeadingScaleNative, annotate_code_related_semantics_native,
     annotate_table_related_semantics_native, apply_materialized_semantic_role_native,
     classify_block_native, collect_repeated_heading_style_counts_native,
-    document_sets_code_in_monospace, is_compact_toc_list_block_native,
-    looks_like_false_heading_payload_native, normalize_document_heading_levels_native,
-    normalize_page_semantics_for_document_context_native, page_document_context_native,
-    promote_repeated_heading_style_native, promote_standalone_bold_titles_native,
+    demote_chart_label_headings_native, document_sets_code_in_monospace,
+    is_compact_toc_list_block_native, looks_like_false_heading_payload_native,
+    normalize_document_heading_levels_native, normalize_page_semantics_for_document_context_native,
+    page_document_context_native, promote_repeated_heading_style_native,
+    promote_standalone_bold_titles_native, title_a_document_without_headings_native,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
 use super::markdown_finalization::{
@@ -210,6 +211,8 @@ pub(super) fn structured_plan_from_records_with_flags(
         all_page_semantics.as_mut_slice(),
         page_contexts.as_slice(),
     );
+    demote_chart_label_headings_native(pages, all_page_semantics.as_mut_slice());
+    title_a_document_without_headings_native(pages, all_page_semantics.as_mut_slice());
     normalize_document_heading_levels_native(
         all_page_semantics.as_mut_slice(),
         page_contexts.as_slice(),

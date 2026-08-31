@@ -345,6 +345,9 @@ fn max_same_row_fragment_count(blocks: &[LayoutBlock]) -> usize {
     max_count
 }
 
+const SIDE_BY_SIDE_OVERLAP: f64 = 0.5;
+const COLUMN_MIN_LINES: usize = 3;
+
 fn build_single_column_visual_order(
     records: &[StructuredBlockRecord],
     blocks: &[(usize, f64, f64, f64, f64)],
@@ -396,7 +399,21 @@ fn build_single_column_visual_order(
                 && other.x0 <= page_x0 + indent_limit
                 && (other.y_center() - block.y_center()).abs() <= row_tolerance
         });
-        if !has_left_row_anchor {
+        let lines = |index: usize| {
+            records
+                .get(index)
+                .map_or(0, |record| record.raw_lines.len())
+        };
+        let beside_a_column = layout_blocks.iter().any(|other| {
+            let overlap = block.y1.min(other.y1) - block.y0.max(other.y0);
+            let shorter = (block.y1 - block.y0).min(other.y1 - other.y0);
+            other.index != block.index
+                && other.x1 <= block.x0
+                && overlap >= shorter * SIDE_BY_SIDE_OVERLAP
+                && lines(other.index) >= COLUMN_MIN_LINES
+                && lines(block.index) >= COLUMN_MIN_LINES
+        });
+        if !has_left_row_anchor || beside_a_column {
             return None;
         }
     }

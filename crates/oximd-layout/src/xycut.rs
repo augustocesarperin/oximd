@@ -57,10 +57,15 @@ impl XYCutStrategy {
             if indices.is_empty() {
                 continue;
             }
-            let split = (indices.len() >= self.min_spans_for_split)
+            let (first, second) = if indices.len() >= self.min_spans_for_split {
+                (Axis::X, Axis::Y)
+            } else {
+                (Axis::Y, Axis::X)
+            };
+            let split = (indices.len() >= 2)
                 .then(|| {
-                    self.split(spans, &indices, Axis::X)
-                        .or_else(|| self.split(spans, &indices, Axis::Y))
+                    self.split(spans, &indices, first)
+                        .or_else(|| self.split(spans, &indices, second))
                 })
                 .flatten();
             match split {
@@ -199,6 +204,17 @@ mod tests {
             span(3, 10.0, 40.0, 50.0, 10.0),
         ];
         assert_eq!(order(&XYCutStrategy::new(), &spans), vec![1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_few_blocks_side_by_side_read_left_first_below_a_title() {
+        let spans = vec![
+            span(0, 10.0, 10.0, 60.0, 10.0),
+            span(1, 100.0, 45.0, 80.0, 90.0),
+            span(2, 20.0, 60.0, 40.0, 200.0),
+            span(3, 100.0, 140.0, 80.0, 100.0),
+        ];
+        assert_eq!(order(&XYCutStrategy::new(), &spans), vec![0, 2, 1, 3]);
     }
 
     #[test]

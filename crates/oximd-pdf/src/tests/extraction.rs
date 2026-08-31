@@ -474,6 +474,34 @@ fn headings_side_by_side_over_two_columns_stay_with_their_column() {
 }
 
 #[test]
+fn lines_above_two_columns_split_at_the_gutter_even_when_one_side_is_short() {
+    let pages = extract_stream(
+        b"BT /F1 16 Tf 40 740 Td (Notes) Tj ET \
+          BT /F1 12 Tf 320 740 Td (and the right column ends here.) Tj ET \
+          BT /F1 12 Tf 40 718 Td (The left column opens and) Tj ET \
+          BT /F1 16 Tf 320 718 Td (Next Part) Tj ET \
+          BT /F1 12 Tf 40 704 Td (keeps the sentence going on) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (still keeps the sentence going) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert!(
+        texts.iter().all(|text| !text.contains("Notes and")),
+        "{texts:?}"
+    );
+    let at = |needle: &str| texts.iter().position(|text| text.contains(needle)).unwrap();
+    assert!(at("Notes") < at("until it stops right here."), "{texts:?}");
+    assert!(
+        at("until it stops right here.") < at("right column ends here."),
+        "{texts:?}"
+    );
+    assert!(
+        at("right column ends here.") <= at("Next Part"),
+        "{texts:?}"
+    );
+}
+
+#[test]
 fn a_sidebar_set_a_little_lower_keeps_its_own_lines() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 170 700 Td (The main column holds) Tj 0 -14 Td (the longer lines that) Tj \
@@ -971,6 +999,7 @@ fn page_signals(text_chars: usize, image_coverage: f64) -> crate::PageExtractSig
         show_count: text_chars / 40,
         text_chars,
         replacement_chars: 0,
+        curve_count: 0,
     }
 }
 
@@ -996,6 +1025,41 @@ fn one_cover_page_does_not_make_the_sample_scanned() {
 fn a_blank_page_does_not_need_ocr() {
     let signals = signals_of(|_| dictionary! {}, b"");
     assert!(!signals.likely_needs_ocr());
+}
+
+fn helvetica_resources(_: &mut Document) -> lopdf::Dictionary {
+    dictionary! { "Font" => dictionary! { "F1" => helvetica() } }
+}
+
+fn outlined_glyphs(text: &str) -> Vec<u8> {
+    let mut content = String::from(text);
+    for glyph in 0..400 {
+        let x = 20 + glyph % 40 * 14;
+        let y = 100 + glyph / 40 * 60;
+        content.push_str(&format!(
+            "{x} {y} m {x} {y} {x} {y} {x} {y} c {x} {y} {x} {y} {x} {y} c \
+             {x} {y} {x} {y} {x} {y} c {x} {y} {x} {y} {x} {y} c \
+             {x} {y} {x} {y} {x} {y} c {x} {y} {x} {y} {x} {y} c \
+             {x} {y} {x} {y} {x} {y} c {x} {y} {x} {y} {x} {y} c f "
+        ));
+    }
+    content.into_bytes()
+}
+
+#[test]
+fn a_page_of_text_drawn_as_outlines_needs_ocr() {
+    let drawn = signals_of(
+        helvetica_resources,
+        &outlined_glyphs("BT /F1 10 Tf 40 760 Td (and .org) Tj ET "),
+    );
+    assert!(drawn.likely_needs_ocr());
+    let written = signals_of(
+        helvetica_resources,
+        &outlined_glyphs(
+            "BT /F1 10 Tf 40 760 Td (A chart page keeps enough real text to read without OCR.) Tj ET ",
+        ),
+    );
+    assert!(!written.likely_needs_ocr());
 }
 
 #[test]
@@ -1419,6 +1483,33 @@ BT /F1 10 Tf 76 626 Td (Signature) Tj ET
 BT /F1 10 Tf 76 606 Td (Witness) Tj ET",
     );
     assert_eq!(table_grids(&pages).len(), 1);
+}
+
+#[test]
+fn a_form_between_rules_with_a_blank_column_is_a_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 54 760 Td (This long sentence runs across the whole width of the page so the table is narrow beside it.) Tj 0 -20 Td (Record what you see in the table below.) Tj 0 -14 Td (Each row names one sample.) Tj 0 -14 Td (Write down the colour you observe.) Tj 0 -14 Td (Leave a cell empty when unsure.) Tj ET \
+0.8 w 54 640 m 274 640 l S 0.8 w 54 520 m 274 520 l S
+BT /F1 8 Tf 58 628 Td (Sample) Tj 30 0 Td (Observed colour) Tj ET
+BT /F1 8 Tf 58 608 Td (A1) Tj 0 -18 Td (B2) Tj 0 -18 Td (C3) Tj 0 -18 Td (D4) Tj 0 -18 Td (Blank) Tj ET \
+BT /F1 10 Tf 54 480 Td (Then compare the rows with each other.) Tj 0 -14 Td (Note the largest change.) Tj 0 -14 Td (Discuss why the control differs.) Tj 0 -14 Td (Keep the samples for next week.) Tj ET",
+    );
+    let grids = table_grids(&pages);
+    assert_eq!(grids.len(), 1, "{grids:?}");
+    assert_eq!(grids[0][0], vec!["Sample", "Observed colour"]);
+    assert_eq!(grids[0][5], vec!["Blank", ""]);
+}
+
+#[test]
+fn a_ruled_box_with_one_heading_over_a_list_is_no_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 54 760 Td (This long sentence runs across the whole width of the page so the table is narrow beside it.) Tj 0 -20 Td (Record what you see in the table below.) Tj 0 -14 Td (Each row names one sample.) Tj 0 -14 Td (Write down the colour you observe.) Tj 0 -14 Td (Leave a cell empty when unsure.) Tj ET \
+0.8 w 54 640 m 274 640 l S 0.5 w 54 622 m 274 622 l S 0.8 w 54 520 m 274 520 l S
+BT /F1 8 Tf 58 628 Td (Samples to bring) Tj ET
+BT /F1 8 Tf 58 608 Td (A1) Tj 0 -18 Td (B2) Tj 0 -18 Td (C3) Tj 0 -18 Td (D4) Tj 0 -18 Td (Control) Tj ET \
+BT /F1 10 Tf 54 480 Td (Then compare the rows with each other.) Tj 0 -14 Td (Note the largest change.) Tj 0 -14 Td (Discuss why the control differs.) Tj 0 -14 Td (Keep the samples for next week.) Tj ET",
+    );
+    assert!(table_grids(&pages).is_empty());
 }
 
 #[test]

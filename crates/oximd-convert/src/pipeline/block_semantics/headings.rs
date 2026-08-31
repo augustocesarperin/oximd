@@ -777,6 +777,8 @@ const BOLD_TITLE_MAX_LINES: usize = 2;
 
 const BOLD_TITLE_MAX_WORDS: usize = 12;
 
+const BOLD_LABEL_MAX_WORDS: usize = 6;
+
 const BOLD_TITLE_MIN_LETTERS: usize = 3;
 
 const BOLD_TITLE_MAX_SPAN_GAP_EM: f64 = 1.5;
@@ -797,11 +799,11 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
             let lone_numbered_item = block_semantics.kind == BlockKind::List
                 && block.raw_lines.len() == 1
                 && opens_with_section_number(block.text.trim());
-            if block_semantics.kind != BlockKind::Paragraph && !lone_numbered_item {
-                continue;
+            let all_bold = block_is_all_bold_native(block);
+            if !all_bold && matches!(block_semantics.kind, BlockKind::Paragraph | BlockKind::List) {
+                body_paragraphs += 1;
             }
-            if !block_is_all_bold_native(block) {
-                body_paragraphs += usize::from(block_semantics.kind == BlockKind::Paragraph);
+            if (block_semantics.kind != BlockKind::Paragraph && !lone_numbered_item) || !all_bold {
                 continue;
             }
             let introduces_body = page
@@ -819,8 +821,11 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
             if breaks_a_word {
                 continue;
             }
+            let introduces_a_list = semantics
+                .get(index + 1)
+                .is_some_and(|next| next.kind == BlockKind::List);
             if let Some(title) = introduces_body
-                .then(|| standalone_bold_title_text(block))
+                .then(|| standalone_bold_title_text(block, introduces_a_list))
                 .flatten()
             {
                 candidates.push((page_index, index, title));
@@ -923,7 +928,10 @@ fn continues_a_sentence(text: &str) -> bool {
     word.chars().count() >= 2 && word.starts_with(char::is_lowercase)
 }
 
-fn standalone_bold_title_text(block: &StructuredBlockRecord) -> Option<String> {
+fn standalone_bold_title_text(
+    block: &StructuredBlockRecord,
+    introduces_a_list: bool,
+) -> Option<String> {
     if block.table_grid.is_some()
         || block.raw_lines.is_empty()
         || block.raw_lines.len() > BOLD_TITLE_MAX_LINES
@@ -941,7 +949,8 @@ fn standalone_bold_title_text(block: &StructuredBlockRecord) -> Option<String> {
         .chars()
         .next()
         .is_some_and(|ch| ch.is_uppercase() || ch.is_ascii_digit());
-    let left_open = title.ends_with(['.', ',', ';', ':']);
+    let labels_a_list = introduces_a_list && words <= BOLD_LABEL_MAX_WORDS;
+    let left_open = title.ends_with(['.', ',', ';']) || (title.ends_with(':') && !labels_a_list);
     (words <= BOLD_TITLE_MAX_WORDS
         && letters >= BOLD_TITLE_MIN_LETTERS
         && opens_like_a_title
@@ -963,8 +972,244 @@ fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
     (opens_with_section_number(&line) && plain_title).then_some(line)
 }
 
+pub(in crate::pipeline) fn demote_chart_label_headings_native(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+) {
+    let short_document = pages.len() < MAX_PAGES_WITHOUT_REPEATS;
+    for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
+        let edges = page_edges(page).filter(|_| short_document);
+        for (block, block_semantics) in page.iter().zip(semantics.iter_mut()) {
+            if block_semantics.kind != BlockKind::Heading
+                || block_semantics.heading_source == Some("outline")
+            {
+                continue;
+            }
+            let text = block_semantics
+                .heading_text
+                .as_deref()
+                .unwrap_or(block.text.as_str());
+            let numbered = numbered_heading_depth_native(text).is_some();
+            let small_at_the_edge = !numbered
+                && edges.is_some_and(|(top, bottom, body_size)| {
+                    let largest = block.line_sizes.iter().copied().fold(0.0, f64::max);
+                    largest < body_size * SMALLER_THAN_BODY
+                        && block
+                            .bbox
+                            .is_some_and(|bbox| bbox.3 <= top || bbox.1 >= bottom)
+                });
+            if small_at_the_edge
+                || reads_as_figures(text)
+                || (!numbered
+                    && !heading_lines_run_contiguously(block, block_semantics.heading_line_count))
+            {
+                *block_semantics = BlockSemanticsNative {
+                    kind: BlockKind::Paragraph,
+                    heading_level: None,
+                    heading_text: None,
+                    heading_line_count: 0,
+                    heading_source: None,
+                };
+            }
+        }
+    }
+}
+
+pub(in crate::pipeline) fn title_a_document_without_headings_native(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+) {
+    if all_page_semantics
+        .iter()
+        .flatten()
+        .any(|semantics| semantics.kind == BlockKind::Heading)
+    {
+        return;
+    }
+    for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
+        let body_size = page_edges(page).map(|(_, _, body_size)| body_size);
+        let words_after = |index: usize| -> Vec<usize> {
+            page.iter()
+                .skip(index + 1)
+                .take(FALLBACK_LOOKAHEAD_BLOCKS)
+                .map(|block| block.text.split_whitespace().count())
+                .collect()
+        };
+        for (index, block) in page.iter().enumerate() {
+            if !matches!(
+                semantics[index].kind,
+                BlockKind::Paragraph | BlockKind::List
+            ) || block.raw_lines.len() > FALLBACK_MAX_LINES
+            {
+                continue;
+            }
+            let largest = block.line_sizes.iter().copied().fold(0.0, f64::max);
+            let smaller_than_body =
+                body_size.is_some_and(|body_size| largest < body_size * SMALLER_THAN_BODY);
+            let larger_than_body =
+                body_size.is_some_and(|body_size| largest >= body_size * FALLBACK_LARGER_THAN_BODY);
+            let title = normalize_spaces(&block.text);
+            if smaller_than_body
+                || !spans_run_contiguously(block)
+                || !fallback_title(&title, &words_after(index), larger_than_body)
+            {
+                continue;
+            }
+            semantics[index] = BlockSemanticsNative {
+                kind: BlockKind::Heading,
+                heading_level: Some(1),
+                heading_text: Some(title),
+                heading_line_count: block.raw_lines.len(),
+                heading_source: Some("fallback"),
+            };
+            return;
+        }
+    }
+}
+
+const FALLBACK_LOOKAHEAD_BLOCKS: usize = 4;
+const FALLBACK_MAX_LINES: usize = 2;
+const FALLBACK_NUMBERED_MAX_CHARS: usize = 100;
+const FALLBACK_NUMBERED_MAX_WORDS: usize = 16;
+const FALLBACK_LARGER_THAN_BODY: f64 = 1.2;
+const FALLBACK_CAPS_MAX_WORDS: usize = 8;
+const FALLBACK_CAPS_MIN_WORDS_AFTER: usize = 6;
+const FALLBACK_TITLE_MAX_WORDS: usize = 6;
+const FALLBACK_TITLE_MIN_WORDS_AFTER: usize = 15;
+const FALLBACK_TITLE_WORDS_RATIO: usize = 3;
+const FALLBACK_MIN_WORD_LETTERS: usize = 4;
+
+fn fallback_title(title: &str, words_after: &[usize], larger_than_body: bool) -> bool {
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let opens_like_a_title = title
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_uppercase() || ch.is_ascii_digit());
+    let math = title
+        .chars()
+        .any(|ch| ('\u{2200}'..='\u{22FF}').contains(&ch) || "=<>+".contains(ch));
+    let equation_number = title
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+        .is_some_and(|(_, number)| {
+            !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
+        });
+    if words.is_empty()
+        || !opens_like_a_title
+        || title.contains('|')
+        || title.ends_with([',', ';', ':', '-'])
+        || math
+        || equation_number
+        || reads_as_figures(title)
+    {
+        return false;
+    }
+    let followed_by_text = words_after
+        .iter()
+        .any(|&count| count > FALLBACK_TITLE_MIN_WORDS_AFTER);
+    if larger_than_body && followed_by_text && !title.ends_with(['!', '?']) {
+        return title.chars().count() <= FALLBACK_NUMBERED_MAX_CHARS
+            && words.len() <= FALLBACK_NUMBERED_MAX_WORDS;
+    }
+    let marked_number = words[0].ends_with(['.', ')']) && opens_with_section_number(title);
+    if marked_number || explicit_heading_level_hint_native(title).is_some() {
+        return title.chars().count() <= FALLBACK_NUMBERED_MAX_CHARS
+            && words.len() <= FALLBACK_NUMBERED_MAX_WORDS
+            && !title.ends_with(['.', '!', '?']);
+    }
+    if title.contains(':') {
+        return false;
+    }
+    if words
+        .last()
+        .is_some_and(|word| word.chars().all(|ch| ch.is_ascii_digit()))
+    {
+        return false;
+    }
+    let letters = title.chars().filter(|ch| ch.is_alphabetic()).count();
+    let upper = title.chars().filter(|ch| ch.is_uppercase()).count();
+    if letters > 0 && upper == letters && words.len() <= FALLBACK_CAPS_MAX_WORDS {
+        return words_after
+            .iter()
+            .any(|&count| count > FALLBACK_CAPS_MIN_WORDS_AFTER);
+    }
+    let title_case = words.iter().all(|word| {
+        word.chars().filter(|ch| ch.is_alphabetic()).count() < FALLBACK_MIN_WORD_LETTERS
+            || word.chars().next().is_some_and(|ch| !ch.is_lowercase())
+    });
+    title_case
+        && words.len() <= FALLBACK_TITLE_MAX_WORDS
+        && !title.ends_with(['!', '?'])
+        && words_after.iter().any(|&count| {
+            count > FALLBACK_TITLE_MIN_WORDS_AFTER
+                || count >= words.len() * FALLBACK_TITLE_WORDS_RATIO
+        })
+}
+
+const SMALLER_THAN_BODY: f64 = 0.95;
+const MAX_PAGES_WITHOUT_REPEATS: usize = 4;
+const EDGE_BAND_SHARE: f64 = 0.08;
+
+fn page_edges(page: &[StructuredBlockRecord]) -> Option<(f64, f64, f64)> {
+    let boxes: Vec<(f64, f64, f64, f64)> = page.iter().filter_map(|block| block.bbox).collect();
+    let top = boxes
+        .iter()
+        .map(|bbox| bbox.1)
+        .fold(f64::INFINITY, f64::min);
+    let bottom = boxes
+        .iter()
+        .map(|bbox| bbox.3)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut sizes: Vec<(f64, usize)> = page
+        .iter()
+        .flat_map(|block| block.lines.iter().flat_map(|line| &line.spans))
+        .map(|span| (span.size, span.text.chars().count()))
+        .filter(|&(size, chars)| size > 0.0 && chars > 0)
+        .collect();
+    if boxes.is_empty() || sizes.is_empty() || bottom <= top {
+        return None;
+    }
+    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = sizes.iter().map(|&(_, chars)| chars).sum::<usize>() / 2;
+    let mut seen = 0;
+    let body_size = sizes
+        .iter()
+        .find(|&&(_, chars)| {
+            seen += chars;
+            seen > half
+        })
+        .map(|&(size, _)| size)?;
+    let band = (bottom - top) * EDGE_BAND_SHARE;
+    Some((top + band, bottom - band, body_size))
+}
+
+fn reads_as_figures(text: &str) -> bool {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    if numbered_heading_depth_native(text).is_some() && words.len() > 1 {
+        words.remove(0);
+    }
+    let figure = |word: &str| {
+        word.chars().any(|ch| ch.is_ascii_digit())
+            && word
+                .chars()
+                .all(|ch| !ch.is_alphabetic() || matches!(ch, 'x' | 'X'))
+    };
+    let whole = |word: &str| word.chars().all(|ch| ch.is_ascii_digit());
+    let fractions = words
+        .iter()
+        .filter(|word| figure(word) && !whole(word))
+        .count();
+    let wholes = words.iter().filter(|word| whole(word)).count();
+    let figures = fractions + if wholes >= 2 { wholes } else { 0 };
+    words.iter().any(|word| word.contains('%')) || (figures > 0 && figures * 2 >= words.len())
+}
+
 fn spans_run_contiguously(block: &StructuredBlockRecord) -> bool {
-    block.lines.iter().all(|line| {
+    heading_lines_run_contiguously(block, block.lines.len())
+}
+
+fn heading_lines_run_contiguously(block: &StructuredBlockRecord, heading_lines: usize) -> bool {
+    block.lines.iter().take(heading_lines.max(1)).all(|line| {
         line.spans
             .windows(2)
             .all(|pair| match (pair[0].bbox, pair[1].bbox) {

@@ -17,6 +17,7 @@ const MIN_BOUNDARIES: usize = 3;
 const MIN_OCCUPANCY: f64 = 0.4;
 const MAX_SHADED_CELL_WORDS: usize = 12;
 const MIN_TABLE_TEXT_RATIO: f64 = 0.6;
+const MIN_RULE_BOUNDED_TEXT_RATIO: f64 = 0.5;
 const MIN_READABLE_SIZE: f64 = 4.0;
 const MAX_CROSSING_SHARE: f64 = 0.1;
 const PAGE_MARGIN: f64 = 18.0;
@@ -45,6 +46,14 @@ const MIN_ALIGNED_TABLE_CELLS: usize = 3;
 const MAX_ALIGNED_ROW_GAP_EM: f64 = 1.5;
 const MAX_ALIGNED_MEAN_CELL_WORDS: f64 = 3.0;
 const ALIGNED_TABLE_SCORE: f64 = 0.7;
+const MAX_STACKED_GAP_ROWS: usize = 2;
+const MAX_TRAILING_ROWS: usize = 2;
+const MAX_PADDING_SHARE: f64 = 0.25;
+const MAX_HEADER_ROWS: usize = 3;
+const MIN_LIST_ROWS: usize = 3;
+const MAX_LIST_CELL_WORDS: usize = 12;
+const MAX_FORM_LABEL_WORDS: usize = 4;
+const MIN_FORM_GUTTER_EM: f64 = 0.6;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
@@ -61,7 +70,8 @@ struct Subpath {
 pub(crate) struct PathCollector {
     subpaths: Vec<Subpath>,
     segments: Vec<Segment>,
-    shading_edges: Vec<Segment>,
+    fills: Vec<(Bbox, Vec<Segment>)>,
+    fill_edges: usize,
 }
 
 impl PathCollector {
@@ -128,15 +138,30 @@ impl PathCollector {
                     from: (x, y0),
                     to: (x, y1),
                 });
-            } else {
+            } else if self.fill_edges < MAX_SEGMENTS {
                 subpath.closed = true;
-                for segment in edges(&subpath) {
-                    if self.shading_edges.len() < MAX_SEGMENTS {
-                        self.shading_edges.push(segment);
-                    }
-                }
+                let outline: Vec<Segment> = edges(&subpath).collect();
+                self.fill_edges += outline.len();
+                self.fills.push(((x0, y0, x1, y1), outline));
             }
         }
+    }
+
+    fn shading_edges(&self) -> impl Iterator<Item = &Segment> {
+        let checked = self.fills.len().pow(2) <= MAX_INTERSECTION_TESTS;
+        self.fills
+            .iter()
+            .enumerate()
+            .filter(move |&(index, (bbox, _))| {
+                !checked
+                    || !self.fills.iter().enumerate().any(|(other, (outer, _))| {
+                        other != index
+                            && pads(*bbox, *outer)
+                            && (area(*outer) > area(*bbox)
+                                || (area(*outer) == area(*bbox) && other < index))
+                    })
+            })
+            .flat_map(|(_, (_, outline))| outline)
     }
 
     fn push_edges(&mut self, subpath: &Subpath) {
@@ -154,6 +179,23 @@ impl PathCollector {
             self.segments.push(segment);
         }
     }
+}
+
+fn area(bbox: Bbox) -> f64 {
+    (bbox.2 - bbox.0) * (bbox.3 - bbox.1)
+}
+
+fn pads(inner: Bbox, outer: Bbox) -> bool {
+    let (width, height) = (outer.2 - outer.0, outer.3 - outer.1);
+    let insets = [
+        (inner.0 - outer.0, width),
+        (outer.2 - inner.2, width),
+        (inner.1 - outer.1, height),
+        (outer.3 - inner.3, height),
+    ];
+    insets
+        .iter()
+        .all(|&(inset, extent)| inset >= -SNAP && inset <= extent * MAX_PADDING_SHARE)
 }
 
 fn edges(subpath: &Subpath) -> impl Iterator<Item = Segment> + '_ {
@@ -195,9 +237,9 @@ pub(crate) fn detect(
     pieces: &[TextPiece],
 ) -> Vec<NativeTable> {
     let mut tables = detect_in(&paths.segments, page_top, page_area, pieces, None);
-    if !paths.shading_edges.is_empty() {
+    if !paths.fills.is_empty() {
         let mut with_shading: Vec<&Segment> = paths.segments.iter().collect();
-        with_shading.extend(&paths.shading_edges);
+        with_shading.extend(paths.shading_edges());
         let shaded = detect_in(
             with_shading,
             page_top,
@@ -214,16 +256,242 @@ pub(crate) fn detect(
     let banded = rule_bounded_tables(&horizontal, &vertical, pieces)
         .into_iter()
         .filter(|table| on_the_page(table, page_area))
-        .filter(|table| set_at_reading_size(table, pieces, body_size))
+        .filter(|table| set_at_reading_size(table, pieces, body_size, MIN_RULE_BOUNDED_TEXT_RATIO))
         .collect();
-    add_where_free(&mut tables, banded);
+    add_widening(&mut tables, banded);
     let aligned = aligned_tables(pieces)
         .into_iter()
         .filter(|table| on_the_page(table, page_area))
-        .filter(|table| set_at_reading_size(table, pieces, body_size))
+        .filter(|table| set_at_reading_size(table, pieces, body_size, MIN_TABLE_TEXT_RATIO))
         .collect();
     add_where_free(&mut tables, aligned);
-    tables
+    join_stacked_tables(tables, pieces)
+}
+
+fn join_stacked_tables(mut tables: Vec<NativeTable>, pieces: &[TextPiece]) -> Vec<NativeTable> {
+    if tables.is_empty() {
+        return tables;
+    }
+    let rows = text_rows(pieces.iter().filter(|piece| is_visible(piece)).collect());
+    tables.sort_by(|a, b| table_top(a).total_cmp(&table_top(b)));
+    let mut joined: Vec<NativeTable> = Vec::new();
+    for table in tables {
+        if let Some(upper) = joined.last_mut() {
+            if let Some(gap_rows) = rows_joining(upper, &table, &rows) {
+                let mut cells = upper.cells.clone();
+                cells.extend(gap_rows);
+                cells.extend(table.cells.iter().cloned());
+                if !lists_page_numbers(&cells) {
+                    upper.cells = cells;
+                    upper.bbox = upper.bbox.zip(table.bbox).map(|(a, b)| union(a, b));
+                    continue;
+                }
+            }
+        }
+        joined.push(table);
+    }
+    for table in &mut joined {
+        split_merged_rows(table, &rows);
+        extend_with_trailing_rows(table, &rows);
+    }
+    joined
+}
+
+fn split_merged_rows(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
+    let (Some(bbox), Some(gutters)) = (table.bbox, table_gutters(table, rows)) else {
+        return;
+    };
+    let splits: Vec<Vec<String>> = rows_within(rows, bbox)
+        .filter_map(|row| row_cells(row, bbox, &gutters))
+        .collect();
+    for index in 0..table.cells.len() {
+        let current = &table.cells[index];
+        let Some(split) = splits.iter().find(|split| {
+            split.len() == current.len()
+                && filled(split) > filled(current)
+                && words(split).eq(words(current))
+        }) else {
+            continue;
+        };
+        let others: Vec<Vec<String>> = table
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|&(other, _)| other != index)
+            .map(|(_, cells)| cells.clone())
+            .collect();
+        if keeps_column_kinds(&others, split) {
+            table.cells[index] = split.clone();
+        }
+    }
+}
+
+fn filled(cells: &[String]) -> usize {
+    cells.iter().filter(|cell| !cell.is_empty()).count()
+}
+
+fn words(cells: &[String]) -> impl Iterator<Item = &str> {
+    cells.iter().flat_map(|cell| cell.split_whitespace())
+}
+
+fn table_top(table: &NativeTable) -> f64 {
+    table.bbox.map_or(f64::INFINITY, |bbox| bbox.1)
+}
+
+fn union(a: Bbox, b: Bbox) -> Bbox {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+}
+
+fn columns(table: &NativeTable) -> usize {
+    table.cells.first().map_or(0, Vec::len)
+}
+
+fn rows_within<'r, 'p>(
+    rows: &'r [Vec<&'p TextPiece<'p>>],
+    bbox: Bbox,
+) -> impl Iterator<Item = &'r Vec<&'p TextPiece<'p>>> {
+    rows.iter().filter(move |row| {
+        let (top, bottom) = row_extent(row);
+        let middle = (top + bottom) / 2.0;
+        bbox.1 <= middle && middle <= bbox.3
+    })
+}
+
+fn table_gutters(table: &NativeTable, rows: &[Vec<&TextPiece>]) -> Option<Vec<f64>> {
+    let bbox = table.bbox?;
+    let inside: Vec<Vec<&TextPiece>> = rows_within(rows, bbox).cloned().collect();
+    let size = text_size(inside.iter().flatten().copied())?;
+    (0..inside.len().saturating_sub(1)).find_map(|header_rows| {
+        column_gutters(&inside[header_rows..], size)
+            .filter(|gutters| gutters.len() + 1 == columns(table))
+    })
+}
+
+fn row_cells(row: &[&TextPiece], bbox: Bbox, gutters: &[f64]) -> Option<Vec<String>> {
+    let fits = row.iter().all(|piece| {
+        piece.bbox.0 >= bbox.0 - SNAP
+            && piece.bbox.2 <= bbox.2 + SNAP
+            && !gutters
+                .iter()
+                .any(|&gutter| piece.bbox.0 < gutter && gutter < piece.bbox.2)
+    });
+    if !fits {
+        return None;
+    }
+    let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
+    for &piece in row {
+        cells[gutters.partition_point(|&gutter| gutter < center(piece.bbox).0)].push(piece);
+    }
+    let cells: Vec<String> = cells.into_iter().map(cell_text).collect();
+    (cells.iter().filter(|cell| !cell.is_empty()).count() >= 2).then_some(cells)
+}
+
+fn rows_joining(
+    upper: &NativeTable,
+    lower: &NativeTable,
+    rows: &[Vec<&TextPiece>],
+) -> Option<Vec<Vec<String>>> {
+    let (above, below) = (upper.bbox?, lower.bbox?);
+    let same_sides = (above.0 - below.0).abs() <= BAND_EXTENT_TOLERANCE
+        && (above.2 - below.2).abs() <= BAND_EXTENT_TOLERANCE;
+    if !same_sides || columns(upper) != columns(lower) || columns(upper) < 2 || below.1 < above.3 {
+        return None;
+    }
+    let gutters = table_gutters(lower, rows).or_else(|| table_gutters(upper, rows))?;
+    let gap = (above.0, above.3, above.2, below.1);
+    let gap_rows: Vec<&Vec<&TextPiece>> = rows_within(rows, gap).collect();
+    if gap_rows.len() > MAX_STACKED_GAP_ROWS {
+        return None;
+    }
+    gap_rows
+        .into_iter()
+        .map(|row| {
+            row_cells(row, above, &gutters).filter(|cells| keeps_labels(&upper.cells, cells))
+        })
+        .collect()
+}
+
+fn keeps_column_kinds(table: &[Vec<String>], row: &[String]) -> bool {
+    row.iter().enumerate().all(|(column, cell)| {
+        let mut above = table
+            .iter()
+            .skip(1)
+            .filter_map(|cells| cells.get(column))
+            .filter(|cell| !cell.is_empty())
+            .peekable();
+        cell.is_empty()
+            || above.peek().is_none()
+            || is_numeric_cell(cell)
+            || !above.all(|cell| is_numeric_cell(cell))
+    })
+}
+
+fn is_numeric_cell(cell: &str) -> bool {
+    cell.chars().any(|c| c.is_ascii_digit())
+        && cell
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_whitespace() || ".,%+-−–()$€£¥*".contains(c))
+}
+
+fn keeps_labels(table: &[Vec<String>], row: &[String]) -> bool {
+    let labelled = table
+        .iter()
+        .filter(|cells| cells.first().is_some_and(|cell| !cell.is_empty()))
+        .count();
+    row.first().is_some_and(|cell| !cell.is_empty()) || labelled * 2 < table.len()
+}
+
+fn extend_with_trailing_rows(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
+    let Some(mut bbox) = table.bbox else {
+        return;
+    };
+    let Some(gutters) = table_gutters(table, rows) else {
+        return;
+    };
+    let table_bottom = bbox.3;
+    let below: Vec<&Vec<&TextPiece>> = rows
+        .iter()
+        .filter(|row| row_extent(row).0 >= table_bottom - SNAP)
+        .collect();
+    for (index, &row) in below.iter().enumerate().take(MAX_TRAILING_ROWS) {
+        let (top, bottom) = row_extent(row);
+        let size = text_size(row.iter().copied()).unwrap_or_default();
+        if top - bbox.3 > size * MAX_ALIGNED_ROW_GAP_EM {
+            return;
+        }
+        let continued = below.get(index + 1).is_some_and(|next| {
+            row_extent(next).0 - bottom <= size * MAX_ALIGNED_ROW_GAP_EM
+                && next.iter().all(|piece| piece.bbox.0 > gutters[0])
+        });
+        let crowded = rows.iter().any(|other| {
+            let (other_top, other_bottom) = row_extent(other);
+            let middle = (other_top + other_bottom) / 2.0;
+            !std::ptr::eq(other, row)
+                && bbox.3 < middle
+                && middle <= bottom
+                && other
+                    .iter()
+                    .any(|piece| piece.bbox.0 < bbox.2 && bbox.0 < piece.bbox.2)
+        });
+        if continued || crowded {
+            return;
+        }
+        let Some(cells) = row_cells(row, bbox, &gutters) else {
+            return;
+        };
+        let mut extended = table.cells.clone();
+        extended.push(cells);
+        let row = &extended[extended.len() - 1];
+        if !keeps_labels(&table.cells, row)
+            || !keeps_column_kinds(&table.cells, row)
+            || lists_page_numbers(&extended)
+        {
+            return;
+        }
+        table.cells = extended;
+        bbox.3 = bottom;
+        table.bbox = Some(bbox);
+    }
 }
 
 fn add_where_free(tables: &mut Vec<NativeTable>, found: Vec<NativeTable>) {
@@ -233,6 +501,37 @@ fn add_where_free(tables: &mut Vec<NativeTable>, found: Vec<NativeTable>) {
             .bbox
             .is_some_and(|bbox| !taken.iter().any(|other| overlaps(bbox, *other)))
     }));
+}
+
+fn add_widening(tables: &mut Vec<NativeTable>, found: Vec<NativeTable>) {
+    for table in found {
+        let Some(outer) = table.bbox else {
+            continue;
+        };
+        let overlapping: Vec<usize> = (0..tables.len())
+            .filter(|&index| tables[index].bbox.is_some_and(|bbox| overlaps(bbox, outer)))
+            .collect();
+        let widens = overlapping.iter().all(|&index| {
+            let inner = &tables[index];
+            inner.bbox.is_some_and(|bbox| contains(outer, bbox))
+                && columns(inner) <= columns(&table)
+                && inner.cells.len() < table.cells.len()
+        });
+        if !widens {
+            continue;
+        }
+        for index in overlapping.into_iter().rev() {
+            tables.remove(index);
+        }
+        tables.push(table);
+    }
+}
+
+fn contains(outer: Bbox, inner: Bbox) -> bool {
+    inner.0 >= outer.0 - SNAP
+        && inner.1 >= outer.1 - SNAP
+        && inner.2 <= outer.2 + SNAP
+        && inner.3 <= outer.3 + SNAP
 }
 
 fn on_the_page(table: &NativeTable, page_area: Option<Bbox>) -> bool {
@@ -570,16 +869,11 @@ fn table_in(
         return None;
     }
     let size = text_size(rows.iter().flatten().copied())?;
-    let gutters = match column_gutters(&rows, size) {
-        Some(gutters) => gutters,
-        None => {
-            let header = cell_text(rows[0].clone());
-            if header.split_whitespace().count() > MAX_SPANNING_HEADER_WORDS {
-                return None;
-            }
-            column_gutters(&rows[1..], size)?
-        }
-    };
+    let gutters = body_gutters(&rows, size).or_else(|| {
+        header_ruled_off
+            .then(|| form_gutters(&rows, size))
+            .flatten()
+    })?;
     let grid: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
@@ -605,18 +899,63 @@ fn table_in(
         .count();
     let rows_fill_columns = complete_rows as f64 >= grid.len() as f64 * MIN_COMPLETE_ROW_SHARE
         && filled.len() as f64 >= (grid.len() * columns) as f64 * MIN_BAND_OCCUPANCY;
+    let blank_form = header_ruled_off
+        && grid.len() > MIN_ALIGNED_ROWS
+        && grid[0].iter().all(|cell| !cell.is_empty())
+        && grid[1..].iter().all(|row| {
+            row.iter().filter(|cell| !cell.is_empty()).count() == 1
+                && row[0].split_whitespace().count() <= MAX_FORM_LABEL_WORDS
+        });
     (every_column_used
-        && rows_fill_columns
+        && (rows_fill_columns || blank_form)
         && (columns > 2 || header_ruled_off)
         && !lists_page_numbers(&grid)
         && mean_words <= max_mean_words
         && filled.iter().all(|&words| words <= MAX_BAND_CELL_WORDS))
-    .then_some(NativeTable {
+    .then(|| NativeTable {
         bbox: Some(bbox),
-        cells: grid,
+        cells: join_wrapped_rows(grid),
         score: 1.0,
         table_type,
     })
+}
+
+fn join_wrapped_rows(grid: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let labelled = grid
+        .iter()
+        .filter(|row| row.first().is_some_and(|cell| !cell.is_empty()))
+        .count();
+    if labelled * 2 <= grid.len() {
+        return grid;
+    }
+    let mut joined: Vec<Vec<String>> = Vec::with_capacity(grid.len());
+    for row in grid {
+        let wraps = joined.len() > 1
+            && joined.last().is_some_and(|above: &Vec<String>| {
+                row.first().is_some_and(String::is_empty)
+                    && filled(&row) > 0
+                    && 2 * filled(&row) <= filled(above)
+                    && row
+                        .iter()
+                        .zip(above)
+                        .all(|(cell, above)| cell.is_empty() || !above.is_empty())
+            });
+        match joined.last_mut() {
+            Some(above) if wraps => {
+                for (target, cell) in above.iter_mut().zip(row) {
+                    if cell.is_empty() {
+                        continue;
+                    }
+                    if !target.ends_with(['-', '\u{2010}']) {
+                        target.push(' ');
+                    }
+                    target.push_str(&cell);
+                }
+            }
+            _ => joined.push(row),
+        }
+    }
+    joined
 }
 
 fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
@@ -633,6 +972,45 @@ fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p
 
 fn is_visible(piece: &TextPiece) -> bool {
     !piece.text.trim().is_empty()
+}
+
+fn form_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
+    let (header, body) = rows.split_first()?;
+    let mut header: Vec<&TextPiece> = header
+        .iter()
+        .copied()
+        .filter(|piece| is_visible(piece))
+        .collect();
+    header.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+    let gutters: Vec<f64> = header
+        .windows(2)
+        .filter(|pair| pair[1].bbox.0 - pair[0].bbox.2 >= size * MIN_FORM_GUTTER_EM)
+        .map(|pair| (pair[0].bbox.2 + pair[1].bbox.0) / 2.0)
+        .collect();
+    let first = *gutters.first()?;
+    body.iter()
+        .flatten()
+        .all(|piece| piece.bbox.2 < first)
+        .then_some(gutters)
+}
+
+fn body_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
+    let mut best = column_gutters(rows, size);
+    for header_rows in 1..=MAX_HEADER_ROWS.min(rows.len() - 1) {
+        let header = cell_text(rows[header_rows - 1].clone());
+        let body = &rows[header_rows..];
+        if header.split_whitespace().count() > MAX_SPANNING_HEADER_WORDS
+            || (best.is_some() && body.len() < MIN_ALIGNED_ROWS)
+        {
+            break;
+        }
+        if let Some(gutters) = column_gutters(body, size) {
+            if best.as_ref().is_none_or(|best| gutters.len() > best.len()) {
+                best = Some(gutters);
+            }
+        }
+    }
+    best
 }
 
 fn column_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
@@ -685,7 +1063,12 @@ fn text_size<'p>(pieces: impl Iterator<Item = &'p TextPiece<'p>>) -> Option<f64>
         .map(|(size, _)| size)
 }
 
-fn set_at_reading_size(table: &NativeTable, pieces: &[TextPiece], body_size: f64) -> bool {
+fn set_at_reading_size(
+    table: &NativeTable,
+    pieces: &[TextPiece],
+    body_size: f64,
+    min_ratio: f64,
+) -> bool {
     let Some(bbox) = table.bbox else {
         return false;
     };
@@ -693,8 +1076,7 @@ fn set_at_reading_size(table: &NativeTable, pieces: &[TextPiece], body_size: f64
         let (x, y) = center(piece.bbox);
         bbox.0 <= x && x <= bbox.2 && bbox.1 <= y && y <= bbox.3
     });
-    text_size(inside)
-        .is_some_and(|size| size >= MIN_READABLE_SIZE && size >= body_size * MIN_TABLE_TEXT_RATIO)
+    text_size(inside).is_some_and(|size| size >= MIN_READABLE_SIZE && size >= body_size * min_ratio)
 }
 
 fn overlaps(a: Bbox, b: Bbox) -> bool {
@@ -722,7 +1104,8 @@ fn detect_in<'s>(
         .into_iter()
         .filter_map(|(hs, vs)| table_from_grid(&hs, &vs, pieces))
         .filter(|table| on_the_page(table, page_area))
-        .filter(|table| set_at_reading_size(table, pieces, body_size))
+        .filter(|table| set_at_reading_size(table, pieces, body_size, MIN_TABLE_TEXT_RATIO))
+        .filter(|table| max_cell_words.is_none() || columns(table) >= 2)
         .filter(|table| {
             max_cell_words.is_none_or(|limit| {
                 table
@@ -847,7 +1230,12 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
     }
     extend_to_crossing_rulings(&mut ys, vs);
     extend_to_crossing_rulings(&mut xs, hs);
-    if xs.len() < MIN_BOUNDARIES || ys.len() < MIN_BOUNDARIES {
+    let one_column = xs.len() == 2
+        && ys.len() > MIN_LIST_ROWS
+        && ys
+            .iter()
+            .all(|&y| has_ruling(hs, y, xs[0] + TOUCH) && has_ruling(hs, y, xs[1] - TOUCH));
+    if (xs.len() < MIN_BOUNDARIES && !one_column) || ys.len() < MIN_BOUNDARIES {
         return None;
     }
     let bbox = (
@@ -889,6 +1277,10 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
         .iter()
         .filter(|row| row.iter().any(|cell| !cell.is_empty()))
         .count();
+    let single_lines = cells
+        .iter()
+        .flatten()
+        .all(|cell| line_centers(cell).len() <= 1 && cell.iter().all(|piece| !piece.monospace));
     let split_cells: Vec<Vec<Vec<&TextPiece>>> = cells
         .iter()
         .cloned()
@@ -913,14 +1305,22 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
         .unwrap_or(0);
     let columns_are_real = multi_cell_rows * 4 >= grid.len() || fullest_column * 3 > grid.len() * 2;
     let cells_hold_the_text = crossing as f64 <= placed as f64 * MAX_CROSSING_SHARE;
-    (cells_hold_the_text && columns_are_real && grid.len() >= 2 && columns >= 2 && occupied).then(
-        || NativeTable {
+    let lists_short_lines = one_column
+        && single_lines
+        && grid.len() >= MIN_LIST_ROWS
+        && grid
+            .iter()
+            .flatten()
+            .all(|cell| !cell.is_empty() && cell.split_whitespace().count() <= MAX_LIST_CELL_WORDS);
+    let shaped = columns >= 2 || lists_short_lines;
+    (cells_hold_the_text && columns_are_real && grid.len() >= 2 && shaped && occupied).then(|| {
+        NativeTable {
             bbox: Some(bbox),
             cells: text_grid(split_cells, cols),
             score: 1.0,
             table_type: "ruled",
-        },
-    )
+        }
+    })
 }
 
 fn text_grid(cells: Vec<Vec<Vec<&TextPiece>>>, cols: usize) -> Vec<Vec<String>> {
@@ -1414,6 +1814,291 @@ mod tests {
     }
 
     #[test]
+    fn shaded_stripes_split_by_plain_rows_make_one_table() {
+        let row = |pieces: &mut Vec<TextPiece<'static>>, cells: [&'static str; 3], y: f64| {
+            for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        };
+        let mut pieces = Vec::new();
+        row(&mut pieces, ["Region", "Growth", "Units"], 100.0);
+        row(&mut pieces, ["Coast", "7.5%", "12"], 114.0);
+        row(&mut pieces, ["North", "4.1%", "20"], 128.0);
+        row(&mut pieces, ["East", "9.4%", "31"], 142.0);
+        row(&mut pieces, ["South", "2.0%", "8"], 156.0);
+        row(&mut pieces, ["West", "1.2%", "17"], 170.0);
+        pieces.push(piece("Source: national office", 52.0, 190.0));
+        let stripe = |top: f64, bottom: f64, rows: [[&str; 3]; 2]| NativeTable {
+            bbox: Some((50.0, top, 300.0, bottom)),
+            cells: rows
+                .iter()
+                .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+                .collect(),
+            score: 0.8,
+            table_type: "ruled",
+        };
+        let tables = vec![
+            stripe(
+                140.0,
+                168.0,
+                [["East", "9.4%", "31"], ["South", "2.0%", "8"]],
+            ),
+            stripe(
+                98.0,
+                126.0,
+                [["Region", "Growth", "Units"], ["Coast", "7.5%", "12"]],
+            ),
+        ];
+
+        let joined = join_stacked_tables(tables, &pieces);
+
+        assert_eq!(joined.len(), 1);
+        assert_eq!(
+            joined[0].cells,
+            vec![
+                vec!["Region", "Growth", "Units"],
+                vec!["Coast", "7.5%", "12"],
+                vec!["North", "4.1%", "20"],
+                vec!["East", "9.4%", "31"],
+                vec!["South", "2.0%", "8"],
+                vec!["West", "1.2%", "17"],
+            ]
+        );
+        assert_eq!(joined[0].bbox, Some((50.0, 98.0, 300.0, 180.0)));
+    }
+
+    #[test]
+    fn a_row_without_a_label_below_a_labelled_table_stays_out() {
+        let mut pieces = Vec::new();
+        for (y, cells) in [
+            (100.0, ["Region", "Growth", "Units"]),
+            (114.0, ["Coast", "7.5%", "12"]),
+            (128.0, ["North", "4.1%", "20"]),
+        ] {
+            for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        pieces.push(piece("July", 150.0, 142.0));
+        pieces.push(piece("October", 250.0, 142.0));
+        let table = NativeTable {
+            bbox: Some((50.0, 98.0, 300.0, 140.0)),
+            cells: vec![
+                vec!["Region".into(), "Growth".into(), "Units".into()],
+                vec!["Coast".into(), "7.5%".into(), "12".into()],
+                vec!["North".into(), "4.1%".into(), "20".into()],
+            ],
+            score: 0.8,
+            table_type: "ruled",
+        };
+
+        let joined = join_stacked_tables(vec![table], &pieces);
+
+        assert_eq!(joined[0].cells.len(), 3);
+    }
+
+    #[test]
+    fn a_line_of_words_under_a_column_of_numbers_stays_out_of_the_table() {
+        let mut pieces = Vec::new();
+        for (y, cells) in [
+            (100.0, ["North", "32", "22"]),
+            (114.0, ["South", "37", "20"]),
+            (128.0, ["Note", "Spring", "Autumn"]),
+        ] {
+            for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        let mut table = NativeTable {
+            bbox: Some((50.0, 98.0, 300.0, 126.0)),
+            cells: vec![
+                vec!["North".into(), "32".into(), "22".into()],
+                vec!["South".into(), "37".into(), "20".into()],
+            ],
+            score: 0.8,
+            table_type: "ruled",
+        };
+        let rows = text_rows(pieces.iter().collect());
+
+        extend_with_trailing_rows(&mut table, &rows);
+
+        assert_eq!(table.cells.len(), 2);
+    }
+
+    #[test]
+    fn a_table_between_rules_replaces_the_smaller_table_inside_it() {
+        let table = |bbox: Bbox, rows: usize, columns: usize| NativeTable {
+            bbox: Some(bbox),
+            cells: vec![vec!["1".to_string(); columns]; rows],
+            score: 0.8,
+            table_type: "ruled",
+        };
+        let mut tables = vec![table((50.0, 120.0, 300.0, 160.0), 3, 4)];
+
+        add_widening(
+            &mut tables,
+            vec![
+                table((50.0, 90.0, 300.0, 200.0), 8, 4),
+                table((40.0, 300.0, 200.0, 340.0), 2, 2),
+            ],
+        );
+        add_widening(&mut tables, vec![table((50.0, 140.0, 300.0, 260.0), 9, 4)]);
+
+        let boxes: Vec<Option<Bbox>> = tables.iter().map(|table| table.bbox).collect();
+        assert_eq!(
+            boxes,
+            vec![
+                Some((50.0, 90.0, 300.0, 200.0)),
+                Some((40.0, 300.0, 200.0, 340.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fill_inset_inside_a_cell_adds_no_column() {
+        let mut paths = PathCollector::default();
+        for (x0, x1) in [(72.0, 172.0), (172.0, 232.0), (232.0, 302.0)] {
+            paths.rectangle([(x0, 200.0), (x1, 200.0), (x1, 215.0), (x0, 215.0)]);
+            paths.fill();
+            paths.rectangle([
+                (x0 + 5.0, 200.5),
+                (x1 - 5.0, 200.5),
+                (x1 - 5.0, 214.0),
+                (x0 + 5.0, 214.0),
+            ]);
+            paths.fill();
+        }
+        paths.rectangle([(72.0, 240.0), (302.0, 240.0), (302.0, 270.0), (72.0, 270.0)]);
+        paths.fill();
+        paths.rectangle([(72.0, 240.0), (302.0, 240.0), (302.0, 255.0), (72.0, 255.0)]);
+        paths.fill();
+
+        let mut xs: Vec<i64> = paths
+            .shading_edges()
+            .filter(|edge| edge.from.0 == edge.to.0)
+            .map(|edge| edge.from.0 as i64)
+            .collect();
+        xs.sort_unstable();
+        xs.dedup();
+        let horizontal = paths
+            .shading_edges()
+            .filter(|edge| edge.from.1 == edge.to.1)
+            .count();
+
+        assert_eq!(xs, vec![72, 172, 232, 302]);
+        assert_eq!(horizontal, 10);
+    }
+
+    #[test]
+    fn words_on_both_sides_of_a_column_gutter_split_into_two_cells() {
+        let mut pieces = Vec::new();
+        for (y, cells) in [
+            (100.0, ["North", "32", "220"]),
+            (114.0, ["South", "37", "205"]),
+            (128.0, ["East", "41", "198"]),
+        ] {
+            for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        let mut table = NativeTable {
+            bbox: Some((50.0, 98.0, 300.0, 140.0)),
+            cells: vec![
+                vec!["North".into(), "32".into(), "220".into()],
+                vec!["South".into(), "37 205".into(), "".into()],
+                vec!["East".into(), "41".into(), "198".into()],
+            ],
+            score: 0.8,
+            table_type: "ruled",
+        };
+        let rows = text_rows(pieces.iter().collect());
+
+        split_merged_rows(&mut table, &rows);
+
+        assert_eq!(table.cells[1], vec!["South", "37", "205"]);
+    }
+
+    #[test]
+    fn a_cell_wrapped_onto_a_second_line_stays_one_row() {
+        let row = |cells: [&str; 3]| cells.iter().map(|cell| cell.to_string()).collect();
+        let grid = vec![
+            row(["Name", "Kind", "Meaning"]),
+            row(["", "", "unit"]),
+            row(["alpha", "flag", "Set when the value is"]),
+            row(["", "", "known in advance"]),
+            row(["beta", "flag", "Unset"]),
+            row(["", "word", "Kept"]),
+            row(["gamma", "flag", "Done"]),
+        ];
+
+        let joined = join_wrapped_rows(grid);
+
+        assert_eq!(
+            joined,
+            vec![
+                row(["Name", "Kind", "Meaning"]),
+                row(["", "", "unit"]),
+                row(["alpha", "flag", "Set when the value is known in advance"]),
+                row(["beta", "flag", "Unset"]),
+                row(["", "word", "Kept"]),
+                row(["gamma", "flag", "Done"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_first_line_of_a_wrapped_row_below_a_table_stays_out() {
+        let mut pieces = Vec::new();
+        for (y, cells) in [
+            (100.0, ["North", "7.5%", "Calm"]),
+            (114.0, ["South", "4.1%", "Wet"]),
+            (128.0, ["West", "9.4%", "Set when"]),
+        ] {
+            for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        pieces.push(piece("known", 250.0, 142.0));
+        let mut table = NativeTable {
+            bbox: Some((50.0, 98.0, 300.0, 126.0)),
+            cells: vec![
+                vec!["North".into(), "7.5%".into(), "Calm".into()],
+                vec!["South".into(), "4.1%".into(), "Wet".into()],
+            ],
+            score: 0.8,
+            table_type: "ruled",
+        };
+        let rows = text_rows(pieces.iter().collect());
+
+        extend_with_trailing_rows(&mut table, &rows);
+
+        assert_eq!(table.cells.len(), 2);
+    }
+
+    #[test]
+    fn columns_come_from_the_body_when_a_long_header_crosses_them() {
+        let mut pieces = vec![
+            piece("Item", 52.0, 100.0),
+            piece("First group name", 120.0, 100.0),
+            piece("Second", 230.0, 100.0),
+        ];
+        for (y, cells) in [
+            (114.0, ["Count", "12", "40", "7"]),
+            (128.0, ["Used", "10", "38", "5"]),
+            (142.0, ["Kept", "9", "31", "2"]),
+        ] {
+            for (cell, x) in cells.into_iter().zip([52.0, 120.0, 175.0, 230.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        let rows = text_rows(pieces.iter().collect());
+
+        let gutters = body_gutters(&rows, 10.0).unwrap();
+
+        assert_eq!(gutters.len(), 3);
+    }
+
+    #[test]
     fn space_glyphs_keep_the_words_of_a_cell_apart() {
         let mut pieces = Vec::new();
         three_column_band(
@@ -1618,6 +2303,62 @@ mod tests {
                 "science render"
             ]
         );
+    }
+
+    #[test]
+    fn a_ruled_column_of_short_lines_is_a_one_column_table() {
+        let edges = [100.0, 118.0, 136.0, 154.0, 172.0];
+        let horizontal: Vec<Ruling> = edges.iter().map(|&y| ruling(y, 40.0, 330.0)).collect();
+        let vertical = vec![ruling(40.0, 100.0, 172.0), ruling(330.0, 100.0, 172.0)];
+        let lines = ["Overview", "First area", "Second area", "Third area"];
+        let pieces: Vec<TextPiece> = lines
+            .iter()
+            .zip(edges)
+            .map(|(line, y)| piece(line, 45.0, y + 4.0))
+            .collect();
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(
+            table.cells,
+            lines
+                .iter()
+                .map(|line| vec![line.to_string()])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_ruled_column_of_code_lines_is_no_table() {
+        let edges = [100.0, 118.0, 136.0, 154.0, 172.0];
+        let horizontal: Vec<Ruling> = edges.iter().map(|&y| ruling(y, 40.0, 330.0)).collect();
+        let vertical = vec![ruling(40.0, 100.0, 172.0), ruling(330.0, 100.0, 172.0)];
+        let pieces: Vec<TextPiece> = ["fn main() {", "let x = 1;", "run(x);", "}"]
+            .iter()
+            .zip(edges)
+            .map(|(line, y)| TextPiece {
+                monospace: true,
+                ..piece(line, 45.0, y + 4.0)
+            })
+            .collect();
+
+        assert!(table_from_grid(&horizontal, &vertical, &pieces).is_none());
+    }
+
+    #[test]
+    fn a_ruled_box_of_wrapped_prose_is_no_table() {
+        let edges = [100.0, 118.0, 172.0, 190.0];
+        let horizontal: Vec<Ruling> = edges.iter().map(|&y| ruling(y, 40.0, 330.0)).collect();
+        let vertical = vec![ruling(40.0, 100.0, 190.0), ruling(330.0, 100.0, 190.0)];
+        let pieces = vec![
+            piece("Note", 45.0, 104.0),
+            piece("The body of the box runs", 45.0, 122.0),
+            piece("over several lines of", 45.0, 136.0),
+            piece("ordinary prose", 45.0, 150.0),
+            piece("End", 45.0, 176.0),
+        ];
+
+        assert!(table_from_grid(&horizontal, &vertical, &pieces).is_none());
     }
 
     #[test]

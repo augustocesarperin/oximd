@@ -2776,6 +2776,41 @@ fn reading_order_sorts_single_column_with_table_block() {
 }
 
 #[test]
+fn a_sidebar_beside_a_taller_column_keeps_its_place_before_it() {
+    let lines =
+        |word: &str| -> Vec<String> { (0..6).map(|n| format!("{word} line {n}")).collect() };
+    let block = |index: usize, word: &str, bbox: (f64, f64, f64, f64)| {
+        let raw = lines(word);
+        let raw: Vec<&str> = raw.iter().map(String::as_str).collect();
+        record_block(index, &raw.join("\n"), raw, Some(bbox), None, 0.0)
+    };
+    let page = vec![
+        record_block(
+            0,
+            "Title",
+            vec!["Title"],
+            Some((57.0, 53.0, 149.0, 70.0)),
+            None,
+            0.0,
+        ),
+        block(1, "sidebar", (80.0, 128.0, 151.0, 431.0)),
+        block(2, "main", (182.0, 96.0, 342.0, 231.0)),
+        block(3, "more", (182.0, 236.0, 342.0, 427.0)),
+    ];
+
+    let reordered = reorder_structured_page_for_reading(page);
+
+    let firsts: Vec<&str> = reordered
+        .iter()
+        .map(|block| block.raw_lines[0].as_str())
+        .collect();
+    assert_eq!(
+        firsts,
+        vec!["Title", "sidebar line 0", "main line 0", "more line 0"]
+    );
+}
+
+#[test]
 fn compile_extracted_outputs_preserves_single_column_visual_reading_order() {
     let page = vec![
         record_block(

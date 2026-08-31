@@ -22,6 +22,7 @@ const LETTER_PAGE_AREA: f64 = 612.0 * 792.0;
 const MIN_NATIVE_TEXT_CHARS: usize = 40;
 const GARBLED_TEXT_RATIO: f64 = 0.20;
 const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
+const MIN_OUTLINED_TEXT_CURVES: usize = 3000;
 const WORD_GAP_EM: f64 = 0.2;
 const MIN_WORD_GAP_EM: f64 = 0.08;
 const TRACKED_WORD_GAP_EM: f64 = 0.12;
@@ -140,6 +141,7 @@ pub struct PageExtractSignals {
     pub show_count: usize,
     pub text_chars: usize,
     pub replacement_chars: usize,
+    pub curve_count: usize,
 }
 
 impl PageExtractSignals {
@@ -165,7 +167,9 @@ impl PageExtractSignals {
     pub fn likely_needs_ocr(&self) -> bool {
         let little_text = self.text_chars < MIN_NATIVE_TEXT_CHARS;
         self.replacement_char_ratio() >= GARBLED_TEXT_RATIO
-            || little_text && self.image_coverage >= SCANNED_IMAGE_COVERAGE
+            || little_text
+                && (self.image_coverage >= SCANNED_IMAGE_COVERAGE
+                    || self.curve_count >= MIN_OUTLINED_TEXT_CURVES)
     }
 }
 
@@ -319,6 +323,7 @@ pub(crate) fn measure_page_signals(
         show_count: interpreter.shows,
         text_chars,
         replacement_chars,
+        curve_count: interpreter.curves,
     })
 }
 
@@ -428,6 +433,7 @@ struct Interpreter<'a> {
     paths: PathCollector,
     images_drawn: usize,
     image_area: f64,
+    curves: usize,
     placed_images: Vec<PlacedImage>,
     shows: usize,
     invisible_shows: usize,
@@ -480,6 +486,7 @@ impl<'a> Interpreter<'a> {
             paths: PathCollector::default(),
             images_drawn: 0,
             image_area: 0.0,
+            curves: 0,
             placed_images: Vec::new(),
             shows: 0,
             invisible_shows: 0,
@@ -672,8 +679,14 @@ impl<'a> Interpreter<'a> {
         match op.operator.as_str() {
             "m" => at(0).into_iter().for_each(|p| self.paths.move_to(p)),
             "l" => at(0).into_iter().for_each(|p| self.paths.line_to(p)),
-            "c" => at(4).into_iter().for_each(|p| self.paths.curve_to(p)),
-            "v" | "y" => at(2).into_iter().for_each(|p| self.paths.curve_to(p)),
+            "c" => {
+                self.curves += 1;
+                at(4).into_iter().for_each(|p| self.paths.curve_to(p));
+            }
+            "v" | "y" => {
+                self.curves += 1;
+                at(2).into_iter().for_each(|p| self.paths.curve_to(p));
+            }
             "h" => self.paths.close(),
             "re" if numbers.len() >= 4 => {
                 let (x, y, w, h) = (numbers[0], numbers[1], numbers[2], numbers[3]);
@@ -992,24 +1005,10 @@ fn spans_to_blocks(
         tags: mcid_order,
         ..BlockBuilder::default()
     };
+    let mut runs = column_runs(&lines, &staggered).into_iter().peekable();
     let mut index = 0;
-    let mut next_run: Option<(usize, Option<ColumnRun>)> = None;
     while index < lines.len() {
-        let here = match next_run.take() {
-            Some((at, run)) if at == index => run,
-            _ => detect_column_run(&lines, &staggered, index),
-        };
-        let run = here.or_else(|| {
-            let below = detect_column_run(&lines, &staggered, index + 1);
-            let joined = below
-                .as_ref()
-                .and_then(|run| run.with_line_above(&lines[index].1));
-            if joined.is_none() {
-                next_run = Some((index + 1, below));
-            }
-            joined
-        });
-        if let Some(run) = run {
+        if let Some(run) = runs.next_if(|run| run.start == index) {
             let run_lines = &lines[run.start..run.end];
             builder.flush();
             for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
@@ -1057,6 +1056,57 @@ const COLUMN_MIN_SPLIT_LINES: usize = 3;
 const COLUMN_MIN_PROSE_LINES: usize = 2;
 const COLUMN_MAX_LINE_GAP_EM: f64 = 4.0;
 const COLUMN_FILL_TOLERANCE_EM: f64 = 0.5;
+const PARAGRAPH_PITCH_EM: f64 = 1.5;
+
+fn column_runs(lines: &[(f64, Vec<&TextSpanOut>)], staggered: &[Option<f64>]) -> Vec<ColumnRun> {
+    let mut runs: Vec<ColumnRun> = Vec::new();
+    let mut index = 0;
+    let mut next_run: Option<(usize, Option<ColumnRun>)> = None;
+    while index < lines.len() {
+        let here = match next_run.take() {
+            Some((at, run)) if at == index => run,
+            _ => detect_column_run(lines, staggered, index),
+        };
+        let run = here.or_else(|| {
+            let below = detect_column_run(lines, staggered, index + 1);
+            let joined = below
+                .as_ref()
+                .and_then(|run| run.with_line_above(&lines[index].1));
+            if joined.is_none() {
+                next_run = Some((index + 1, below));
+            }
+            joined
+        });
+        match run {
+            Some(run) => {
+                index = run.end;
+                runs.push(run);
+            }
+            None => index += 1,
+        }
+    }
+    for at in 0..runs.len() {
+        let floor = at.checked_sub(1).map_or(0, |before| runs[before].end);
+        let ceiling = runs.get(at + 1).map_or(lines.len(), |after| after.start);
+        let run = &mut runs[at];
+        while run.start > floor {
+            let line = run.start - 1;
+            let Some(split) = run.split_beside(lines, staggered, line, run.start) else {
+                break;
+            };
+            run.start = line;
+            run.splits.insert(0, split);
+        }
+        while run.end < ceiling {
+            let Some(split) = run.split_beside(lines, staggered, run.end, run.end - 1) else {
+                break;
+            };
+            run.end += 1;
+            run.splits.push(split);
+        }
+    }
+    runs
+}
 
 struct ColumnRun {
     start: usize,
@@ -1066,6 +1116,48 @@ struct ColumnRun {
 }
 
 impl ColumnRun {
+    fn crosses_gutter(&self, spans: &[&TextSpanOut]) -> bool {
+        spans
+            .iter()
+            .any(|span| span.x < self.gutter && span_end(span) > self.gutter)
+    }
+
+    fn split_beside(
+        &self,
+        lines: &[(f64, Vec<&TextSpanOut>)],
+        staggered: &[Option<f64>],
+        line: usize,
+        neighbour: usize,
+    ) -> Option<usize> {
+        let (y, spans) = &lines[line];
+        let size = dominant_line_style(spans).size;
+        let near = |other: usize| (lines[other].0 - y).abs() <= size * PARAGRAPH_PITCH_EM;
+        let outer = if line < neighbour {
+            line.checked_sub(1)
+        } else {
+            Some(line + 1).filter(|&below| below < lines.len())
+        };
+        let continues_a_wide_line =
+            outer.is_some_and(|outer| near(outer) && self.crosses_gutter(&lines[outer].1));
+        if staggered[line].is_some()
+            || spans.iter().all(|span| span.text.trim().is_empty())
+            || (lines[neighbour].0 - y).abs() > size * COLUMN_MAX_LINE_GAP_EM
+            || self.crosses_gutter(spans)
+            || continues_a_wide_line
+        {
+            return None;
+        }
+        let split = spans.partition_point(|span| span.x < self.gutter);
+        let left_end = spans[..split]
+            .iter()
+            .map(|span| span_end(span))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let gap_clear = spans
+            .get(split)
+            .is_none_or(|right| split == 0 || right.x - left_end >= size * GUTTER_MIN_EM);
+        gap_clear.then_some(split)
+    }
+
     fn with_line_above(&self, spans: &[&TextSpanOut]) -> Option<Self> {
         let split = spans.partition_point(|span| span.x < self.gutter);
         let clean = split > 0

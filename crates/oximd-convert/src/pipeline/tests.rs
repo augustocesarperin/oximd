@@ -750,6 +750,224 @@ fn record_block(
 }
 
 #[test]
+fn a_numbered_title_on_the_first_line_of_a_paragraph_becomes_a_heading() {
+    let page = vec![
+        multiline_block(
+            0,
+            vec![
+                (
+                    "Earlier prose closes the previous section with a full sentence.",
+                    10.0,
+                    false,
+                ),
+                (
+                    "It goes on for a second line of ordinary words as well.",
+                    10.0,
+                    false,
+                ),
+            ],
+            Some((110.0, 400.0, 468.0, 430.0)),
+        ),
+        multiline_block(
+            1,
+            vec![
+                ("4.2.1 Locking in the Scheduler", 9.7, false),
+                (
+                    "To guard the run queue, the scheduler offers spin locks",
+                    10.0,
+                    false,
+                ),
+                (
+                    "and sleeping locks, condition flags, counting gates and",
+                    10.0,
+                    false,
+                ),
+                (
+                    "wait lists. It hands out each of them in the order they",
+                    10.0,
+                    false,
+                ),
+                (
+                    "were asked for, one at a time, until the queue is empty.",
+                    10.0,
+                    false,
+                ),
+            ],
+            Some((110.0, 578.0, 468.0, 653.0)),
+        ),
+    ];
+    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("### 4.2.1 Locking in the Scheduler\n\nTo guard the run queue"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_long_note_below_the_body_text_is_a_footnote() {
+    let note_line = "a long remark in small type that keeps going across the page width";
+    let page = vec![
+        multiline_block(
+            0,
+            vec![
+                (
+                    "The service answers each request in the order it arrived.",
+                    10.5,
+                    false,
+                ),
+                (
+                    "Requests that wait too long are dropped with an error.",
+                    10.5,
+                    false,
+                ),
+            ],
+            Some((72.0, 60.0, 432.0, 480.0)),
+        ),
+        multiline_block(
+            1,
+            vec![
+                (
+                    "4 There is some doubt about where this rule came from, and",
+                    8.0,
+                    false,
+                ),
+                (note_line, 8.0, false),
+                (note_line, 8.0, false),
+                (note_line, 8.0, false),
+                ("and it ends here.", 8.0, false),
+            ],
+            Some((73.0, 549.0, 430.0, 600.0)),
+        ),
+    ];
+    let markdown = render_document_markdown_records(&[page], &[10.5], 4, 1.15, true, false, &[]);
+    assert!(markdown.contains("\n> 4 There is some doubt"), "{markdown}");
+}
+
+#[test]
+fn a_note_split_into_two_blocks_stays_a_note_below_the_body_text() {
+    let page = vec![
+        multiline_block(
+            0,
+            vec![
+                (
+                    "The service answers each request in the order it arrived.",
+                    10.5,
+                    false,
+                ),
+                (
+                    "Requests that wait too long are dropped with an error, and",
+                    10.5,
+                    false,
+                ),
+            ],
+            Some((72.0, 60.0, 432.0, 480.0)),
+        ),
+        multiline_block(
+            1,
+            vec![("4 Measured on the staging cluster in Ber-", 8.0, false)],
+            Some((73.0, 549.0, 430.0, 557.0)),
+        ),
+        multiline_block(
+            2,
+            vec![("lin, 2021. 5 The limit was raised later.", 8.0, false)],
+            Some((73.0, 560.0, 430.0, 568.0)),
+        ),
+    ];
+    let markdown = render_document_markdown_records(&[page], &[10.5], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("dropped with an error, and\n"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("> lin, 2021."), "{markdown}");
+}
+
+#[test]
+fn a_raised_note_mark_links_to_the_note_at_the_foot_of_its_page() {
+    let span = |text: &str, size: f64, bbox: (f64, f64, f64, f64)| StructuredSpanRecord {
+        text: text.to_string(),
+        size,
+        bold: false,
+        italic: false,
+        is_monospace: false,
+        bbox: Some(bbox),
+    };
+    let line = "Each entry has a lifetime1 set by the writer.";
+    let mut body = multiline_block(
+        0,
+        vec![
+            (line, 10.5, false),
+            (
+                "Entries past it are dropped on the next sweep.",
+                10.5,
+                false,
+            ),
+        ],
+        Some((72.0, 100.0, 432.0, 130.0)),
+    );
+    body.lines[0].spans = vec![
+        span(
+            "Each entry has a lifetime",
+            10.5,
+            (72.0, 100.0, 200.0, 110.5),
+        ),
+        span("1", 6.0, (200.0, 101.0, 203.0, 107.0)),
+        span(" set by the writer.", 10.5, (203.0, 100.0, 300.0, 110.5)),
+    ];
+    let note = multiline_block(
+        1,
+        vec![
+            ("1 Counted from the last write, not the first.", 8.0, false),
+            ("Readers do not extend it.", 8.0, false),
+        ],
+        Some((72.0, 560.0, 432.0, 580.0)),
+    );
+    let markdown =
+        render_document_markdown_records(&[vec![body, note]], &[10.5], 4, 1.15, true, false, &[]);
+    assert!(markdown.contains("has a lifetime[^1] set by"), "{markdown}");
+    assert!(
+        markdown.contains(
+            "[^1]: Counted from the last write, not the first. Readers do not extend it."
+        ),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn an_icon_glyph_beside_a_paragraph_neither_shows_nor_splits_it() {
+    let page = vec![
+        record_block(
+            0,
+            "The default branch is main and",
+            vec!["The default branch is main and"],
+            Some((120.0, 85.0, 535.0, 97.0)),
+            None,
+            0.0,
+        ),
+        record_block(
+            1,
+            "\u{f05a}",
+            vec!["\u{f05a}"],
+            Some((66.0, 90.0, 90.0, 114.0)),
+            None,
+            0.0,
+        ),
+        record_block(
+            2,
+            "you may see another name.",
+            vec!["you may see another name."],
+            Some((120.0, 99.0, 383.0, 111.0)),
+            None,
+            0.0,
+        ),
+    ];
+    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
+    assert_eq!(
+        markdown.trim(),
+        "The default branch is main and you may see another name."
+    );
+}
+
+#[test]
 fn audit_tracks_suspicious_spacing_decisions_without_rewriting_text() {
     let page = vec![record_block(
         0,

@@ -18,7 +18,7 @@ use serde::Serialize;
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "numbered-running-heads-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "linked-notes-v1";
 
 #[derive(Parser, Debug)]
 #[command(

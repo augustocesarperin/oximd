@@ -246,7 +246,20 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         fill_missing_simple_widths(dict, &encoding, &mut widths, &mut default_width);
     }
     let mut style = detect_style(doc, dict);
-    style.monospace |= has_uniform_widths(&widths)
+    let letter_widths: HashMap<u32, f64> = widths
+        .iter()
+        .filter(|(code, _)| {
+            let glyph = match &to_unicode {
+                Some(cmap) => cmap.lookup(**code).and_then(|text| text.chars().next()),
+                None => usize::try_from(**code)
+                    .ok()
+                    .and_then(|code| encoding.get(code).copied().flatten()),
+            };
+            glyph.is_some_and(|glyph| glyph.is_ascii_alphabetic())
+        })
+        .map(|(code, width)| (*code, *width))
+        .collect();
+    style.monospace |= (has_uniform_widths(&widths) || has_uniform_widths(&letter_widths))
         && standard_font_metrics(dict).is_none_or(|metrics| metrics.is_fixed_pitch());
 
     Font {

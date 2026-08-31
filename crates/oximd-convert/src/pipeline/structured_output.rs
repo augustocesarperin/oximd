@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
     BlockKind, CompiledStructuredArtifacts, Error, StructuredBlockOut, StructuredBlockRecord,
@@ -22,6 +22,7 @@ use super::block_semantics::{
     normalize_page_semantics_for_document_context_native, page_document_context_native,
     promote_repeated_heading_style_native, promote_standalone_bold_titles_native,
 };
+use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
 use super::markdown_finalization::{
     compact_non_whitespace, rebuild_structured_line_text_from_spans,
     should_insert_space_between_structured_span_text,
@@ -668,6 +669,15 @@ pub(super) fn render_document_markdown_records_with_flags(
         pdf_outline,
     );
 
+    let kinds: Vec<Vec<BlockKind>> = (0..pages.len())
+        .map(|page_index| {
+            plan.get(page_index)
+                .map(|items| items.iter().map(|item| item.kind).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let note_links = find_note_links(pages, &kinds);
+
     let total_pages = pages.len();
     let mut rendered_pages: Vec<Vec<RenderedBlock>> = pages
         .par_iter()
@@ -679,6 +689,9 @@ pub(super) fn render_document_markdown_records_with_flags(
                 let Some(plan_item) = page_plan.and_then(|items| items.get(item_index)) else {
                     continue;
                 };
+                if block.table_grid.is_none() && !has_readable_text(&block.text) {
+                    continue;
+                }
                 let heading_override = if plan_item.kind == BlockKind::Heading {
                     plan_item.heading_text.as_ref().map(|title| {
                         let size = block.line_sizes.first().copied().unwrap_or(12.0);
@@ -716,6 +729,7 @@ pub(super) fn render_document_markdown_records_with_flags(
                 let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
                 rendered.push(RenderedBlock {
                     kind: plan_item.kind,
+                    source: Some(item_index),
                     bbox: block.bbox,
                     lines: render_structured_payload_markdown_crate(
                         plan_item.kind,
@@ -733,6 +747,9 @@ pub(super) fn render_document_markdown_records_with_flags(
             rendered
         })
         .collect();
+    for (page_blocks, links) in rendered_pages.iter_mut().zip(&note_links) {
+        link_page_notes(page_blocks, links);
+    }
     join_paragraph_continuations(&mut rendered_pages);
     for (page_blocks, page_images) in rendered_pages.iter_mut().zip(assembly.images) {
         place_images(page_blocks, page_images);
@@ -754,6 +771,39 @@ pub(super) fn render_document_markdown_records_with_flags(
 }
 
 const MARGIN_LINE_MAX_CHARS: usize = 80;
+
+fn link_page_notes(blocks: &mut [RenderedBlock], links: &PageNoteLinks) {
+    let rewritten: HashMap<String, (usize, Vec<String>)> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(position, block)| {
+            let (number, label) = links.note_label(block.source?)?;
+            let lines = rewritten_note(&block.lines, number, label)?;
+            Some((label.to_string(), (position, lines)))
+        })
+        .collect();
+    if rewritten.is_empty() {
+        return;
+    }
+    let notes: HashSet<String> = rewritten.keys().cloned().collect();
+    let linked: Vec<String> = blocks
+        .iter_mut()
+        .filter_map(|block| Some((block.source?, block)))
+        .flat_map(|(source, block)| links.link_marks(source, &mut block.lines, &notes))
+        .collect();
+    let mut rewritten = rewritten;
+    for label in linked {
+        if let Some((position, lines)) = rewritten.remove(&label) {
+            blocks[position].lines = lines;
+        }
+    }
+}
+
+fn has_readable_text(text: &str) -> bool {
+    text.chars().any(|ch| {
+        !ch.is_whitespace() && !matches!(ch, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}')
+    })
+}
 
 pub(super) struct PageAssembly<'a> {
     pub(super) page_breaks: bool,
@@ -783,6 +833,7 @@ fn place_images(blocks: &mut Vec<RenderedBlock>, images: &[ExportedImage]) {
 
 struct RenderedBlock {
     kind: BlockKind,
+    source: Option<usize>,
     bbox: Option<(f64, f64, f64, f64)>,
     lines: Vec<String>,
 }
@@ -791,6 +842,7 @@ impl RenderedBlock {
     fn image(image: &ExportedImage) -> Self {
         Self {
             kind: BlockKind::Paragraph,
+            source: None,
             bbox: Some(image.bbox),
             lines: vec![format!("![]({})", image.path), String::new()],
         }
@@ -921,7 +973,7 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
                     .is_none_or(|&(other, _)| other != page)
             });
         let block = &pages[page][index];
-        if block.is_closed_caption() {
+        if block.is_closed_caption() || block.kind == BlockKind::Footnote {
             continue;
         }
         let margin_line = at_page_edge && block.is_single_short_line();
@@ -998,6 +1050,7 @@ mod tests {
     fn block(kind: BlockKind, lines: &[&str]) -> RenderedBlock {
         RenderedBlock {
             kind,
+            source: None,
             bbox: None,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         }
@@ -1074,6 +1127,36 @@ mod tests {
             [
                 "The cache keeps the most recent entries in memory.",
                 "*Figure 1. Cache layout.*"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paragraph_continues_past_the_footnotes_of_its_page() {
+        let mut pages = vec![
+            vec![
+                block(BlockKind::Paragraph, &["The cache keeps the", ""]),
+                block(
+                    BlockKind::Footnote,
+                    &[
+                        "> 1 Entries expire after an hour",
+                        "> unless a writer renews them",
+                        "",
+                    ],
+                ),
+            ],
+            vec![block(
+                BlockKind::Paragraph,
+                &["most recent entries in memory.", ""],
+            )],
+        ];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(
+            markdown(&pages),
+            [
+                "The cache keeps the most recent entries in memory.",
+                "> 1 Entries expire after an hour",
+                "> unless a writer renews them"
             ]
         );
     }

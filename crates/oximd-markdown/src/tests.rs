@@ -2162,6 +2162,14 @@ fn urls_leave_sentence_punctuation_outside_the_link() {
 }
 
 #[test]
+fn urls_inside_inline_code_are_not_linked() {
+    assert_eq!(
+        linkify_urls_text("Run `git clone https://x.org/r` or see https://x.org \\`now\\`."),
+        "Run `git clone https://x.org/r` or see <https://x.org> \\`now\\`."
+    );
+}
+
+#[test]
 fn lowercase_headings_named_like_directives_stay_headings() {
     assert!(parse_markdown_heading_line("## error handling").is_some());
     assert!(parse_markdown_heading_line("# include <stdio.h>").is_none());

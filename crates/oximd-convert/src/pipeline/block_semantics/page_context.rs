@@ -256,6 +256,48 @@ pub(in crate::pipeline) fn normalize_page_semantics_for_document_context_native(
             *semantics = normalized;
         }
     }
+    mark_notes_at_the_foot_of_the_page(page, page_semantics, scale.page_body_size);
+}
+
+fn mark_notes_at_the_foot_of_the_page(
+    page: &StructuredPageRecord,
+    page_semantics: &mut [BlockSemanticsNative],
+    page_body_size: f64,
+) {
+    let is_small = |block: &StructuredBlockRecord| {
+        average_positive_line_size(&block.line_sizes, page_body_size) <= page_body_size * 0.92
+    };
+    let lowest_body_top = page
+        .iter()
+        .zip(page_semantics.iter())
+        .filter(|(block, semantics)| {
+            matches!(semantics.kind, BlockKind::Paragraph | BlockKind::List) && !is_small(block)
+        })
+        .filter_map(|(block, _)| block.bbox.map(|bbox| bbox.1))
+        .reduce(f64::max);
+    let Some(lowest_body_top) = lowest_body_top else {
+        return;
+    };
+    let mut after_a_note = false;
+    for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
+        let below_the_body = block.bbox.is_some_and(|bbox| bbox.1 > lowest_body_top);
+        let opens_a_note =
+            opens_with_a_note_mark(&block.text) && block.text.contains(['.', '!', '?', ';', ':']);
+        if semantics.kind == BlockKind::Paragraph
+            && below_the_body
+            && is_small(block)
+            && (opens_a_note || after_a_note)
+        {
+            *semantics = BlockSemanticsNative {
+                kind: BlockKind::Footnote,
+                heading_level: None,
+                heading_text: None,
+                heading_line_count: 0,
+                heading_source: None,
+            };
+        }
+        after_a_note = semantics.kind == BlockKind::Footnote;
+    }
 }
 
 pub(in crate::pipeline) fn page_document_context_native(
@@ -303,4 +345,18 @@ pub(in crate::pipeline) fn page_has_explicit_toc_cluster_native(
         }
     }
     false
+}
+
+fn opens_with_a_note_mark(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let (Some(mark), Some(word)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let number = mark
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(mark);
+    let numbered = (1..=3).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    (numbered || matches!(mark, "*" | "†" | "‡"))
+        && word.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '"' | '“' | '‘'))
 }

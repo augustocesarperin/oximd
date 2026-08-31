@@ -36,6 +36,33 @@ pub(crate) fn normalize_punctuation_text(text: &str) -> String {
 }
 
 pub(crate) fn linkify_urls_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = unescaped_backtick(rest) {
+        let Some(length) = rest[open + 1..].find('`') else {
+            break;
+        };
+        let close = open + 1 + length;
+        out.push_str(&linkify_prose_urls(&rest[..open]));
+        out.push_str(&rest[open..=close]);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(&linkify_prose_urls(rest));
+    out
+}
+
+fn unescaped_backtick(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (index, ch) in text.char_indices() {
+        if ch == '`' && !escaped {
+            return Some(index);
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    None
+}
+
+fn linkify_prose_urls(text: &str) -> String {
     URL_RE
         .replace_all(text, |caps: &regex::Captures| {
             let matched = caps.get(0).map(|m| m.as_str()).unwrap_or_default();

@@ -1111,6 +1111,15 @@ fn a_font_whose_glyphs_share_one_width_is_monospace() {
 }
 
 #[test]
+fn a_font_whose_letters_share_one_width_is_monospace_despite_odd_symbols() {
+    let widths = (32..256)
+        .map(|code| Object::Integer(if code >= 160 { 364 } else { 500 }))
+        .collect();
+    let flags = monospace_flags(embedded_font("ABCDEF+Lexicon", widths), b"git checkout");
+    assert!(!flags.is_empty() && flags.iter().all(|&mono| mono));
+}
+
+#[test]
 fn a_proportional_font_is_not_monospace() {
     let widths = (32..127)
         .map(|code| Object::Integer(if code == 105 || code == 108 { 278 } else { 556 }))

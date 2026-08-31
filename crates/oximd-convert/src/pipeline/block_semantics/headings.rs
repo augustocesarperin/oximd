@@ -470,6 +470,28 @@ fn leading_heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCand
     Some(HeadingCandidateNative { lines, joined_text })
 }
 
+fn numbered_title_over_wrapped_prose_native(
+    raw_lines: &[String],
+) -> Option<HeadingCandidateNative> {
+    let mut lines = raw_lines
+        .iter()
+        .map(|line| normalize_spaces(line))
+        .filter(|line| !line.is_empty());
+    let title = lines.next()?;
+    let opening = lines.next()?;
+    let continuation = lines.next()?;
+    let wraps_into_prose = opening.starts_with(char::is_uppercase)
+        && continuation.starts_with(char::is_lowercase)
+        && !looks_numbered_heading_normalized_native(&opening);
+    (wraps_into_prose
+        && looks_headingish_line_normalized_native(&title)
+        && numbered_heading_depth_native(&title).is_some())
+    .then(|| HeadingCandidateNative {
+        lines: vec![title.clone()],
+        joined_text: title,
+    })
+}
+
 fn tail_looks_like_paragraph_after_heading_native(
     raw_lines: &[String],
     heading_line_count: usize,
@@ -582,13 +604,14 @@ pub(super) fn normalize_leading_mixed_heading_block_native(
         return None;
     }
 
-    let heading_candidate = leading_heading_line_group_native(block.raw_lines.as_slice())?;
-    if !tail_looks_like_paragraph_after_heading_native(
-        block.raw_lines.as_slice(),
-        heading_candidate.lines.len(),
-    ) {
-        return None;
-    }
+    let heading_candidate = leading_heading_line_group_native(block.raw_lines.as_slice())
+        .filter(|candidate| {
+            tail_looks_like_paragraph_after_heading_native(
+                block.raw_lines.as_slice(),
+                candidate.lines.len(),
+            )
+        })
+        .or_else(|| numbered_title_over_wrapped_prose_native(block.raw_lines.as_slice()))?;
 
     let avg_line_size =
         average_leading_heading_size_native(block, heading_candidate.lines.len(), page_body_size);

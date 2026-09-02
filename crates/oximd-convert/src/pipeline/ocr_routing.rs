@@ -7,6 +7,7 @@ use super::audit::{
     build_document_audit_records_with_images, document_audit_text_layer_untrusted_for_ai,
     normalize_document_audit_confidence,
 };
+use super::image_ocr::read_text_in_page_images;
 use super::page_router::{ensure_page_router_audit, ocr_page_indexes_from_router};
 use super::{
     ConvertPathsBorrowed, compile_extracted_document_outputs_for_request,
@@ -218,7 +219,25 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         options,
     );
 
-    if selected_page_indexes.is_empty() {
+    let tmpdir = native_temp_dir_impl("oximd_tesseract_selective")?;
+    let images_read = read_text_in_page_images(
+        &mut native_pages,
+        &page_images,
+        &selected_page_indexes,
+        input_pdf,
+        pdf_password,
+        options,
+        &tmpdir,
+    );
+    let images_read = match images_read {
+        Ok(count) => count,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&tmpdir);
+            return Err(err);
+        }
+    };
+    if selected_page_indexes.is_empty() && images_read == 0 {
+        let _ = fs::remove_dir_all(&tmpdir);
         prepared.exported_images = exported_images;
         let outputs = compile_prepared_document_outputs(
             prepared,
@@ -231,19 +250,22 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         return write_outputs(paths, options, outputs);
     }
 
-    let tmpdir = native_temp_dir_impl("oximd_tesseract_selective")?;
     let result = (|| -> Result<String, Error> {
-        let ocr_pages = extract_selected_tesseract_pages_from_pdf_path(
-            input_pdf,
-            pdf_password,
-            &selected_page_indexes,
-            &tmpdir,
-            TesseractExtractionOptions {
-                preview_only: options.preview_only,
-                language: options.ocr_language.as_deref(),
-                tessdata_dir: options.tesseract_data_dir.as_deref(),
-            },
-        )?;
+        let ocr_pages = if selected_page_indexes.is_empty() {
+            Vec::new()
+        } else {
+            extract_selected_tesseract_pages_from_pdf_path(
+                input_pdf,
+                pdf_password,
+                &selected_page_indexes,
+                &tmpdir,
+                TesseractExtractionOptions {
+                    preview_only: options.preview_only,
+                    language: options.ocr_language.as_deref(),
+                    tessdata_dir: options.tesseract_data_dir.as_deref(),
+                },
+            )?
+        };
         for (page_index, page_struct) in ocr_pages {
             if page_struct.is_empty() {
                 continue;

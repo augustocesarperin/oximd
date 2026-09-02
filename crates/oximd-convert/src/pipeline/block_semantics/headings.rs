@@ -1040,6 +1040,7 @@ pub(in crate::pipeline) fn title_a_document_without_headings_native(
                 semantics[index].kind,
                 BlockKind::Paragraph | BlockKind::List
             ) || block.raw_lines.len() > FALLBACK_MAX_LINES
+                || crate::pipeline::image_ocr::is_figure_text(block)
             {
                 continue;
             }

@@ -305,6 +305,81 @@ pub struct ExportedImage {
     pub path: String,
 }
 
+pub struct ImageForOcr {
+    pub page: usize,
+    pub bbox: (f64, f64, f64, f64),
+    pub path: PathBuf,
+    pub pixels: (u32, u32),
+}
+
+type WrittenImage = (PathBuf, (u32, u32));
+
+pub fn write_page_images_for_ocr(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    pages: &[PageSignals],
+    dir: &Path,
+    min_area: f64,
+) -> Result<Vec<ImageForOcr>, Error> {
+    let doc = match oximd_pdf::open_document(input_pdf, pdf_password) {
+        Ok(doc) => doc,
+        Err(Error::PasswordRequired | Error::WrongPassword | Error::Damaged(_)) => {
+            return Ok(Vec::new());
+        }
+        Err(err) => return Err(err),
+    };
+    let decoration = repeated_images(pages);
+    let mut written: HashMap<ObjectId, Option<WrittenImage>> = HashMap::new();
+    let mut images = Vec::new();
+    for (page, signals) in pages.iter().enumerate() {
+        for placed in &signals.images {
+            let (x0, y0, x1, y1) = placed.bbox;
+            if decoration.contains(&placed.object) || (x1 - x0) * (y1 - y0) < min_area {
+                continue;
+            }
+            if !written.contains_key(&placed.object) {
+                if written.len() >= MAX_IMAGES_PER_DOCUMENT {
+                    return Ok(images);
+                }
+                let path = dir.join(format!("ocr-{}-{}.png", placed.object.0, placed.object.1));
+                let file = ImageObject::read(&doc, placed.object)
+                    .filter(ImageObject::is_content)
+                    .and_then(|image| encode_image(&doc, &image).ok())
+                    .and_then(|(_, bytes)| image::load_from_memory(&bytes).ok())
+                    .and_then(|decoded| {
+                        decoded
+                            .save_with_format(&path, ImageFormat::Png)
+                            .ok()
+                            .map(|()| (path, (decoded.width(), decoded.height())))
+                    });
+                written.insert(placed.object, file);
+            }
+            if let Some(Some((path, pixels))) = written.get(&placed.object) {
+                images.push(ImageForOcr {
+                    page,
+                    bbox: placed.bbox,
+                    path: path.clone(),
+                    pixels: *pixels,
+                });
+            }
+        }
+    }
+    Ok(images)
+}
+
+pub fn enlarge_image(path: &Path, scale: f64) -> Option<WrittenImage> {
+    let image = image::open(path).ok()?;
+    let width = (f64::from(image.width()) * scale).round() as u32;
+    let height = (f64::from(image.height()) * scale).round() as u32;
+    let stem = path.file_stem()?.to_string_lossy();
+    let target = path.with_file_name(format!("{stem}-x{}.png", (scale * 100.0).round()));
+    image
+        .resize_exact(width, height, image::imageops::FilterType::CatmullRom)
+        .save_with_format(&target, ImageFormat::Png)
+        .ok()?;
+    Some((target, (width, height)))
+}
+
 struct ImageObject {
     id: ObjectId,
     width: i64,

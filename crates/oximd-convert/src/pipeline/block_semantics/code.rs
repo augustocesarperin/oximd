@@ -19,7 +19,10 @@ pub(in crate::pipeline) fn annotate_code_related_semantics_native(
 fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<bool> {
     let prose_by_font: Vec<bool> = page
         .iter()
-        .map(|block| set_in_prose_font(block, code_font_known))
+        .map(|block| {
+            crate::pipeline::image_ocr::is_figure_text(block)
+                || set_in_prose_font(block, code_font_known)
+        })
         .collect();
     let primary: Vec<bool> = page
         .iter()
@@ -172,6 +175,13 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role_native(
             set_auxiliary_table_semantics(semantics, BlockKind::Table);
         }
         Some("code") => set_auxiliary_code_semantics(semantics),
+        Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
+            semantics.kind = BlockKind::Paragraph;
+            semantics.heading_level = None;
+            semantics.heading_text = None;
+            semantics.heading_line_count = 0;
+            semantics.heading_source = None;
+        }
         Some("math") => {
             semantics.kind = BlockKind::Math;
             semantics.heading_level = None;

@@ -18,7 +18,7 @@ use serde::Serialize;
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const CLI_CACHE_SCHEMA_VERSION: &str = "large-title-v1";
+const CLI_CACHE_SCHEMA_VERSION: &str = "ocr-scale-v1";
 
 #[derive(Parser, Debug)]
 #[command(

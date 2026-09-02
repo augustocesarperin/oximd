@@ -33,7 +33,7 @@ use super::page_router::{
 };
 use super::structural_toc::structured_block_is_toc_heading;
 use super::text_normalization::normalize_spaces;
-use super::{outline_hierarchy, tagged_roles};
+use super::{image_ocr, outline_hierarchy, tagged_roles};
 
 const DEFAULT_BODY_SIZE: f64 = 11.0;
 
@@ -231,6 +231,7 @@ pub(super) fn structured_plan_from_records_with_flags(
     );
     outline_hierarchy::late_demote_numbering_covered_by_bookmarks(pages, &mut all_page_semantics);
     outline_hierarchy::late_demote_furniture_style_headings(pages, &mut all_page_semantics);
+    image_ocr::keep_figure_text_out_of_headings(pages, &mut all_page_semantics);
 
     let code_font_known = document_sets_code_in_monospace(pages);
     for (page, page_semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
@@ -732,6 +733,7 @@ pub(super) fn render_document_markdown_records_with_flags(
                 let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
                 rendered.push(RenderedBlock {
                     kind: plan_item.kind,
+                    figure_text: image_ocr::is_figure_text(block),
                     source: Some(item_index),
                     bbox: block.bbox,
                     lines: render_structured_payload_markdown_crate(
@@ -836,6 +838,7 @@ fn place_images(blocks: &mut Vec<RenderedBlock>, images: &[ExportedImage]) {
 
 struct RenderedBlock {
     kind: BlockKind,
+    figure_text: bool,
     source: Option<usize>,
     bbox: Option<(f64, f64, f64, f64)>,
     lines: Vec<String>,
@@ -845,6 +848,7 @@ impl RenderedBlock {
     fn image(image: &ExportedImage) -> Self {
         Self {
             kind: BlockKind::Paragraph,
+            figure_text: false,
             source: None,
             bbox: Some(image.bbox),
             lines: vec![format!("![]({})", image.path), String::new()],
@@ -857,7 +861,7 @@ impl RenderedBlock {
     }
 
     fn holds_prose(&self) -> bool {
-        self.kind != BlockKind::Table
+        self.kind != BlockKind::Table && !self.figure_text
     }
 
     fn is_closed_caption(&self) -> bool {
@@ -976,7 +980,7 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
                     .is_none_or(|&(other, _)| other != page)
             });
         let block = &pages[page][index];
-        if block.is_closed_caption() || block.kind == BlockKind::Footnote {
+        if block.is_closed_caption() || block.kind == BlockKind::Footnote || block.figure_text {
             continue;
         }
         let margin_line = at_page_edge && block.is_single_short_line();
@@ -1053,6 +1057,7 @@ mod tests {
     fn block(kind: BlockKind, lines: &[&str]) -> RenderedBlock {
         RenderedBlock {
             kind,
+            figure_text: false,
             source: None,
             bbox: None,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
@@ -1110,6 +1115,28 @@ mod tests {
             .flat_map(|block| block.lines.clone())
             .filter(|line| !line.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn text_read_from_a_picture_neither_takes_nor_gives_a_continuation() {
+        let mut pages = vec![vec![
+            block(BlockKind::Paragraph, &["The model has", ""]),
+            RenderedBlock {
+                figure_text: true,
+                ..block(BlockKind::Paragraph, &["Output layers", ""])
+            },
+            block(BlockKind::Paragraph, &["stacked blocks of attention.", ""]),
+        ]];
+
+        join_paragraph_continuations(&mut pages);
+
+        assert_eq!(
+            markdown(&pages),
+            vec![
+                "The model has stacked blocks of attention.",
+                "Output layers"
+            ]
+        );
     }
 
     #[test]

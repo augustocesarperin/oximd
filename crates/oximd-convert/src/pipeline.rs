@@ -67,6 +67,7 @@ mod block_semantics;
 mod dehyphenation;
 mod document_routing;
 mod footnote_links;
+mod image_ocr;
 mod markdown_finalization;
 mod math;
 mod ocr_routing;

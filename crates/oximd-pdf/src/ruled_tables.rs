@@ -54,6 +54,8 @@ const MIN_LIST_ROWS: usize = 3;
 const MAX_LIST_CELL_WORDS: usize = 12;
 const MAX_FORM_LABEL_WORDS: usize = 4;
 const MIN_FORM_GUTTER_EM: f64 = 0.6;
+const INTERLOCKED_LINE_SHARE: f64 = 0.25;
+const SCRIPT_SIZE_SHARE: f64 = 0.9;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
@@ -960,14 +962,61 @@ fn join_wrapped_rows(grid: Vec<Vec<String>>) -> Vec<Vec<String>> {
 
 fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
     pieces.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
-    let mut rows: Vec<Vec<&TextPiece>> = Vec::new();
+    let mut lines: Vec<Vec<&TextPiece>> = Vec::new();
     for piece in pieces {
-        match rows.last_mut() {
-            Some(row) if same_line(row[0], piece) => row.push(piece),
-            _ => rows.push(vec![piece]),
+        match lines.last_mut() {
+            Some(line) if same_line(line[0], piece) => line.push(piece),
+            _ => lines.push(vec![piece]),
         }
     }
+    let mut rows: Vec<Vec<&TextPiece>> = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let taken = match &lines[index..] {
+            [above, middle, below, ..] if centered_between(above, middle, below) => 3,
+            _ => 1,
+        };
+        rows.push(lines[index..index + taken].concat());
+        index += taken;
+    }
     rows
+}
+
+fn centered_between(above: &[&TextPiece], middle: &[&TextPiece], below: &[&TextPiece]) -> bool {
+    interlocks(above, middle)
+        && interlocks(middle, below)
+        && shares_columns(above, below)
+        && !shares_columns(above, middle)
+        && !shares_columns(middle, below)
+}
+
+fn shares_columns(a: &[&TextPiece], b: &[&TextPiece]) -> bool {
+    full_size(a).any(|first| {
+        full_size(b).any(|second| first.bbox.0 < second.bbox.2 && second.bbox.0 < first.bbox.2)
+    })
+}
+
+fn full_size<'l>(line: &'l [&'l TextPiece<'l>]) -> impl Iterator<Item = &'l TextPiece<'l>> {
+    let size = line.iter().map(|piece| piece.size).fold(0.0, f64::max);
+    line.iter()
+        .copied()
+        .filter(move |piece| piece.size >= size * SCRIPT_SIZE_SHARE)
+}
+
+fn interlocks(above: &[&TextPiece], below: &[&TextPiece]) -> bool {
+    let bottom = above
+        .iter()
+        .map(|piece| piece.bbox.3)
+        .fold(f64::MIN, f64::max);
+    let top = below
+        .iter()
+        .map(|piece| piece.bbox.1)
+        .fold(f64::MAX, f64::min);
+    let height = below
+        .iter()
+        .map(|piece| piece.bbox.3 - piece.bbox.1)
+        .fold(0.0, f64::max);
+    bottom - top >= height * INTERLOCKED_LINE_SHARE
 }
 
 fn is_visible(piece: &TextPiece) -> bool {
@@ -2044,6 +2093,54 @@ mod tests {
                 row(["gamma", "flag", "Done"]),
             ]
         );
+    }
+
+    fn row_texts(pieces: &[TextPiece]) -> Vec<String> {
+        text_rows(pieces.iter().collect())
+            .into_iter()
+            .map(|mut row| {
+                row.sort_by(|a, b| {
+                    a.bbox
+                        .1
+                        .total_cmp(&b.bbox.1)
+                        .then(a.bbox.0.total_cmp(&b.bbox.0))
+                });
+                row.iter()
+                    .map(|piece| piece.text)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_cell_centred_beside_two_line_cells_shares_their_row() {
+        let pieces = vec![
+            piece("Observed", 150.0, 100.0),
+            piece("Expected", 250.0, 100.0),
+            piece("Period", 52.0, 105.5),
+            piece("returns", 150.0, 111.0),
+            piece("returns", 250.0, 111.0),
+            piece("2012", 52.0, 128.0),
+            piece("10%", 150.0, 128.0),
+            piece("7%", 250.0, 128.0),
+        ];
+
+        assert_eq!(
+            row_texts(&pieces),
+            vec!["Observed Expected Period returns returns", "2012 10% 7%"]
+        );
+    }
+
+    #[test]
+    fn labels_at_staggered_heights_in_separate_columns_stay_apart() {
+        let pieces = vec![
+            piece("59", 52.0, 100.0),
+            piece("71", 150.0, 105.5),
+            piece("55", 250.0, 111.0),
+        ];
+
+        assert_eq!(row_texts(&pieces), vec!["59", "71", "55"]);
     }
 
     #[test]

@@ -153,11 +153,7 @@ fn lines_bbox(block: &StructuredBlockRecord) -> Option<(f64, f64, f64, f64)> {
 }
 
 fn demote(semantics: &mut BlockSemanticsNative) {
-    semantics.kind = BlockKind::Paragraph;
-    semantics.heading_level = None;
-    semantics.heading_text = None;
-    semantics.heading_line_count = 0;
-    semantics.heading_source = None;
+    *semantics = BlockSemanticsNative::default();
 }
 
 pub(super) fn apply_pdf_outline_heading_levels(
@@ -309,20 +305,15 @@ pub(super) fn late_demote_furniture_style_headings(
     demoted
 }
 
-pub(super) fn push_numbered_aware_section(
-    stack: &mut Vec<(usize, String, Option<String>)>,
-    level: usize,
-    title: String,
-    _outline: &[PdfOutlineEntry],
-) {
+pub(super) fn push_section(stack: &mut Vec<(usize, String)>, level: usize, title: String) {
     let level = level.clamp(1, 6);
     while stack
         .last()
-        .is_some_and(|(current_level, _, _)| *current_level >= level)
+        .is_some_and(|(current_level, _)| *current_level >= level)
     {
         stack.pop();
     }
-    stack.push((level, title, None));
+    stack.push((level, title));
 }
 
 #[cfg(test)]

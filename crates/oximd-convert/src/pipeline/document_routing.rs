@@ -1,3 +1,4 @@
+use super::structured_output::{MaterializedRoles, classify_pages};
 use super::*;
 
 fn routing_probe_text(text: &str) -> String {
@@ -118,107 +119,14 @@ pub(super) fn classify_document_routing_records(
         };
     }
 
-    let oximd_structured::SizeProfile {
-        body_size: profile_body_size,
-        heading_sizes: profile_heading_sizes,
-    } = build_document_profile_from_structured_records_crate(
+    let (all_page_semantics, page_contexts) = classify_pages(
         pages,
         page_body_sizes,
         max_heading_levels,
+        heading_size_ratio,
+        caps_to_headings,
+        MaterializedRoles::Skip,
     );
-    let mut all_page_semantics: Vec<Vec<BlockSemanticsNative>> = pages
-        .par_iter()
-        .enumerate()
-        .map(|(page_index, page)| {
-            let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
-            let mut page_semantics: Vec<BlockSemanticsNative> = page
-                .iter()
-                .map(|block| {
-                    classify_block_native(BlockClassificationInput {
-                        text: block.text.as_str(),
-                        raw_lines: block.raw_lines.as_slice(),
-                        line_sizes: block.line_sizes.as_slice(),
-                        is_structural_table: block
-                            .table_grid
-                            .as_ref()
-                            .map(|grid| !grid.is_empty())
-                            .unwrap_or(false),
-                        page_body_size,
-                        profile_body_size,
-                        profile_heading_sizes: &profile_heading_sizes,
-                        heading_size_ratio,
-                        caps_to_headings,
-                        page_index,
-                    })
-                })
-                .collect();
-            normalize_page_semantics_for_document_context_native(
-                page,
-                page_semantics.as_mut_slice(),
-                PageHeadingScaleNative {
-                    page_body_size,
-                    profile_body_size,
-                    profile_heading_sizes: &profile_heading_sizes,
-                    heading_size_ratio,
-                    caps_to_headings,
-                    page_index,
-                },
-            );
-            page_semantics
-        })
-        .collect();
-
-    let mut page_contexts: Vec<PageDocumentContextNative> = pages
-        .iter()
-        .enumerate()
-        .map(|(page_index, page)| {
-            page_document_context_native(
-                page_index,
-                page,
-                all_page_semantics[page_index].as_slice(),
-            )
-        })
-        .collect();
-
-    let repeated_heading_styles = collect_repeated_heading_style_counts_native(
-        pages,
-        page_body_sizes,
-        all_page_semantics.as_slice(),
-        page_contexts.as_slice(),
-    );
-    if !repeated_heading_styles.is_empty() {
-        for (page_index, (page, page_semantics)) in
-            pages.iter().zip(all_page_semantics.iter_mut()).enumerate()
-        {
-            let context = page_contexts.get(page_index).copied().unwrap_or_default();
-            if context.probable_toc || context.probable_front_matter {
-                continue;
-            }
-            let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
-            for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
-                if let Some(promoted) = promote_repeated_heading_style_native(
-                    block,
-                    semantics,
-                    page_body_size,
-                    &profile_heading_sizes,
-                    &repeated_heading_styles,
-                ) {
-                    *semantics = promoted;
-                }
-            }
-        }
-        page_contexts = pages
-            .iter()
-            .enumerate()
-            .map(|(page_index, page)| {
-                page_document_context_native(
-                    page_index,
-                    page,
-                    all_page_semantics[page_index].as_slice(),
-                )
-            })
-            .collect();
-    }
 
     let early_page_limit = pages.len().min(12);
     let late_page_start = pages.len().saturating_sub(8).max(early_page_limit);

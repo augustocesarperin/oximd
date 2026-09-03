@@ -4401,3 +4401,156 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
     let fence = markdown[..commands].rfind("```").expect("opening fence");
     assert!(!markdown[fence..commands].contains("\n\n"), "{markdown}");
 }
+
+fn set_lines(
+    index: usize,
+    lines: &[&str],
+    size: f64,
+    bold: bool,
+    (left, top, right): (f64, f64, f64),
+) -> StructuredBlockRecord {
+    let leading = size * 1.2;
+    let records: Vec<StructuredLineRecord> = lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| {
+            let y = top + row as f64 * leading;
+            StructuredLineRecord {
+                text: line.to_string(),
+                spans: vec![StructuredSpanRecord {
+                    text: line.to_string(),
+                    size,
+                    bold,
+                    italic: false,
+                    is_monospace: false,
+                    bbox: Some((left, y, right, y + size)),
+                }],
+                math_kind: None,
+                math_tex: None,
+            }
+        })
+        .collect();
+    StructuredBlockRecord {
+        index,
+        text: lines.join("\n"),
+        raw_lines: lines.iter().map(|line| line.to_string()).collect(),
+        line_sizes: vec![size; lines.len()],
+        lines: records,
+        bbox: Some((left, top, right, top + lines.len() as f64 * leading)),
+        table_grid: None,
+        table_type: None,
+        table_score: 0.0,
+        semantic_role: None,
+    }
+}
+
+const RUNNING_TEXT: [&str; 3] = [
+    "Plain running text fills the whole column from one edge",
+    "to the other and goes on for a few more lines, so that",
+    "the page has a clear body size and column to measure.",
+];
+
+#[test]
+fn the_title_of_a_boxed_aside_stays_out_of_the_section_path() {
+    let page = vec![
+        set_lines(
+            0,
+            &["Deadlocks and Starvation"],
+            16.0,
+            true,
+            (72.0, 60.0, 300.0),
+        ),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (72.0, 90.0, 432.0)),
+        set_lines(2, &["Irony"], 14.0, true, (239.0, 140.0, 265.0)),
+        set_lines(
+            3,
+            &[
+                "Words inside the box are set a little smaller and keep",
+                "clear of both edges of the column, inside the frame.",
+            ],
+            9.5,
+            false,
+            (80.0, 162.0, 424.0),
+        ),
+        set_lines(4, &RUNNING_TEXT, 10.0, false, (72.0, 200.0, 432.0)),
+        set_lines(5, &["Livelock"], 13.0, true, (72.0, 250.0, 110.0)),
+        set_lines(6, &RUNNING_TEXT, 10.0, false, (72.0, 270.0, 432.0)),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Paragraph);
+    assert_eq!(
+        plan[0][6].section_path,
+        ["Deadlocks and Starvation", "Livelock"]
+    );
+}
+
+#[test]
+fn a_small_label_in_the_margin_does_not_title_the_text_beside_it() {
+    let page = vec![
+        set_lines(
+            0,
+            &["Why Construction Matters"],
+            16.0,
+            true,
+            (178.0, 60.0, 420.0),
+        ),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (178.0, 90.0, 536.0)),
+        set_lines(2, &["KEY POINT"], 5.5, true, (133.0, 140.0, 163.0)),
+        set_lines(3, &RUNNING_TEXT, 10.0, false, (178.0, 142.0, 536.0)),
+        set_lines(4, &RUNNING_TEXT, 10.0, false, (178.0, 190.0, 536.0)),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Paragraph);
+    assert_eq!(plan[0][3].section_path, ["Why Construction Matters"]);
+}
+
+#[test]
+fn a_title_hung_in_the_margin_at_full_size_stays_a_title() {
+    let page = vec![
+        set_lines(0, &["Overview"], 16.0, true, (40.0, 60.0, 150.0)),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (178.0, 60.0, 536.0)),
+        set_lines(2, &["Details"], 13.0, true, (40.0, 140.0, 150.0)),
+        set_lines(3, &RUNNING_TEXT, 10.0, false, (178.0, 140.0, 536.0)),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Heading);
+    assert_eq!(plan[0][3].section_path, ["Overview", "Details"]);
+}
+
+#[test]
+fn a_centred_title_over_text_that_fills_the_column_stays_a_title() {
+    let page = vec![
+        set_lines(0, &["The Long Road"], 16.0, true, (72.0, 60.0, 300.0)),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (72.0, 90.0, 432.0)),
+        set_lines(2, &["Second Thoughts"], 14.0, true, (212.0, 140.0, 292.0)),
+        set_lines(3, &RUNNING_TEXT, 10.0, false, (72.0, 162.0, 432.0)),
+        set_lines(
+            4,
+            &[
+                "An indented quotation sits inside both edges of the",
+                "column but follows ordinary text, not a centred title.",
+            ],
+            9.5,
+            false,
+            (80.0, 200.0, 424.0),
+        ),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Heading);
+    assert_eq!(
+        plan[0][3].section_path,
+        ["The Long Road", "Second Thoughts"]
+    );
+}

@@ -1,6 +1,8 @@
 use std::io::{self, BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use oximd_convert::{Error, convert_path, inspect_path, read_path};
 use oximd_core::{DocumentInfo, Options, build_options};
@@ -9,7 +11,12 @@ use serde_json::{Value, json};
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const PROTOCOL_VERSION: &str = "2024-11-05";
+const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_READ_CHARS: usize = 60_000;
+const MAX_READ_CHARS: usize = 400_000;
+const PARAGRAPH_CUT_SHARE: usize = 2;
+
+static LAST_READ: Mutex<Option<(String, String)>> = Mutex::new(None);
 const DEFAULT_SAMPLE_PAGES: usize = 5;
 const INFO_SAMPLE_PAGES: usize = 3;
 
@@ -65,28 +72,31 @@ fn main() {
         let Ok(line) = line else {
             continue;
         };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request)))
-                .unwrap_or_else(|_| {
-                    request.get("id").cloned().map(|id| {
-                        RpcError::new(
-                            RpcError::INTERNAL,
-                            "internal error while handling the request",
-                        )
-                        .into_response(id)
-                    })
-                }),
-            Err(err) => {
-                Some(RpcError::new(RpcError::PARSE, err.to_string()).into_response(Value::Null))
-            }
-        };
-        if let Some(response) = response {
+        if let Some(response) = respond(&line) {
             if writeln!(stdout, "{response}").is_err() || stdout.flush().is_err() {
                 break;
             }
+        }
+    }
+}
+
+fn respond(line: &str) -> Option<Value> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<Value>(line) {
+        Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request)))
+            .unwrap_or_else(|_| {
+                request.get("id").cloned().map(|id| {
+                    RpcError::new(
+                        RpcError::INTERNAL,
+                        "internal error while handling the request",
+                    )
+                    .into_response(id)
+                })
+            }),
+        Err(err) => {
+            Some(RpcError::new(RpcError::PARSE, err.to_string()).into_response(Value::Null))
         }
     }
 }
@@ -100,7 +110,7 @@ fn handle_request(request: &Value) -> Option<Value> {
     let params = request.get("params").unwrap_or(&Value::Null);
     let result = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": PROTOCOL_VERSION,
+            "protocolVersion": negotiated_version(params),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "oximd", "version": env!("CARGO_PKG_VERSION") },
         })),
@@ -120,35 +130,61 @@ fn handle_request(request: &Value) -> Option<Value> {
     })
 }
 
+fn negotiated_version(params: &Value) -> &'static str {
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|version| Some(*version) == requested)
+        .unwrap_or(PROTOCOL_VERSIONS[0])
+}
+
 fn list_tools() -> Value {
     let path =
         json!({ "type": "string", "description": "Absolute path to the PDF, EPUB or HTML file" });
+    let pdf_path = json!({ "type": "string", "description": "Absolute path to the PDF file" });
     let password = json!({ "type": "string", "description": "Password for encrypted PDFs" });
-    let ocr_mode = json!({ "type": "string", "enum": ["off", "auto", "force"], "default": "off" });
+    let ocr_mode = json!({
+        "type": "string",
+        "enum": ["off", "auto", "force"],
+        "default": "off",
+        "description": "auto reads pages without text and large pictures with Tesseract; force reads every page",
+    });
     let ocr_backend = json!({ "type": "string", "enum": ["auto", "tesseract"], "default": "auto" });
+    let ocr_lang =
+        json!({ "type": "string", "description": "Tesseract languages, such as eng or eng+por" });
+    let mode = json!({
+        "type": "string",
+        "enum": ["ai", "standard"],
+        "default": "ai",
+        "description": "ai gives tidier Markdown for language models",
+    });
     json!({
         "tools": [
             {
                 "name": "read_pdf",
-                "description": "Read a document and return it as Markdown.",
+                "description": "Read a PDF, EPUB or HTML document and return it as Markdown. Long documents come in windows of max_chars characters cut at a paragraph; the text ends with the offset to pass for the next window.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": path,
                         "password": password,
+                        "mode": mode,
                         "ocr_mode": ocr_mode,
                         "ocr_backend": ocr_backend,
+                        "ocr_lang": ocr_lang,
+                        "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Character offset to start from" },
+                        "max_chars": { "type": "integer", "minimum": 1, "default": DEFAULT_READ_CHARS, "description": "Most characters to return" },
                     },
                     "required": ["path"],
                 },
             },
             {
                 "name": "analyze_pdf",
-                "description": "Report conversion confidence, warnings and pages that need attention.",
+                "description": "Report conversion confidence, warnings and pages that need attention for a PDF.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": path,
+                        "path": pdf_path,
                         "password": password,
                         "sample_pages": {
                             "type": "integer",
@@ -161,25 +197,29 @@ fn list_tools() -> Value {
             },
             {
                 "name": "convert_pdf",
-                "description": "Convert a document to a local Markdown file.",
+                "description": "Convert a PDF, EPUB or HTML document to a local Markdown file; with ai_rag a PDF also gets structured JSON, retrieval chunks and an audit beside it.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": path,
-                        "output": { "type": "string", "description": "Output path for the Markdown file" },
+                        "output": { "type": "string", "description": "Output .md path; defaults to the input path with .md" },
+                        "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing output file" },
+                        "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json" },
                         "password": password,
+                        "mode": mode,
                         "ocr_mode": ocr_mode,
                         "ocr_backend": ocr_backend,
+                        "ocr_lang": ocr_lang,
                     },
                     "required": ["path"],
                 },
             },
             {
                 "name": "get_document_info",
-                "description": "Get document metadata, page count and complexity analysis.",
+                "description": "Get metadata, page count and complexity analysis of a PDF.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "path": path, "password": password },
+                    "properties": { "path": pdf_path, "password": password },
                     "required": ["path"],
                 },
             },
@@ -217,8 +257,60 @@ fn call_tool(params: &Value) -> Result<Value, RpcError> {
 
 fn read_tool(args: &Value) -> Result<Value, ToolFailure> {
     let path = existing_path(args)?;
-    let markdown = read_path(path, password(args), conversion_options(args)?)?;
-    Ok(text_result(markdown))
+    let options = conversion_options(args)?;
+    let offset = usize_arg(args, "offset").unwrap_or(0);
+    let max_chars = usize_arg(args, "max_chars")
+        .unwrap_or(DEFAULT_READ_CHARS)
+        .clamp(1, MAX_READ_CHARS);
+    let markdown = remembered_read(path, password(args), options)?;
+    Ok(text_result(window(&markdown, offset, max_chars)))
+}
+
+fn remembered_read(path: &str, password: Option<&str>, options: Options) -> Result<String, Error> {
+    if password.is_some_and(|password| !password.is_empty()) {
+        return read_path(path, password, options);
+    }
+    let modified = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let key = format!(
+        "{path}\0{modified}\0{}",
+        serde_json::to_string(&options).unwrap_or_default()
+    );
+    let remembered = LAST_READ.lock().ok().and_then(|last| {
+        last.as_ref()
+            .filter(|(seen, _)| *seen == key)
+            .map(|(_, text)| text.clone())
+    });
+    if let Some(markdown) = remembered {
+        return Ok(markdown);
+    }
+    let markdown = read_path(path, None, options)?;
+    if let Ok(mut last) = LAST_READ.lock() {
+        *last = Some((key, markdown.clone()));
+    }
+    Ok(markdown)
+}
+
+fn window(markdown: &str, offset: usize, max_chars: usize) -> String {
+    let total = markdown.chars().count();
+    let start = offset.min(total);
+    let rest: String = markdown.chars().skip(start).collect();
+    if total - start <= max_chars {
+        return rest;
+    }
+    let mut slice: String = rest.chars().take(max_chars).collect();
+    if let Some(cut) = slice.rfind("\n\n") {
+        if slice[..cut].chars().count() * PARAGRAPH_CUT_SHARE >= max_chars {
+            slice.truncate(cut);
+        }
+    }
+    let end = start + slice.chars().count();
+    format!(
+        "{slice}\n\n[oximd: characters {start} to {end} of {total}; call read_pdf with offset={end} for the rest]"
+    )
 }
 
 fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
@@ -232,7 +324,31 @@ fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
         },
         str::to_string,
     );
-    let markdown = convert_path(path, &output, password(args), conversion_options(args)?)?;
+    let markdown_output = Path::new(&output)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if !markdown_output {
+        return Err(RpcError::new(RpcError::INVALID_PARAMS, "output must be a .md file").into());
+    }
+    let overwrite = args
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if Path::new(&output).exists() && !overwrite {
+        return Err(RpcError::new(
+            RpcError::INVALID_PARAMS,
+            format!("{output} exists; pass overwrite: true to replace it"),
+        )
+        .into());
+    }
+    let mut options = conversion_options(args)?;
+    if args.get("ai_rag").and_then(Value::as_bool).unwrap_or(false) {
+        options.export_json = true;
+        options.export_chunks = true;
+        options.export_audit = true;
+        options.ai_rag = true;
+    }
+    let markdown = convert_path(path, &output, password(args), options)?;
     let words = markdown.split_whitespace().count();
     Ok(text_result(format!(
         "Converted {path} to {output}\nWords: {words}"
@@ -249,7 +365,7 @@ fn analyze_tool(args: &Value) -> Result<Value, ToolFailure> {
         });
     let info = inspect_path(path, password(args), sample_pages)?;
     let mut result = text_result(summarize_audit(&info));
-    result["analysis"] = serde_json::to_value(&info)
+    result["structuredContent"] = serde_json::to_value(&info)
         .map_err(|err| RpcError::new(RpcError::INTERNAL, err.to_string()))?;
     Ok(result)
 }
@@ -273,8 +389,8 @@ fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
 }
 
 fn conversion_options(args: &Value) -> Result<Options, RpcError> {
-    build_options(
-        None,
+    let mut options = build_options(
+        Some(string_arg(args, "mode").unwrap_or("ai")),
         string_arg(args, "ocr_mode"),
         string_arg(args, "ocr_backend"),
         None,
@@ -283,7 +399,18 @@ fn conversion_options(args: &Value) -> Result<Options, RpcError> {
         false,
         false,
     )
-    .map_err(|message| RpcError::new(RpcError::INVALID_PARAMS, message))
+    .map_err(|message| RpcError::new(RpcError::INVALID_PARAMS, message))?;
+    options.ocr_language = string_arg(args, "ocr_lang")
+        .map(str::trim)
+        .filter(|lang| !lang.is_empty())
+        .map(str::to_string);
+    Ok(options)
+}
+
+fn usize_arg(args: &Value, key: &str) -> Option<usize> {
+    args.get(key)
+        .and_then(Value::as_u64)
+        .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
 }
 
 fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -390,7 +517,66 @@ mod tests {
         });
         let response = handle_request(&request).expect("response");
         assert_eq!(response["result"]["serverInfo"]["name"], "oximd");
-        assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(response["result"]["protocolVersion"], "2025-06-18");
+    }
+
+    #[test]
+    fn initialize_answers_with_the_version_the_client_asked_for_when_known() {
+        let ask = |version: &str| {
+            let request = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": version }
+            });
+            handle_request(&request).expect("response")["result"]["protocolVersion"].clone()
+        };
+        assert_eq!(ask("2024-11-05"), "2024-11-05");
+        assert_eq!(ask("1999-01-01"), "2025-06-18");
+    }
+
+    #[test]
+    fn a_long_document_is_read_in_windows_cut_at_paragraphs() {
+        let markdown = format!(
+            "{}\n\n{}\n\n{}",
+            "a".repeat(40),
+            "b".repeat(40),
+            "c".repeat(40)
+        );
+        let first = window(&markdown, 0, 70);
+        assert!(first.starts_with(&"a".repeat(40)));
+        assert!(!first.contains('b'));
+        assert!(
+            first.ends_with("call read_pdf with offset=40 for the rest]"),
+            "{first}"
+        );
+        let second = window(&markdown, 40, 70);
+        assert!(second.trim_start().starts_with(&"b".repeat(40)), "{second}");
+        let last = window(&markdown, 84, 70);
+        assert_eq!(last, "c".repeat(40));
+    }
+
+    #[test]
+    fn convert_pdf_does_not_overwrite_or_write_other_than_markdown() {
+        let output = temp_output("oximd_mcp_overwrite");
+        fs::write(&output, "keep").unwrap();
+        let existing = convert_tool(&json!({
+            "path": fixture_path("dummy.pdf"),
+            "output": output.to_string_lossy(),
+        }));
+        let not_markdown = convert_tool(&json!({
+            "path": fixture_path("dummy.pdf"),
+            "output": output.with_extension("txt").to_string_lossy(),
+        }));
+        let replaced = convert_tool(&json!({
+            "path": fixture_path("dummy.pdf"),
+            "output": output.to_string_lossy(),
+            "overwrite": true,
+        }));
+        let text = fs::read_to_string(&output).unwrap();
+        let _ = output.parent().map(fs::remove_dir_all);
+        assert!(matches!(existing, Err(ToolFailure::Request(_))));
+        assert!(matches!(not_markdown, Err(ToolFailure::Request(_))));
+        assert!(replaced.is_ok());
+        assert_ne!(text, "keep");
     }
 
     #[test]
@@ -425,7 +611,7 @@ mod tests {
         assert!(text.contains("Confidence:"), "{text}");
         assert!(text.contains("Recommended processing:"));
         assert_eq!(
-            response["analysis"]["analysis"]["audit"]["pages"][0]["page"].as_u64(),
+            response["structuredContent"]["analysis"]["audit"]["pages"][0]["page"].as_u64(),
             Some(1)
         );
     }
@@ -485,6 +671,85 @@ mod tests {
         });
         let response = handle_request(&request).expect("response");
         assert_eq!(response["error"]["code"], RpcError::INVALID_PARAMS);
+    }
+
+    fn call(id: u64, method: &str, params: Value) -> Value {
+        handle_request(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .expect("response")
+    }
+
+    fn info_of(arguments: Value) -> Value {
+        let response = call(
+            9,
+            "tools/call",
+            json!({ "name": "get_document_info", "arguments": arguments }),
+        );
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        serde_json::from_str(text).expect("document info json")
+    }
+
+    #[test]
+    fn get_document_info_describes_the_file_and_opens_a_protected_one() {
+        let plain = info_of(json!({ "path": fixture_path("dummy.pdf") }));
+        let protected = info_of(json!({
+            "path": fixture_path("dummy-encrypted.pdf"),
+            "password": "123456",
+        }));
+
+        assert_eq!(plain["filename"], "dummy.pdf");
+        assert!(plain["size_bytes"].as_u64().unwrap_or(0) > 0);
+        assert!(plain["analysis"].is_object(), "{plain}");
+        assert_eq!(protected["filename"], "dummy-encrypted.pdf");
+        assert!(!protected["encryption"].is_null(), "{protected}");
+    }
+
+    #[test]
+    fn requests_the_server_cannot_serve_get_json_rpc_errors() {
+        let code = |response: Value| response["error"]["code"].clone();
+
+        assert_eq!(
+            code(call(1, "no/such/method", json!({}))),
+            RpcError::METHOD_NOT_FOUND
+        );
+        assert_eq!(
+            code(call(2, "tools/call", json!({ "name": "no_such_tool" }))),
+            RpcError::INVALID_PARAMS
+        );
+        assert_eq!(
+            code(call(
+                3,
+                "tools/call",
+                json!({ "name": "get_document_info", "arguments": {} })
+            )),
+            RpcError::INVALID_PARAMS
+        );
+        assert_eq!(
+            code(call(
+                4,
+                "tools/call",
+                json!({
+                    "name": "read_pdf",
+                    "arguments": { "path": fixture_path("dummy.pdf"), "mode": "loud" },
+                })
+            )),
+            RpcError::INVALID_PARAMS
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_json_gets_a_parse_error_and_a_blank_line_nothing() {
+        let response = respond("{not json").expect("response");
+
+        assert_eq!(response["error"]["code"], RpcError::PARSE);
+        assert_eq!(response["id"], Value::Null);
+        assert!(respond("   ").is_none());
+        assert_eq!(
+            respond(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).expect("ping")["id"],
+            5
+        );
     }
 
     #[test]

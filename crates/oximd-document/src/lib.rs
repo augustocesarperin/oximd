@@ -202,7 +202,10 @@ pub fn render_pdf_pages_to_png_for_ocr(
     dpi: i32,
     tmpdir: &Path,
 ) -> Result<Vec<(usize, String)>, Error> {
-    let pages: Vec<usize> = (0..limit).collect();
+    let page_count = oximd_pdf::open_document(input_pdf, pdf_password)?
+        .get_pages()
+        .len();
+    let pages: Vec<usize> = (0..page_count.min(limit)).collect();
     oximd_pdf::render_pages_png(input_pdf, pdf_password, &pages, dpi, tmpdir)
 }
 
@@ -314,6 +317,28 @@ pub struct ImageForOcr {
 
 type WrittenImage = (PathBuf, (u32, u32));
 
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+const BYTES_PER_PIXEL: u64 = 4;
+
+fn enlargement_within_budget(width: u32, height: u32, scale: f64) -> f64 {
+    let pixels = f64::from(width) * f64::from(height);
+    scale.min((MAX_IMAGE_PIXELS as f64 / pixels.max(1.0)).sqrt())
+}
+
+fn decode_within_budget(bytes: &[u8]) -> Option<image::DynamicImage> {
+    decode_within(bytes, MAX_IMAGE_PIXELS)
+}
+
+fn decode_within(bytes: &[u8], max_pixels: u64) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(max_pixels * BYTES_PER_PIXEL);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 pub fn write_page_images_for_ocr(
     input_pdf: &str,
     pdf_password: Option<&str>,
@@ -345,7 +370,7 @@ pub fn write_page_images_for_ocr(
                 let file = ImageObject::read(&doc, placed.object)
                     .filter(ImageObject::is_content)
                     .and_then(|image| encode_image(&doc, &image).ok())
-                    .and_then(|(_, bytes)| image::load_from_memory(&bytes).ok())
+                    .and_then(|(_, bytes)| decode_within_budget(&bytes))
                     .and_then(|decoded| {
                         decoded
                             .save_with_format(&path, ImageFormat::Png)
@@ -369,6 +394,10 @@ pub fn write_page_images_for_ocr(
 
 pub fn enlarge_image(path: &Path, scale: f64) -> Option<WrittenImage> {
     let image = image::open(path).ok()?;
+    let scale = enlargement_within_budget(image.width(), image.height(), scale);
+    if scale <= 1.0 {
+        return None;
+    }
     let width = (f64::from(image.width()) * scale).round() as u32;
     let height = (f64::from(image.height()) * scale).round() as u32;
     let stem = path.file_stem()?.to_string_lossy();
@@ -673,12 +702,34 @@ fn decode_stream_before(
     if let Some(filter) = terminal_filter {
         drop_last_filter(&mut stream.dict, filter);
     }
-    if stream.dict.has(b"Filter") {
-        stream.decompressed_content().map_err(|err| err.to_string())
-    } else {
-        Ok(stream.content)
+    if !stream.dict.has(b"Filter") {
+        return Ok(stream.content);
     }
+    let filters = stream.filters().map_err(|err| err.to_string())?;
+    if let Some(filter) = filters
+        .iter()
+        .find(|filter| !DECODABLE_FILTERS.contains(filter))
+    {
+        return Err(format!(
+            "unsupported image filter {}",
+            String::from_utf8_lossy(filter)
+        ));
+    }
+    Ok(oximd_pdf::decoded_stream_bytes(&stream))
 }
+
+const DECODABLE_FILTERS: [&[u8]; 10] = [
+    b"FlateDecode",
+    b"Fl",
+    b"LZWDecode",
+    b"LZW",
+    b"ASCII85Decode",
+    b"A85",
+    b"ASCIIHexDecode",
+    b"AHx",
+    b"RunLengthDecode",
+    b"RL",
+];
 
 fn drop_last_filter(dict: &mut Dictionary, filter: &str) {
     let removed = match dict.get_mut(b"Filter") {
@@ -782,6 +833,22 @@ fn cmyk_to_rgb(raw: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use lopdf::dictionary;
+
+    #[test]
+    fn rendering_every_page_for_ocr_stops_at_the_last_page() {
+        let input = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/dummy.pdf");
+        let dir = std::env::temp_dir().join(format!("oximd-ocr-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let rendered = render_pdf_pages_to_png_for_ocr(input, None, usize::MAX, 72, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        match rendered {
+            Ok(pages) => assert_eq!(pages.len(), 1),
+            Err(Error::MissingTool(_)) => {}
+            Err(err) => panic!("{err}"),
+        }
+    }
 
     #[test]
     fn math_signal_needs_a_relation_or_markup_beside_letters() {
@@ -921,6 +988,31 @@ mod tests {
         let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(extension, "png");
         assert_eq!(decoded.as_raw(), &[255, 0, 0, 255, 0, 0, 255, 0]);
+    }
+
+    #[test]
+    fn enlarging_for_ocr_stays_within_the_pixel_budget() {
+        assert_eq!(enlargement_within_budget(1000, 500, 3.0), 3.0);
+        let capped = enlargement_within_budget(4000, 5000, 4.0);
+        assert!((4000.0 * capped) * (5000.0 * capped) <= MAX_IMAGE_PIXELS as f64 + 1.0);
+        assert!(enlargement_within_budget(8000, 6000, 2.0) < 1.0);
+    }
+
+    #[test]
+    fn a_picture_larger_than_the_budget_is_not_decoded() {
+        let mut png = Cursor::new(Vec::new());
+        write_buffer_with_format(
+            &mut png,
+            &[0; 200 * 100 * 4],
+            200,
+            100,
+            ColorType::Rgba8,
+            ImageFormat::Png,
+        )
+        .unwrap();
+        let bytes = png.into_inner();
+        assert!(decode_within(&bytes, 1_000).is_none());
+        assert!(decode_within(&bytes, 1_000_000).is_some());
     }
 
     #[test]

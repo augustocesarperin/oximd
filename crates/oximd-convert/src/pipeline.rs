@@ -4,9 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use oximd_core::Error;
 use oximd_core::{
     BlockKind, ConvertPaths, ConvertRequest, DocumentAudit, DocumentRoutingProfileOut,
     LayoutInspectBlock, LayoutInspectDocument, LayoutInspectMetadata, LayoutInspectPage, PageAudit,
@@ -14,17 +13,14 @@ use oximd_core::{
     StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
     TextSpacingAudit,
 };
+use oximd_core::{Error, path_operand, run_bounded};
 use oximd_document::{
     ExportedImage, NativeDocument, detect_math_signal as detect_math_signal_crate,
     export_pdf_images as export_pdf_images_crate,
 };
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
-use oximd_structured::{
-    ChunkOptions, StructuredExport,
-    build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate,
-    export_structured_document,
-};
+use oximd_structured::{ChunkOptions, StructuredExport, export_structured_document};
 use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
 use rayon::prelude::*;
 use regex::Regex;
@@ -59,6 +55,7 @@ use self::text_normalization::{
 };
 use crate::{BenchmarkDocumentPhaseProfile, BenchmarkPhaseTiming};
 
+const PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(300);
 #[cfg(test)]
 use oximd_markdown::finalize_markdown_output as finalize_markdown_output_crate;
 
@@ -69,6 +66,7 @@ mod document_routing;
 mod footnote_links;
 mod image_ocr;
 mod markdown_finalization;
+mod markup_structure;
 mod math;
 mod ocr_routing;
 mod outline_hierarchy;
@@ -266,6 +264,45 @@ struct StructuredCompileRequest<'a> {
     pdf_outline: &'a [oximd_pdf::PdfOutlineEntry],
 }
 
+fn write_markup_sidecars(markdown: &str, request: &ConvertRequest) -> Result<(), Error> {
+    let options = &request.options;
+    if !options.export_json && !options.export_chunks {
+        return Ok(());
+    }
+    let document = markup_structure::structured_document_from_markdown(
+        markdown,
+        options.profile.as_str(),
+        options.ocr_backend.as_str(),
+    );
+    let StructuredExport { json, chunks } = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: options.chunk_max_chars,
+            max_tokens: options.chunk_max_tokens,
+            rag: options.ai_rag,
+            merge_peers: options.chunk_merge_peers,
+        },
+    )
+    .map_err(|err| err.to_string())?;
+    if let Some(path) = request
+        .paths
+        .output_json
+        .as_deref()
+        .filter(|_| options.export_json)
+    {
+        fs::write(path, json)?;
+    }
+    if let Some(path) = request
+        .paths
+        .output_chunks
+        .as_deref()
+        .filter(|_| options.export_chunks)
+    {
+        fs::write(path, chunks)?;
+    }
+    Ok(())
+}
+
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     if crate::extraction::epub::file_looks_like_epub(request.input_pdf.as_str()) {
         let markdown = crate::extraction::epub::convert_epub_to_markdown(
@@ -275,6 +312,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         )?;
         let markdown = apply_format_independent_cleanups(markdown.as_str());
         fs::write(request.paths.output_md.as_str(), markdown.as_bytes())?;
+        write_markup_sidecars(&markdown, request)?;
         return Ok(markdown);
     }
 
@@ -286,6 +324,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         )?;
         let markdown = apply_format_independent_cleanups(markdown.as_str());
         fs::write(request.paths.output_md.as_str(), markdown.as_bytes())?;
+        write_markup_sidecars(&markdown, request)?;
         return Ok(markdown);
     }
 
@@ -439,9 +478,8 @@ fn extract_pdftotext_document_bundle(
     if let Some(password) = pdf_password.filter(|value| !value.is_empty()) {
         command.arg("-upw").arg(password);
     }
-    command.arg(input_pdf).arg("-");
-    let output = command
-        .output()
+    command.arg(path_operand(input_pdf)).arg("-");
+    let output = run_bounded(&mut command, PDFTOTEXT_TIMEOUT)
         .map_err(|err| Error::launching("pdftotext", err))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

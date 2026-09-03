@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use oximd_core::Error;
+use oximd_core::{Error, path_operand, run_bounded};
+
+const PAGE_RASTER_TIMEOUT: Duration = Duration::from_secs(120);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn render_pages_png(
     input_pdf: &str,
@@ -29,7 +33,7 @@ pub fn render_pages_png(
         if let Some(password) = password {
             command.args(["-upw", password]);
         }
-        let status = command
+        command
             .args([
                 "-png",
                 "-r",
@@ -39,11 +43,12 @@ pub fn render_pages_png(
                 "-l",
                 &(page_index + 1).to_string(),
                 "-singlefile",
-                input_pdf,
-                prefix.to_string_lossy().as_ref(),
             ])
-            .status()?;
-        if !status.success() {
+            .arg(path_operand(input_pdf))
+            .arg(prefix.as_os_str());
+        let output = run_bounded(&mut command, PAGE_RASTER_TIMEOUT)
+            .map_err(|err| Error::Ocr(format!("pdftoppm on page {}: {err}", page_index + 1)))?;
+        if !output.status.success() {
             return Err(Error::Ocr(format!(
                 "pdftoppm failed on page {}",
                 page_index + 1
@@ -91,9 +96,7 @@ fn find_pdftoppm() -> Option<PathBuf> {
 }
 
 fn which_exists(cmd: &str) -> bool {
-    Command::new(cmd)
-        .arg("-v")
-        .output()
+    run_bounded(Command::new(cmd).arg("-v"), PROBE_TIMEOUT)
         .map(|o| o.status.success() || !o.stderr.is_empty() || !o.stdout.is_empty())
         .unwrap_or(false)
 }

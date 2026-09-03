@@ -397,6 +397,27 @@ fn a_centred_heading_row_joins_the_borderless_table_below() {
 }
 
 #[test]
+fn rows_that_leave_columns_blank_stay_in_the_borderless_table() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (Year) Tj 90 0 Td (Short) Tj 90 0 Td (Long) Tj           -180 -14 Td (1) Tj 90 0 Td (33.0%) Tj 90 0 Td (14.29%) Tj           -180 -14 Td (2) Tj 90 0 Td (44.45%) Tj 90 0 Td (24.49%) Tj           -180 -14 Td (3) Tj 90 0 Td (14.81%) Tj 90 0 Td (17.49%) Tj           -180 -14 Td (4) Tj 180 0 Td (8.93%) Tj           -180 -14 Td (5) Tj 180 0 Td (4.46%) Tj ET",
+    );
+    let tables = crate::detect_tables_on_page(&pages[0]);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 6);
+    assert_eq!(tables[0].cells[5], vec!["5", "", "4.46%"]);
+}
+
+#[test]
+fn a_sentence_below_a_borderless_table_is_not_a_sparse_row() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (Year) Tj 90 0 Td (Short) Tj 90 0 Td (Long) Tj           -180 -14 Td (1) Tj 90 0 Td (33.0%) Tj 90 0 Td (14.29%) Tj           -180 -14 Td (2) Tj 90 0 Td (44.45%) Tj 90 0 Td (24.49%) Tj           -180 -14 Td (3) Tj 90 0 Td (14.81%) Tj 90 0 Td (17.49%) Tj           -180 -14 Td (The rates fall each year after the third.) Tj ET",
+    );
+    let tables = crate::detect_tables_on_page(&pages[0]);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 4);
+}
+
+#[test]
 fn spaced_out_phrases_are_not_values() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 72 700 Td (First) Tj 90 0 Td (a longer phrase of words) Tj           -90 -14 Td (Second) Tj 90 0 Td (another phrase of words) Tj           -90 -14 Td (Third) Tj 90 0 Td (one more phrase of words) Tj ET",

@@ -17,11 +17,12 @@ use super::block_semantics::{
     PageHeadingScaleNative, annotate_code_related_semantics_native,
     annotate_table_related_semantics_native, apply_materialized_semantic_role_native,
     classify_block_native, collect_repeated_heading_style_counts_native,
-    demote_chart_label_headings_native, document_sets_code_in_monospace,
-    is_compact_toc_list_block_native, looks_like_false_heading_payload_native,
-    normalize_document_heading_levels_native, normalize_page_semantics_for_document_context_native,
-    page_document_context_native, promote_repeated_heading_style_native,
-    promote_standalone_bold_titles_native, title_a_document_without_headings_native,
+    demote_callout_labels_native, demote_chart_label_headings_native,
+    document_sets_code_in_monospace, is_compact_toc_list_block_native,
+    looks_like_false_heading_payload_native, normalize_document_heading_levels_native,
+    normalize_page_semantics_for_document_context_native, page_document_context_native,
+    promote_repeated_heading_style_native, promote_standalone_bold_titles_native,
+    title_a_document_without_headings_native,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
 use super::markdown_finalization::{
@@ -92,14 +93,23 @@ pub(super) struct PlannedBlock {
 
 pub(super) type DocumentPlan = Vec<Vec<PlannedBlock>>;
 
-pub(super) fn structured_plan_from_records_with_flags(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MaterializedRoles {
+    Apply,
+    Skip,
+}
+
+pub(super) fn classify_pages(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
     max_heading_levels: usize,
     heading_size_ratio: f64,
     caps_to_headings: bool,
-    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
-) -> (DocumentPlan, bool) {
+    roles: MaterializedRoles,
+) -> (
+    Vec<Vec<BlockSemanticsNative>>,
+    Vec<PageDocumentContextNative>,
+) {
     let oximd_structured::SizeProfile {
         body_size: profile_body_size,
         heading_sizes: profile_heading_sizes,
@@ -133,7 +143,9 @@ pub(super) fn structured_plan_from_records_with_flags(
                         caps_to_headings,
                         page_index,
                     });
-                    apply_materialized_semantic_role_native(block, &mut semantics);
+                    if roles == MaterializedRoles::Apply {
+                        apply_materialized_semantic_role_native(block, &mut semantics);
+                    }
                     semantics
                 })
                 .collect();
@@ -206,12 +218,33 @@ pub(super) fn structured_plan_from_records_with_flags(
             .collect();
     }
 
+    (all_page_semantics, page_contexts)
+}
+
+pub(super) fn structured_plan_from_records_with_flags(
+    pages: &[StructuredPageRecord],
+    page_body_sizes: &[f64],
+    max_heading_levels: usize,
+    heading_size_ratio: f64,
+    caps_to_headings: bool,
+    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+) -> (DocumentPlan, bool) {
+    let (mut all_page_semantics, page_contexts) = classify_pages(
+        pages,
+        page_body_sizes,
+        max_heading_levels,
+        heading_size_ratio,
+        caps_to_headings,
+        MaterializedRoles::Apply,
+    );
+
     promote_standalone_bold_titles_native(
         pages,
         all_page_semantics.as_mut_slice(),
         page_contexts.as_slice(),
     );
     demote_chart_label_headings_native(pages, all_page_semantics.as_mut_slice());
+    demote_callout_labels_native(pages, all_page_semantics.as_mut_slice());
     title_a_document_without_headings_native(pages, all_page_semantics.as_mut_slice());
     normalize_document_heading_levels_native(
         all_page_semantics.as_mut_slice(),
@@ -243,7 +276,7 @@ pub(super) fn structured_plan_from_records_with_flags(
         );
     }
 
-    let mut section_stack: Vec<(usize, String, Option<String>)> = Vec::new();
+    let mut section_stack: Vec<(usize, String)> = Vec::new();
     let mut planned_pages = Vec::with_capacity(pages.len());
 
     for (page_index, page) in pages.iter().enumerate() {
@@ -276,31 +309,22 @@ pub(super) fn structured_plan_from_records_with_flags(
             if (page_context.probable_front_matter || contents_entry)
                 && semantics.kind == BlockKind::Heading
             {
-                semantics.kind = BlockKind::Paragraph;
-                semantics.heading_level = None;
-                semantics.heading_text = None;
-                semantics.heading_line_count = 0;
-                semantics.heading_source = None;
+                semantics = BlockSemanticsNative::default();
             }
             if semantics.kind == BlockKind::Heading {
                 if let Some(level) = semantics.heading_level {
                     if let Some(title) = semantics.heading_text.clone() {
-                        outline_hierarchy::push_numbered_aware_section(
-                            &mut section_stack,
-                            level,
-                            title,
-                            pdf_outline,
-                        );
+                        outline_hierarchy::push_section(&mut section_stack, level, title);
                     }
                 }
             }
 
             let section_path: Vec<String> = section_stack
                 .iter()
-                .map(|(_, title, _)| title.clone())
+                .map(|(_, title)| title.clone())
                 .collect();
-            let section_title = section_stack.last().map(|(_, title, _)| title.clone());
-            let section_level = section_stack.last().map(|(level, _, _)| *level);
+            let section_title = section_stack.last().map(|(_, title)| title.clone());
+            let section_level = section_stack.last().map(|(level, _)| *level);
 
             planned_page.push(PlannedBlock {
                 kind: semantics.kind,
@@ -590,18 +614,21 @@ pub(super) fn compile_structured_document_records(
             blocks.push(block);
         }
 
-        let page_text = blocks
+        page_outputs.push(StructuredPageOut {
+            page: page_index + 1,
+            body_size,
+            text: String::new(),
+            blocks,
+        });
+    }
+    join_structured_continuations(&mut page_outputs);
+    for page in &mut page_outputs {
+        page.text = page
+            .blocks
             .iter()
             .filter_map(|block| (!block.text.trim().is_empty()).then_some(block.text.as_str()))
             .collect::<Vec<_>>()
             .join("\n\n");
-
-        page_outputs.push(StructuredPageOut {
-            page: page_index + 1,
-            body_size,
-            text: page_text,
-            blocks,
-        });
     }
 
     let furniture_blocks = page_outputs
@@ -645,6 +672,57 @@ pub(super) fn compile_structured_document_records(
             pages: page_outputs,
         },
     })
+}
+
+fn join_structured_continuations(pages: &mut [StructuredPageOut]) {
+    let mut rendered: Vec<Vec<RenderedBlock>> = pages
+        .iter()
+        .map(|page| page.blocks.iter().map(reading_block).collect())
+        .collect();
+    join_paragraph_continuations(&mut rendered);
+    for (page, rendered) in pages.iter_mut().zip(rendered) {
+        for (block, rendered) in page.blocks.iter_mut().zip(rendered) {
+            if matches!(
+                block.kind,
+                BlockKind::Paragraph | BlockKind::Caption | BlockKind::Footnote
+            ) {
+                block.text = rendered
+                    .lines
+                    .iter()
+                    .filter(|line| !line.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+    }
+}
+
+fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
+    let lines: Vec<String> = match block.kind {
+        BlockKind::Furniture => Vec::new(),
+        BlockKind::Paragraph => block
+            .text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .flat_map(|line| [line.to_string(), String::new()])
+            .collect(),
+        _ => vec![block.text.clone(), String::new()],
+    };
+    let reading_kind = match block.kind {
+        BlockKind::Paragraph | BlockKind::Caption | BlockKind::Footnote => block.kind,
+        _ => BlockKind::Table,
+    };
+    RenderedBlock {
+        kind: reading_kind,
+        figure_text: block.semantic_role.as_deref() == Some(image_ocr::FIGURE_TEXT_ROLE),
+        source: None,
+        bbox: match block.bbox.as_deref() {
+            Some(&[x0, y0, x1, y1]) => Some((x0, y0, x1, y1)),
+            _ => None,
+        },
+        lines,
+    }
 }
 
 fn append_joined_line(out: &mut String, first: &mut bool, line: &str) {
@@ -860,6 +938,13 @@ impl RenderedBlock {
             .is_some_and(|(x0, y0, x1, y1)| (y0 + y1) / 2.0 > top && x0 < right && x1 > left)
     }
 
+    fn sits_beside(&self, other: &Self) -> bool {
+        matches!(
+            (self.bbox, other.bbox),
+            (Some((x0, _, x1, _)), Some((left, _, right, _))) if x1 <= left || x0 >= right
+        )
+    }
+
     fn holds_prose(&self) -> bool {
         self.kind != BlockKind::Table && !self.figure_text
     }
@@ -980,7 +1065,16 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
                     .is_none_or(|&(other, _)| other != page)
             });
         let block = &pages[page][index];
-        if block.is_closed_caption() || block.kind == BlockKind::Footnote || block.figure_text {
+        let label_beside_text = block.is_single_short_line()
+            && target.is_some_and(|(page, index)| block.sits_beside(&pages[page][index]))
+            && positions
+                .get(slot + 1)
+                .is_none_or(|&(page, index)| block.sits_beside(&pages[page][index]));
+        if block.is_closed_caption()
+            || block.kind == BlockKind::Footnote
+            || block.figure_text
+            || label_beside_text
+        {
             continue;
         }
         let margin_line = at_page_edge && block.is_single_short_line();
@@ -1139,6 +1233,68 @@ mod tests {
         );
     }
 
+    fn out_block(page: usize, kind: BlockKind, text: &str) -> StructuredBlockOut {
+        StructuredBlockOut {
+            id: format!("p{page}-{text}"),
+            page,
+            block: 1,
+            kind,
+            text: text.to_string(),
+            lines: Vec::new(),
+            heading_level: None,
+            heading_line_count: 0,
+            bbox: None,
+            table: None,
+            section_path: None,
+            section_title: None,
+            section_level: None,
+            semantic_role: None,
+            heading_source: None,
+            region: None,
+        }
+    }
+
+    fn out_page(page: usize, blocks: Vec<StructuredBlockOut>) -> StructuredPageOut {
+        StructuredPageOut {
+            page,
+            body_size: 10.0,
+            text: String::new(),
+            blocks,
+        }
+    }
+
+    #[test]
+    fn the_json_reads_a_paragraph_across_the_page_as_the_markdown_does() {
+        let mut pages = vec![
+            out_page(
+                1,
+                vec![out_block(
+                    1,
+                    BlockKind::Paragraph,
+                    "The cache keeps the\nmost",
+                )],
+            ),
+            out_page(
+                2,
+                vec![
+                    out_block(2, BlockKind::Furniture, "Chapter 2 Caching 41"),
+                    out_block(2, BlockKind::Paragraph, "recent entries in memory."),
+                    out_block(2, BlockKind::Heading, "Eviction"),
+                ],
+            ),
+        ];
+
+        join_structured_continuations(&mut pages);
+
+        assert_eq!(
+            pages[0].blocks[0].text,
+            "The cache keeps the most recent entries in memory."
+        );
+        assert_eq!(pages[1].blocks[1].text, "");
+        assert_eq!(pages[1].blocks[2].text, "Eviction");
+        assert_eq!(pages[1].blocks[0].text, "Chapter 2 Caching 41");
+    }
+
     #[test]
     fn a_paragraph_continues_past_a_figure_on_the_next_page() {
         let mut pages = vec![
@@ -1189,6 +1345,110 @@ mod tests {
                 "> unless a writer renews them"
             ]
         );
+    }
+
+    #[test]
+    fn a_label_set_beside_the_column_does_not_split_the_paragraph_it_flags() {
+        let mut pages = vec![vec![
+            placed(
+                BlockKind::Paragraph,
+                "The ideal project goes through careful testing and",
+                (178.0, 400.0, 536.0, 440.0),
+            ),
+            placed(
+                BlockKind::Paragraph,
+                "**KEY POINT**",
+                (133.0, 444.0, 163.0, 450.0),
+            ),
+            placed(
+                BlockKind::Paragraph,
+                "review before anyone writes code.",
+                (178.0, 446.0, 536.0, 470.0),
+            ),
+            placed(
+                BlockKind::Paragraph,
+                "A new paragraph starts here.",
+                (178.0, 480.0, 536.0, 500.0),
+            ),
+        ]];
+
+        join_paragraph_continuations(&mut pages);
+
+        assert_eq!(
+            markdown(&pages),
+            [
+                "The ideal project goes through careful testing and review before anyone writes code.",
+                "**KEY POINT**",
+                "A new paragraph starts here."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_line_atop_the_next_column_still_carries_the_sentence() {
+        let mut pages = vec![vec![
+            placed(
+                BlockKind::Paragraph,
+                "The values are kept in the",
+                (50.0, 600.0, 290.0, 700.0),
+            ),
+            placed(
+                BlockKind::Paragraph,
+                "cache and",
+                (310.0, 100.0, 360.0, 112.0),
+            ),
+            placed(
+                BlockKind::Paragraph,
+                "reused on the next request.",
+                (310.0, 114.0, 550.0, 160.0),
+            ),
+            placed(
+                BlockKind::Paragraph,
+                "A new paragraph starts here.",
+                (310.0, 170.0, 550.0, 200.0),
+            ),
+        ]];
+
+        join_paragraph_continuations(&mut pages);
+
+        assert_eq!(
+            markdown(&pages),
+            [
+                "The values are kept in the cache and reused on the next request.",
+                "A new paragraph starts here."
+            ]
+        );
+    }
+
+    #[test]
+    fn the_json_reads_a_paragraph_past_a_label_beside_it() {
+        let at = |text: &str, bbox: [f64; 4]| StructuredBlockOut {
+            bbox: Some(bbox.to_vec()),
+            ..out_block(1, BlockKind::Paragraph, text)
+        };
+        let mut pages = vec![out_page(
+            1,
+            vec![
+                at(
+                    "The ideal project goes through careful testing and",
+                    [178.0, 400.0, 536.0, 440.0],
+                ),
+                at("KEY POINT", [133.0, 444.0, 163.0, 450.0]),
+                at(
+                    "review before anyone writes code.",
+                    [178.0, 446.0, 536.0, 470.0],
+                ),
+            ],
+        )];
+
+        join_structured_continuations(&mut pages);
+
+        assert_eq!(
+            pages[0].blocks[0].text,
+            "The ideal project goes through careful testing and review before anyone writes code."
+        );
+        assert_eq!(pages[0].blocks[1].text, "KEY POINT");
+        assert_eq!(pages[0].blocks[2].text, "");
     }
 
     #[test]

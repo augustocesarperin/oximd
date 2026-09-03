@@ -11,15 +11,28 @@ pub(super) fn build_ai_chunk_document(
     let budget = options.budget();
     let mut chunks = Vec::new();
     let mut run: Vec<BlockChunkPiece> = Vec::new();
+    let mut open_table: Option<OpenTable> = None;
+    let mut tables_intact = true;
 
     for block in document.pages.iter().flat_map(|page| &page.blocks) {
         if should_skip_chunk_block(block) {
             continue;
         }
-        if block.table.is_some() {
+        if let Some(table) = &block.table {
             flush_run(document, &mut run, budget, &mut chunks);
-            chunks.extend(build_table_chunks(document, block, budget, chunks.len()));
+            let grid = match open_table.take().and_then(|open| open.header_for(block)) {
+                Some(header) => with_header(&table.grid, header),
+                None => table.grid.clone(),
+            };
+            let (table_chunks, intact) =
+                build_table_chunks(document, block, &grid, budget, chunks.len());
+            tables_intact &= intact;
+            chunks.extend(table_chunks);
+            open_table = OpenTable::after(block, grid);
             continue;
+        }
+        if block.kind != BlockKind::Footnote {
+            open_table = None;
         }
         if block.kind == BlockKind::Code {
             flush_run(document, &mut run, budget, &mut chunks);
@@ -34,6 +47,7 @@ pub(super) fn build_ai_chunk_document(
         }
     }
     flush_run(document, &mut run, budget, &mut chunks);
+    chunks = carry_lone_headings(chunks, budget);
 
     if options.merge_peers {
         chunks = merge_peer_chunks(chunks, budget);
@@ -57,12 +71,16 @@ pub(super) fn build_ai_chunk_document(
         metadata: document.metadata.clone(),
         chunk_count: chunks.len(),
         embed_gate: Some(build_embed_gate(document, chunks.len(), None)),
-        chunk_quality: Some(build_chunk_quality(&chunks, budget)),
+        chunk_quality: Some(build_chunk_quality(&chunks, budget, tables_intact)),
         chunks,
     }
 }
 
-fn build_chunk_quality(chunks: &[AiChunkOut], budget: ChunkBudget) -> ChunkQualityOut {
+fn build_chunk_quality(
+    chunks: &[AiChunkOut],
+    budget: ChunkBudget,
+    tables_intact: bool,
+) -> ChunkQualityOut {
     let in_budget_count = chunks
         .iter()
         .filter(|chunk| within_size_budget(chunk, budget))
@@ -75,7 +93,7 @@ fn build_chunk_quality(chunks: &[AiChunkOut], budget: ChunkBudget) -> ChunkQuali
     };
     ChunkQualityOut {
         size_compliance,
-        table_intact: table_chunks.clone().all(table_chunk_keeps_header),
+        table_intact: tables_intact,
         chunk_count: chunks.len(),
         in_budget_count,
         table_chunk_count: table_chunks.count(),
@@ -96,21 +114,97 @@ fn within_size_budget(chunk: &AiChunkOut, budget: ChunkBudget) -> bool {
     }
 }
 
-fn table_chunk_keeps_header(chunk: &AiChunkOut) -> bool {
-    let mut lines = chunk
-        .markdown
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    match (lines.next(), lines.next()) {
-        (Some(header), Some(separator)) if header.starts_with('|') => separator.contains("---"),
-        _ => true,
+const CONTINUED_TABLE_MIN_OVERLAP: f64 = 0.8;
+
+struct OpenTable {
+    header: Vec<String>,
+    page: usize,
+    span: (f64, f64),
+    figure_columns: Vec<bool>,
+}
+
+impl OpenTable {
+    fn after(block: &StructuredBlockOut, mut grid: Vec<Vec<String>>) -> Option<Self> {
+        let span = horizontal_span(block)?;
+        if grid.is_empty() {
+            return None;
+        }
+        let header = grid.remove(0);
+        let figure_columns = (0..header.len())
+            .map(|column| {
+                let cells: Vec<&str> = grid
+                    .iter()
+                    .filter_map(|row| row.get(column).map(|cell| cell.trim()))
+                    .filter(|cell| !cell.is_empty())
+                    .collect();
+                cells.iter().filter(|cell| holds_a_figure(cell)).count() * 2 > cells.len()
+            })
+            .collect();
+        Some(Self {
+            header,
+            page: block.page,
+            span,
+            figure_columns,
+        })
     }
+
+    fn header_for(self, block: &StructuredBlockOut) -> Option<Vec<String>> {
+        let first = block.table.as_ref()?.grid.first()?;
+        let aligned = horizontal_span(block).is_some_and(|(left, right)| {
+            let overlap = right.min(self.span.1) - left.max(self.span.0);
+            let wider = (right - left).max(self.span.1 - self.span.0);
+            wider > 0.0 && overlap >= wider * CONTINUED_TABLE_MIN_OVERLAP
+        });
+        let opens_a_new_table = self.figure_columns.contains(&true) && self.reads_as_header(first);
+        (block.page == self.page + 1
+            && first.len() == self.header.len()
+            && aligned
+            && !opens_a_new_table
+            && self.reads_as_header(&self.header))
+        .then_some(self.header)
+    }
+
+    fn reads_as_header(&self, row: &[String]) -> bool {
+        row.iter()
+            .zip(&self.figure_columns)
+            .filter(|(_, figures)| **figures)
+            .all(|(cell, _)| !holds_a_figure(cell))
+    }
+}
+
+fn horizontal_span(block: &StructuredBlockOut) -> Option<(f64, f64)> {
+    match block.bbox.as_deref()? {
+        &[left, _, right, _] if right > left => Some((left, right)),
+        _ => None,
+    }
+}
+
+fn holds_a_figure(cell: &str) -> bool {
+    cell.chars().any(|ch| ch.is_ascii_digit())
+}
+
+fn with_header(grid: &[Vec<String>], header: Vec<String>) -> Vec<Vec<String>> {
+    let normalized = |row: &[String]| -> Vec<String> {
+        row.iter()
+            .map(|cell| cell.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    if grid
+        .first()
+        .is_some_and(|first| normalized(first) == normalized(&header))
+    {
+        return grid.to_vec();
+    }
+    std::iter::once(header)
+        .chain(grid.iter().cloned())
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RagReadiness {
     Ready,
+    NeedsReview,
+    LowReadiness,
     NeedsOcrReview,
     PartiallyNeedsOcr,
     NeedsOcr,
@@ -121,6 +215,8 @@ impl RagReadiness {
     fn as_str(self) -> &'static str {
         match self {
             Self::Ready => "ready_for_rag",
+            Self::NeedsReview => "needs_review",
+            Self::LowReadiness => "low_readiness",
             Self::NeedsOcrReview => "partial_needs_ocr_review",
             Self::PartiallyNeedsOcr => "partial_needs_ocr",
             Self::NeedsOcr => "needs_ocr",
@@ -131,6 +227,12 @@ impl RagReadiness {
     fn next_step(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
+            Self::NeedsReview => Some(
+                "Review the extracted text before indexing; it scored below the ready threshold or was not audited.",
+            ),
+            Self::LowReadiness => Some(
+                "Rerun with OCR or check the extracted text before indexing; it scored too low to embed.",
+            ),
             Self::NeedsOcrReview => {
                 Some("Review the OCR-recommended pages before treating the RAG corpus as complete.")
             }
@@ -244,13 +346,32 @@ fn rag_readiness(
     if ocr_recommended {
         return RagReadiness::NeedsOcrReview;
     }
-    RagReadiness::Ready
+    match audited_readiness(document) {
+        Some(score) if score >= EMBED_READY_THRESHOLD => RagReadiness::Ready,
+        Some(score) if score < EMBED_REFUSE_THRESHOLD => RagReadiness::LowReadiness,
+        _ => RagReadiness::NeedsReview,
+    }
+}
+
+fn audited_readiness(document: &StructuredDocumentOut) -> Option<f64> {
+    document.metadata.audit.as_ref().map(|audit| {
+        if audit.readiness_score > 0.0 {
+            audit.readiness_score
+        } else {
+            audit.confidence
+        }
+    })
 }
 
 fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
     let section_path = compact_section_path(&chunk.heading_path);
     let context = build_ai_rag_context(chunk.kind, &section_path);
-    let answer_text = clean_ai_rag_text(chunk.kind, &section_path, &chunk.text);
+    let source = if chunk.kind == ChunkKind::Code {
+        &chunk.markdown
+    } else {
+        &chunk.text
+    };
+    let answer_text = clean_ai_rag_text(chunk.kind, &section_path, source);
     let dense_text = build_ai_rag_dense_text(context.as_deref(), &answer_text);
 
     AiRagChunkOut {
@@ -381,25 +502,26 @@ fn build_code_chunk(
 fn build_table_chunks(
     document: &StructuredDocumentOut,
     block: &StructuredBlockOut,
+    grid: &[Vec<String>],
     budget: ChunkBudget,
     first_index: usize,
-) -> Vec<AiChunkOut> {
-    let Some(table) = block.table.as_ref() else {
-        return Vec::new();
-    };
-    split_table_grid_for_budget(&table.grid, budget)
+) -> (Vec<AiChunkOut>, bool) {
+    let pieces = split_table_grid_for_budget(grid, budget);
+    let intact = pieces.iter().all(|piece| piece.first() == grid.first());
+    let chunks = pieces
         .into_iter()
         .enumerate()
-        .map(|(offset, grid)| {
-            let text = table_text_from_grid(&grid);
-            let markdown = render_markdown_table(&grid).join("\n").trim().to_string();
+        .map(|(offset, piece)| {
+            let text = table_text_from_grid(&piece);
+            let markdown = render_markdown_table(&piece).join("\n").trim().to_string();
             finalize_chunk(
                 document,
                 ChunkBuilder::whole_block(block, ChunkKind::Table, text, markdown),
                 first_index + offset,
             )
         })
-        .collect()
+        .collect();
+    (chunks, intact)
 }
 
 fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
@@ -410,16 +532,26 @@ fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
             .table
             .as_ref()
             .is_none_or(|table| table.grid.is_empty());
-    furniture || empty || looks_like_dot_leader_toc(block.text.trim())
+    let contents_line =
+        block.kind != BlockKind::Code && looks_like_dot_leader_toc(block.text.trim());
+    furniture || empty || contents_line
 }
 
+const MIN_LEADER_DOTS: usize = 4;
+
 fn looks_like_dot_leader_toc(text: &str) -> bool {
-    let dots = text.matches('.').count();
-    if dots < 4 || !text.chars().any(|ch| ch.is_ascii_digit()) {
-        return false;
+    let mut run = 0;
+    let mut longest = 0;
+    for ch in text.chars() {
+        match ch {
+            '.' => run += 1,
+            '\u{2026}' => run += 3,
+            ' ' | '\u{a0}' => {}
+            _ => run = 0,
+        }
+        longest = longest.max(run);
     }
-    let letters = text.chars().filter(|ch| ch.is_alphabetic()).count();
-    dots >= 8 || (letters > 0 && letters * 3 < text.len())
+    longest >= MIN_LEADER_DOTS && text.chars().any(|ch| ch.is_ascii_digit())
 }
 
 fn build_chunk_full_text(heading_path: &[String], text: &str) -> String {
@@ -435,13 +567,8 @@ fn build_embed_gate(
     chunk_count: usize,
     readiness: Option<RagReadiness>,
 ) -> EmbedGateOut {
-    let readiness_score = document.metadata.audit.as_ref().map_or(0.0, |audit| {
-        if audit.readiness_score > 0.0 {
-            audit.readiness_score
-        } else {
-            audit.confidence
-        }
-    });
+    let audited = audited_readiness(document);
+    let readiness_score = audited.unwrap_or(0.0);
     let unusable = readiness == Some(RagReadiness::Unusable);
     let needs_ocr = matches!(
         readiness,
@@ -450,9 +577,18 @@ fn build_embed_gate(
     let low_readiness = readiness_score < EMBED_REFUSE_THRESHOLD;
     let reason_codes = [
         (chunk_count == 0, "zero_chunks"),
-        (low_readiness, "low_readiness"),
+        (audited.is_none(), "no_audit"),
+        (audited.is_some() && low_readiness, "low_readiness"),
+        (
+            !low_readiness && readiness_score < EMBED_READY_THRESHOLD,
+            "below_ready_threshold",
+        ),
         (unusable, "unusable"),
         (needs_ocr, "needs_ocr"),
+        (
+            readiness == Some(RagReadiness::NeedsOcrReview),
+            "needs_ocr_review",
+        ),
     ]
     .into_iter()
     .filter(|(applies, _)| *applies)
@@ -500,21 +636,67 @@ fn fold_small_chunks(
             folded.push(chunk);
             continue;
         }
-        if let Some(mut next) =
-            pending.next_if(|next| is_host(next) && can_fold(&chunk, next, budget))
+        if let Some(mut next) = pending
+            .next_if(|next| is_host(next) && hosts(next, &chunk) && can_fold(&chunk, next, budget))
         {
             absorb(&mut next, chunk, Side::Before);
             folded.push(next);
             continue;
         }
         match folded.last_mut() {
-            Some(previous) if is_host(previous) && can_fold(previous, &chunk, budget) => {
+            Some(previous)
+                if is_host(previous)
+                    && hosts(previous, &chunk)
+                    && can_fold(previous, &chunk, budget) =>
+            {
                 absorb(previous, chunk, Side::After);
             }
             _ => folded.push(chunk),
         }
     }
     folded
+}
+
+fn hosts(host: &AiChunkOut, guest: &AiChunkOut) -> bool {
+    !(host.kind == ChunkKind::Code
+        && matches!(guest.kind, ChunkKind::SectionText | ChunkKind::List))
+}
+
+fn carry_lone_headings(chunks: Vec<AiChunkOut>, budget: ChunkBudget) -> Vec<AiChunkOut> {
+    let mut carried: Vec<AiChunkOut> = Vec::with_capacity(chunks.len());
+    let mut pending: Option<AiChunkOut> = None;
+    for mut chunk in chunks {
+        let lone = holds_only_headings(&chunk);
+        if let Some(previous) = pending.take() {
+            if chunk.kind != ChunkKind::Table
+                && previous.page_end + 2 >= chunk.page_start
+                && fits_together(&previous, &chunk, budget)
+            {
+                absorb(&mut chunk, previous, Side::Before);
+            } else {
+                carried.push(previous);
+            }
+        }
+        if lone {
+            pending = Some(chunk);
+        } else {
+            carried.push(chunk);
+        }
+    }
+    carried.extend(pending);
+    carried
+}
+
+fn holds_only_headings(chunk: &AiChunkOut) -> bool {
+    let mut parts = chunk
+        .text
+        .split(CHUNK_SEPARATOR)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .peekable();
+    chunk.kind == ChunkKind::SectionText
+        && parts.peek().is_some()
+        && parts.all(|part| chunk.heading_path.iter().any(|heading| heading == part))
 }
 
 fn can_fold(first: &AiChunkOut, second: &AiChunkOut, budget: ChunkBudget) -> bool {

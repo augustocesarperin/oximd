@@ -176,11 +176,7 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role_native(
         }
         Some("code") => set_auxiliary_code_semantics(semantics),
         Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
-            semantics.kind = BlockKind::Paragraph;
-            semantics.heading_level = None;
-            semantics.heading_text = None;
-            semantics.heading_line_count = 0;
-            semantics.heading_source = None;
+            *semantics = BlockSemanticsNative::default();
         }
         Some("math") => {
             semantics.kind = BlockKind::Math;

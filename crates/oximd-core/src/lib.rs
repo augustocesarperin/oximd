@@ -5,10 +5,12 @@ mod block_kind;
 mod chunk_kind;
 mod code_fences;
 mod error;
+mod process;
 pub use block_kind::BlockKind;
 pub use chunk_kind::ChunkKind;
 pub use code_fences::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
 pub use error::Error;
+pub use process::{path_operand, run_bounded};
 
 mod page_router;
 pub use page_router::{

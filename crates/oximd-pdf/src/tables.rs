@@ -70,18 +70,29 @@ pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable>
                 Some(above) if above >= claimed && heads_columns(&rows[above], run) => above,
                 _ => start,
             };
-            let run = &rows[first..end];
+            let mut cells: Vec<Vec<String>> = rows[first..end]
+                .iter()
+                .map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|cell| cell.text.trim().to_string())
+                        .collect()
+                })
+                .collect();
+            let template = &rows[end - 1];
+            while let Some(sparse) = rows
+                .get(end)
+                .and_then(|row| sparse_cells(template, &rows[end - 1], row))
+            {
+                cells.push(sparse);
+                end += 1;
+            }
             tables.push(NativeTable {
-                bbox: run.iter().map(|row| row.bbox).reduce(union_bbox),
-                cells: run
+                bbox: rows[first..end]
                     .iter()
-                    .map(|row| {
-                        row.cells
-                            .iter()
-                            .map(|cell| cell.text.trim().to_string())
-                            .collect()
-                    })
-                    .collect(),
+                    .map(|row| row.bbox)
+                    .reduce(union_bbox),
+                cells,
                 score: numeric_rows as f64 / run.len() as f64,
                 table_type: "spatial",
             });
@@ -153,6 +164,33 @@ fn heads_columns(header: &Row, run: &[Row]) -> bool {
                 column + 1 >= first.cells.len() || cell.bbox.2 <= extent(column + 1).0;
             after_previous && before_next
         })
+}
+
+fn sparse_cells(template: &Row, above: &Row, row: &Row) -> Option<Vec<String>> {
+    let size = template.size.max(row.size);
+    let gap = row.bbox.1 - above.bbox.1;
+    if row.cells.len() < 2
+        || row.cells.len() >= template.cells.len()
+        || gap <= size * 0.35
+        || gap > size * 2.0
+        || !row.cells.iter().skip(1).any(|cell| value_cell(&cell.text))
+    {
+        return None;
+    }
+    let mut cells = vec![String::new(); template.cells.len()];
+    let mut previous: Option<usize> = None;
+    for cell in &row.cells {
+        let column = template.cells.iter().position(|column| {
+            (column.bbox.0 - cell.bbox.0).abs() <= size * 0.6
+                || (column.bbox.2 - cell.bbox.2).abs() <= size * 0.6
+        })?;
+        if previous.is_some_and(|previous| column <= previous) {
+            return None;
+        }
+        previous = Some(column);
+        cells[column] = cell.text.trim().to_string();
+    }
+    (!cells[0].is_empty()).then_some(cells)
 }
 
 fn rows_align(above: &Row, below: &Row) -> bool {

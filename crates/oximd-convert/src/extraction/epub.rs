@@ -151,6 +151,9 @@ pub fn convert_epub_to_markdown(
         if blocks.is_empty() {
             continue;
         }
+        if let Some((depth, _)) = titles.get(path) {
+            align_headings_to_depth(&mut blocks, *depth);
+        }
         let headed = blocks
             .iter()
             .take(4)
@@ -210,12 +213,32 @@ fn book_style<R: Read + Seek>(doc: &mut EpubDoc<R>) -> Stylesheet {
     Stylesheet::parse(sources.iter().map(String::as_str))
 }
 
+fn align_headings_to_depth(blocks: &mut [Block], depth: usize) {
+    let Some(top) = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Heading { level, .. } => Some(*level),
+            _ => None,
+        })
+        .min()
+    else {
+        return;
+    };
+    for block in blocks.iter_mut() {
+        if let Block::Heading { level, .. } = block {
+            *level = (*level + depth).saturating_sub(top).clamp(1, 6);
+        }
+    }
+}
+
 fn toc_titles(points: &[NavPoint], depth: usize, titles: &mut HashMap<String, (usize, String)>) {
     if depth > MAX_TOC_DEPTH {
         return;
     }
     for point in points {
-        let path = html::normalize_path(&point.content.to_string_lossy().replace('\\', "/"));
+        let content = point.content.to_string_lossy().replace('\\', "/");
+        let file = content.split('#').next().unwrap_or_default();
+        let path = html::normalize_path(file);
         let label = point.label.trim();
         if !path.is_empty() && !label.is_empty() {
             titles
@@ -303,6 +326,30 @@ mod tests {
             md,
             "# Sample Book\n\n# Chapter One\n\nOpening words[^1].\n- first point\n- second point\n\n# Chapter Two\n\nUse `cargo build` here.\n\n```\nlet x = 1;\nlet y = 2;\n```\n\n| Name | Qty |\n| --- | --- |\n| Apple | 3 |\n\n[^1]: The note."
         );
+    }
+
+    #[test]
+    fn a_chapter_heading_sits_at_its_depth_in_the_contents() {
+        let mut blocks = vec![
+            Block::Heading {
+                level: 2,
+                text: "Chapter 1".to_string(),
+            },
+            Block::Paragraph("Text.".to_string()),
+            Block::Heading {
+                level: 3,
+                text: "First section".to_string(),
+            },
+        ];
+        align_headings_to_depth(&mut blocks, 1);
+        let levels: Vec<usize> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Heading { level, .. } => Some(*level),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(levels, vec![1, 2]);
     }
 
     #[test]

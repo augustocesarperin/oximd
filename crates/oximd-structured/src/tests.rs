@@ -1418,6 +1418,65 @@ fn chunks_of(document: &StructuredDocumentOut, options: &ChunkOptions) -> Vec<Va
     value["chunks"].as_array().expect("chunks array").clone()
 }
 
+fn heading(id: &str, path: &[&str]) -> StructuredBlockOut {
+    let mut block = paragraph(id, 1, path, path.last().copied().unwrap_or_default());
+    block.kind = BlockKind::Heading;
+    block.heading_level = Some(path.len());
+    block.heading_line_count = 1;
+    block
+}
+
+#[test]
+fn a_chapter_label_and_title_travel_with_the_text_below_them() {
+    let body = "Channels pass values between goroutines that run at once. ".repeat(12);
+    let document = document_of(vec![
+        heading("p1-b1", &["CHAPTER 2"]),
+        heading("p1-b2", &["Modeling Your Code"]),
+        paragraph("p1-b3", 1, &["Modeling Your Code"], &body),
+    ]);
+    let chunks = chunks_of(&document, &ChunkOptions::default());
+    let texts: Vec<&str> = chunks
+        .iter()
+        .filter_map(|chunk| chunk["text"].as_str())
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].starts_with("CHAPTER 2"), "{}", texts[0]);
+    assert!(texts[0].contains("Channels pass values"));
+}
+
+#[test]
+fn a_short_paragraph_is_not_filed_as_code() {
+    let mut code = paragraph(
+        "p1-b2",
+        1,
+        &["Alpha"],
+        &"let total = items.iter().sum::<u32>();\n".repeat(6),
+    );
+    code.lines = code
+        .text
+        .lines()
+        .map(|line| StructuredLineOut {
+            text: line.to_string(),
+            spans: Vec::new(),
+            math_kind: None,
+            math_tex: None,
+        })
+        .collect();
+    code.kind = BlockKind::Code;
+    let document = document_of(vec![
+        paragraph("p1-b1", 1, &["Alpha"], "A short note before the listing."),
+        code,
+    ]);
+    for chunk in chunks_of(&document, &ChunkOptions::default()) {
+        if chunk["kind"] == "code" {
+            assert!(
+                !chunk["text"].as_str().unwrap().contains("short note"),
+                "{chunk}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_short_section_tail_is_not_filed_under_the_next_sibling_section() {
     let long_body = "Measured words fill this section so it stands alone. ".repeat(30);
@@ -1509,6 +1568,15 @@ fn headings_nest_sections_by_level_in_the_document_tree() {
 }
 
 #[test]
+fn a_paragraph_of_many_sentences_with_a_number_stays_in_the_chunks() {
+    let prose = "In 2019 the team moved. It grew. It hired. It shipped. It learned. It slowed. It sped up. It settled.";
+    let document = document_of(vec![paragraph("p1-b1", 1, &["History"], prose)]);
+    let chunks = chunks_of(&document, &ChunkOptions::default());
+    assert_eq!(chunks.len(), 1);
+    assert!(chunks[0]["text"].as_str().unwrap().contains("It settled."));
+}
+
+#[test]
 fn dot_leader_contents_lines_are_left_out_of_chunks() {
     let document = document_of(vec![
         paragraph(
@@ -1550,5 +1618,303 @@ fn a_long_section_does_not_end_in_a_tiny_chunk() {
     for chunk in &chunks {
         assert!(chunk["token_estimate"].as_u64().unwrap() >= 100, "{chunk}");
         assert!(chunk["token_estimate"].as_u64().unwrap() <= 700, "{chunk}");
+    }
+}
+
+fn table_at(id: &str, page: usize, bbox: [f64; 4], rows: &[&[&str]]) -> StructuredBlockOut {
+    StructuredBlockOut {
+        kind: BlockKind::Table,
+        bbox: Some(bbox.to_vec()),
+        table: Some(StructuredTableOut {
+            grid: rows
+                .iter()
+                .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+                .collect(),
+            table_type: Some("table".to_string()),
+            score: 0.95,
+        }),
+        ..paragraph(id, page, &["Instruction Timings"], "table")
+    }
+}
+
+fn table_heads(chunks: &[Value]) -> Vec<String> {
+    chunks
+        .iter()
+        .filter(|chunk| chunk["kind"] == "table")
+        .flat_map(|chunk| {
+            chunk["markdown"]
+                .as_str()
+                .unwrap_or_default()
+                .split("\n\n")
+                .filter_map(|part| part.lines().next())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+const TIMINGS_HEAD: &[&str] = &["Instruction", "Operands", "Latency"];
+
+#[test]
+fn a_table_continued_on_the_next_page_keeps_its_header_in_the_chunks() {
+    let document = document_of(vec![
+        table_at(
+            "p1-t1",
+            1,
+            [72.0, 500.0, 540.0, 760.0],
+            &[TIMINGS_HEAD, &["ADD", "r,r", "1"], &["SUB", "r,r", "1"]],
+        ),
+        table_at(
+            "p2-t1",
+            2,
+            [72.0, 60.0, 540.0, 200.0],
+            &[&["MUL", "r,r", "3"], &["DIV", "r,r", "20"]],
+        ),
+    ]);
+
+    let chunks = chunks_of(&document, &ChunkOptions::default());
+
+    let heads = table_heads(&chunks);
+    assert_eq!(heads.len(), 2, "{heads:?}");
+    assert!(
+        heads
+            .iter()
+            .all(|head| head == "| Instruction | Operands | Latency |"),
+        "{heads:?}"
+    );
+    let all_markdown: String = chunks
+        .iter()
+        .map(|chunk| chunk["markdown"].as_str().unwrap_or_default())
+        .collect();
+    assert!(all_markdown.contains("| MUL | r,r | 3 |"), "{all_markdown}");
+}
+
+#[test]
+fn a_header_repeated_on_the_next_page_is_not_doubled() {
+    let document = document_of(vec![
+        table_at(
+            "p1-t1",
+            1,
+            [72.0, 500.0, 540.0, 760.0],
+            &[TIMINGS_HEAD, &["ADD", "r,r", "1"]],
+        ),
+        table_at(
+            "p2-t1",
+            2,
+            [72.0, 60.0, 540.0, 200.0],
+            &[TIMINGS_HEAD, &["MUL", "r,r", "3"]],
+        ),
+    ]);
+
+    let chunks = chunks_of(&document, &ChunkOptions::default());
+
+    let markdown: String = chunks
+        .iter()
+        .map(|chunk| chunk["markdown"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(markdown.matches("| Instruction |").count(), 2, "{markdown}");
+    assert_eq!(table_heads(&chunks).len(), 2);
+}
+
+#[test]
+fn a_new_table_at_the_top_of_the_next_page_keeps_its_own_header() {
+    let document = document_of(vec![
+        table_at(
+            "p1-t1",
+            1,
+            [72.0, 500.0, 540.0, 760.0],
+            &[TIMINGS_HEAD, &["ADD", "r,r", "1"], &["SUB", "r,r", "1"]],
+        ),
+        table_at(
+            "p2-t1",
+            2,
+            [72.0, 60.0, 540.0, 200.0],
+            &[&["Register", "Width", "Bits"], &["RAX", "full", "64"]],
+        ),
+    ]);
+
+    let heads = table_heads(&chunks_of(&document, &ChunkOptions::default()));
+
+    assert_eq!(
+        heads,
+        [
+            "| Instruction | Operands | Latency |",
+            "| Register | Width | Bits |"
+        ]
+    );
+}
+
+#[test]
+fn a_table_after_text_on_the_next_page_starts_afresh() {
+    let document = document_of(vec![
+        table_at(
+            "p1-t1",
+            1,
+            [72.0, 500.0, 540.0, 760.0],
+            &[TIMINGS_HEAD, &["ADD", "r,r", "1"]],
+        ),
+        paragraph(
+            "p2-b1",
+            2,
+            &["Instruction Timings"],
+            "The next table lists the memory operands, which take longer.",
+        ),
+        table_at(
+            "p2-t1",
+            2,
+            [72.0, 160.0, 540.0, 300.0],
+            &[&["MOV", "r,m", "4"], &["LEA", "r,m", "1"]],
+        ),
+    ]);
+
+    let heads = table_heads(&chunks_of(&document, &ChunkOptions::default()));
+
+    assert_eq!(
+        heads,
+        ["| Instruction | Operands | Latency |", "| MOV | r,m | 4 |"]
+    );
+}
+
+#[test]
+fn table_intact_reports_pieces_that_lost_their_header() {
+    let mut rows: Vec<Vec<String>> = vec![vec![
+        "A column title long enough to fill the whole chunk budget".to_string(),
+        "Another title".to_string(),
+    ]];
+    rows.extend((0..12).map(|row| vec![format!("r{row}"), format!("v{row}")]));
+    let rows: Vec<Vec<&str>> = rows
+        .iter()
+        .map(|row| row.iter().map(String::as_str).collect())
+        .collect();
+    let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+    let document = document_of(vec![table_at(
+        "p1-t1",
+        1,
+        [72.0, 100.0, 540.0, 700.0],
+        &rows,
+    )]);
+
+    let export = export_structured_document(
+        &document,
+        &ChunkOptions {
+            max_chars: 60,
+            max_tokens: 40,
+            rag: false,
+            merge_peers: false,
+        },
+    )
+    .expect("export");
+    let value: Value = serde_json::from_str(&export.chunks).expect("chunks json");
+
+    assert!(
+        value["chunk_quality"]["table_chunk_count"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+    assert_eq!(
+        value["chunk_quality"]["table_intact"].as_bool(),
+        Some(false)
+    );
+}
+
+#[test]
+fn a_first_row_of_figures_is_not_carried_over_as_a_header() {
+    let document = document_of(vec![
+        table_at(
+            "p1-t1",
+            1,
+            [72.0, 500.0, 540.0, 760.0],
+            &[&["RCL", "r,1", "1"], &["RCR", "r,1", "1"]],
+        ),
+        table_at(
+            "p2-t1",
+            2,
+            [72.0, 60.0, 540.0, 200.0],
+            &[&["ROL", "r,1", "1"], &["ROR", "r,1", "1"]],
+        ),
+    ]);
+
+    let heads = table_heads(&chunks_of(&document, &ChunkOptions::default()));
+
+    assert_eq!(heads, ["| RCL | r,1 | 1 |", "| ROL | r,1 | 1 |"]);
+}
+
+fn audited_document(readiness: f64) -> StructuredDocumentOut {
+    let mut document = document_of(vec![paragraph(
+        "p1-b1",
+        1,
+        &["Introduction"],
+        "The extracted text of this page reads well enough to be indexed by a retrieval system.",
+    )]);
+    document.metadata.audit = Some(DocumentAudit {
+        confidence: readiness,
+        readiness_score: readiness,
+        furniture_blocks: 0,
+        pages_requiring_attention: Vec::new(),
+        suspicious_encoding: false,
+        suspicious_reading_order: false,
+        suspicious_tables: false,
+        suspicious_math: false,
+        ocr_recommended: false,
+        warnings: Vec::new(),
+        recommendations: Vec::new(),
+        pages: Vec::new(),
+        page_router: None,
+        table_honesty: None,
+        outline_applied: false,
+        struct_tree_used: false,
+        text_coverage: None,
+    });
+    document
+}
+
+fn exported(document: &StructuredDocumentOut, rag: bool) -> Value {
+    let options = ChunkOptions {
+        rag,
+        ..ChunkOptions::default()
+    };
+    let export = export_structured_document(document, &options).expect("export");
+    serde_json::from_str(&export.chunks).expect("chunks json")
+}
+
+#[test]
+fn a_middling_readiness_is_not_reported_as_ready_for_rag() {
+    let value = exported(&audited_document(0.5), true);
+
+    let source = &value["source"];
+    assert_eq!(source["processing_state"], "needs_review");
+    assert_eq!(source["embed_gate"]["ready_to_embed"], false);
+    assert_eq!(source["embed_gate"]["refuse_to_embed"], false);
+    assert!(
+        source["embed_gate"]["reason_codes"]
+            .as_array()
+            .expect("codes")
+            .iter()
+            .any(|code| code == "below_ready_threshold")
+    );
+}
+
+#[test]
+fn the_embed_gate_names_a_reason_whenever_it_is_not_ready() {
+    for readiness in [0.2, 0.5, 0.9] {
+        for rag in [false, true] {
+            let value = exported(&audited_document(readiness), rag);
+            let gate = if rag {
+                &value["source"]["embed_gate"]
+            } else {
+                &value["embed_gate"]
+            };
+            let ready = gate["ready_to_embed"].as_bool().expect("ready");
+            let reasons = gate["reason_codes"].as_array().map_or(0, Vec::len);
+            assert_eq!(ready, reasons == 0, "{readiness} {rag} {gate}");
+            if rag {
+                assert_eq!(
+                    value["source"]["processing_state"] == "ready_for_rag",
+                    ready,
+                    "{readiness} {value}"
+                );
+            }
+        }
     }
 }

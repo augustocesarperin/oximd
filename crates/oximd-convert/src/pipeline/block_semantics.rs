@@ -8,7 +8,7 @@ pub(super) use code::*;
 pub(super) use headings::*;
 pub(super) use page_context::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::pipeline) struct BlockSemanticsNative {
     pub(in crate::pipeline) kind: BlockKind,
     pub(in crate::pipeline) heading_level: Option<usize>,
@@ -170,13 +170,7 @@ pub(in crate::pipeline) fn classify_block_native(
         };
     }
     if raw_lines.is_empty() {
-        return BlockSemanticsNative {
-            kind: BlockKind::Paragraph,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        };
+        return BlockSemanticsNative::default();
     }
     if looks_caption_block_native(text, raw_lines) {
         return BlockSemanticsNative {
@@ -220,13 +214,7 @@ pub(in crate::pipeline) fn classify_block_native(
             let headingish_caps =
                 caps_to_headings && caps_look_headingish(caps_letters, caps_upper);
             if !headingish_caps {
-                return BlockSemanticsNative {
-                    kind: BlockKind::Paragraph,
-                    heading_level: None,
-                    heading_text: None,
-                    heading_line_count: 0,
-                    heading_source: None,
-                };
+                return BlockSemanticsNative::default();
             }
         }
     }
@@ -296,13 +284,7 @@ pub(in crate::pipeline) fn classify_block_native(
         };
     }
 
-    BlockSemanticsNative {
-        kind: BlockKind::Paragraph,
-        heading_level: None,
-        heading_text: None,
-        heading_line_count: 0,
-        heading_source: None,
-    }
+    BlockSemanticsNative::default()
 }
 
 pub(in crate::pipeline) fn average_positive_line_size(line_sizes: &[f64], fallback: f64) -> f64 {

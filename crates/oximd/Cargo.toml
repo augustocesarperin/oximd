@@ -2,6 +2,7 @@
 name = "oximd"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Convert PDF, EPUB and HTML to Markdown, structured JSON and RAG chunks"
@@ -12,7 +13,7 @@ categories = ["command-line-utilities", "text-processing"]
 publish = false
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }
 mimalloc = "0.1"
 rayon = "1.11"
 serde = "1.0"

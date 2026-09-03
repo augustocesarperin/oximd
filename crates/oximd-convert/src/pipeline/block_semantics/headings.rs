@@ -1003,15 +1003,134 @@ pub(in crate::pipeline) fn demote_chart_label_headings_native(
                 || (!numbered
                     && !heading_lines_run_contiguously(block, block_semantics.heading_line_count))
             {
-                *block_semantics = BlockSemanticsNative {
-                    kind: BlockKind::Paragraph,
-                    heading_level: None,
-                    heading_text: None,
-                    heading_line_count: 0,
-                    heading_source: None,
-                };
+                *block_semantics = BlockSemanticsNative::default();
             }
         }
+    }
+}
+
+pub(in crate::pipeline) fn demote_callout_labels_native(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+) {
+    let largest_heading = pages
+        .iter()
+        .zip(all_page_semantics.iter())
+        .flat_map(|(page, semantics)| page.iter().zip(semantics))
+        .filter(|(_, semantics)| semantics.kind == BlockKind::Heading)
+        .map(|(block, _)| largest_size(block))
+        .fold(0.0, f64::max);
+    for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
+        let Some(column) = TextColumn::measure(page) else {
+            continue;
+        };
+        let labels: Vec<usize> = (0..page.len())
+            .filter(|&index| {
+                let candidate = &semantics[index];
+                let text = candidate
+                    .heading_text
+                    .as_deref()
+                    .unwrap_or(page[index].text.as_str());
+                candidate.kind == BlockKind::Heading
+                    && candidate.heading_source != Some("outline")
+                    && numbered_heading_depth_native(text).is_none()
+                    && (column.sets_beside(&page[index])
+                        || (largest_size(&page[index]) < largest_heading
+                            && column.titles_a_box(page, semantics, index)))
+            })
+            .collect();
+        for index in labels {
+            semantics[index] = BlockSemanticsNative::default();
+        }
+    }
+}
+
+const BODY_SIZE_TOLERANCE: f64 = 0.05;
+const COLUMN_MIN_SPANS: usize = 3;
+const COLUMN_SPAN_MIN_CHARS: usize = 4;
+const BOX_ENTRY_EM: f64 = 0.25;
+const BOX_MIN_INSET_EM: f64 = 0.5;
+
+fn largest_size(block: &StructuredBlockRecord) -> f64 {
+    block.line_sizes.iter().copied().fold(0.0, f64::max)
+}
+
+struct TextColumn {
+    left: f64,
+    right: f64,
+    body_size: f64,
+}
+
+impl TextColumn {
+    fn measure(page: &[StructuredBlockRecord]) -> Option<Self> {
+        let (_, _, body_size) = page_edges(page)?;
+        let (mut lefts, mut rights): (Vec<f64>, Vec<f64>) = page
+            .iter()
+            .flat_map(|block| block.lines.iter().flat_map(|line| &line.spans))
+            .filter(|span| {
+                (span.size - body_size).abs() <= body_size * BODY_SIZE_TOLERANCE
+                    && span.text.trim().chars().count() >= COLUMN_SPAN_MIN_CHARS
+            })
+            .filter_map(|span| span.bbox.map(|bbox| (bbox.0, bbox.2)))
+            .unzip();
+        if lefts.len() < COLUMN_MIN_SPANS {
+            return None;
+        }
+        lefts.sort_by(f64::total_cmp);
+        rights.sort_by(f64::total_cmp);
+        let decile = lefts.len() / 10;
+        Some(Self {
+            left: lefts[decile],
+            right: rights[rights.len() - 1 - decile],
+            body_size,
+        })
+    }
+
+    fn sets_beside(&self, block: &StructuredBlockRecord) -> bool {
+        largest_size(block) < self.body_size * SMALLER_THAN_BODY
+            && block
+                .bbox
+                .is_some_and(|(x0, _, x1, _)| x1 <= self.left || x0 >= self.right)
+    }
+
+    fn titles_a_box(
+        &self,
+        page: &[StructuredBlockRecord],
+        semantics: &[BlockSemanticsNative],
+        index: usize,
+    ) -> bool {
+        let Some((x0, _, x1, _)) = page[index].bbox else {
+            return false;
+        };
+        let centred = ((x0 + x1) / 2.0 - (self.left + self.right) / 2.0).abs() <= self.body_size
+            && x0 >= self.left + self.body_size;
+        if !centred {
+            return false;
+        }
+        let framed: Vec<(f64, f64)> = page
+            .iter()
+            .zip(semantics)
+            .skip(index + 1)
+            .map_while(|(block, semantics)| {
+                let (x0, _, x1, _) = block.bbox.filter(|_| {
+                    !matches!(semantics.kind, BlockKind::Heading | BlockKind::Furniture)
+                })?;
+                (x0 > self.left + self.body_size * BOX_ENTRY_EM).then_some((x0, x1))
+            })
+            .collect();
+        if framed.is_empty() {
+            return false;
+        }
+        let inner_left = framed
+            .iter()
+            .map(|&(x0, _)| x0)
+            .fold(f64::INFINITY, f64::min);
+        let inner_right = framed.iter().map(|&(_, x1)| x1).fold(0.0, f64::max);
+        let (left_inset, right_inset) = (inner_left - self.left, self.right - inner_right);
+        let inset = self.body_size * BOX_MIN_INSET_EM;
+        left_inset >= inset
+            && right_inset >= inset
+            && (left_inset - right_inset).abs() <= self.body_size
     }
 }
 

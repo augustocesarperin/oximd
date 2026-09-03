@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
-use oximd_core::{Error, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord};
+use oximd_core::{
+    Error, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, run_bounded,
+};
 use oximd_document::{
     render_pdf_pages_to_png_for_ocr as render_pdf_pages_to_png_for_ocr_crate,
     render_pdf_selected_pages_to_png_for_ocr as render_pdf_selected_pages_to_png_for_ocr_crate,
@@ -10,6 +12,8 @@ use oximd_document::{
 use rayon::prelude::*;
 
 use crate::pipeline::median_size;
+
+const TESSERACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 struct TesseractWord {
     left: f64,
@@ -51,11 +55,13 @@ pub(crate) fn run_tesseract_tsv_cli(
     tessdata_dir: Option<&str>,
 ) -> Result<String, Error> {
     let args = build_tesseract_tsv_args(image_path, language, tessdata_dir);
-    let output = Command::new("tesseract")
-        .args(args)
-        .env("OMP_THREAD_LIMIT", "1")
-        .output()
-        .map_err(|err| Error::launching("tesseract", err))?;
+    let output = run_bounded(
+        Command::new("tesseract")
+            .args(args)
+            .env("OMP_THREAD_LIMIT", "1"),
+        TESSERACT_TIMEOUT,
+    )
+    .map_err(|err| Error::launching("tesseract", err))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).to_string());
     }
@@ -135,7 +141,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
     if !header.contains("text") {
         return (Vec::new(), Vec::new());
     }
-    let mut groups: HashMap<(i32, i32), Vec<TesseractWord>> = HashMap::new();
+    let mut groups: HashMap<(i32, i32, i32), Vec<TesseractWord>> = HashMap::new();
     for line in lines {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 12 {
@@ -146,12 +152,13 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
             continue;
         }
         let block_num = cols[2].parse::<i32>().unwrap_or(0);
+        let paragraph_num = cols[3].parse::<i32>().unwrap_or(0);
         let line_num = cols[4].parse::<i32>().unwrap_or(0);
         let left = cols[6].parse::<f64>().unwrap_or(0.0);
         let top = cols[7].parse::<f64>().unwrap_or(0.0);
         let height = cols[9].parse::<f64>().unwrap_or(0.0);
         groups
-            .entry((block_num, line_num))
+            .entry((block_num, paragraph_num, line_num))
             .or_default()
             .push(TesseractWord {
                 left,
@@ -163,7 +170,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
     if groups.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let mut ordered_keys: Vec<(i32, i32)> = groups.keys().copied().collect();
+    let mut ordered_keys: Vec<(i32, i32, i32)> = groups.keys().copied().collect();
     ordered_keys.sort_by(|a, b| {
         let top_a = groups
             .get(a)
@@ -182,8 +189,9 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
     let mut raw_lines = Vec::new();
     let mut line_sizes = Vec::new();
     let mut native_lines = Vec::new();
-    for (block_num, line_num) in ordered_keys {
-        let mut words = groups.remove(&(block_num, line_num)).unwrap_or_default();
+    for key in ordered_keys {
+        let block_num = key.0;
+        let mut words = groups.remove(&key).unwrap_or_default();
         if words.is_empty() {
             continue;
         }
@@ -257,6 +265,68 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TSV_HEADER: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext";
+
+    fn tsv(words: &[(u32, u32, u32, u32, u32, &str)]) -> String {
+        let mut out = String::from(TSV_HEADER);
+        out.push_str("\n2\t1\t1\t0\t0\t0\t0\t0\t600\t800\t-1\t");
+        for (index, &(block, paragraph, line, left, top, text)) in words.iter().enumerate() {
+            out.push_str(&format!(
+                "\n5\t1\t{block}\t{paragraph}\t{line}\t{}\t{left}\t{top}\t40\t12\t96\t{text}",
+                index + 1
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn tesseract_words_become_lines_in_reading_order_and_blocks() {
+        let page = tsv(&[
+            (1, 1, 1, 120, 50, "world"),
+            (1, 1, 1, 60, 50, "Hello"),
+            (1, 1, 2, 60, 70, "again"),
+            (2, 1, 1, 60, 200, "Second"),
+            (2, 1, 1, 120, 200, "block"),
+        ]);
+
+        let (blocks, sizes) = parse_tesseract_tsv_page(&page);
+
+        let texts: Vec<&str> = blocks.iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(texts, ["Hello world\nagain", "Second block"]);
+        assert_eq!(sizes, [12.0, 12.0, 12.0]);
+        assert_eq!(blocks[1].index, 1);
+    }
+
+    #[test]
+    fn two_paragraphs_of_one_block_keep_their_first_lines_apart() {
+        let page = tsv(&[
+            (1, 1, 1, 60, 50, "First"),
+            (1, 1, 1, 120, 50, "paragraph"),
+            (1, 2, 1, 60, 90, "Second"),
+            (1, 2, 1, 120, 90, "paragraph"),
+        ]);
+
+        let (blocks, _) = parse_tesseract_tsv_page(&page);
+
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].raw_lines, ["First paragraph", "Second paragraph"]);
+    }
+
+    #[test]
+    fn rows_without_words_or_without_a_header_give_no_text() {
+        assert_eq!(parse_tesseract_tsv_page("").0.len(), 0);
+        assert_eq!(
+            parse_tesseract_tsv_page("5\t1\t1\t1\t1\t1\t60\t50\t40\t12\t96\tWord")
+                .0
+                .len(),
+            0
+        );
+        let blank_words = tsv(&[(1, 1, 1, 60, 50, " "), (1, 1, 1, 90, 50, "")]);
+        assert_eq!(parse_tesseract_tsv_page(&blank_words).0.len(), 0);
+        let short_row = format!("{TSV_HEADER}\n5\t1\t1\t1\t1");
+        assert_eq!(parse_tesseract_tsv_page(&short_row).0.len(), 0);
+    }
 
     #[test]
     fn build_tesseract_tsv_args_includes_language_and_tessdata_dir() {

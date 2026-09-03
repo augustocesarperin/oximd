@@ -374,7 +374,67 @@ fn furniture_candidate(
     })
 }
 
+const ROMAN_DIGITS: [(u32, &str); 13] = [
+    (1000, "m"),
+    (900, "cm"),
+    (500, "d"),
+    (400, "cd"),
+    (100, "c"),
+    (90, "xc"),
+    (50, "l"),
+    (40, "xl"),
+    (10, "x"),
+    (9, "ix"),
+    (5, "v"),
+    (4, "iv"),
+    (1, "i"),
+];
+const MAX_ROMAN: u32 = 3999;
+
+fn roman(mut value: u32) -> String {
+    let mut out = String::new();
+    for (step, digits) in ROMAN_DIGITS {
+        while value >= step {
+            out.push_str(digits);
+            value -= step;
+        }
+    }
+    out
+}
+
+fn is_roman_numeral(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    let one_case = token == lower || token == token.to_ascii_uppercase();
+    let digit = |ch: char| match ch {
+        'i' => Some(1),
+        'v' => Some(5),
+        'x' => Some(10),
+        'l' => Some(50),
+        'c' => Some(100),
+        'd' => Some(500),
+        'm' => Some(1000),
+        _ => None,
+    };
+    let Some(values) = lower.chars().map(digit).collect::<Option<Vec<u32>>>() else {
+        return false;
+    };
+    let value: u32 = values
+        .iter()
+        .enumerate()
+        .map(|(index, &value)| match values.get(index + 1) {
+            Some(&next) if next > value => 0u32.wrapping_sub(value),
+            _ => value,
+        })
+        .fold(0u32, u32::wrapping_add);
+    one_case && !values.is_empty() && (1..=MAX_ROMAN).contains(&value) && roman(value) == lower
+}
+
 fn normalize_furniture_text(text: &str) -> String {
+    let text = text
+        .split_whitespace()
+        .map(|token| if is_roman_numeral(token) { "#" } else { token })
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut normalized = String::with_capacity(text.len());
     let mut in_digits = false;
     let mut pending_space = false;
@@ -476,6 +536,24 @@ mod running_head_tests {
             .collect();
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages[10..13]).iter().all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_front_matter_head_numbered_in_roman_is_furniture() {
+        let mut pages: Vec<StructuredPageRecord> = (0..12)
+            .map(|number| {
+                let numeral = roman(number + 14);
+                let head = match number % 2 {
+                    0 => format!("{numeral} Foreword"),
+                    _ => format!("Foreword {numeral}"),
+                };
+                page(line_block(&head, 40.0, 9.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| *marked));
+        assert!(is_roman_numeral("XXIV") && is_roman_numeral("xiv"));
+        assert!(!is_roman_numeral("iiii") && !is_roman_numeral("Mix") && !is_roman_numeral("mid"));
     }
 
     #[test]

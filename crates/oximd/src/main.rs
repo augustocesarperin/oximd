@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use clap::Parser;
 use oximd_convert::{
-    DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, cache_clear_all, cache_get_markdown,
-    cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
+    DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all,
+    cache_get_markdown, cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
     inspect_ocr_environment, inspect_path, is_markup_document,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, build_options};
@@ -17,8 +17,6 @@ use serde::Serialize;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-const CLI_CACHE_SCHEMA_VERSION: &str = "ocr-scale-v1";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -126,8 +124,8 @@ struct Args {
     /// Keep small neighbouring chunks apart
     #[arg(long = "no-chunk-merge-peers", action = clap::ArgAction::SetTrue)]
     no_chunk_merge_peers: bool,
-    /// Password of an encrypted PDF
-    #[arg(long)]
+    /// Password of an encrypted PDF (or set OXIMD_PASSWORD)
+    #[arg(long, env = "OXIMD_PASSWORD", hide_env_values = true)]
     password: Option<String>,
     /// Delete the conversion cache and exit
     #[arg(long)]
@@ -210,22 +208,34 @@ fn run() -> Result<ExitCode, String> {
 fn report_each<T: Serialize>(
     input: &Path,
     batch: bool,
-    inspect: impl Fn(&str) -> Result<T, Error>,
+    mut inspect: impl FnMut(&str) -> Result<T, Error>,
 ) -> Result<ExitCode, String> {
-    let inspect_one = |path: &Path| {
+    let mut inspect_one = |path: &Path| {
         inspect(&path.to_string_lossy()).map_err(|err| format_typed_runtime_error(path, &err))
     };
-    let json = if batch {
-        let reports = documents_in(input, &["pdf"])?
-            .iter()
-            .map(|path| inspect_one(path))
-            .collect::<Result<Vec<T>, String>>()?;
-        serde_json::to_string_pretty(&reports)
+    if !batch {
+        let json = serde_json::to_string_pretty(&inspect_one(input)?);
+        println!("{}", json.map_err(|err| err.to_string())?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut reports = Vec::new();
+    let mut failed = false;
+    for path in documents_in(input, &["pdf"])? {
+        match inspect_one(&path) {
+            Ok(report) => reports.push(report),
+            Err(message) => {
+                eprintln!("[ERROR] {message}");
+                failed = true;
+            }
+        }
+    }
+    let json = serde_json::to_string_pretty(&reports).map_err(|err| err.to_string())?;
+    println!("{json}");
+    Ok(if failed {
+        ExitCode::FAILURE
     } else {
-        serde_json::to_string_pretty(&inspect_one(input)?)
-    };
-    println!("{}", json.map_err(|err| err.to_string())?);
-    Ok(ExitCode::SUCCESS)
+        ExitCode::SUCCESS
+    })
 }
 
 fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
@@ -312,12 +322,7 @@ fn print_ocr_doctor(status: &OcrEnvironmentStatus) {
 }
 
 fn options_cache_hash(options: &Options) -> Result<String, String> {
-    Ok(format!(
-        "{}:{}:{}",
-        env!("CARGO_PKG_VERSION"),
-        CLI_CACHE_SCHEMA_VERSION,
-        options.cache_key()?
-    ))
+    Ok(format!("{}:{}", build_fingerprint(), options.cache_key()?))
 }
 
 fn output_for_single(input_path: &Path, output: Option<&str>) -> PathBuf {
@@ -382,9 +387,21 @@ fn convert_guarded(
     args: &Args,
 ) -> Result<(), Error> {
     panic::catch_unwind(AssertUnwindSafe(|| {
-        convert_one(input_path, output_path, options, args)
+        convert_one(input_path, output_path, options, args, &default_cache_dir())
     }))
     .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())))
+}
+
+fn cache_allowed(args: &Args, options: &Options) -> bool {
+    let needs_side_outputs = options.export_images
+        || options.export_json
+        || options.export_chunks
+        || options.export_audit;
+    let protected = args
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.is_empty());
+    !args.no_cache && !needs_side_outputs && !protected
 }
 
 fn convert_one(
@@ -392,26 +409,30 @@ fn convert_one(
     output_path: &Path,
     options: &Options,
     args: &Args,
+    cache_dir: &Path,
 ) -> Result<(), Error> {
     let timer = StageTimer::new(input_path);
     if !input_path.exists() {
         return Err(Error::NotFound(input_path.to_path_buf()));
     }
+    if (options.strict_quality || options.strict_embed)
+        && is_markup_document(&input_path.to_string_lossy())
+    {
+        return Err(Error::Conversion(
+            "--strict-quality and --strict-embed check PDF input only; EPUB and HTML cannot pass them"
+                .to_string(),
+        ));
+    }
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let cache_dir = default_cache_dir();
-    let needs_side_outputs = options.export_images
-        || options.export_json
-        || options.export_chunks
-        || options.export_audit;
-    let use_cache = !args.no_cache && !needs_side_outputs;
-    let options_hash = options_cache_hash(options)?;
+    let use_cache = cache_allowed(args, options);
+    let options_hash = use_cache.then(|| options_cache_hash(options)).transpose()?;
 
     if use_cache {
         let started = Instant::now();
-        let cached = cache_get_markdown(&cache_dir, input_path, Some(&options_hash))?;
+        let cached = cache_get_markdown(cache_dir, input_path, options_hash.as_deref())?;
         timer.log(
             if cached.is_some() {
                 "cache_lookup_hit"
@@ -436,14 +457,9 @@ fn convert_one(
         options.clone(),
     )?;
     timer.log("convert_path", started);
-    let pdf_only_outputs = options.export_json
-        || options.export_chunks
-        || options.export_audit
-        || options.strict_quality
-        || options.strict_embed;
-    if pdf_only_outputs && is_markup_document(&input_path.to_string_lossy()) {
+    if options.export_audit && is_markup_document(&input_path.to_string_lossy()) {
         eprintln!(
-            "[WARN] {}: JSON, chunks, the audit and the strict gates cover PDF input; only the Markdown was written",
+            "[WARN] {}: the audit covers PDF input; it was not written",
             input_path.display()
         );
     }
@@ -451,10 +467,10 @@ fn convert_one(
     if use_cache {
         let started = Instant::now();
         if let Err(err) = cache_store_markdown(
-            &cache_dir,
+            cache_dir,
             input_path,
             &markdown,
-            Some(&options_hash),
+            options_hash.as_deref(),
             DEFAULT_MAX_CACHE_SIZE_MB,
         ) {
             eprintln!(

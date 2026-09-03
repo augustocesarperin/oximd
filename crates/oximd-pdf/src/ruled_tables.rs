@@ -56,6 +56,8 @@ const MAX_FORM_LABEL_WORDS: usize = 4;
 const MIN_FORM_GUTTER_EM: f64 = 0.6;
 const INTERLOCKED_LINE_SHARE: f64 = 0.25;
 const SCRIPT_SIZE_SHARE: f64 = 0.9;
+const MAX_CENTRING_OFFSET: f64 = 0.2;
+const MAX_CELL_SIZE_DIFFERENCE: f64 = 0.05;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
@@ -295,8 +297,56 @@ fn join_stacked_tables(mut tables: Vec<NativeTable>, pieces: &[TextPiece]) -> Ve
     for table in &mut joined {
         split_merged_rows(table, &rows);
         extend_with_trailing_rows(table, &rows);
+        if table.table_type == "ruled" {
+            extend_with_header_above(table, &rows);
+        }
     }
     joined
+}
+
+fn extend_with_header_above(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
+    let Some(mut bbox) = table.bbox else {
+        return;
+    };
+    let Some(gutters) = table_gutters(table, rows) else {
+        return;
+    };
+    let mut above = rows
+        .iter()
+        .filter(|row| row_extent(row).1 <= bbox.1 + SNAP)
+        .filter(|row| {
+            row.iter()
+                .any(|piece| piece.bbox.0 < bbox.2 && bbox.0 < piece.bbox.2)
+        })
+        .rev();
+    let Some(row) = above.next() else {
+        return;
+    };
+    let (top, bottom) = row_extent(row);
+    let size = text_size(row.iter().copied()).unwrap_or_default();
+    let alone = above
+        .next()
+        .is_none_or(|earlier| top - row_extent(earlier).1 > size * MAX_ALIGNED_ROW_GAP_EM);
+    if bbox.1 - bottom > size * MAX_ALIGNED_ROW_GAP_EM || !alone {
+        return;
+    }
+    let Some(cells) = row_cells(row, bbox, &gutters) else {
+        return;
+    };
+    let mut pieces: Vec<&&TextPiece> = row.iter().filter(|piece| is_visible(piece)).collect();
+    pieces.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+    let cells_apart = pieces.windows(2).all(|pair| {
+        let gutter_between = gutters
+            .iter()
+            .any(|&gutter| pair[0].bbox.2 <= gutter && gutter <= pair[1].bbox.0);
+        !gutter_between || pair[1].bbox.0 - pair[0].bbox.2 >= size * MIN_GUTTER_EM
+    });
+    if !cells_apart || cells.iter().any(|cell| is_numeric_cell(cell)) {
+        return;
+    }
+    table.cells.insert(0, cells);
+    bbox.1 = top;
+    table.bbox = Some(bbox);
 }
 
 fn split_merged_rows(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
@@ -983,7 +1033,23 @@ fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p
 }
 
 fn centered_between(above: &[&TextPiece], middle: &[&TextPiece], below: &[&TextPiece]) -> bool {
-    interlocks(above, middle)
+    let middle_of = |line: &[&TextPiece]| {
+        let (top, bottom) = row_extent(line);
+        (top + bottom) / 2.0
+    };
+    let height = middle
+        .iter()
+        .map(|piece| piece.bbox.3 - piece.bbox.1)
+        .fold(0.0, f64::max);
+    let midway = (middle_of(above) + middle_of(below)) / 2.0;
+    let size_of = |line: &[&TextPiece]| line.iter().map(|piece| piece.size).fold(0.0, f64::max);
+    let same_size = |line: &[&TextPiece]| {
+        (size_of(line) - size_of(middle)).abs() <= size_of(middle) * MAX_CELL_SIZE_DIFFERENCE
+    };
+    same_size(above)
+        && same_size(below)
+        && (middle_of(middle) - midway).abs() <= height * MAX_CENTRING_OFFSET
+        && interlocks(above, middle)
         && interlocks(middle, below)
         && shares_columns(above, below)
         && !shares_columns(above, middle)
@@ -2133,6 +2199,23 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_margin_note_between_two_body_lines_stays_apart() {
+        let mut note = piece("See also", 20.0, 106.0);
+        note.bbox.3 = note.bbox.1 + 8.0;
+        note.size = 8.0;
+        let pieces = vec![
+            piece("The cache keeps", 150.0, 100.0),
+            note,
+            piece("recent entries", 150.0, 111.0),
+        ];
+
+        assert_eq!(
+            row_texts(&pieces),
+            vec!["The cache keeps", "See also", "recent entries"]
+        );
+    }
+
+    #[test]
     fn labels_at_staggered_heights_in_separate_columns_stay_apart() {
         let pieces = vec![
             piece("59", 52.0, 100.0),
@@ -2170,6 +2253,69 @@ mod tests {
         extend_with_trailing_rows(&mut table, &rows);
 
         assert_eq!(table.cells.len(), 2);
+    }
+
+    fn ruled_body(pieces: &mut Vec<TextPiece<'static>>) -> NativeTable {
+        for (y, cells) in [
+            (100.0, ["North", "Calm", "Wet"]),
+            (114.0, ["South", "Dry", "Cold"]),
+            (128.0, ["West", "Mild", "Warm"]),
+        ] {
+            for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+                pieces.push(piece(cell, x, y));
+            }
+        }
+        NativeTable {
+            bbox: Some((50.0, 98.0, 300.0, 140.0)),
+            cells: vec![
+                vec!["North".into(), "Calm".into(), "Wet".into()],
+                vec!["South".into(), "Dry".into(), "Cold".into()],
+                vec!["West".into(), "Mild".into(), "Warm".into()],
+            ],
+            score: 1.0,
+            table_type: "ruled",
+        }
+    }
+
+    #[test]
+    fn column_titles_just_above_a_ruled_grid_head_it() {
+        let mut pieces = vec![piece("Morning", 150.0, 84.0), piece("Evening", 250.0, 84.0)];
+        let mut table = ruled_body(&mut pieces);
+        let rows = text_rows(pieces.iter().collect());
+
+        extend_with_header_above(&mut table, &rows);
+
+        assert_eq!(table.cells[0], vec!["", "Morning", "Evening"]);
+        assert_eq!(table.cells.len(), 4);
+    }
+
+    #[test]
+    fn a_caption_whose_last_word_passes_a_gutter_does_not_head_the_grid() {
+        let mut pieces = vec![
+            piece("A caption of the", 126.0, 84.0),
+            piece("kinds", 212.0, 84.0),
+        ];
+        let mut table = ruled_body(&mut pieces);
+        let rows = text_rows(pieces.iter().collect());
+
+        extend_with_header_above(&mut table, &rows);
+
+        assert_eq!(table.cells.len(), 3);
+    }
+
+    #[test]
+    fn the_last_line_of_a_paragraph_above_a_ruled_grid_stays_out() {
+        let mut pieces = vec![
+            piece("The readings below were", 52.0, 70.0),
+            piece("taken at", 150.0, 84.0),
+            piece("dawn", 250.0, 84.0),
+        ];
+        let mut table = ruled_body(&mut pieces);
+        let rows = text_rows(pieces.iter().collect());
+
+        extend_with_header_above(&mut table, &rows);
+
+        assert_eq!(table.cells.len(), 3);
     }
 
     #[test]

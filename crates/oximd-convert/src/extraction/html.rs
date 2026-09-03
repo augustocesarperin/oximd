@@ -77,7 +77,11 @@ pub fn convert_html_to_markdown(
             .trim_start_matches('\u{feff}')
             .trim_start()
             .starts_with("<?xml");
-    let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let base = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = fs::canonicalize(base).ok();
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -89,13 +93,22 @@ pub fn convert_html_to_markdown(
             return None;
         }
         let file = resource_path("", reference)?;
-        assets.save(&file, || fs::read(base.join(&file)).ok())
+        let root = root.as_deref()?;
+        assets.save(&file, || read_within(root, &file))
     };
     let markdown = page_markdown(&source, xhtml, &name, &mut images);
     if markdown.trim().is_empty() {
         return Err("HTML document contained no convertible content.".into());
     }
     Ok(markdown)
+}
+
+fn read_within(root: &Path, file: &str) -> Option<Vec<u8>> {
+    let target = fs::canonicalize(root.join(file)).ok()?;
+    target
+        .starts_with(root)
+        .then(|| fs::read(target).ok())
+        .flatten()
 }
 
 const MIN_GENERIC_ALT_USES: usize = 3;
@@ -333,7 +346,16 @@ impl<'d> Converter<'d, '_> {
                 self.inline.space();
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                self.heading(id, usize::from(name.as_bytes()[1] - b'0'))
+                let tagged = usize::from(name.as_bytes()[1] - b'0');
+                let dom = self.dom;
+                let nesting = dom
+                    .ancestors(id)
+                    .filter(|&node| {
+                        dom.element(node)
+                            .is_some_and(|el| matches!(el.name(), "section" | "article"))
+                    })
+                    .count();
+                self.heading(id, tagged.max(nesting).min(6))
             }
             "ul" | "ol" | "menu" | "dir" => self.list(id, el, name == "ol"),
             "dl" => self.definitions(id),
@@ -1484,8 +1506,8 @@ impl Assets {
             .unwrap_or("output");
         let dir_name = format!("{stem}_assets");
         let dir = output.with_file_name(&dir_name);
-        if enabled && dir.is_dir() {
-            let _ = fs::remove_dir_all(&dir);
+        if enabled {
+            remove_written_assets(&dir);
         }
         Self {
             dir,
@@ -1519,6 +1541,22 @@ impl Assets {
         let link = format!("{}/{name}", self.dir_name);
         self.written.insert(key.to_string(), link.clone());
         Some(link)
+    }
+}
+
+fn remove_written_assets(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let numbered = name.len() > 4
+            && name.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+            && name.as_bytes()[3] == b'_';
+        if numbered && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -1609,6 +1647,23 @@ fn percent_decode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_take_their_level_from_nested_sections() {
+        let md = markdown(
+            "<section><h1>Chapter</h1><p>Intro.</p><section><h1>Part</h1><p>Body.</p><section><h2>Detail</h2><p>More.</p></section></section></section>",
+        );
+        let headings: Vec<&str> = md.lines().filter(|line| line.starts_with('#')).collect();
+        assert_eq!(headings, vec!["# Chapter", "## Part", "### Detail"]);
+    }
+
+    #[test]
+    fn a_page_with_one_section_keeps_its_heading_tags() {
+        let md =
+            markdown("<section><h1>Title</h1><p>Intro.</p><h2>Topic</h2><p>Body.</p></section>");
+        let headings: Vec<&str> = md.lines().filter(|line| line.starts_with('#')).collect();
+        assert_eq!(headings, vec!["# Title", "## Topic"]);
+    }
 
     fn markdown(source: &str) -> String {
         page_markdown(source, false, "page.html", &mut |_| None)
@@ -1825,6 +1880,55 @@ mod tests {
             md,
             "first\n\\- second\n\nHTTP\n: A protocol.\n\nmain.rs\n\n```\nfn main() {}\n```\n\n> Quoted\n>\n> twice\n\n---\n\nx^2"
         );
+    }
+
+    #[test]
+    fn images_outside_the_page_folder_are_never_copied() {
+        let top = std::env::temp_dir().join(format!("tp_html_outside_{}", std::process::id()));
+        let dir = top.join("site");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(top.join("secret.png"), b"secret").unwrap();
+        fs::write(dir.join("inside.png"), b"png").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(top.join("secret.png"), dir.join("link.png")).unwrap();
+        let absolute = top.join("secret.png");
+        let input = dir.join("page.html");
+        fs::write(
+            &input,
+            format!(
+                r#"<p><img src="../secret.png" alt="Up"><img src="{}" alt="Absolute"><img src="link.png" alt="Link"><img src="inside.png" alt="Here"></p>"#,
+                absolute.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let output = dir.join("page.md");
+        convert_html_to_markdown(input.to_str().unwrap(), output.to_str().unwrap(), true).unwrap();
+        let mut copied: Vec<String> = fs::read_dir(dir.join("page_assets"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        copied.sort();
+        let _ = fs::remove_dir_all(&top);
+        assert_eq!(copied, vec!["001_inside.png"]);
+    }
+
+    #[test]
+    fn exporting_again_keeps_files_the_program_did_not_write() {
+        let dir = std::env::temp_dir().join(format!("tp_html_keep_{}", std::process::id()));
+        fs::create_dir_all(dir.join("page_assets")).unwrap();
+        fs::write(dir.join("page_assets").join("notes.txt"), b"mine").unwrap();
+        fs::write(dir.join("page_assets").join("007_old.png"), b"old").unwrap();
+        fs::write(dir.join("fig.png"), b"png").unwrap();
+        let input = dir.join("page.html");
+        fs::write(&input, r#"<p>See <img src="fig.png" alt="Fig"></p>"#).unwrap();
+        let output = dir.join("page.md");
+        convert_html_to_markdown(input.to_str().unwrap(), output.to_str().unwrap(), true).unwrap();
+        let assets = dir.join("page_assets");
+        let kept = assets.join("notes.txt").exists();
+        let stale = assets.join("007_old.png").exists();
+        let fresh = assets.join("001_fig.png").exists();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(kept && !stale && fresh);
     }
 
     #[test]

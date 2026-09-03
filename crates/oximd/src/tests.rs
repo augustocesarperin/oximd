@@ -25,6 +25,37 @@ fn base_args() -> Args {
 }
 
 #[test]
+fn a_conversion_with_a_password_never_uses_the_cache() {
+    let options = Options::default();
+    let mut args = base_args();
+    assert!(cache_allowed(&args, &options));
+    args.password = Some("secret".to_string());
+    assert!(!cache_allowed(&args, &options));
+}
+
+#[test]
+fn strict_gates_refuse_markup_instead_of_passing_it() {
+    let dir = temp_output_dir("oximd_strict_markup");
+    let input = dir.join("page.html");
+    fs::write(
+        &input,
+        "<html><body><h1>Title</h1><p>Some text here.</p></body></html>",
+    )
+    .unwrap();
+    let output = dir.join("page.md");
+    let mut args = base_args();
+    args.no_cache = true;
+    let mut options = build_cli_options(&args).unwrap();
+    options.strict_quality = true;
+    let refused = convert_one(&input, &output, &options, &args, &dir.join("cache"));
+    options.strict_quality = false;
+    let converted = convert_one(&input, &output, &options, &args, &dir.join("cache"));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(matches!(refused, Err(Error::Conversion(_))));
+    assert!(converted.is_ok());
+}
+
+#[test]
 fn output_defaults_to_pdf_stem() {
     let path = PathBuf::from("sample.pdf");
     assert_eq!(output_for_single(&path, None), PathBuf::from("sample.md"));
@@ -171,7 +202,7 @@ fn convert_one_writes_markdown_via_service_runtime() {
         ..base_args()
     };
 
-    convert_one(&input, &output, &options, &args).expect("convert one");
+    convert_one(&input, &output, &options, &args, &dir.join("cache")).expect("convert one");
     let markdown = fs::read_to_string(&output).expect("markdown");
     assert!(!markdown.trim().is_empty());
     assert!(markdown.contains("Dummy"));
@@ -198,7 +229,7 @@ fn convert_one_writes_structured_json_and_chunks() {
         ..base_args()
     };
 
-    convert_one(&input, &output, &options, &args).expect("convert one");
+    convert_one(&input, &output, &options, &args, &dir.join("cache")).expect("convert one");
     assert!(output.exists());
     assert!(dir.join("dummy.structured.json").exists());
     assert!(dir.join("dummy.chunks.json").exists());
@@ -232,7 +263,7 @@ fn convert_one_writes_ai_rag_chunk_payload() {
         ..base_args()
     };
 
-    convert_one(&input, &output, &options, &args).expect("convert one");
+    convert_one(&input, &output, &options, &args, &dir.join("cache")).expect("convert one");
     let chunks_text = fs::read_to_string(dir.join("dummy.chunks.json")).expect("chunks");
     let audit_text = fs::read_to_string(dir.join("dummy.audit.json")).expect("audit");
     assert!(chunks_text.contains("\"schema_version\":\"oximd.ai_rag.v2\""));
@@ -311,4 +342,127 @@ fn args_parse_tesseract_language_options() {
     assert_eq!(parsed.ocr_backend, "tesseract");
     assert_eq!(parsed.ocr_language.as_deref(), Some("chi_sim+eng"));
     assert_eq!(parsed.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
+}
+
+#[test]
+fn a_cached_conversion_is_served_until_the_options_change() {
+    let input = fixture_path("dummy.pdf");
+    let dir = temp_output_dir("oximd_cli_cache");
+    let cache = dir.join("cache");
+    let output = dir.join("dummy.md");
+    let args = base_args();
+    let options = build_cli_options(&args).expect("options");
+    let hash = options_cache_hash(&options).expect("hash");
+    cache_store_markdown(
+        &cache,
+        &input,
+        "from the cache\n",
+        Some(&hash),
+        DEFAULT_MAX_CACHE_SIZE_MB,
+    )
+    .expect("store");
+
+    convert_one(&input, &output, &options, &args, &cache).expect("cached");
+    let served = fs::read_to_string(&output).expect("served");
+    let mut paged = options.clone();
+    paged.insert_page_breaks = true;
+    convert_one(&input, &output, &paged, &args, &cache).expect("other options");
+    let reconverted = fs::read_to_string(&output).expect("reconverted");
+    let uncached = Args {
+        no_cache: true,
+        ..base_args()
+    };
+    convert_one(&input, &output, &options, &uncached, &cache).expect("no cache");
+    let bypassed = fs::read_to_string(&output).expect("bypassed");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(served, "from the cache\n");
+    assert!(reconverted.contains("Dummy"), "{reconverted}");
+    assert!(bypassed.contains("Dummy"), "{bypassed}");
+}
+
+#[test]
+fn a_batch_with_a_broken_file_fails_but_converts_the_rest() {
+    let dir = temp_output_dir("oximd_cli_batch_exit");
+    fs::copy(fixture_path("dummy.pdf"), dir.join("good.pdf")).expect("copy");
+    fs::write(dir.join("broken.pdf"), b"%PDF-1.4 not a document at all").expect("write");
+    let args = Args {
+        batch: true,
+        no_cache: true,
+        ..base_args()
+    };
+    let options = build_cli_options(&args).expect("options");
+
+    let with_broken = run_batch(&dir, None, &options, &args).expect("batch");
+    let good = fs::read_to_string(dir.join("good.md")).unwrap_or_default();
+    fs::remove_file(dir.join("broken.pdf")).expect("remove");
+    let all_good = run_batch(&dir, None, &options, &args).expect("batch");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(with_broken, ExitCode::FAILURE);
+    assert!(good.contains("Dummy"), "{good}");
+    assert_eq!(all_good, ExitCode::SUCCESS);
+}
+
+#[test]
+fn a_missing_input_is_reported_as_not_found() {
+    let dir = temp_output_dir("oximd_cli_missing");
+    let input = dir.join("absent.pdf");
+    let args = Args {
+        no_cache: true,
+        ..base_args()
+    };
+
+    let result = convert_one(
+        &input,
+        &dir.join("absent.md"),
+        &Options::default(),
+        &args,
+        &dir.join("cache"),
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    let Err(err) = result else {
+        panic!("a missing file converted");
+    };
+    assert!(matches!(err, Error::NotFound(_)));
+    assert!(format_typed_runtime_error(&input, &err).contains("absent.pdf"));
+}
+
+#[test]
+fn the_cache_key_names_the_build_that_made_the_entry() {
+    let options = build_cli_options(&base_args()).expect("options");
+    let hash = options_cache_hash(&options).expect("hash");
+
+    assert!(hash.starts_with(&build_fingerprint()), "{hash}");
+    assert_ne!(
+        hash,
+        options_cache_hash(&Options {
+            insert_page_breaks: true,
+            ..options.clone()
+        })
+        .expect("hash")
+    );
+}
+
+#[test]
+fn a_batch_audit_reports_every_file_and_fails_if_one_cannot_be_read() {
+    let dir = temp_output_dir("oximd_cli_batch_audit");
+    fs::copy(fixture_path("dummy.pdf"), dir.join("good.pdf")).expect("copy");
+    fs::write(dir.join("broken.pdf"), b"%PDF-1.4 not a document at all").expect("write");
+    let mut seen = Vec::new();
+
+    let code = report_each(&dir, true, |path| {
+        seen.push(
+            Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        inspect_path(path, None, AUDIT_SAMPLE_PAGES)
+    });
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(seen, ["broken.pdf", "good.pdf"]);
+    assert_eq!(code, Ok(ExitCode::FAILURE));
 }

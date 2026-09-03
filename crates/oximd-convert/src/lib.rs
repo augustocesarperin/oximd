@@ -1,12 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use oximd_cache as cache;
 pub use oximd_core::Error;
 use oximd_core::{
     ConvertPaths, ConvertRequest, DocumentAudit, DocumentInfo, Options, PdfAnalysis, ReadRequest,
+    run_bounded,
 };
 use oximd_document as pdf;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub mod extraction;
 mod pipeline;
@@ -146,6 +150,17 @@ pub fn cache_clear_all(cache_dir: &Path) -> Result<(), Error> {
     Ok(cache::cache_clear_all(cache_dir)?)
 }
 
+pub fn build_fingerprint() -> String {
+    static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FINGERPRINT
+        .get_or_init(|| {
+            std::env::current_exe()
+                .and_then(|program| cache::hash_file_full(&program))
+                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string())
+        })
+        .clone()
+}
+
 pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
     let tesseract_backend = inspect_tesseract_backend();
 
@@ -157,7 +172,7 @@ pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
 }
 
 fn inspect_tesseract_backend() -> OcrBackendStatus {
-    match Command::new("tesseract").arg("--version").output() {
+    match run_bounded(Command::new("tesseract").arg("--version"), PROBE_TIMEOUT) {
         Ok(output) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -201,7 +216,8 @@ fn inspect_tesseract_backend() -> OcrBackendStatus {
 }
 
 fn inspect_tesseract_languages() -> Vec<String> {
-    let Ok(output) = Command::new("tesseract").arg("--list-langs").output() else {
+    let Ok(output) = run_bounded(Command::new("tesseract").arg("--list-langs"), PROBE_TIMEOUT)
+    else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -367,6 +383,17 @@ mod tests {
     use super::*;
     use oximd_core::{PageAudit, TextSpacingAudit};
     use std::path::Path;
+
+    #[test]
+    fn the_build_fingerprint_is_the_hash_of_the_running_program() {
+        let program = std::env::current_exe().expect("test program");
+
+        assert_eq!(
+            build_fingerprint(),
+            cache::hash_file_full(&program).expect("hash")
+        );
+        assert_eq!(build_fingerprint(), build_fingerprint());
+    }
 
     #[test]
     fn default_cache_dir_ends_with_oximd_cache() {

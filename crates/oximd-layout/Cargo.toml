@@ -2,6 +2,7 @@
 name = "oximd-layout"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "XY-cut reading order for OxiMD"
 publish = false

@@ -41,11 +41,7 @@ pub(super) fn apply_tagged_heading_roles(
                 && block_semantics.kind == BlockKind::Heading
                 && !anchored_to_bookmark
             {
-                block_semantics.kind = BlockKind::Paragraph;
-                block_semantics.heading_level = None;
-                block_semantics.heading_text = None;
-                block_semantics.heading_line_count = 0;
-                block_semantics.heading_source = None;
+                *block_semantics = BlockSemanticsNative::default();
             }
         }
     }

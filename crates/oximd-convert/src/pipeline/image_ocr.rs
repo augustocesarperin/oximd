@@ -121,11 +121,7 @@ pub(super) fn keep_figure_text_out_of_headings(
     for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         for (block, semantics) in page.iter().zip(semantics.iter_mut()) {
             if is_figure_text(block) && semantics.kind == BlockKind::Heading {
-                semantics.kind = BlockKind::Paragraph;
-                semantics.heading_level = None;
-                semantics.heading_text = None;
-                semantics.heading_line_count = 0;
-                semantics.heading_source = None;
+                *semantics = BlockSemanticsNative::default();
             }
         }
     }

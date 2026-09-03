@@ -123,7 +123,7 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
         return Some(AdjacentFragmentMergeKind::Continuation);
     }
     if vertical_gap <= standard_gap_limit
-        && should_merge_prose_fragments(left, right, left_lines.as_slice(), right_lines.as_slice())
+        && should_merge_prose_fragments(left_lines.as_slice(), right_lines.as_slice())
     {
         return Some(AdjacentFragmentMergeKind::Prose);
     }
@@ -948,8 +948,6 @@ fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
 }
 
 pub(in crate::pipeline) fn should_merge_prose_fragments(
-    _left: &StructuredBlockRecord,
-    _right: &StructuredBlockRecord,
     left_lines: &[String],
     right_lines: &[String],
 ) -> bool {

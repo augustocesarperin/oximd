@@ -865,7 +865,6 @@ mod tests {
 
     fn page_of_lines(lines: &[&str]) -> StructuredPageRecord {
         vec![StructuredBlockRecord {
-            index: 0,
             text: lines.join(
                 "
 ",
@@ -882,10 +881,7 @@ mod tests {
                 })
                 .collect(),
             bbox: Some((72.0, 72.0, 520.0, 400.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }]
     }
 

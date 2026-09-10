@@ -130,10 +130,7 @@ fn split_block_lines(
         line_sizes,
         lines,
         bbox: body.bbox,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     };
     body.text = body.raw_lines.join(
         "

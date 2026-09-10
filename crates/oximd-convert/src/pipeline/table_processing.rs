@@ -472,7 +472,7 @@ pub(super) fn detect_loose_token_table_grid(lines: &[&str]) -> Option<Vec<Vec<St
         )?);
     }
 
-    if tableish_rows * 2 < lines.len() - 1 {
+    if tableish_rows * 2 < lines.len() - 1 || !has_a_column_of_figures(&rows[1..], column_count) {
         return None;
     }
 
@@ -658,6 +658,19 @@ pub(super) fn looks_like_loose_table_header_token(token: &str) -> bool {
         && !trimmed
             .chars()
             .any(|ch| matches!(ch, '.' | ',' | ';' | '(' | ')'))
+}
+
+fn has_a_column_of_figures(data_rows: &[Vec<String>], column_count: usize) -> bool {
+    (0..column_count).any(|column| {
+        let figures = data_rows
+            .iter()
+            .filter(|row| {
+                row.get(column)
+                    .is_some_and(|cell| cell.chars().any(|ch| ch.is_ascii_digit()))
+            })
+            .count();
+        figures * 4 >= data_rows.len() * 3
+    })
 }
 
 pub(super) fn looks_like_loose_table_data_row(tokens: &[&str]) -> bool {
@@ -884,7 +897,7 @@ pub(super) fn gap_table_rows_are_plausible(rows: &[Vec<String>]) -> bool {
                 }
                 row_text.push_str(cell);
             }
-            if detect_math_signal_crate(row_text.as_str())
+            if detect_math_signal(row_text.as_str())
                 && (contains_explicit_latex(row_text.as_str())
                     || math_density(row_text.as_str()) >= 0.28
                     || row_text.contains('(')
@@ -993,8 +1006,7 @@ fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         })
         .collect();
     block.line_sizes = vec![default_size; lines.len()];

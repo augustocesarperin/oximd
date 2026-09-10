@@ -79,25 +79,9 @@ pub(super) fn page_looks_multi_column_for_routing(page: &[StructuredBlockRecord]
 }
 
 pub(super) fn block_is_codeish_for_routing(block: &StructuredBlockRecord) -> bool {
-    if block.table_grid.is_some() {
-        return false;
-    }
-    let lines: Vec<String> = if block.raw_lines.is_empty() {
-        block
-            .text
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect()
-    } else {
-        block.raw_lines.clone()
-    };
-    if lines.is_empty() {
-        return false;
-    }
-    let stats = block_code_fragment_stats(block, lines.as_slice(), block_monospace_ratio(block));
-    stats.is_codeish() && !stats.is_obviously_prose()
+    block.table_grid.is_none()
+        && block_code_stats(block)
+            .is_some_and(|stats| stats.is_codeish() && !stats.is_obviously_prose())
 }
 
 pub(super) fn classify_document_routing_records(

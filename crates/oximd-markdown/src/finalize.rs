@@ -115,7 +115,6 @@ pub fn finalize_markdown_output_with_options(
         polished
     };
     let normalized = normalized.trim().to_string();
-    let normalized = merge_adjacent_markdown_heading_label_runs(&normalized);
     normalize_markdown_heading_lines(&normalized)
         .trim()
         .to_string()

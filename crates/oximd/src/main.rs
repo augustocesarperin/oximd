@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use clap::Parser;
 use oximd_convert::{
     DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all,
     cache_get_markdown, cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
-    inspect_ocr_environment, inspect_path, is_markup_document,
+    inspect_ocr_environment, inspect_path, is_markup_document, markdown_output_paths,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, build_options};
 use rayon::prelude::*;
@@ -329,31 +329,6 @@ fn output_for_single(input_path: &Path, output: Option<&str>) -> PathBuf {
     output.map_or_else(|| input_path.with_extension("md"), PathBuf::from)
 }
 
-fn batch_output_paths(inputs: &[PathBuf], output_dir: &Path) -> Vec<PathBuf> {
-    let stem_key = |input: &PathBuf| {
-        input
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase()
-    };
-    let mut stem_counts: HashMap<String, usize> = HashMap::new();
-    for input in inputs {
-        *stem_counts.entry(stem_key(input)).or_default() += 1;
-    }
-    inputs
-        .iter()
-        .map(|input| {
-            let name = if stem_counts[&stem_key(input)] > 1 {
-                input.file_name()
-            } else {
-                input.file_stem()
-            };
-            output_dir.join(format!("{}.md", name.unwrap_or_default().to_string_lossy()))
-        })
-        .collect()
-}
-
 fn format_typed_runtime_error(path: &Path, err: &Error) -> String {
     format!("[{}] {}: {err}", err.kind(), path.display())
 }
@@ -527,7 +502,7 @@ fn run_batch(
     fs::create_dir_all(&output_dir).map_err(|err| err.to_string())?;
     let jobs: Vec<(&PathBuf, PathBuf)> = inputs
         .iter()
-        .zip(batch_output_paths(&inputs, &output_dir))
+        .zip(markdown_output_paths(&inputs, Some(&output_dir)))
         .collect();
 
     let convert = |(input, output): &(&PathBuf, PathBuf)| {

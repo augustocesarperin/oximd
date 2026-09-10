@@ -98,7 +98,9 @@ pub fn convert_epub_to_markdown(
     toc_titles(&doc.toc, 1, &mut titles);
     let mut assets = Assets::new(output_md, export_images);
     let mut notes = Notes::default();
-    let mut markdown = front_matter(&doc);
+    let (book_title, front) = front_matter(&doc);
+    let mut markdown = String::new();
+    let mut first_heading: Option<String> = None;
     let mut chapters = 0usize;
 
     let documents: Vec<(String, String)> = spine
@@ -167,6 +169,12 @@ pub fn convert_epub_to_markdown(
                 },
             );
         }
+        if first_heading.is_none() {
+            first_heading = blocks.iter().find_map(|block| match block {
+                Block::Heading { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+        }
         markdown.push_str(&render_blocks(&blocks));
         markdown.push_str("\n\n");
         chapters += 1;
@@ -174,6 +182,22 @@ pub fn convert_epub_to_markdown(
 
     if chapters == 0 {
         return Err("EPUB spine contained no convertible XHTML chapters.".into());
+    }
+    let same_title = |a: &str, b: &str| {
+        let key = |text: &str| {
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        key(a) == key(b)
+    };
+    let titled_by_the_book = book_title
+        .as_deref()
+        .zip(first_heading.as_deref())
+        .is_some_and(|(title, heading)| same_title(title, heading));
+    if !titled_by_the_book {
+        markdown.insert_str(0, &front);
     }
     Ok(markdown.trim_end().to_string())
 }
@@ -183,19 +207,20 @@ fn parse_chapter<R: Read + Seek>(doc: &mut EpubDoc<R>, id: &str) -> Option<dom::
         .map(|(content, _)| dom::parse(&content, true))
 }
 
-fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> String {
+fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> (Option<String>, String) {
     let field = |name: &str| {
         doc.mdata(name)
             .map(|item| item.value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
     let Some(title) = field("title") else {
-        return String::new();
+        return (None, String::new());
     };
-    match field("creator") {
+    let front = match field("creator") {
         Some(author) => format!("# {title}\n\n*{author}*\n\n"),
         None => format!("# {title}\n\n"),
-    }
+    };
+    (Some(title), front)
 }
 
 fn book_style<R: Read + Seek>(doc: &mut EpubDoc<R>) -> Stylesheet {
@@ -325,6 +350,33 @@ mod tests {
         assert_eq!(
             md,
             "# Sample Book\n\n# Chapter One\n\nOpening words[^1].\n- first point\n- second point\n\n# Chapter Two\n\nUse `cargo build` here.\n\n```\nlet x = 1;\nlet y = 2;\n```\n\n| Name | Qty |\n| --- | --- |\n| Apple | 3 |\n\n[^1]: The note."
+        );
+    }
+
+    #[test]
+    fn a_title_page_that_repeats_the_book_title_is_not_preceded_by_it() {
+        let dir = std::env::temp_dir().join(format!("tp_epub_title_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("titled.epub");
+        write_epub(
+            &book,
+            &[
+                ("Sample Book", "<p>A short subtitle.</p>"),
+                ("Chapter One", "<p>Opening words.</p>"),
+            ],
+        );
+
+        let md = convert_epub_to_markdown(
+            book.to_str().unwrap(),
+            dir.join("titled.md").to_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            md,
+            "# Sample Book\n\nA short subtitle.\n\n# Chapter One\n\nOpening words."
         );
     }
 

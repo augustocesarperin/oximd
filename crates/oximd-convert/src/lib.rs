@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -144,6 +145,44 @@ pub fn cache_store_markdown(
         options_hash,
         max_cache_size_mb,
     )?)
+}
+
+pub fn markdown_output_paths(inputs: &[PathBuf], output_dir: Option<&Path>) -> Vec<PathBuf> {
+    let folder = |input: &PathBuf| match output_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => input.parent().map(Path::to_path_buf).unwrap_or_default(),
+    };
+    let lowercase =
+        |name: Option<&std::ffi::OsStr>| name.unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut stems: HashMap<(PathBuf, String), usize> = HashMap::new();
+    for input in inputs {
+        *stems
+            .entry((folder(input), lowercase(input.file_stem())))
+            .or_default() += 1;
+    }
+    let mut taken: HashMap<(PathBuf, String), usize> = HashMap::new();
+    inputs
+        .iter()
+        .map(|input| {
+            let dir = folder(input);
+            let name = if stems[&(dir.clone(), lowercase(input.file_stem()))] > 1 {
+                input.file_name()
+            } else {
+                input.file_stem()
+            }
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+            let seen = taken.entry((dir.clone(), name.to_lowercase())).or_default();
+            *seen += 1;
+            let name = if *seen > 1 {
+                format!("{name}-{seen}")
+            } else {
+                name
+            };
+            dir.join(format!("{name}.md"))
+        })
+        .collect()
 }
 
 pub fn cache_clear_all(cache_dir: &Path) -> Result<(), Error> {
@@ -295,11 +334,19 @@ pub fn benchmark_profile_document_phases_for_perf(
     pipeline::benchmark_profile_document_phases(input_pdf, pdf_password, options)
 }
 
-#[doc(hidden)]
 fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
+    home_from(std::env::var_os("USERPROFILE"), std::env::var_os("HOME"))
+}
+
+fn home_from(
+    user_profile: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    [user_profile, home]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
 }
 
 fn attach_audit(info: &mut DocumentInfo, mut audit: DocumentAudit) {
@@ -393,6 +440,51 @@ mod tests {
             cache::hash_file_full(&program).expect("hash")
         );
         assert_eq!(build_fingerprint(), build_fingerprint());
+    }
+
+    #[test]
+    fn an_empty_home_variable_does_not_count_as_a_home() {
+        let set = |value: &str| Some(std::ffi::OsString::from(value));
+
+        assert_eq!(
+            home_from(set(""), set("/home/reader")),
+            Some(PathBuf::from("/home/reader"))
+        );
+        assert_eq!(
+            home_from(set("C:\\Users\\reader"), set("/home/reader")),
+            Some(PathBuf::from("C:\\Users\\reader"))
+        );
+        assert_eq!(home_from(set(""), set("")), None);
+        assert_eq!(home_from(None, None), None);
+    }
+
+    #[test]
+    fn documents_sharing_a_name_get_markdown_files_that_do_not_collide() {
+        let inputs: Vec<PathBuf> = ["books/a.pdf", "books/a.epub", "books/b.pdf", "notes/b.pdf"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+
+        assert_eq!(
+            markdown_output_paths(&inputs, Some(Path::new("out"))),
+            [
+                "out/a.pdf.md",
+                "out/a.epub.md",
+                "out/b.pdf.md",
+                "out/b.pdf-2.md"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            markdown_output_paths(&inputs, None),
+            [
+                "books/a.pdf.md",
+                "books/a.epub.md",
+                "books/b.md",
+                "notes/b.md"
+            ]
+            .map(PathBuf::from)
+        );
     }
 
     #[test]

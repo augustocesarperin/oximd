@@ -1020,29 +1020,66 @@ pub(in crate::pipeline) fn demote_callout_labels_native(
         .filter(|(_, semantics)| semantics.kind == BlockKind::Heading)
         .map(|(block, _)| largest_size(block))
         .fold(0.0, f64::max);
-    for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
+    let mut labels: Vec<(usize, usize, Option<String>)> = Vec::new();
+    for (page_index, (page, semantics)) in pages.iter().zip(all_page_semantics.iter()).enumerate() {
         let Some(column) = TextColumn::measure(page) else {
             continue;
         };
-        let labels: Vec<usize> = (0..page.len())
-            .filter(|&index| {
-                let candidate = &semantics[index];
-                let text = candidate
-                    .heading_text
-                    .as_deref()
-                    .unwrap_or(page[index].text.as_str());
-                candidate.kind == BlockKind::Heading
-                    && candidate.heading_source != Some("outline")
-                    && numbered_heading_depth_native(text).is_none()
-                    && (column.sets_beside(&page[index])
-                        || (largest_size(&page[index]) < largest_heading
-                            && column.titles_a_box(page, semantics, index)))
-            })
-            .collect();
-        for index in labels {
-            semantics[index] = BlockSemanticsNative::default();
+        for (index, (block, candidate)) in page.iter().zip(semantics).enumerate() {
+            let text = candidate
+                .heading_text
+                .as_deref()
+                .unwrap_or(block.text.as_str());
+            if candidate.kind != BlockKind::Heading
+                || candidate.heading_source == Some("outline")
+                || numbered_heading_depth_native(text).is_some()
+            {
+                continue;
+            }
+            if column.sets_beside(block) {
+                labels.push((
+                    page_index,
+                    index,
+                    Some(normalize_spaces(text).to_lowercase()),
+                ));
+            } else if largest_size(block) < largest_heading
+                && column.titles_a_box(page, semantics, index)
+            {
+                labels.push((page_index, index, None));
+            }
         }
     }
+    let mut pages_of: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (page_index, _, side) in &labels {
+        if let Some(text) = side {
+            pages_of.entry(text).or_default().push(*page_index);
+        }
+    }
+    let running: std::collections::HashSet<&str> = pages_of
+        .into_iter()
+        .filter(|(_, pages)| runs_page_after_page(pages))
+        .map(|(text, _)| text)
+        .collect();
+    for (page_index, index, side) in &labels {
+        let furniture = side.as_deref().is_some_and(|text| running.contains(text));
+        all_page_semantics[*page_index][*index] = BlockSemanticsNative {
+            kind: if furniture {
+                BlockKind::Furniture
+            } else {
+                BlockKind::Paragraph
+            },
+            ..BlockSemanticsNative::default()
+        };
+    }
+}
+
+const MIN_RUNNING_TITLE_PAGES: usize = 3;
+
+fn runs_page_after_page(pages: &[usize]) -> bool {
+    let (Some(first), Some(last)) = (pages.iter().min(), pages.iter().max()) else {
+        return false;
+    };
+    pages.len() >= MIN_RUNNING_TITLE_PAGES && pages.len() * 2 > last - first
 }
 
 const BODY_SIZE_TOLERANCE: f64 = 0.05;

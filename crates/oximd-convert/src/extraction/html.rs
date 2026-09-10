@@ -623,7 +623,11 @@ impl<'d> Converter<'d, '_> {
     }
 
     fn internal_link(&mut self, id: NodeId, el: &Element, key: &str) {
+        let referenced_anchor = el
+            .attr("id")
+            .is_some_and(|anchor| self.page.notes.labels.contains_key(&self.key(anchor)));
         let back = self.page.notes.markers.contains(key)
+            || referenced_anchor
             || el
                 .attr("role")
                 .is_some_and(|role| role.trim() == "doc-backlink");
@@ -1013,11 +1017,19 @@ impl<'d> Converter<'d, '_> {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         if is_note(el) {
-            let key = own.map_or_else(
+            let key = own.or_else(|| self.leading_id(id)).map_or_else(
                 || format!("{}##{id}", self.page.path),
                 |value| self.key(value),
             );
             return Some(self.page.notes.label(&key));
+        }
+        let dom = self.dom;
+        let holds_notes = dom
+            .descendants(id)
+            .skip(1)
+            .any(|node| dom.element(node).is_some_and(is_note));
+        if holds_notes {
+            return None;
         }
         let anchor = own.or_else(|| self.leading_id(id))?;
         let key = self.key(anchor);
@@ -1842,6 +1854,28 @@ mod tests {
             md,
             "A claim[^1] and another[^2].\n\n[^1]: First note.\n[^2]: Second note."
         );
+    }
+
+    #[test]
+    fn a_note_found_through_the_anchor_inside_it_keeps_its_number() {
+        let md = markdown(
+            r##"<p>A claim.<sup><a href="#en01a">1</a></sup> Another.<sup><a href="#en02a" id="en02">2</a></sup></p>
+            <p class="footnote"><sup><a href="#en01" id="en01a">1</a></sup> First note.</p>
+            <p class="footnote"><sup><a href="#en02" id="en02a">2</a></sup> Second note.</p>"##,
+        );
+        assert_eq!(
+            md,
+            "A claim.[^1] Another.[^2]\n\n[^1]: First note.\n[^2]: Second note."
+        );
+    }
+
+    #[test]
+    fn notes_gathered_in_one_container_stay_separate() {
+        let md = markdown(
+            r##"<p>A<sup><a data-type="noteref" href="#n1" id="n1-marker">1</a></sup> B<sup><a data-type="noteref" href="#n2" id="n2-marker">2</a></sup></p>
+            <div data-type="footnotes"><p data-type="footnote" id="n1"><sup><a href="#n1-marker">1</a></sup> One.</p><p data-type="footnote" id="n2"><sup><a href="#n2-marker">2</a></sup> Two.</p></div>"##,
+        );
+        assert_eq!(md, "A[^1] B[^2]\n\n[^1]: One.\n[^2]: Two.");
     }
 
     #[test]

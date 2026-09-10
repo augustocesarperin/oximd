@@ -396,7 +396,7 @@ fn default_chunk_merge_peers() -> bool {
 pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StructuredSpanRecord {
     pub text: String,
     pub size: f64,
@@ -407,7 +407,7 @@ pub struct StructuredSpanRecord {
     pub bbox: Option<(f64, f64, f64, f64)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StructuredLineRecord {
     pub text: String,
     pub spans: Vec<StructuredSpanRecord>,
@@ -429,7 +429,7 @@ impl StructuredLineRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StructuredBlockRecord {
     pub index: usize,
     pub text: String,

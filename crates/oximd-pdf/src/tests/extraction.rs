@@ -475,6 +475,132 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
 }
 
 #[test]
+fn a_note_in_the_margin_stays_out_of_the_body_lines_it_shares_a_baseline_with() {
+    let pages = extract_stream(
+        b"BT /F1 8 Tf 92 700 Td (For details on) Tj ET \
+          BT /F1 10 Tf 178 700 Td (Construction is a large part of software work and) Tj ET \
+          BT /F1 8 Tf 92 690 Td (how project size) Tj ET \
+          BT /F1 10 Tf 178 688 Td (takes most of the time spent on a typical project.) Tj ET \
+          BT /F1 8 Tf 92 680 Td (affects the time) Tj ET \
+          BT /F1 10 Tf 178 676 Td (Anything that takes up that much project time is) Tj ET \
+          BT /F1 8 Tf 92 670 Td (spent, see 27.5.) Tj ET \
+          BT /F1 10 Tf 178 664 Td (bound to affect the success of the whole project.) Tj ET \
+          BT /F1 10 Tf 178 652 Td (Construction is where the real work gets done.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "For details on\nhow project size\naffects the time\nspent, see 27.5.",
+            "Construction is a large part of software work and\n\
+             takes most of the time spent on a typical project.\n\
+             Anything that takes up that much project time is\n\
+             bound to affect the success of the whole project.\n\
+             Construction is where the real work gets done.",
+        ]
+    );
+}
+
+#[test]
+fn a_bold_run_in_title_that_wraps_stays_in_its_paragraph() {
+    let pages = extract_stream(
+        b"BT /F2 12 Tf 40 700 Td (With a focus on construction the output of a) Tj ET \
+          BT /F2 12 Tf 40 686 Td (programmer) Tj /F1 12 Tf ( can rise by a factor of ten in studies.) Tj ET \
+          BT /F1 12 Tf 40 672 Td (Since then many more studies agree with it.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "With a focus on construction the output of a\n\
+             programmer can rise by a factor of ten in studies.\n\
+             Since then many more studies agree with it."
+        ]
+    );
+}
+
+#[test]
+fn a_bold_label_above_a_lettered_list_item_stays_apart() {
+    let pages = extract_stream(
+        b"BT /F2 12 Tf 40 700 Td (Trash) Tj ET \
+          BT /F2 12 Tf 40 686 Td (m. Waste Segregation.) Tj /F1 12 Tf ( The office sorts all of its waste every day.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Trash",
+            "m. Waste Segregation. The office sorts all of its waste every day."
+        ]
+    );
+}
+
+#[test]
+fn a_line_of_the_other_column_between_two_lines_does_not_join_them() {
+    let pages = extract_stream(
+        b"BT /F1 8.9664 Tf 64 469 Td (Pre-training language models on large-scale unlabeled) Tj ET \
+          BT /F1 8.9664 Tf 64 459.04 Td (the pre-trained models on GLUE benchmark, we can learn) Tj ET \
+          BT /F1 8.9664 Tf 64 449.08 Td (how beneficial it is to transfer the knowledge from the model) Tj ET \
+          BT /F1 8.9664 Tf 64 439.12 Td (trained on the dataset possessing that specific trait. We de-) Tj ET \
+          BT /F1 8.9664 Tf 64 429.16 Td (fine and discuss three different characteristics in the) Tj ET \
+          BT /F1 9.9626 Tf 360 462.12 Td (have attributed this success to the pre-trained models) Tj ET \
+          BT /F1 9.9626 Tf 360 452.16 Td (learned the semantic dependencies among the tokens) Tj ET \
+          BT /F1 9.9626 Tf 360 442.2 Td (and being able to model the complex co-occurrence) Tj ET \
+          BT /F1 9.9626 Tf 360 432.24 Td (statistics of the tokens. While these justifications) Tj ET \
+          BT /F1 9.9626 Tf 360 422.28 Td (are reasonable, it is unclear whether there are other) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| block.lines.iter().map(|line| line.text.as_str()))
+        .collect();
+    for expected in [
+        "the pre-trained models on GLUE benchmark, we can learn",
+        "how beneficial it is to transfer the knowledge from the model",
+        "trained on the dataset possessing that specific trait. We de-",
+        "and being able to model the complex co-occurrence",
+    ] {
+        assert!(
+            lines.contains(&expected),
+            "{expected:?} not a line of {lines:#?}"
+        );
+    }
+}
+
+#[test]
+fn sideways_text_in_the_margin_is_page_furniture() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 64 700 Td (The body text opens here and runs on across the line.) Tj ET \
+          BT /F1 10 Tf 64 688 Td (It keeps going on the next line of the same column.) Tj ET \
+          BT /F1 20 Tf 0 1 -1 0 32 232 Tm (arXiv:2109.03537v2  [cs.CL]  18 Feb 2022) Tj ET",
+    );
+    let stamp = pages[0]
+        .iter()
+        .find(|block| block.text.contains("arXiv"))
+        .expect("stamp block");
+    assert_eq!(stamp.semantic_role.as_deref(), Some("furniture"));
+    let body = pages[0]
+        .iter()
+        .find(|block| block.text.contains("body text"))
+        .expect("body block");
+    assert_eq!(body.semantic_role, None);
+}
+
+#[test]
+fn a_page_set_entirely_sideways_keeps_its_text() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 0 1 -1 0 100 72 Tm (A landscape table caption runs up the page.) Tj ET \
+          BT /F1 10 Tf 0 1 -1 0 120 72 Tm (Its first row of values follows right after it.) Tj ET",
+    );
+    assert!(
+        pages[0]
+            .iter()
+            .all(|block| block.semantic_role.as_deref() != Some("furniture")),
+        "{:?}",
+        pages[0]
+    );
+}
+
+#[test]
 fn headings_side_by_side_over_two_columns_stay_with_their_column() {
     let pages = extract_stream(
         b"BT /F1 16 Tf 40 740 Td (1. Left Topic) Tj 280 0 Td (2. Right Topic) Tj ET \

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -55,10 +57,14 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
     left: &StructuredBlockRecord,
     right: &StructuredBlockRecord,
 ) -> Option<AdjacentFragmentMergeKind> {
+    let furniture =
+        |block: &StructuredBlockRecord| block.semantic_role.as_deref() == Some("furniture");
     if left.table_grid.is_some()
         || right.table_grid.is_some()
         || left.table_type.is_some()
         || right.table_type.is_some()
+        || furniture(left)
+        || furniture(right)
     {
         return None;
     }
@@ -188,44 +194,101 @@ pub(in crate::pipeline) fn line_monospace_ratio_native(line: &StructuredLineReco
     }
 }
 
-pub(in crate::pipeline) fn code_line_flags_native(line: &str, mono_ratio: f64) -> (bool, bool) {
-    let trimmed = line.trim_end();
-    let stripped = trimmed.trim_start();
-    if stripped.is_empty() {
-        return (false, false);
-    }
-    let has_preprocessor = looks_like_c_preprocessor_line_native(stripped);
-    let has_shebang = looks_like_shebang_line_native(stripped);
+struct CodeMarks {
+    keyword: bool,
+    prompt: bool,
+    operator: bool,
+    preprocessor: bool,
+    shebang: bool,
+    c_family: bool,
+    shell: bool,
+    braces: bool,
+    call_shape: bool,
+    assignment: bool,
+    comment: bool,
+}
 
+impl CodeMarks {
+    fn of(stripped: &str) -> Self {
+        Self {
+            keyword: oximd_markdown::starts_with_code_keyword(stripped),
+            prompt: CODE_PROMPT_RE.is_match(stripped),
+            operator: CODE_OPERATOR_RE.is_match(stripped),
+            preprocessor: looks_like_c_preprocessor_line_native(stripped),
+            shebang: looks_like_shebang_line_native(stripped),
+            c_family: looks_like_c_family_code_line_native(stripped),
+            shell: looks_like_shell_command_signal_native(stripped),
+            braces: stripped.contains('{') || stripped.contains('}'),
+            call_shape: stripped.contains('(') && stripped.contains(')'),
+            assignment: stripped.contains('='),
+            comment: stripped.starts_with("//") || stripped.starts_with("/*"),
+        }
+    }
+
+    fn structural(&self) -> bool {
+        self.keyword
+            || self.prompt
+            || self.operator
+            || self.preprocessor
+            || self.shebang
+            || self.c_family
+            || self.shell
+            || self.braces
+            || self.assignment
+            || self.call_shape
+            || self.comment
+    }
+}
+
+pub(in crate::pipeline) struct CodeLineSignals {
+    pub(in crate::pipeline) is_code: bool,
+    pub(in crate::pipeline) is_strong: bool,
+    pub(in crate::pipeline) structural: bool,
+}
+
+pub(in crate::pipeline) fn code_line_flags_native(line: &str, mono_ratio: f64) -> (bool, bool) {
+    let signals = code_line_signals(line, mono_ratio);
+    (signals.is_code, signals.is_strong)
+}
+
+pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
+    let stripped = line.trim();
+    let marks = CodeMarks::of(stripped);
+    let structural = marks.structural();
+    let prose = CodeLineSignals {
+        is_code: false,
+        is_strong: false,
+        structural,
+    };
+    if stripped.is_empty() {
+        return prose;
+    }
     let has_rust_attribute =
         (stripped.starts_with("#[") || stripped.starts_with("#![")) && stripped.contains(']');
-    let has_c_family_line = looks_like_c_family_code_line_native(stripped);
     if stripped.starts_with("```")
         || stripped.starts_with('|')
-        || (stripped.starts_with('#') && !has_preprocessor && !has_shebang && !has_rust_attribute)
+        || (stripped.starts_with('#')
+            && !marks.preprocessor
+            && !marks.shebang
+            && !has_rust_attribute)
         || STRUCT_LIST_RE.is_match(stripped)
     {
-        return (false, false);
+        return prose;
     }
 
     let leading_ws = line.chars().take_while(|ch| ch.is_whitespace()).count();
+    let token_count = stripped.split_whitespace().count();
+    if !structural && leading_ws == 0 && token_count >= 4 {
+        return prose;
+    }
+
     let mut score = 0i32;
     let mut strong = false;
-    let structural_signal = has_structural_code_signal_native(stripped);
-    let has_keyword = oximd_markdown::starts_with_code_keyword(stripped);
-    let has_prompt = CODE_PROMPT_RE.is_match(stripped);
-    let has_operator = CODE_OPERATOR_RE.is_match(stripped);
-    let has_braces = stripped.contains('{') || stripped.contains('}');
-    let has_call_shape = stripped.contains('(') && stripped.contains(')');
-    let has_assignment = stripped.contains('=');
-    let has_comment = stripped.starts_with("//") || stripped.starts_with("/*");
-    let has_shell_command = looks_like_shell_command_signal_native(stripped);
-
-    if has_preprocessor || has_shebang || has_rust_attribute {
+    if marks.preprocessor || marks.shebang || has_rust_attribute {
         score += 3;
         strong = true;
     }
-    if has_c_family_line {
+    if marks.c_family {
         score += 3;
         strong = true;
     }
@@ -235,38 +298,38 @@ pub(in crate::pipeline) fn code_line_flags_native(line: &str, mono_ratio: f64) -
     }
     if mono_ratio >= 0.6 {
         score += 1;
-        if structural_signal || leading_ws >= 4 {
+        if structural || leading_ws >= 4 {
             score += 2;
             strong = true;
         }
     } else if mono_ratio >= 0.35 {
         score += 1;
     }
-    if has_keyword {
+    if marks.keyword {
         score += 3;
         strong = true;
     }
-    if has_prompt {
+    if marks.prompt {
         score += 2;
         strong = true;
     }
-    if has_operator {
+    if marks.operator {
         score += 2;
     }
-    if has_braces {
+    if marks.braces {
         score += 2;
     }
-    if has_call_shape {
+    if marks.call_shape {
         score += 1;
     }
-    if has_assignment {
+    if marks.assignment {
         score += 1;
     }
-    if has_comment {
+    if marks.comment {
         score += 2;
         strong = true;
     }
-    if has_shell_command {
+    if marks.shell {
         score += 3;
         strong = true;
     }
@@ -288,44 +351,30 @@ pub(in crate::pipeline) fn code_line_flags_native(line: &str, mono_ratio: f64) -
         }
     }
 
-    let token_count = stripped.split_whitespace().count();
     let total_token_len = stripped.split_whitespace().map(str::len).sum::<usize>();
     let avg_token_len = if token_count == 0 {
         0.0
     } else {
         total_token_len as f64 / token_count as f64
     };
-    if !structural_signal && leading_ws == 0 && token_count >= 4 {
-        return (false, false);
-    }
     let looks_like_spaced_prose = mono_ratio >= 0.6
-        && !structural_signal
+        && !structural
         && leading_ws == 0
         && token_count >= 4
         && avg_token_len <= 2.4;
     if looks_like_spaced_prose {
-        return (false, false);
+        return prose;
     }
 
-    let is_code = score >= 2 && (structural_signal || leading_ws >= 4 || mono_ratio >= 0.6);
-    let is_strong = strong || score >= 4;
-    (is_code, is_strong)
+    CodeLineSignals {
+        is_code: score >= 2 && (structural || leading_ws >= 4 || mono_ratio >= 0.6),
+        is_strong: strong || score >= 4,
+        structural,
+    }
 }
 
 pub(in crate::pipeline) fn has_structural_code_signal_native(stripped: &str) -> bool {
-    oximd_markdown::starts_with_code_keyword(stripped)
-        || CODE_PROMPT_RE.is_match(stripped)
-        || CODE_OPERATOR_RE.is_match(stripped)
-        || looks_like_c_preprocessor_line_native(stripped)
-        || looks_like_shebang_line_native(stripped)
-        || looks_like_c_family_code_line_native(stripped)
-        || looks_like_shell_command_signal_native(stripped)
-        || stripped.contains('{')
-        || stripped.contains('}')
-        || stripped.contains('=')
-        || (stripped.contains('(') && stripped.contains(')'))
-        || stripped.starts_with("//")
-        || stripped.starts_with("/*")
+    CodeMarks::of(stripped).structural()
 }
 
 fn looks_like_c_preprocessor_line_native(stripped: &str) -> bool {
@@ -565,6 +614,26 @@ pub(in crate::pipeline) fn ends_with_code_joiner_native(text: &str) -> bool {
         || trimmed.ends_with("->")
 }
 
+pub(in crate::pipeline) fn block_code_stats(
+    block: &StructuredBlockRecord,
+) -> Option<CodeFragmentStats> {
+    let lines: Cow<'_, [String]> = if block.raw_lines.is_empty() {
+        Cow::Owned(
+            block
+                .text
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(block.raw_lines.as_slice())
+    };
+    (!lines.is_empty())
+        .then(|| block_code_fragment_stats(block, &lines, block_monospace_ratio(block)))
+}
+
 pub(in crate::pipeline) fn block_code_fragment_stats(
     block: &StructuredBlockRecord,
     lines: &[String],
@@ -596,23 +665,21 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
             .map(line_monospace_ratio_native)
             .filter(|ratio| *ratio > 0.0)
             .unwrap_or(monospace_ratio);
-        let (is_code, is_strong) = code_line_flags_native(raw, line_mono_ratio);
-        if is_code {
+        let signals = code_line_signals(raw, line_mono_ratio);
+        let continuation = looks_like_code_continuation_line_native(raw);
+        if signals.is_code {
             stats.code_lines += 1;
         }
-        if is_strong {
+        if signals.is_strong {
             stats.strong_lines += 1;
         }
-        if has_structural_code_signal_native(trimmed) {
+        if signals.structural {
             stats.structural_lines += 1;
         }
-        if looks_like_code_continuation_line_native(raw) {
+        if continuation {
             stats.continuation_lines += 1;
         }
-        if !is_code
-            && !looks_like_code_continuation_line_native(raw)
-            && looks_like_sentence_native(trimmed)
-        {
+        if !signals.is_code && !continuation && looks_like_sentence_native(trimmed) {
             stats.prose_lines += 1;
         }
         last_non_empty = Some(trimmed);

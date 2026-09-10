@@ -7,8 +7,8 @@ use oximd_core::{
     StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
 };
 use oximd_document::ExportedImage;
-use oximd_markdown::render_structured_payload_markdown as render_structured_payload_markdown_crate;
-use oximd_structured::build_document_profile_from_structured_records as build_document_profile_from_structured_records_crate;
+use oximd_markdown::render_structured_payload_markdown;
+use oximd_structured::build_document_profile_from_structured_records;
 use rayon::prelude::*;
 
 use super::StructuredCompileRequest;
@@ -113,11 +113,7 @@ pub(super) fn classify_pages(
     let oximd_structured::SizeProfile {
         body_size: profile_body_size,
         heading_sizes: profile_heading_sizes,
-    } = build_document_profile_from_structured_records_crate(
-        pages,
-        page_body_sizes,
-        max_heading_levels,
-    );
+    } = build_document_profile_from_structured_records(pages, page_body_sizes, max_heading_levels);
 
     let mut all_page_semantics: Vec<Vec<BlockSemanticsNative>> = pages
         .par_iter()
@@ -791,8 +787,7 @@ pub(super) fn render_document_markdown_records_with_flags(
                                 is_monospace: false,
                                 bbox: None,
                             }],
-                            math_kind: None,
-                            math_tex: None,
+                            ..Default::default()
                         })
                         .chain(block.lines[tail_start..].iter().cloned())
                         .collect::<Vec<_>>()
@@ -814,7 +809,7 @@ pub(super) fn render_document_markdown_records_with_flags(
                     figure_text: image_ocr::is_figure_text(block),
                     source: Some(item_index),
                     bbox: block.bbox,
-                    lines: render_structured_payload_markdown_crate(
+                    lines: render_structured_payload_markdown(
                         plan_item.kind,
                         plan_item.heading_level,
                         if heading_override.is_some() {
@@ -1018,15 +1013,27 @@ impl RenderedBlock {
 
 fn append_continuation(line: &mut String, tail: &str, vocabulary: &HashSet<String>) -> bool {
     let (earlier, last) = line.rsplit_once('\n').unwrap_or(("", line.as_str()));
-    let Some(joined) = oximd_markdown::join_paragraph_continuation(last, tail, vocabulary) else {
+    let (marker, body) = split_step_number(last);
+    let Some(joined) = oximd_markdown::join_paragraph_continuation(body, tail, vocabulary) else {
         return false;
     };
     *line = if earlier.is_empty() {
-        joined
+        format!("{marker}{joined}")
     } else {
-        format!("{earlier}\n{joined}")
+        format!("{earlier}\n{marker}{joined}")
     };
     true
+}
+
+fn split_step_number(line: &str) -> (&str, &str) {
+    let digits = line.len()
+        - line
+            .trim_start_matches(|ch: char| ch.is_ascii_digit())
+            .len();
+    match line[digits..].strip_prefix(". ") {
+        Some(body) if (1..=3).contains(&digits) => (&line[..digits + 2], body),
+        _ => ("", line),
+    }
 }
 
 fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {

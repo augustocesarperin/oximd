@@ -146,7 +146,7 @@ fn batch_outputs_of_documents_sharing_a_name_do_not_collide() {
         PathBuf::from("in/notes.html"),
     ];
 
-    let outputs = batch_output_paths(&inputs, Path::new("out"));
+    let outputs = markdown_output_paths(&inputs, Some(Path::new("out")));
 
     assert_eq!(
         outputs,

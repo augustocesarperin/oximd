@@ -1,7 +1,7 @@
 use std::fs;
 
 use oximd_core::{DocumentAudit, Error, StructuredPageRecord};
-use oximd_document::{NativeDocument, needs_ocr_probe as needs_ocr_probe_crate};
+use oximd_document::{NativeDocument, needs_ocr_probe};
 
 use super::audit::{
     build_document_audit_records_with_images, document_audit_text_layer_untrusted_for_ai,
@@ -203,7 +203,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
     ensure_page_router_audit(&mut audit);
     let mut selected_page_indexes = ocr_page_indexes_from_router(&audit);
     if selected_page_indexes.is_empty()
-        && needs_ocr_probe_crate(input_pdf, pdf_password, default_probe_pages(options))?
+        && needs_ocr_probe(input_pdf, pdf_password, default_probe_pages(options))?
     {
         selected_page_indexes = low_text_page_indexes_for_ocr_fallback(
             prepared.transformed.as_slice(),

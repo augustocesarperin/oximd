@@ -5,11 +5,13 @@ use oximd_core::{BlockKind, StructuredPageRecord, StructuredSpanRecord};
 const MARK_MAX_SIZE_RATIO: f64 = 0.8;
 const MARK_MIN_RISE_RATIO: f64 = 0.15;
 const MARK_MAX_GAP_RATIO: f64 = 0.5;
+const WORD_SPLIT_MAX_GAP_RATIO: f64 = 0.1;
 
 struct NoteMark {
     word: String,
     number: String,
     label: String,
+    mid_word: bool,
 }
 
 #[derive(Default)]
@@ -51,7 +53,7 @@ fn link_page(
             continue;
         }
         for line in &block.lines {
-            for pair in line.spans.windows(2) {
+            for (at, pair) in line.spans.windows(2).enumerate() {
                 let (before, mark) = (&pair[0], &pair[1]);
                 let number = mark.text.as_str();
                 let Some(&note) = notes.get(number) else {
@@ -60,6 +62,7 @@ fn link_page(
                 let Some(word) = attached_word(before) else {
                     continue;
                 };
+                let mid_word = at > 0 && spans_touch(&line.spans[at - 1], before);
                 if links.notes.contains_key(&note) || !is_raised_mark(before, mark) {
                     continue;
                 }
@@ -71,6 +74,7 @@ fn link_page(
                     word: word.to_string(),
                     number: number.to_string(),
                     label,
+                    mid_word,
                 });
             }
         }
@@ -94,6 +98,15 @@ fn attached_word(before: &StructuredSpanRecord) -> Option<&str> {
         .split_whitespace()
         .last()
         .filter(|word| word.chars().last().is_some_and(|ch| !ch.is_ascii_digit()))
+}
+
+fn spans_touch(left: &StructuredSpanRecord, right: &StructuredSpanRecord) -> bool {
+    let (Some(left_box), Some(right_box)) = (left.bbox, right.bbox) else {
+        return false;
+    };
+    !left.text.ends_with(char::is_whitespace)
+        && !right.text.starts_with(char::is_whitespace)
+        && (right_box.0 - left_box.2).abs() <= left.size * WORD_SPLIT_MAX_GAP_RATIO
 }
 
 fn is_raised_mark(before: &StructuredSpanRecord, mark: &StructuredSpanRecord) -> bool {
@@ -128,11 +141,14 @@ impl PageNoteLinks {
             .iter()
             .filter(|mark| notes.contains(&mark.label))
             .filter(|mark| {
-                let anchor = format!("{}{}", mark.word, mark.number);
-                let linked = format!("{}[^{}]", mark.word, mark.label);
-                lines
-                    .iter_mut()
-                    .any(|line| replace_anchor(line, &anchor, &linked))
+                let straight = straight_quotes(&mark.word);
+                [mark.word.as_str(), straight.as_str()].iter().any(|word| {
+                    let anchor = format!("{word}{}", mark.number);
+                    let linked = format!("{word}[^{}]", mark.label);
+                    lines
+                        .iter_mut()
+                        .any(|line| replace_anchor(line, &anchor, &linked, mark.mid_word))
+                })
             })
             .map(|mark| mark.label.clone())
             .collect()
@@ -145,12 +161,23 @@ impl PageNoteLinks {
     }
 }
 
-fn replace_anchor(line: &mut String, anchor: &str, linked: &str) -> bool {
+fn straight_quotes(word: &str) -> String {
+    word.chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            other => other,
+        })
+        .collect()
+}
+
+fn replace_anchor(line: &mut String, anchor: &str, linked: &str, mid_word: bool) -> bool {
     let found = line.match_indices(anchor).find(|(start, _)| {
         let end = start + anchor.len();
         let before = line[..*start].chars().next_back();
         let after = line[end..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(|ch| ch.is_ascii_digit())
+        (mid_word || !before.is_some_and(char::is_alphanumeric))
+            && !after.is_some_and(|ch| ch.is_ascii_digit())
     });
     let Some((start, _)) = found else {
         return false;

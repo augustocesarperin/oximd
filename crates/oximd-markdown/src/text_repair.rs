@@ -427,9 +427,38 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
             .collect::<Vec<_>>()
             .join("\n");
     }
-    let para = normalize_spaces(&para);
-    let para = normalize_punctuation_text(&para);
-    linkify_urls_text(&para)
+    let para_lines: Vec<&str> = para.lines().collect();
+    let list_start = (1..para_lines.len()).find(|&index| {
+        is_list_line_text(para_lines[index])
+            && para_lines[index - 1]
+                .trim_end()
+                .ends_with(['.', '!', '?', ':'])
+    });
+    match list_start {
+        Some(start) => {
+            let prose = finish_paragraph_text(&para_lines[..start].join(" "));
+            let mut items: Vec<String> = Vec::new();
+            for line in &para_lines[start..] {
+                match items.last_mut() {
+                    Some(item) if !is_list_line_text(line) => {
+                        item.push(' ');
+                        item.push_str(line.trim());
+                    }
+                    _ => items.push(line.trim().to_string()),
+                }
+            }
+            let list: Vec<String> = items
+                .iter()
+                .map(|item| finish_paragraph_text(item))
+                .collect();
+            format!("{prose}\n\n{}", list.join("\n"))
+        }
+        None => finish_paragraph_text(&para),
+    }
+}
+
+fn finish_paragraph_text(text: &str) -> String {
+    linkify_urls_text(&normalize_punctuation_text(&normalize_spaces(text)))
 }
 
 pub(crate) fn heading_markdown_from_text(text: &str) -> String {
@@ -727,11 +756,34 @@ pub(crate) fn normalize_joined_parts(parts: &[String]) -> String {
             continue;
         }
         if !normalized.is_empty() {
+            let run = continued_emphasis(&normalized, part);
+            normalized.truncate(normalized.len() - run);
             normalized.push(' ');
+            push_normalized_fragment(&mut normalized, &part.trim_start()[run..]);
+            continue;
         }
         push_normalized_fragment(&mut normalized, part);
     }
     normalized
+}
+
+fn continued_emphasis(text: &str, next: &str) -> usize {
+    let next = next.trim_start();
+    let closing = text.len() - text.trim_end_matches('*').len();
+    let opening = next.len() - next.trim_start_matches('*').len();
+    let closes_a_run = text[..text.len() - closing]
+        .chars()
+        .last()
+        .is_some_and(|ch| !ch.is_whitespace() && ch != '\\');
+    let opens_a_run = next[opening..]
+        .chars()
+        .next()
+        .is_some_and(|ch| !ch.is_whitespace());
+    if (1..=3).contains(&closing) && closing == opening && closes_a_run && opens_a_run {
+        closing
+    } else {
+        0
+    }
 }
 
 pub(crate) fn tighten_punctuation_spacing(text: &str) -> String {

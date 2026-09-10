@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use oximd_core::{StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord};
+use oximd_core::{
+    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
+};
 
 const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{AD}'];
 const SOFT_HYPHEN: char = '\u{AD}';
@@ -246,8 +248,12 @@ fn move_word_end_up(
     attach_tail(&mut hyphen_span.text, token, keep);
     attach_tail(&mut previous.text, token, keep);
     current.text = rest;
-    let line_emptied = current.text.is_empty();
+    settle_lines(block, index, aligned);
+    true
+}
 
+fn settle_lines(block: &mut StructuredBlockRecord, index: usize, aligned: bool) {
+    let line_emptied = block.lines[index].text.is_empty();
     if line_emptied {
         block.lines.remove(index);
         if aligned {
@@ -264,13 +270,120 @@ fn move_word_end_up(
         }
         block.text = block.raw_lines.join("\n");
     }
+}
+
+fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+pub(super) fn join_line_end_code_splits(pages: &mut [StructuredPageRecord]) -> usize {
+    let identifiers: HashSet<String> = pages
+        .iter()
+        .flatten()
+        .flat_map(|block| block.lines.iter().flat_map(|line| &line.spans))
+        .filter(|span| span.is_monospace)
+        .flat_map(|span| span.text.split(|ch: char| !is_identifier_char(ch)))
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut joined = 0;
+    for block in pages
+        .iter_mut()
+        .flatten()
+        .filter(|block| holds_words(block) && block.table_grid.is_none())
+    {
+        let mut index = 1;
+        while index < block.lines.len() {
+            let token = split_identifier_tail(&block.lines[index - 1], &block.lines[index])
+                .filter(|split| identifiers.contains(&format!("{}{}", split.head, split.tail)))
+                .map(|split| split.token);
+            if let Some(token) = token {
+                let lines_before = block.lines.len();
+                if move_code_end_up(block, index, &token) {
+                    joined += 1;
+                }
+                if block.lines.len() < lines_before {
+                    continue;
+                }
+            }
+            index += 1;
+        }
+    }
+    joined
+}
+
+struct IdentifierSplit {
+    head: String,
+    tail: String,
+    token: String,
+}
+
+fn split_identifier_tail(
+    previous: &StructuredLineRecord,
+    current: &StructuredLineRecord,
+) -> Option<IdentifierSplit> {
+    let last = previous
+        .spans
+        .iter()
+        .rev()
+        .find(|span| !span.text.trim().is_empty())?;
+    let first = current
+        .spans
+        .iter()
+        .find(|span| !span.text.trim().is_empty())?;
+    if !last.is_monospace || !first.is_monospace || last.text.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let head_len: usize = last
+        .text
+        .chars()
+        .rev()
+        .take_while(|&ch| is_identifier_char(ch))
+        .map(char::len_utf8)
+        .sum();
+    let head = &last.text[last.text.len() - head_len..];
+    let token = first.text.split_whitespace().next().unwrap_or_default();
+    let tail: String = token
+        .chars()
+        .take_while(|&ch| is_identifier_char(ch))
+        .collect();
+    (!head.is_empty() && !tail.is_empty()).then(|| IdentifierSplit {
+        head: head.to_string(),
+        tail,
+        token: token.to_string(),
+    })
+}
+
+fn move_code_end_up(block: &mut StructuredBlockRecord, index: usize, token: &str) -> bool {
+    let aligned = block.raw_lines.len() == block.lines.len();
+    let (upper, lower) = block.lines.split_at_mut(index);
+    let (Some(previous), Some(current)) = (upper.last_mut(), lower.first_mut()) else {
+        return false;
+    };
+    let Some(code_span) = previous
+        .spans
+        .iter_mut()
+        .rev()
+        .find(|span| !span.text.trim().is_empty())
+    else {
+        return false;
+    };
+    let mut rest = current.text.clone();
+    if !drop_leading_word(&mut rest, token)
+        || !drop_leading_word_from_spans(&mut current.spans, token)
+    {
+        return false;
+    }
+    code_span.text.push_str(token);
+    attach_tail(&mut previous.text, token, true);
+    current.text = rest;
+    settle_lines(block, index, aligned);
     true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::StructuredLineRecord;
 
     fn span(text: &str) -> StructuredSpanRecord {
         StructuredSpanRecord {
@@ -320,6 +433,93 @@ mod tests {
             .into_iter()
             .map(|block| block.text)
             .collect()
+    }
+
+    fn code_span(text: &str) -> StructuredSpanRecord {
+        StructuredSpanRecord {
+            is_monospace: true,
+            ..span(text)
+        }
+    }
+
+    fn mixed_line(spans: Vec<StructuredSpanRecord>) -> StructuredLineRecord {
+        StructuredLineRecord {
+            text: spans.iter().map(|span| span.text.as_str()).collect(),
+            spans,
+            ..Default::default()
+        }
+    }
+
+    fn block_of(lines: Vec<StructuredLineRecord>, role: Option<&str>) -> StructuredBlockRecord {
+        let raw_lines: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
+        StructuredBlockRecord {
+            text: raw_lines.join("\n"),
+            line_sizes: vec![10.0; lines.len()],
+            raw_lines,
+            lines,
+            semantic_role: role.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_identifier_split_at_the_line_end_is_joined_when_the_book_spells_it_whole() {
+        let listing = block_of(
+            vec![mixed_line(vec![code_span("go printSum(&a, &b)")])],
+            Some("code"),
+        );
+        let prose = block_of(
+            vec![
+                mixed_line(vec![span("our first call to "), code_span("print")]),
+                mixed_line(vec![code_span("Sum"), span(" locks "), code_span("a")]),
+                mixed_line(vec![span("and the "), code_span("Mutex")]),
+                mixed_line(vec![code_span("Lock"), span(" waits.")]),
+            ],
+            None,
+        );
+        let mut pages = vec![vec![listing, prose]];
+
+        join_line_end_code_splits(&mut pages);
+
+        assert_eq!(
+            pages[0][1].raw_lines,
+            [
+                "our first call to printSum",
+                "locks a",
+                "and the Mutex",
+                "Lock waits."
+            ]
+        );
+    }
+
+    #[test]
+    fn the_whole_code_token_moves_up_with_the_rest_of_the_identifier() {
+        let listing = block_of(
+            vec![mixed_line(vec![code_span("import gettext")])],
+            Some("code"),
+        );
+        let prose = block_of(
+            vec![
+                mixed_line(vec![span("Call "), code_span("get")]),
+                mixed_line(vec![code_span("text.gettext"), span(" to translate.")]),
+            ],
+            None,
+        );
+        let mut pages = vec![vec![listing, prose]];
+
+        join_line_end_code_splits(&mut pages);
+
+        assert_eq!(
+            pages[0][1].raw_lines,
+            ["Call gettext.gettext", "to translate."]
+        );
+        assert_eq!(
+            pages[0][1].lines[0]
+                .spans
+                .last()
+                .map(|span| span.text.as_str()),
+            Some("gettext.gettext")
+        );
     }
 
     #[test]

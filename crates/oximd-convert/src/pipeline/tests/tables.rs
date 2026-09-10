@@ -83,6 +83,17 @@ fn loose_token_table_detector_rejects_plain_prose_blocks() {
 }
 
 #[test]
+fn a_margin_note_split_on_spaces_is_not_a_loose_table() {
+    let lines = vec![
+        "Cross-Reference For details".to_string(),
+        "on class design, see Chapter".to_string(),
+        "6, \u{201C}Working Classes.\u{201D}".to_string(),
+    ];
+
+    assert!(detect_table_grid_from_lines(lines.as_slice()).is_none());
+}
+
+#[test]
 fn gap_table_detector_rejects_hierarchical_label_stacks() {
     let lines = vec![
         "A.    Promoters".to_string(),
@@ -228,7 +239,6 @@ fn clean_gap_table_stays_high_confidence_without_noise_warning() {
 #[test]
 fn audit_flags_math_dense_pages_for_review() {
     let page = vec![StructuredBlockRecord {
-        index: 0,
         text: "$$\\int_0^1 x^2 dx = 1/3$$\nE = mc^2".to_string(),
         raw_lines: vec![
             "$$\\int_0^1 x^2 dx = 1/3$$".to_string(),
@@ -250,10 +260,7 @@ fn audit_flags_math_dense_pages_for_review() {
             },
         ],
         bbox: Some((54.0, 80.0, 260.0, 120.0)),
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }];
 
     let audit = build_document_audit_records(&[page], &[10.0], None);
@@ -454,6 +461,26 @@ fn sparse_table_pages_do_not_raise_document_table_warning() {
             .iter()
             .any(|warning| warning.code == "document_tables")
     );
+}
+
+#[test]
+fn a_justified_margin_note_that_breaks_words_across_lines_is_not_a_table() {
+    let lines = vec![
+        "Cross-Reference For data on",
+        "variations among program-",
+        "mers, see \u{201C}Individual Varia-",
+        "tion\u{201D} in Section 28.5.",
+    ];
+    let note = record_block(
+        0,
+        &lines.join("\n"),
+        lines.clone(),
+        Some((92.0, 196.0, 173.0, 234.0)),
+        None,
+        0.0,
+    );
+
+    assert!(detect_line_table_grid(&note, false).is_none());
 }
 
 #[test]

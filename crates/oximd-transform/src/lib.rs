@@ -423,7 +423,7 @@ fn common_edge_texts(candidates: &[String]) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(index, raw)| (index, raw.trim(), normalize_edge_text(raw)))
-        .filter(|(_, _, normalized)| !normalized.is_empty())
+        .filter(|(_, _, normalized)| normalized.chars().any(char::is_alphabetic))
         .collect();
     if prepared.len() < 3 {
         return Vec::new();
@@ -600,6 +600,15 @@ mod tests {
             common_edge_texts(&candidates).first().map(String::as_str),
             Some("Report Header 1")
         );
+    }
+
+    #[test]
+    fn a_closing_brace_that_ends_many_pages_is_not_a_running_edge() {
+        let candidates = ["}", "}", "}", "}", "Notes 41"].map(str::to_string);
+
+        let edges = common_edge_texts(&candidates);
+
+        assert!(!edges.iter().any(|edge| edge == "}"), "{edges:?}");
     }
 
     #[test]

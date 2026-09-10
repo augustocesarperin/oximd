@@ -5,10 +5,7 @@ use std::process::Command;
 use oximd_core::{
     Error, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, run_bounded,
 };
-use oximd_document::{
-    render_pdf_pages_to_png_for_ocr as render_pdf_pages_to_png_for_ocr_crate,
-    render_pdf_selected_pages_to_png_for_ocr as render_pdf_selected_pages_to_png_for_ocr_crate,
-};
+use oximd_document::{render_pdf_pages_to_png_for_ocr, render_pdf_selected_pages_to_png_for_ocr};
 use rayon::prelude::*;
 
 use crate::pipeline::median_size;
@@ -87,8 +84,7 @@ pub(crate) fn extract_tesseract_document_from_pdf_path(
 ) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
     let limit = if options.preview_only { 3 } else { usize::MAX };
     let dpi = if options.preview_only { 200 } else { 300 };
-    let image_jobs =
-        render_pdf_pages_to_png_for_ocr_crate(input_pdf, pdf_password, limit, dpi, tmpdir)?;
+    let image_jobs = render_pdf_pages_to_png_for_ocr(input_pdf, pdf_password, limit, dpi, tmpdir)?;
 
     let mut page_results = image_jobs
         .into_par_iter()
@@ -113,7 +109,7 @@ pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
     options: TesseractExtractionOptions<'_>,
 ) -> Result<Vec<(usize, Vec<StructuredBlockRecord>)>, Error> {
     let dpi = if options.preview_only { 200 } else { 300 };
-    let image_jobs = render_pdf_selected_pages_to_png_for_ocr_crate(
+    let image_jobs = render_pdf_selected_pages_to_png_for_ocr(
         input_pdf,
         pdf_password,
         page_indexes,
@@ -218,11 +214,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
                     raw_lines: std::mem::take(&mut raw_lines),
                     line_sizes: std::mem::take(&mut line_sizes),
                     lines: std::mem::take(&mut native_lines),
-                    bbox: None,
-                    table_grid: None,
-                    table_type: None,
-                    table_score: 0.0,
-                    semantic_role: None,
+                    ..Default::default()
                 });
                 block_index += 1;
             }
@@ -241,8 +233,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         });
     }
     if !native_lines.is_empty() {
@@ -252,11 +243,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
             raw_lines,
             line_sizes,
             lines: native_lines,
-            bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         });
     }
     (page, page_sizes)

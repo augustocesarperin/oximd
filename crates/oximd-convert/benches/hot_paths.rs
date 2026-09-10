@@ -60,16 +60,11 @@ fn bench_classify_block_native(c: &mut Criterion) {
 fn bench_apply_basic_table_heuristics(c: &mut Criterion) {
     let page = vec![
         StructuredBlockRecord {
-            index: 0,
             text: "Quarterly highlights".to_string(),
             raw_lines: vec!["Quarterly highlights".to_string()],
             line_sizes: vec![14.0],
-            lines: Vec::new(),
             bbox: Some((10.0, 10.0, 180.0, 30.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         },
         StructuredBlockRecord {
             index: 1,
@@ -80,24 +75,16 @@ fn bench_apply_basic_table_heuristics(c: &mut Criterion) {
                 "Central   42100   +205.0   980000".to_string(),
             ],
             line_sizes: vec![11.0, 11.0, 11.0],
-            lines: Vec::new(),
             bbox: Some((10.0, 40.0, 260.0, 120.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         },
         StructuredBlockRecord {
             index: 2,
             text: "Notes follow below.".to_string(),
             raw_lines: vec!["Notes follow below.".to_string()],
             line_sizes: vec![11.0],
-            lines: Vec::new(),
             bbox: Some((10.0, 140.0, 220.0, 160.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         },
     ];
 

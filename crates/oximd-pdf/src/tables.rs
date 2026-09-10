@@ -296,13 +296,12 @@ pub fn apply_tables_to_page(
                     index,
                     text: raw_lines.join("\n"),
                     raw_lines,
-                    line_sizes: Vec::new(),
-                    lines: Vec::new(),
                     bbox: table.bbox,
                     table_grid: Some(table.cells.clone()),
                     table_type: Some(table.table_type.to_string()),
                     table_score: table.score,
                     semantic_role: Some("table".to_string()),
+                    ..Default::default()
                 });
                 index
             });

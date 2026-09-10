@@ -236,12 +236,12 @@ impl RagReadiness {
             Self::NeedsOcrReview => {
                 Some("Review the OCR-recommended pages before treating the RAG corpus as complete.")
             }
-            Self::PartiallyNeedsOcr => {
-                Some("Index only after reviewing the flagged pages or rerunning with OCR fallback.")
-            }
-            Self::NeedsOcr => Some(
-                "Run OCR or route this PDF through an OCR converter before indexing it for RAG.",
+            Self::PartiallyNeedsOcr => Some(
+                "Index only after reviewing the flagged pages or converting again with --ocr auto.",
             ),
+            Self::NeedsOcr => {
+                Some("Convert this PDF again with --ocr auto before indexing it for RAG.")
+            }
             Self::Unusable => Some(
                 "Review the structured JSON before indexing; no semantic chunks were produced.",
             ),

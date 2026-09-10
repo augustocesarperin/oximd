@@ -5,28 +5,17 @@ use oximd_core::StructuredBlockRecord;
 fn profile_builder_picks_body_and_heading_sizes() {
     let pages = vec![vec![
         StructuredBlockRecord {
-            index: 0,
             text: "Body".to_string(),
             raw_lines: vec!["Body".to_string()],
             line_sizes: vec![11.0],
-            lines: Vec::new(),
-            bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         },
         StructuredBlockRecord {
             index: 1,
             text: "Heading".to_string(),
             raw_lines: vec!["Heading".to_string()],
             line_sizes: vec![18.0],
-            lines: Vec::new(),
-            bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         },
     ]];
 

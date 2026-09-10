@@ -272,11 +272,11 @@ fn export_structured_document_ai_rag_marks_ocr_only_payload() {
                     AuditWarning {
                         code: "needs_ocr".to_string(),
                         severity: AuditSeverity::Critical,
-                        message: "Needs OCR fallback.".to_string(),
+                        message: "Needs OCR.".to_string(),
                         page: None,
                     },
                 ],
-                recommendations: vec!["Route through OCR before indexing.".to_string()],
+                recommendations: vec!["Convert again with OCR before indexing.".to_string()],
                 pages: vec![PageAudit {
                     page: 1,
                     confidence: 0.31,
@@ -346,7 +346,7 @@ fn export_structured_document_ai_rag_marks_ocr_only_payload() {
             .as_array()
             .expect("steps")
             .iter()
-            .any(|step| step.as_str().unwrap_or_default().contains("OCR or route"))
+            .any(|step| step.as_str().unwrap_or_default().contains("--ocr auto"))
     );
 }
 

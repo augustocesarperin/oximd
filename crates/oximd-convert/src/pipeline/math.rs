@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use oximd_core::{StructuredDocumentRecord, StructuredPageRecord};
-use oximd_document::detect_math_signal as detect_math_signal_crate;
+use oximd_document::detect_math_signal;
 use rayon::prelude::*;
 use regex::Regex;
 
@@ -120,7 +120,7 @@ pub(super) fn math_density(text: &str) -> f64 {
 fn looks_math_heavy_inline(text: &str) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty()
-        && detect_math_signal_crate(trimmed)
+        && detect_math_signal(trimmed)
         && (contains_explicit_latex(trimmed) || math_density(trimmed) >= 0.30)
 }
 

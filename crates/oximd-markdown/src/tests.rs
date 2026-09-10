@@ -26,8 +26,7 @@ fn ai_structure_renders_exact_span_spacing_without_splitting_words() {
                 bbox: None,
             })
             .collect(),
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     };
     assert_eq!(render_structured_line_record(&line), "fidelity **word**");
 
@@ -63,14 +62,31 @@ fn table_render_right_aligns_numeric_cells_with_punctuation() {
 }
 
 #[test]
-fn table_render_propagates_empty_header_cells_for_markdown_colspan_fallback() {
+fn an_empty_header_cell_stays_empty_instead_of_copying_its_neighbour() {
     let grid = vec![
         vec!["Period".to_string(), "".to_string(), "Total".to_string()],
         vec!["Q1".to_string(), "North".to_string(), "10".to_string()],
     ];
 
     let lines = render_markdown_table(&grid);
-    assert_eq!(lines[0], "| Period | Period | Total |");
+
+    assert_eq!(lines[0], "| Period |  | Total |");
+}
+
+#[test]
+fn a_first_row_of_figures_keeps_its_empty_cells_empty() {
+    let grid = vec![
+        ["FSTP", "m80", "17", "8", "5", ""]
+            .map(String::from)
+            .to_vec(),
+        ["FXCH", "r", "1", "0", "0.25", "P0123"]
+            .map(String::from)
+            .to_vec(),
+    ];
+
+    let lines = render_markdown_table(&grid);
+
+    assert_eq!(lines[0], "| FSTP | m80 | 17 | 8 | 5 |  |");
 }
 
 #[test]
@@ -241,8 +257,7 @@ fn code_lines(texts: &[&str], monospace: bool) -> Vec<StructuredLineRecord> {
                 is_monospace: monospace,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -519,8 +534,7 @@ fn render_structured_payload_does_not_fence_monospace_spaced_prose() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "T h is is p r o s e".to_string(),
@@ -532,8 +546,7 @@ fn render_structured_payload_does_not_fence_monospace_spaced_prose() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -557,8 +570,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "func main() {".to_string(),
@@ -570,8 +582,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "    fmt.Println(\"hi\")".to_string(),
@@ -583,8 +594,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "}".to_string(),
@@ -596,8 +606,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -618,8 +627,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "package main".to_string(),
@@ -631,8 +639,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "import \"os\"".to_string(),
@@ -644,8 +651,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "func main() {".to_string(),
@@ -657,8 +663,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -684,8 +689,7 @@ fn render_structured_payload_fences_single_anchor_code_with_continuation() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "O_RDONLY, 0644)".to_string(),
@@ -697,8 +701,7 @@ fn render_structured_payload_fences_single_anchor_code_with_continuation() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -720,8 +723,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "dW".to_string(),
@@ -733,8 +735,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "riting".to_string(),
@@ -746,8 +747,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -771,8 +771,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "The examples are explained for additional clarification.".to_string(),
@@ -784,8 +783,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -819,8 +817,7 @@ fn render_structured_payload_does_not_treat_semicolon_prose_as_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "language itself. This book's approach is practical; readers are encouraged to"
@@ -835,8 +832,7 @@ fn render_structured_payload_does_not_treat_semicolon_prose_as_code() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -876,8 +872,7 @@ fn render_and_finalize_do_not_fence_real_intro_excerpt() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         })
         .collect::<Vec<_>>();
 
@@ -901,8 +896,7 @@ fn render_structured_payload_drops_stray_quote_line() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
@@ -921,8 +915,7 @@ fn render_structured_payload_formats_heading() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
     let rendered = render_structured_payload_markdown(BlockKind::Heading, Some(2), 1, &lines, None);
     assert_eq!(rendered[0], "## Introduction");
@@ -941,8 +934,7 @@ fn render_structured_payload_respects_explicit_code_kind() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "jq .items[0]".to_string(),
@@ -954,8 +946,7 @@ fn render_structured_payload_respects_explicit_code_kind() {
                 is_monospace: true,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -985,8 +976,7 @@ fn render_structured_payload_fences_c_preprocessor_lines_as_code() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     })
     .collect::<Vec<_>>();
 
@@ -1009,8 +999,7 @@ fn render_structured_payload_keeps_hash_headings_out_of_code_fences() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
@@ -1076,8 +1065,7 @@ fn render_structured_payload_splits_explicit_mixed_code_and_prose() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     })
     .collect::<Vec<_>>();
 
@@ -1117,8 +1105,7 @@ fn render_structured_payload_downgrades_prompt_marker_prose_artifact() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     })
     .collect::<Vec<_>>();
 
@@ -1142,8 +1129,7 @@ fn render_structured_payload_skips_furniture_like_blocks() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
     let rendered = render_structured_payload_markdown(BlockKind::Furniture, None, 0, &lines, None);
     assert!(rendered.is_empty());
@@ -1162,8 +1148,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "$$\\int_0^1 x^2 dx = 1/3$$".to_string(),
@@ -1188,8 +1173,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -1212,8 +1196,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "nominal share capital up to 1 lakh".to_string(),
@@ -1225,8 +1208,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
                 is_monospace: false,
                 bbox: None,
             }],
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -1249,8 +1231,7 @@ fn render_list_still_normalizes_hierarchical_markers() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::List, None, 0, &lines, None);
@@ -1269,8 +1250,7 @@ fn render_list_preserves_uppercase_section_markers() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::List, None, 0, &lines, None);
@@ -1372,8 +1352,7 @@ fn render_paragraph_normalizes_curly_quote_prose_spacing() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
@@ -1402,8 +1381,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                 bbox: None,
             })
             .collect(),
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "frame reclaiming algorithm, see the section “ Low On".to_string(),
@@ -1428,8 +1406,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                 bbox: None,
             })
             .collect(),
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
         StructuredLineRecord {
             text: "Memory Reclaiming ” in Chapter 17).".to_string(),
@@ -1444,8 +1421,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                     bbox: None,
                 })
                 .collect(),
-            math_kind: None,
-            math_tex: None,
+            ..Default::default()
         },
     ];
 
@@ -1599,6 +1575,32 @@ fn finalize_markdown_output_normalizes_decorative_heading_lines() {
     );
     assert!(finalized.contains("# 2 Getting Started"));
     assert!(finalized.contains("This first chapter gets us going with Rust and its tooling."));
+}
+
+#[test]
+fn an_emphasis_run_that_wraps_joins_into_one_run() {
+    let parts = [
+        "***With a focus on construction, productivity can improve***".to_string(),
+        "***enormously*** A classic study showed it.".to_string(),
+    ];
+
+    assert_eq!(
+        normalize_joined_parts(&parts),
+        "***With a focus on construction, productivity can improve enormously*** A classic study showed it."
+    );
+}
+
+#[test]
+fn different_emphasis_runs_on_two_lines_stay_apart() {
+    let parts = [
+        "**bold end**".to_string(),
+        "*italic start* and more".to_string(),
+    ];
+
+    assert_eq!(
+        normalize_joined_parts(&parts),
+        "**bold end** *italic start* and more"
+    );
 }
 
 #[test]

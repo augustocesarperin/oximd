@@ -151,24 +151,13 @@ fn normalize_markdown_table_grid(grid: &[Vec<String>]) -> Vec<Vec<String>> {
         return Vec::new();
     }
 
-    let mut normalized: Vec<Vec<String>> = grid
-        .iter()
+    grid.iter()
         .map(|row| {
             let mut padded = row.clone();
             padded.resize(n_cols, String::new());
             padded
         })
-        .collect();
-
-    if let Some(header) = normalized.first_mut() {
-        for col_idx in 0..header.len() {
-            if header[col_idx].trim().is_empty() && col_idx > 0 {
-                header[col_idx] = header[col_idx - 1].clone();
-            }
-        }
-    }
-
-    normalized
+        .collect()
 }
 
 fn push_markdown_table_cell(out: &mut String, text: &str) {

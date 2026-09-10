@@ -622,16 +622,8 @@ fn test_semantic_role_propagation_correctly() {
         heading_source: None,
     };
     let block = StructuredBlockRecord {
-        index: 0,
         text: "Test Heading".to_string(),
-        raw_lines: Vec::new(),
-        line_sizes: Vec::new(),
-        lines: Vec::new(),
-        bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     };
     let block_out = super::build_structured_block_output_records(0, &block, &plan_item).unwrap();
     assert_eq!(block_out.kind, BlockKind::Heading);
@@ -643,14 +635,10 @@ fn structured_output_keeps_block_line_and_span_boundaries_consistent() {
     let span = |text: &str| StructuredSpanRecord {
         text: text.to_string(),
         size: 11.0,
-        bold: false,
-        italic: false,
-        is_monospace: false,
-        bbox: None,
+        ..Default::default()
     };
     let bad = "Make new compilers compatible wit hold ones.";
     let block = StructuredBlockRecord {
-        index: 0,
         text: bad.to_string(),
         raw_lines: vec![bad.to_string()],
         line_sizes: vec![11.0],
@@ -668,11 +656,8 @@ fn structured_output_keeps_block_line_and_span_boundaries_consistent() {
             math_kind: None,
             math_tex: None,
         }],
-        bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
         semantic_role: Some("paragraph".to_string()),
+        ..Default::default()
     };
     let plan = PlannedBlock {
         kind: BlockKind::Paragraph,
@@ -886,10 +871,8 @@ fn a_raised_note_mark_links_to_the_note_at_the_foot_of_its_page() {
     let span = |text: &str, size: f64, bbox: (f64, f64, f64, f64)| StructuredSpanRecord {
         text: text.to_string(),
         size,
-        bold: false,
-        italic: false,
-        is_monospace: false,
         bbox: Some(bbox),
+        ..Default::default()
     };
     let line = "Each entry has a lifetime1 set by the writer.";
     let mut body = multiline_block(
@@ -929,6 +912,308 @@ fn a_raised_note_mark_links_to_the_note_at_the_foot_of_its_page() {
             "[^1]: Counted from the last write, not the first. Readers do not extend it."
         ),
         "{markdown}"
+    );
+}
+
+#[test]
+fn a_note_mark_links_when_its_word_is_split_across_spans() {
+    let span = |text: &str, size: f64, bbox: (f64, f64, f64, f64)| StructuredSpanRecord {
+        text: text.to_string(),
+        size,
+        bbox: Some(bbox),
+        ..Default::default()
+    };
+    let mut body = multiline_block(
+        0,
+        vec![
+            ("It would require correct synchronization.2", 10.0, false),
+            ("The next line goes on.", 10.0, false),
+        ],
+        Some((80.0, 174.0, 400.0, 200.0)),
+    );
+    body.lines[0].spans = vec![
+        span(
+            "It would require correct synchroniza",
+            10.0,
+            (80.0, 174.5, 330.0, 184.5),
+        ),
+        span("tion.", 10.0, (330.0, 174.5, 357.0, 184.5)),
+        span("2", 6.0, (357.0, 175.2, 359.9, 181.2)),
+    ];
+    let note = multiline_block(
+        1,
+        vec![(
+            "2 We have no guarantee of the order they run in.",
+            8.0,
+            false,
+        )],
+        Some((73.0, 559.0, 430.0, 567.0)),
+    );
+    let markdown =
+        render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("correct synchronization.[^2]"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("[^2]: We have no guarantee of the order they run in."),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_note_mark_after_an_italic_title_and_its_full_stop_links() {
+    let span =
+        |text: &str, size: f64, italic: bool, bbox: (f64, f64, f64, f64)| StructuredSpanRecord {
+            text: text.to_string(),
+            size,
+            italic,
+            bbox: Some(bbox),
+            ..Default::default()
+        };
+    let mut body = multiline_block(
+        0,
+        vec![
+            ("all the way back to the Month.5", 10.0, false),
+            ("The next line goes on.", 10.0, false),
+        ],
+        Some((80.0, 174.0, 400.0, 200.0)),
+    );
+    body.lines[0].spans = vec![
+        span(
+            "all the way back to the ",
+            10.0,
+            false,
+            (80.0, 174.5, 250.0, 184.5),
+        ),
+        span("Month", 10.0, true, (250.0, 174.5, 288.2, 184.5)),
+        span(".", 10.0, false, (288.2, 174.5, 290.6, 184.5)),
+        span("5", 6.0, false, (290.6, 175.5, 293.4, 181.5)),
+    ];
+    let note = multiline_block(
+        1,
+        vec![("5 Frederick Brooks, The Mythical Man-Month.", 8.0, false)],
+        Some((73.0, 559.0, 430.0, 567.0)),
+    );
+    let markdown =
+        render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(markdown.contains("*Month*.[^5]"), "{markdown}");
+}
+
+#[test]
+fn a_note_mark_after_a_closing_curly_quote_links() {
+    let span = |text: &str, size: f64, bbox: (f64, f64, f64, f64)| StructuredSpanRecord {
+        text: text.to_string(),
+        size,
+        bbox: Some(bbox),
+        ..Default::default()
+    };
+    let mut body = multiline_block(
+        0,
+        vec![
+            (
+                "the development of multiversion programs.\u{201D}4",
+                10.0,
+                false,
+            ),
+            ("The next line goes on.", 10.0, false),
+        ],
+        Some((72.0, 379.0, 400.0, 400.0)),
+    );
+    body.lines[0].spans = vec![
+        span(
+            "the development of multiversion programs.",
+            10.0,
+            (72.0, 379.2, 300.0, 389.7),
+        ),
+        span("\u{201D}", 10.0, (300.0, 379.2, 304.0, 389.7)),
+        span("4", 6.0, (304.0, 380.2, 307.0, 386.2)),
+    ];
+    let note = multiline_block(
+        1,
+        vec![(
+            "4 There is some question as to the original attribution.",
+            8.0,
+            false,
+        )],
+        Some((73.0, 559.0, 430.0, 567.0)),
+    );
+    let markdown =
+        render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("[^4]: There is some question"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn numbered_steps_inside_a_paragraph_block_stay_list_items() {
+    let block = multiline_block(
+        0,
+        vec![
+            (
+                "problem; add any basic blocks that contain such uses, to the",
+                10.0,
+                false,
+            ),
+            ("region.", 10.0, false),
+            (
+                "3. Find any other definitions that also can affect a use found in the",
+                10.0,
+                false,
+            ),
+            (
+                "previous step and add the blocks containing those definitions.",
+                10.0,
+                false,
+            ),
+            (
+                "4. Repeat steps 2 and 3 using the definitions discovered in step 3",
+                10.0,
+                false,
+            ),
+            ("until convergence.", 10.0, false),
+        ],
+        Some((72.0, 100.0, 500.0, 180.0)),
+    );
+    let markdown =
+        render_document_markdown_records(&[vec![block]], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("\n3. Find any other definitions"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("\n4. Repeat steps 2 and 3"), "{markdown}");
+}
+
+#[test]
+fn a_number_that_wraps_mid_sentence_stays_in_its_paragraph() {
+    let block = multiline_block(
+        0,
+        vec![
+            ("The results of the second run appear in Table", 10.0, false),
+            (
+                "3. They show a clear trend over the whole period.",
+                10.0,
+                false,
+            ),
+        ],
+        Some((72.0, 100.0, 500.0, 130.0)),
+    );
+    let markdown =
+        render_document_markdown_records(&[vec![block]], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("appear in Table 3. They show a clear trend"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_sentence_that_cites_an_example_is_not_its_caption() {
+    let cites = multiline_block(
+        0,
+        vec![("Example 4-18 shows asciize in use.", 10.0, false)],
+        Some((72.0, 100.0, 500.0, 112.0)),
+    );
+    let caption = multiline_block(
+        1,
+        vec![(
+            "Example 4-18. Two examples using asciize from Example 4-17",
+            10.0,
+            false,
+        )],
+        Some((72.0, 120.0, 500.0, 132.0)),
+    );
+    let markdown = render_document_markdown_records(
+        &[vec![cites, caption]],
+        &[10.0],
+        4,
+        1.15,
+        true,
+        false,
+        &[],
+    );
+    assert!(
+        markdown.contains("\nExample 4-18 shows asciize in use.")
+            || markdown.starts_with("Example 4-18 shows asciize in use."),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("*Example 4-18. Two examples using asciize from Example 4-17*"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_numbered_step_cut_by_the_page_break_continues_on_the_next_page() {
+    let first = multiline_block(
+        0,
+        vec![
+            (
+                "The steps of the analysis follow from the definitions given in the",
+                10.0,
+                false,
+            ),
+            ("section.", 10.0, false),
+            (
+                "2. Find any uses of that definition, which is a data flow analysis",
+                10.0,
+                false,
+            ),
+        ],
+        Some((72.0, 600.0, 500.0, 640.0)),
+    );
+    let second = multiline_block(
+        0,
+        vec![(
+            "problem; add any basic blocks that contain such uses.",
+            10.0,
+            false,
+        )],
+        Some((72.0, 60.0, 500.0, 72.0)),
+    );
+    let markdown = render_document_markdown_records(
+        &[vec![first], vec![second]],
+        &[10.0, 10.0],
+        4,
+        1.15,
+        true,
+        false,
+        &[],
+    );
+    assert!(
+        markdown.contains("2. Find any uses of that definition, which is a data flow analysis problem; add any basic blocks"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn page_furniture_is_not_merged_into_its_neighbour() {
+    let tab_piece = |index: usize, text: &str, top: f64| {
+        let mut block = record_block(
+            index,
+            text,
+            vec![text],
+            Some((396.0, top, 404.0, top + 7.0)),
+            None,
+            0.0,
+        );
+        block.line_sizes = vec![6.5];
+        block.semantic_role = Some("furniture".to_string());
+        block
+    };
+    let page = vec![
+        tab_piece(0, "Cr", 170.0),
+        tab_piece(1, "ea", 177.5),
+        tab_piece(2, "ting T", 185.0),
+    ];
+
+    let assembled = assemble_adjacent_page_fragments(page);
+
+    assert_eq!(assembled.len(), 3, "{assembled:?}");
+    assert!(
+        assembled
+            .iter()
+            .all(|block| block.semantic_role.as_deref() == Some("furniture"))
     );
 }
 
@@ -1367,7 +1652,7 @@ fn render_document_markdown_records_normalizes_curly_quote_prose_from_realistic_
     ];
 
     let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
-    let markdown = finalize_markdown_output_crate(&markdown, true, 45);
+    let markdown = finalize_markdown_output(&markdown, true, 45);
     assert!(
         markdown.contains("Number of pages in the zone's active list."),
         "{markdown}"
@@ -1793,7 +2078,7 @@ fn isolated_definition_page_does_not_trip_toc_suppression_without_toc_anchors() 
     );
 
     let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
-    let markdown = finalize_markdown_output_crate(&markdown, true, 45);
+    let markdown = finalize_markdown_output(&markdown, true, 45);
     assert!(
         markdown.contains("Identifies the blocks of free page frames in the zone"),
         "{markdown}"
@@ -2398,7 +2683,7 @@ fn adjacent_fragment_assembly_merges_code_continuations_for_fenced_rendering() {
     );
 
     let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
-    let finalized = finalize_markdown_output_crate(&markdown, false, 40);
+    let finalized = finalize_markdown_output(&markdown, false, 40);
     assert!(
         finalized.contains("```")
             && finalized.contains("os.OpenFile(path,")
@@ -4355,8 +4640,7 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
             is_monospace: false,
             bbox: None,
         }],
-        math_kind: None,
-        math_tex: None,
+        ..Default::default()
     };
     let block = |index: usize, texts: &[&str], role: &str| StructuredBlockRecord {
         index,
@@ -4364,11 +4648,8 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
         raw_lines: texts.iter().map(|text| text.to_string()).collect(),
         line_sizes: vec![10.5; texts.len()],
         lines: texts.iter().map(|text| line(text)).collect(),
-        bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
         semantic_role: Some(role.to_string()),
+        ..Default::default()
     };
     let page = vec![
         block(
@@ -4552,5 +4833,37 @@ fn a_centred_title_over_text_that_fills_the_column_stays_a_title() {
     assert_eq!(
         plan[0][3].section_path,
         ["The Long Road", "Second Thoughts"]
+    );
+}
+
+#[test]
+fn a_title_repeated_in_the_side_margin_page_after_page_is_page_furniture() {
+    let page = |label: &str| {
+        vec![
+            set_lines(0, &RUNNING_TEXT, 10.0, false, (178.0, 90.0, 536.0)),
+            set_lines(1, &[label], 5.5, true, (60.0, 140.0, 120.0)),
+            set_lines(2, &RUNNING_TEXT, 10.0, false, (178.0, 142.0, 536.0)),
+        ]
+    };
+    let pages = vec![
+        page("SEAM TYPES"),
+        page("SEAM TYPES"),
+        page("SEAM TYPES"),
+        page("KEY POINT"),
+        page("SEAM TYPES"),
+    ];
+
+    let plan = structured_plan_from_records(&pages, &[10.0; 5], 4, 1.15, true, &[]);
+
+    let kinds: Vec<BlockKind> = plan.iter().map(|page| page[1].kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            BlockKind::Furniture,
+            BlockKind::Furniture,
+            BlockKind::Furniture,
+            BlockKind::Paragraph,
+            BlockKind::Furniture,
+        ]
     );
 }

@@ -25,10 +25,6 @@ impl ChunkKind {
             Self::Table => "table",
         }
     }
-
-    pub const fn is_atomic(self) -> bool {
-        matches!(self, Self::Code | Self::Table)
-    }
 }
 
 impl fmt::Display for ChunkKind {

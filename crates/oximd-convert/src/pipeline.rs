@@ -14,10 +14,7 @@ use oximd_core::{
     TextSpacingAudit,
 };
 use oximd_core::{Error, path_operand, run_bounded};
-use oximd_document::{
-    ExportedImage, NativeDocument, detect_math_signal as detect_math_signal_crate,
-    export_pdf_images as export_pdf_images_crate,
-};
+use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
 use oximd_structured::{ChunkOptions, StructuredExport, export_structured_document};
@@ -57,7 +54,7 @@ use crate::{BenchmarkDocumentPhaseProfile, BenchmarkPhaseTiming};
 
 const PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(300);
 #[cfg(test)]
-use oximd_markdown::finalize_markdown_output as finalize_markdown_output_crate;
+use oximd_markdown::finalize_markdown_output;
 
 mod audit;
 mod block_semantics;
@@ -129,7 +126,7 @@ static STRUCT_COPYRIGHT_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static STRUCT_CAPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:fig(?:ure)?\.?|table|listing|example|algorithm|diagram|code)\s+[A-Z]?\d+(?:[\.-]\d+)*[A-Za-z]?(?:\s*[:\.-]\s+|\s+).+",
+        r#"^(?i:fig(?:ure)?\.?|table|listing|example|algorithm|diagram|code)\s+[A-Za-z]?\d+(?:[\.-]\d+)*[A-Za-z]?(?:\s*[:\.-]\s+.+|\s+[\p{Lu}\p{N}\p{Pi}\p{Ps}"'].*)"#,
     )
     .unwrap()
 });
@@ -530,11 +527,7 @@ fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockRe
                 math_kind: None,
                 math_tex: None,
             }],
-            bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -580,6 +573,7 @@ fn prepare_document_records(
     transformed = annotate_pre_repair_semantic_roles_native(transformed.as_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
     dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
+    dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());
     log_phase_timing("prepare.math_fragments_roles", phase);
     let mut prose_column_demotions = 0;
     prose_column_demotions += demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
@@ -1106,7 +1100,7 @@ fn export_page_images(
     page_signals: &[oximd_core::PageSignals],
 ) -> Result<Vec<Vec<ExportedImage>>, Error> {
     if options.export_images {
-        export_pdf_images_crate(input_pdf, pdf_password, output_md, page_signals)
+        export_pdf_images(input_pdf, pdf_password, output_md, page_signals)
     } else {
         remove_stale_image_assets(output_md)?;
         Ok(Vec::new())

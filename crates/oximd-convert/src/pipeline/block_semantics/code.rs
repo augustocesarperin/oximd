@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use super::*;
 
 pub(in crate::pipeline) fn annotate_code_related_semantics_native(
@@ -24,33 +26,34 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
                 || set_in_prose_font(block, code_font_known)
         })
         .collect();
+    let stats: Vec<OnceCell<Option<CodeFragmentStats>>> =
+        page.iter().map(|_| OnceCell::new()).collect();
+    let stats_of = |index: usize| {
+        stats[index]
+            .get_or_init(|| block_code_stats(&page[index]))
+            .as_ref()
+    };
     let primary: Vec<bool> = page
         .iter()
-        .zip(&prose_by_font)
-        .map(|(block, &prose)| {
-            !prose
+        .enumerate()
+        .map(|(index, block)| {
+            !prose_by_font[index]
                 && (set_in_code_font(block, code_font_known)
-                    || block_is_primary_code_semantic_candidate_native(block))
+                    || (block.table_grid.is_none()
+                        && stats_of(index).is_some_and(is_primary_code_candidate)))
         })
         .collect();
     (0..page.len())
         .map(|index| {
             !prose_by_font[index]
                 && (primary[index]
-                    || block_is_code_semantic_continuation_native(page, index, &primary))
+                    || stats_of(index)
+                        .is_some_and(|stats| continues_code(page, index, stats, &primary)))
         })
         .collect()
 }
 
-fn block_is_primary_code_semantic_candidate_native(block: &StructuredBlockRecord) -> bool {
-    if block.table_grid.is_some() {
-        return false;
-    }
-    let lines = block_lines_for_code_analysis_native(block);
-    if lines.is_empty() {
-        return false;
-    }
-    let stats = block_code_fragment_stats(block, lines.as_slice(), block_monospace_ratio(block));
+fn is_primary_code_candidate(stats: &CodeFragmentStats) -> bool {
     if stats.non_empty < 2 || stats.is_obviously_prose() {
         return false;
     }
@@ -59,22 +62,16 @@ fn block_is_primary_code_semantic_candidate_native(block: &StructuredBlockRecord
         || (stats.is_codeish() && stats.continuation_lines > 0 && stats.monospace_ratio >= 0.72)
 }
 
-fn block_is_code_semantic_continuation_native(
+fn continues_code(
     page: &StructuredPageRecord,
     index: usize,
+    stats: &CodeFragmentStats,
     primary_code_flags: &[bool],
 ) -> bool {
-    let Some(block) = page.get(index) else {
-        return false;
-    };
-    let lines = block_lines_for_code_analysis_native(block);
-    if lines.is_empty() {
-        return false;
-    }
-    let stats = block_code_fragment_stats(block, lines.as_slice(), block_monospace_ratio(block));
     if stats.is_obviously_prose() {
         return false;
     }
+    let block = &page[index];
 
     let continuation_like = stats.code_lines > 0
         || stats.continuation_lines > 0
@@ -95,20 +92,6 @@ fn block_is_code_semantic_continuation_native(
             .is_some_and(|neighbor| blocks_are_near_native(block, neighbor));
 
     previous_is_code || next_is_code
-}
-
-fn block_lines_for_code_analysis_native(block: &StructuredBlockRecord) -> Vec<String> {
-    if block.raw_lines.is_empty() {
-        block
-            .text
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect()
-    } else {
-        block.raw_lines.clone()
-    }
 }
 
 fn set_auxiliary_code_semantics(semantics: &mut BlockSemanticsNative) {
@@ -406,8 +389,7 @@ fn pre_repair_line_sources_native(block: &StructuredBlockRecord) -> Vec<PreRepai
                         is_monospace: false,
                         bbox: None,
                     }],
-                    math_kind: None,
-                    math_tex: None,
+                    ..Default::default()
                 },
                 raw,
                 size,
@@ -439,8 +421,11 @@ fn classify_pre_repair_line_native(
     }
 
     let monospace_ratio = line_monospace_ratio_native(&source.line);
-    let (is_code, is_strong) = code_line_flags_native(source.raw.as_str(), monospace_ratio);
-    let structural = has_structural_code_signal_native(trimmed);
+    let CodeLineSignals {
+        is_code,
+        is_strong,
+        structural,
+    } = code_line_signals(source.raw.as_str(), monospace_ratio);
     let set_in_prose_font =
         evidence != CodeFontEvidence::None && monospace_ratio < PROSE_MAX_MONOSPACE_RATIO;
     let set_in_code_font =

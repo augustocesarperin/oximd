@@ -940,6 +940,27 @@ impl<'a> Interpreter<'a> {
     }
 }
 
+fn text_band(spans: &[TextSpanOut]) -> Option<(f64, f64)> {
+    let chars = |sideways: bool| -> usize {
+        spans
+            .iter()
+            .filter(|span| span.sideways == sideways)
+            .map(visible_chars)
+            .sum()
+    };
+    if chars(false) <= chars(true) {
+        return None;
+    }
+    Some(
+        spans
+            .iter()
+            .filter(|span| !span.sideways)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), span| {
+                (left.min(span.x), right.max(span_end(span)))
+            }),
+    )
+}
+
 fn spans_to_blocks(
     spans: &[TextSpanOut],
     mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
@@ -948,7 +969,13 @@ fn spans_to_blocks(
     if spans.is_empty() {
         return Vec::new();
     }
-    let mut ordered: Vec<&TextSpanOut> = spans.iter().collect();
+    let band = text_band(spans);
+    let in_margin = |span: &TextSpanOut| {
+        band.is_some_and(|(left, right)| {
+            span.sideways && (span.x + span.size * 0.5 <= left || span.x - span.size * 0.5 >= right)
+        })
+    };
+    let mut ordered: Vec<&TextSpanOut> = spans.iter().filter(|span| !in_margin(span)).collect();
     ordered.sort_by(|a, b| {
         if let Some(order) = mcid_order {
             let ao = a.mcid.and_then(|m| order.get(&m)).map(|tag| tag.position);
@@ -975,7 +1002,9 @@ fn spans_to_blocks(
     for span in ordered {
         if let (Some((y, bucket)), Some(side_y)) = (lines.last_mut(), staggered.last_mut()) {
             let on_baseline = |base: f64| (span.y - base).abs() <= span.size * SAME_BASELINE_EM;
-            if on_baseline(*y) || side_y.is_some_and(on_baseline) {
+            let joins_side_row =
+                side_y.is_some_and(|side| on_baseline(side) && !overlaps_row(span, bucket, *y));
+            if on_baseline(*y) || joins_side_row {
                 bucket.push(span);
                 continue;
             }
@@ -1012,11 +1041,13 @@ fn spans_to_blocks(
             let run_lines = &lines[run.start..run.end];
             builder.flush();
             for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
-                builder.push_line(*y, &line_spans[..split]);
+                let part = &line_spans[..split];
+                builder.push_line(baseline_of(part, *y), part);
             }
             builder.flush();
             for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
-                builder.push_line(*y, &line_spans[split..]);
+                let part = &line_spans[split..];
+                builder.push_line(baseline_of(part, *y), part);
             }
             builder.flush();
             index = run.end;
@@ -1036,7 +1067,17 @@ fn spans_to_blocks(
             index += 1;
         }
     }
-    builder.finish()
+    builder.flush();
+    let flow_blocks = builder.blocks.len();
+    for span in spans.iter().filter(|span| in_margin(span)) {
+        builder.push_line(span.y, &[span]);
+        builder.flush();
+    }
+    let mut blocks = builder.finish();
+    for block in &mut blocks[flow_blocks..] {
+        block.semantic_role = Some("furniture".to_string());
+    }
+    blocks
 }
 
 const GUTTER_MIN_EM: f64 = 0.4;
@@ -1057,6 +1098,12 @@ const COLUMN_MIN_PROSE_LINES: usize = 2;
 const COLUMN_MAX_LINE_GAP_EM: f64 = 4.0;
 const COLUMN_FILL_TOLERANCE_EM: f64 = 0.5;
 const PARAGRAPH_PITCH_EM: f64 = 1.5;
+const MARGIN_MAX_SHARE: f64 = 0.3;
+const MARGIN_MAX_SIZE_RATIO: f64 = 0.9;
+
+fn baseline_of(part: &[&TextSpanOut], y: f64) -> f64 {
+    part.iter().map(|span| span.y).reduce(f64::max).unwrap_or(y)
+}
 
 fn column_runs(lines: &[(f64, Vec<&TextSpanOut>)], staggered: &[Option<f64>]) -> Vec<ColumnRun> {
     let mut runs: Vec<ColumnRun> = Vec::new();
@@ -1297,6 +1344,15 @@ fn beside_row(span: &TextSpanOut, row_y: f64, row: &[&TextSpanOut]) -> bool {
             .all(|other| span.x - span_end(other) >= gutter || other.x - span_end(span) >= gutter)
 }
 
+fn overlaps_row(span: &TextSpanOut, row: &[&TextSpanOut], row_y: f64) -> bool {
+    let slack = span.size * ROW_OVERLAP_SLACK_EM;
+    row.iter()
+        .filter(|other| (other.y - row_y).abs() <= other.size * SAME_BASELINE_EM)
+        .any(|other| span.x + slack < span_end(other) && other.x + slack < span_end(span))
+}
+
+const ROW_OVERLAP_SLACK_EM: f64 = 0.1;
+
 fn detect_column_run(
     lines: &[(f64, Vec<&TextSpanOut>)],
     staggered: &[Option<f64>],
@@ -1426,12 +1482,59 @@ fn grow_column_run(
             && x_max - band.right >= width * 0.25
             && reads_as_running_text(&left_lines, band.left, size)
             && reads_as_running_text(&right_lines, x_max, size);
-    looks_like_columns.then(|| ColumnRun {
+    let notes_in_a_margin =
+        sets_notes_in_a_margin(&left_lines, &right_lines, band, x_min, x_max, size);
+    (looks_like_columns || notes_in_a_margin).then(|| ColumnRun {
         start,
         end: start + parts.len(),
         splits: parts.iter().map(|(left, _)| left.len()).collect(),
         gutter: band.center(),
     })
+}
+
+fn sets_notes_in_a_margin(
+    left_lines: &[&[&TextSpanOut]],
+    right_lines: &[&[&TextSpanOut]],
+    band: Band,
+    x_min: f64,
+    x_max: f64,
+    size: f64,
+) -> bool {
+    let width = x_max - x_min;
+    let (notes, text, notes_right) = if band.left - x_min <= width * MARGIN_MAX_SHARE {
+        (left_lines, right_lines, band.left)
+    } else if x_max - band.right <= width * MARGIN_MAX_SHARE {
+        (right_lines, left_lines, x_max)
+    } else {
+        return false;
+    };
+    let note_size = dominant_size(notes);
+    let right_starts: Vec<f64> = right_lines.iter().map(|spans| spans[0].x).collect();
+    width > 0.0
+        && text.len() >= COLUMN_MIN_SPLIT_LINES
+        && note_size > 0.0
+        && note_size <= dominant_size(text) * MARGIN_MAX_SIZE_RATIO
+        && largest_aligned_group(&right_starts, size * COLUMN_MARGIN_TOLERANCE_EM)
+            >= COLUMN_MIN_SPLIT_LINES
+        && reads_as_running_text(notes, notes_right, note_size)
+}
+
+fn dominant_size(lines: &[&[&TextSpanOut]]) -> f64 {
+    let mut sizes: Vec<(f64, usize)> = Vec::new();
+    for span in lines.iter().flat_map(|spans| spans.iter()) {
+        let chars = visible_chars(span);
+        match sizes
+            .iter_mut()
+            .find(|(size, _)| (*size - span.size).abs() < 0.05)
+        {
+            Some((_, count)) => *count += chars,
+            None => sizes.push((span.size, chars)),
+        }
+    }
+    sizes
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .map_or(0.0, |(size, _)| size)
 }
 
 fn reads_as_running_text(lines: &[&[&TextSpanOut]], column_right: f64, size: f64) -> bool {
@@ -1578,10 +1681,14 @@ impl BlockBuilder<'_> {
         }
         if let Some(prev) = self.prev_y {
             let gap = (prev - y).abs();
+            let run_in_continues = self
+                .lines
+                .last()
+                .is_some_and(|line| continues_run_in(&line.record, line_spans));
             let style_changed = self.prev_style.is_some_and(|previous| {
                 let both_code = previous.monospace && style.monospace;
                 (previous.size - style.size).abs() > previous.size.min(style.size) * 0.15
-                    || (previous.bold != style.bold && !both_code)
+                    || (previous.bold != style.bold && !both_code && !run_in_continues)
                     || previous.monospace != style.monospace
                     || previous.small_caps != style.small_caps
             });
@@ -1645,8 +1752,7 @@ impl BlockBuilder<'_> {
             record: oximd_core::StructuredLineRecord {
                 text,
                 spans,
-                math_kind: None,
-                math_tex: None,
+                ..Default::default()
             },
             size,
             bbox,
@@ -1674,10 +1780,7 @@ impl BlockBuilder<'_> {
         let element = last.element;
         let blank = BuiltLine {
             record: oximd_core::StructuredLineRecord {
-                text: String::new(),
-                spans: Vec::new(),
-                math_kind: None,
-                math_tex: None,
+                ..Default::default()
             },
             size,
             bbox: (x, bottom, x, bottom),
@@ -1713,16 +1816,13 @@ impl BlockBuilder<'_> {
             .filter(|element| lines.iter().all(|line| line.element == Some(*element)))
             .map(|element| element.role.semantic_role());
         let block = oximd_core::StructuredBlockRecord {
-            index: 0,
             text: raw_lines.join("\n"),
             line_sizes: lines.iter().map(|line| line.size).collect(),
             raw_lines,
             lines: lines.into_iter().map(|line| line.record).collect(),
             bbox: Some(bbox),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
             semantic_role,
+            ..Default::default()
         };
         self.blocks.push(block);
     }
@@ -1763,6 +1863,31 @@ fn typical_prose_pitch_em(lines: &[(f64, Vec<&TextSpanOut>)]) -> Option<f64> {
     let (_, median, _) = pitches.select_nth_unstable_by(middle, |a, b| compare_f64_asc(*a, *b));
     Some(*median)
 }
+
+fn continues_run_in(previous: &oximd_core::StructuredLineRecord, line: &[&TextSpanOut]) -> bool {
+    let visible = |text: &str| !text.trim().is_empty();
+    let tail = previous.spans.iter().rev().find(|span| visible(&span.text));
+    let head = line.iter().find(|span| visible(&span.text));
+    let opens_with_a_word = |text: &str| {
+        text.split_whitespace().next().is_some_and(|word| {
+            word.starts_with(char::is_lowercase)
+                && word.chars().filter(|ch| ch.is_alphabetic()).count() >= 2
+                && !word.ends_with(['.', ')', ':'])
+        })
+    };
+    match (tail, head) {
+        (Some(tail), Some(head)) => {
+            tail.bold
+                && head.bold
+                && !ends_sentence(&previous.text)
+                && previous.text.split_whitespace().count() >= RUN_IN_MIN_WORDS
+                && opens_with_a_word(&head.text)
+        }
+        _ => false,
+    }
+}
+
+const RUN_IN_MIN_WORDS: usize = 4;
 
 fn ends_sentence(text: &str) -> bool {
     text.trim_end()

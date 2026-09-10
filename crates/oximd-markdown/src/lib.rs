@@ -27,10 +27,7 @@ use code_detection::{
     looks_like_code_continuation_line, looks_like_shell_command_signal,
 };
 use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_fenced_blocks};
-use heading_repair::{
-    merge_adjacent_markdown_heading_label_runs, normalize_markdown_heading_lines,
-    promote_bold_heading_leads,
-};
+use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
 use markdown_readability::polish_markdown_for_ai_readability;
 
 pub use self::block_rendering::render_structured_payload_markdown;

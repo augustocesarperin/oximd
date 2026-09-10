@@ -11,10 +11,7 @@ use oximd_core::{
     audit_confidence_adjustment_reason, audit_low_confidence_pages, audit_reliable_page_confidence,
     classify_pages_from_audits, compute_readiness_score,
 };
-use oximd_document::{
-    detect_document_math_signal as detect_document_math_signal_crate,
-    detect_encoding_issues as detect_encoding_issues_crate,
-};
+use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
 fn audit_warning(
     code: &str,
@@ -491,7 +488,7 @@ fn audit_page(
         text.chars().filter(|ch| *ch == '\u{FFFD}').count() as f64 / text_chars as f64
     };
     let trivial_decorative_text = text_chars > 0 && is_trivial_decorative_page_text(text);
-    let suspicious_encoding = detect_encoding_issues_crate(text);
+    let suspicious_encoding = detect_encoding_issues(text);
     let table_error = signals.and_then(|signals| signals.table_error.as_deref());
     let (suspicious_tables, high_risk_table) = table_risk_profile(page.as_slice());
     let suspicious_math = page_is_math_dense(page, text, suspicious_tables);
@@ -611,7 +608,7 @@ fn page_is_math_dense(page: &StructuredPageRecord, text: &str, has_tables: bool)
     display >= 1
         || explicit >= 1
         || marked >= 2
-        || (marked >= 1 && detect_document_math_signal_crate(text))
+        || (marked >= 1 && detect_document_math_signal(text))
 }
 
 fn page_warnings(
@@ -743,7 +740,7 @@ fn document_warnings(
             AuditSeverity::Critical,
             "The embedded PDF text layer appears corrupted or badly fragmented across too many pages for trustworthy Markdown/RAG output.",
             Some(
-                "Rerun with OCR fallback before indexing this document; native text extraction is not reliable enough for AI/RAG.",
+                "Convert again with --ocr auto before indexing this document; its text layer is not reliable enough for AI/RAG.",
             ),
         );
     } else if flags.ocr {
@@ -760,7 +757,7 @@ fn document_warnings(
             AuditSeverity::Critical,
             "Native PDF extraction produced too little recoverable text for reliable Markdown or RAG indexing.",
             Some(
-                "Route this document through OCR fallback before indexing or using the Markdown as final output.",
+                "Convert again with --ocr auto before indexing or using the Markdown as final output.",
             ),
         );
     }

@@ -315,6 +315,7 @@ fn block_record(lines: Vec<Vec<PlacedWord>>) -> StructuredBlockRecord {
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        is_math: false,
                         bbox: Some(word.bbox),
                     })
                     .collect(),

@@ -387,6 +387,7 @@ fn pre_repair_line_sources_native(block: &StructuredBlockRecord) -> Vec<PreRepai
                         bold: false,
                         italic: false,
                         is_monospace: false,
+                        is_math: false,
                         bbox: None,
                     }],
                     ..Default::default()

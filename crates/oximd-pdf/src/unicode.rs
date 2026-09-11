@@ -16,6 +16,7 @@ pub struct FontStyle {
     pub bold: bool,
     pub italic: bool,
     pub monospace: bool,
+    pub math: bool,
 }
 
 struct Font {
@@ -596,6 +597,7 @@ fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
         if is_monospace_font_name(&bare) {
             style.monospace = true;
         }
+        style.math = is_math_font_name(&bare);
     }
 
     if let Some(fd) = font_descriptor(doc, dict) {
@@ -611,6 +613,14 @@ fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
     }
 
     style
+}
+
+fn is_math_font_name(bare: &str) -> bool {
+    const MATH_FAMILIES: [&str; 12] = [
+        "cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "eurm", "rsfs", "txmi", "txsy",
+        "pxmi",
+    ];
+    MATH_FAMILIES.iter().any(|family| bare.starts_with(family)) || bare.contains("math")
 }
 
 fn font_descriptor<'a>(

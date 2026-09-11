@@ -99,6 +99,7 @@ pub(in crate::pipeline) fn rebuild_plain_block_text(
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    is_math: false,
                     bbox: None,
                 }],
                 math_kind: None,

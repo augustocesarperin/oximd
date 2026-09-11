@@ -237,6 +237,7 @@ impl PreparedBlock {
                     bold: style.as_ref().is_some_and(|span| span.bold),
                     italic: style.as_ref().is_some_and(|span| span.italic),
                     is_monospace: style.as_ref().is_some_and(|span| span.is_monospace),
+                    is_math: style.as_ref().is_some_and(|span| span.is_math),
                     bbox: None,
                 });
             }
@@ -541,6 +542,7 @@ mod tests {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }
     }

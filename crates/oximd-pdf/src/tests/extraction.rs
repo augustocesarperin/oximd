@@ -58,6 +58,11 @@ fn extract_stream_with_page_boxes(
         "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Times-Bold",
         "Encoding" => "WinAnsiEncoding",
     });
+    let math_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "ABCDEF+CMMI10",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(500); 256],
+    });
     let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
     let mut page_dictionary = dictionary! {
         "Type" => "Page", "Parent" => pages,
@@ -65,7 +70,7 @@ fn extract_stream_with_page_boxes(
             "Font" => dictionary! {
                 "F1" => font, "F2" => bold_font, "F3" => code_font,
                 "F4" => no_widths_font, "F5" => no_widths_times_bold,
-                "F6" => bold_code_font,
+                "F6" => bold_code_font, "F7" => math_font,
             }
         },
         "Contents" => contents,
@@ -598,6 +603,112 @@ fn a_page_set_entirely_sideways_keeps_its_text() {
         "{:?}",
         pages[0]
     );
+}
+
+#[test]
+fn a_span_set_in_a_math_font_is_marked_as_math() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 64 700 Td (where the input ) Tj /F7 10 Tf (x) Tj /F1 10 Tf ( grows quickly) Tj ET",
+    );
+    let spans: Vec<(&str, bool)> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .map(|span| (span.text.trim(), span.is_math))
+        .collect();
+    assert!(spans.contains(&("x", true)), "{spans:?}");
+    assert!(
+        spans.iter().filter(|(_, math)| *math).count() == 1,
+        "{spans:?}"
+    );
+}
+
+#[test]
+fn prose_set_in_a_math_named_font_is_not_math() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 64 700 Td (They are responsible for designing and implementing highly scalable) Tj ET \
+          BT /F7 10 Tf 64 688 Td (and robust systems. They work closely with software development) Tj ET \
+          BT /F1 10 Tf 64 676 Td (teams, providing insights into design ) Tj /F7 10 Tf (x) Tj ET",
+    );
+    let math: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(math, ["x"]);
+}
+
+#[test]
+fn prose_drawn_letter_by_letter_in_a_math_named_font_is_not_math() {
+    let pages = extract_stream(b"BT 64 700 Td /F7 10 Tf [(H)(i)(s)(t)(o)(r)(i)(c)(a)(l)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(c)(o)(n)(t)(e)(x)(t)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(a)(n)(d)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(o)(r)(i)(g)(i)(n)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(o)(f)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(t)(h)(e)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(r)(o)(l)(e)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(T)(y)(p)(e)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(o)(f)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(t)(e)(a)(m)(s)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(i)(n)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(d)(i)(f)(f)(e)(r)(e)(n)(t)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(c)(o)(m)(p)(a)(n)(i)(e)(s)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(R)(o)(l)(e)(s)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(a)(n)(d)] TJ /F1 10 Tf ( ) Tj /F7 10 Tf [(r)(e)(s)(p)(o)(n)(s)(i)(b)(i)(l)(i)(t)(i)(e)(s)] TJ /F1 10 Tf ( ) Tj ET");
+    let math = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .count();
+    assert_eq!(math, 0);
+}
+
+#[test]
+fn identifiers_written_in_a_math_font_stay_math() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 64 700 Td (The overlap section computes ) Tj /F7 10 Tf (col.overlap) Tj /F1 10 Tf ( for every column; if it is larger than ) Tj /F7 10 Tf (col.min) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (overlap) Tj ET \
+          BT /F1 10 Tf 64 688 Td (it belongs to a range of ) Tj /F7 10 Tf (n) Tj /F1 10 Tf ( \\() Tj /F7 10 Tf (winners) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (set) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (size) Tj /F1 10 Tf (\\) columns with the highest ) Tj /F7 10 Tf (boosted) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (overlap) Tj ET",
+    );
+    let math: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .map(|span| span.text.trim())
+        .collect();
+    assert!(
+        math.contains(&"col.overlap") && math.contains(&"winners"),
+        "{math:?}"
+    );
+}
+
+#[test]
+fn a_long_run_of_words_in_a_math_font_is_prose() {
+    let pages = extract_stream(b"BT 64 700 Td /F7 10 Tf (infrastructure) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (demands,) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (SREs) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (rigorously) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (analyze) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (system) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (data,) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (usage) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (trends,) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (business) Tj /F1 10 Tf ( ) Tj /F7 10 Tf (estimates) Tj /F1 10 Tf ( ) Tj ET");
+    let math = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .count();
+    assert_eq!(math, 0);
+}
+
+#[test]
+fn an_identifier_drawn_letter_by_letter_in_a_math_font_stays_math() {
+    let pages = extract_stream(
+        b"BT 64 700 Td /F1 10 Tf (The overlap section computes ) Tj /F7 10 Tf [(c)(o)(l)(.)(o)(v)(e)(r)(l)(a)(p)] TJ /F1 10 Tf ( for every column and compares it with ) Tj /F7 10 Tf [(m)(i)(n)(o)(v)(e)(r)(l)(a)(p)] TJ /F1 10 Tf ( each time.) Tj ET",
+    );
+    let math = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .count();
+    assert!(math > 0);
+}
+
+#[test]
+fn a_long_formula_of_single_letters_stays_math() {
+    let pages = extract_stream(
+        b"BT 64 700 Td /F1 10 Tf (We sum the terms ) Tj /F7 10 Tf (a) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (b) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (c) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (d) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (e) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (f) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (g) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (h) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (i) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (j) Tj /F1 10 Tf ( + ) Tj /F1 10 Tf (to get the total.) Tj ET",
+    );
+    let math = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .count();
+    assert_eq!(math, 10);
 }
 
 #[test]

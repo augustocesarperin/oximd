@@ -489,6 +489,7 @@ mod running_head_tests {
                     bold: false,
                     italic: false,
                     is_monospace: monospace,
+                    is_math: false,
                     bbox: Some((72.0, top, 400.0, top + size)),
                 }],
                 math_kind: None,

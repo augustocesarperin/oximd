@@ -785,6 +785,7 @@ pub(super) fn render_document_markdown_records_with_flags(
                                 bold: false,
                                 italic: false,
                                 is_monospace: false,
+                                is_math: false,
                                 bbox: None,
                             }],
                             ..Default::default()

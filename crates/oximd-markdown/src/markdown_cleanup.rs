@@ -499,8 +499,8 @@ pub fn join_paragraph_continuation(
         || is_markdown_horizontal_rule(current)
         || !is_plain_markdown_reflow_candidate(previous)
         || !is_plain_markdown_reflow_candidate(current)
-        || plain_markdown_code_fragment_boundary(previous)
-        || plain_markdown_code_fragment_boundary(current)
+        || plain_markdown_code_fragment_boundary(&without_inline_math(previous))
+        || plain_markdown_code_fragment_boundary(&without_inline_math(current))
     {
         return None;
     }
@@ -635,14 +635,27 @@ fn leading_alpha_token(text: &str) -> Option<&str> {
     (!token.is_empty() && token.chars().all(|ch| ch.is_ascii_alphabetic())).then_some(token)
 }
 
+fn without_inline_math(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.contains('$') {
+        INLINE_MATH_RE.replace_all(line, "x")
+    } else {
+        std::borrow::Cow::Borrowed(line)
+    }
+}
+
+static INLINE_MATH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$[^\s$][^$]*?\$").expect("valid inline math regex"));
+
 pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {
-    let trimmed = line.trim();
+    let prose = without_inline_math(line.trim());
+    let trimmed = prose.as_ref();
     if trimmed.is_empty()
         || is_markdown_horizontal_rule(trimmed)
         || trimmed.starts_with('#')
         || trimmed.starts_with('|')
         || trimmed.starts_with('>')
         || trimmed.starts_with("```")
+        || trimmed.starts_with("$$")
         || trimmed.starts_with("![")
         || trimmed.starts_with("[Image")
         || trimmed.starts_with("*Page ")

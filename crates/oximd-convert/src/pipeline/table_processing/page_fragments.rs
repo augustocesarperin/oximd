@@ -1144,6 +1144,7 @@ pub(in crate::pipeline) fn synthetic_line_record(
             bold: style.bold,
             italic: style.italic,
             is_monospace: style.is_monospace,
+            is_math: false,
             bbox: None,
         }],
         math_kind: style.math_kind,

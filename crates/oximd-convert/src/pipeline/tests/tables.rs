@@ -696,6 +696,7 @@ fn aligned_block(monospace: bool) -> StructuredBlockRecord {
                 bold: false,
                 italic: false,
                 is_monospace: monospace,
+                is_math: false,
                 bbox: None,
             }],
             math_kind: None,

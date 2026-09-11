@@ -554,6 +554,7 @@ mod tests {
                     bold,
                     italic: false,
                     is_monospace: false,
+                    is_math: false,
                     bbox: Some((x, 100.0, x + width, 110.0)),
                 };
                 x += width + gap;
@@ -875,6 +876,7 @@ mod tests {
                         bold: false,
                         italic: false,
                         is_monospace: true,
+                        is_math: false,
                         bbox: Some((72.0, 100.0, 300.0, 109.0)),
                     })
                     .into_iter()

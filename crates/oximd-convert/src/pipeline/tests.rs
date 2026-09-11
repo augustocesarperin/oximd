@@ -1217,6 +1217,66 @@ fn page_furniture_is_not_merged_into_its_neighbour() {
     );
 }
 
+fn spans_block(index: usize, parts: &[(&str, f64, bool, f64)], top: f64) -> StructuredBlockRecord {
+    let mut x = 120.0;
+    let spans: Vec<StructuredSpanRecord> = parts
+        .iter()
+        .map(|&(text, size, is_math, drop)| {
+            let width = text.chars().count() as f64 * size * 0.5;
+            let span = StructuredSpanRecord {
+                text: text.to_string(),
+                size,
+                is_math,
+                bbox: Some((x, top + drop - size, x + width, top + drop)),
+                ..Default::default()
+            };
+            x += width;
+            span
+        })
+        .collect();
+    let text: String = parts.iter().map(|part| part.0).collect();
+    let mut block = record_block(
+        index,
+        &text,
+        vec![&text],
+        Some((120.0, top - 10.0, x, top)),
+        None,
+        0.0,
+    );
+    block.lines[0].spans = spans;
+    block
+}
+
+#[test]
+fn a_short_block_that_is_mostly_math_becomes_display_math() {
+    let equation = spans_block(
+        0,
+        &[
+            ("F", 10.0, true, 0.0),
+            ("(", 10.0, false, 0.0),
+            ("x", 10.0, true, 0.0),
+            (") = ", 10.0, false, 0.0),
+            ("x", 10.0, true, 0.0),
+            ("2", 7.0, false, -4.0),
+        ],
+        300.0,
+    );
+    let prose = spans_block(
+        1,
+        &[
+            ("so the value of ", 10.0, false, 0.0),
+            ("x", 10.0, true, 0.0),
+            (" grows with every step we take here", 10.0, false, 0.0),
+        ],
+        340.0,
+    );
+    let annotated = annotate_math_document_records(&[vec![equation, prose]]);
+    let line = &annotated[0][0].lines[0];
+    assert_eq!(line.math_kind.as_deref(), Some("display"));
+    assert_eq!(line.math_tex.as_deref(), Some("F(x) = x^{2}"));
+    assert_eq!(annotated[0][1].lines[0].math_kind, None);
+}
+
 #[test]
 fn an_icon_glyph_beside_a_paragraph_neither_shows_nor_splits_it() {
     let page = vec![
@@ -1382,6 +1442,7 @@ fn multiline_block(
                     bold,
                     italic: false,
                     is_monospace: false,
+                    is_math: false,
                     bbox: None,
                 }],
                 math_kind: None,
@@ -1417,6 +1478,7 @@ fn monospace_block(
                     bold: false,
                     italic: false,
                     is_monospace: true,
+                    is_math: false,
                     bbox: None,
                 }],
                 math_kind: None,
@@ -4469,6 +4531,7 @@ fn styled_line(parts: &[(&str, bool)]) -> StructuredLineRecord {
                 bold: false,
                 italic: false,
                 is_monospace,
+                is_math: false,
                 bbox: None,
             })
             .collect(),
@@ -4638,6 +4701,7 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -4704,6 +4768,7 @@ fn set_lines(
                     bold,
                     italic: false,
                     is_monospace: false,
+                    is_math: false,
                     bbox: Some((left, y, right, y + size)),
                 }],
                 math_kind: None,

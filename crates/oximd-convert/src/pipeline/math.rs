@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use oximd_core::{StructuredDocumentRecord, StructuredPageRecord};
+use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord, StructuredPageRecord};
 use oximd_document::detect_math_signal;
 use rayon::prelude::*;
 use regex::Regex;
@@ -154,6 +154,15 @@ pub(super) fn annotate_math_document_records(
                 if block.table_grid.is_some() {
                     continue;
                 }
+                if is_display_math_block(block) {
+                    for line in &mut block.lines {
+                        if let Some(tex) = oximd_markdown::display_tex(line) {
+                            line.math_kind = Some("display".to_string());
+                            line.math_tex = Some(tex);
+                        }
+                    }
+                    continue;
+                }
                 let codeish = block_is_codeish_for_routing(block);
                 for line in &mut block.lines {
                     let raw = line.text.trim();
@@ -178,6 +187,22 @@ pub(super) fn annotate_math_document_records(
         })
         .collect()
 }
+
+fn is_display_math_block(block: &StructuredBlockRecord) -> bool {
+    if !(1..=DISPLAY_MAX_LINES).contains(&block.lines.len()) {
+        return false;
+    }
+    let (math, all) = block
+        .lines
+        .iter()
+        .map(oximd_markdown::math_share)
+        .fold((0, 0), |(math, all), (m, a)| (math + m, all + a));
+    all >= DISPLAY_MIN_CHARS && math as f64 >= all as f64 * DISPLAY_MIN_MATH_SHARE
+}
+
+const DISPLAY_MAX_LINES: usize = 3;
+const DISPLAY_MIN_CHARS: usize = 4;
+const DISPLAY_MIN_MATH_SHARE: f64 = 0.6;
 
 fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<&'static str> {
     let (is_code_line, is_strong_code_line) = code_line_flags_native(raw, line_mono_ratio);

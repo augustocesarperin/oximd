@@ -231,6 +231,7 @@ pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()

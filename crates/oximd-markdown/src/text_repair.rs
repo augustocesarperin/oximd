@@ -13,11 +13,44 @@ use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
 pub(crate) fn escape_markdown_text(text: &str) -> String {
     let mut out = String::new();
-    for ch in text.chars() {
-        if "\\`*{[]}<>|".contains(ch) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        let escape = match ch {
+            '[' => next == Some('^'),
+            ']' => matches!(next, Some('(' | '[')),
+            _ => "\\`*{}<>|".contains(ch),
+        };
+        if escape {
             out.push('\\');
         }
         out.push(ch);
+    }
+    out
+}
+
+fn guard_link_brackets(text: String) -> String {
+    if !text.contains("](") && !text.contains("][") {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut quoted: Option<char> = None;
+    let mut previous: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let escaped = previous == Some('\\');
+        if !escaped && matches!(ch, '`' | '$') {
+            quoted = match quoted {
+                Some(open) if open == ch => None,
+                None => Some(ch),
+                other => other,
+            };
+        }
+        if quoted.is_none() && !escaped && ch == ']' && matches!(chars.peek(), Some('(' | '[')) {
+            out.push('\\');
+        }
+        out.push(ch);
+        previous = if escaped { None } else { Some(ch) };
     }
     out
 }
@@ -482,7 +515,12 @@ fn finish_heading(text: &str) -> String {
 }
 
 pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> String {
-    if let Some(kind) = line.math_kind.as_deref() {
+    let math_spans = line.spans.iter().any(|span| span.is_math);
+    if let Some(kind) = line
+        .math_kind
+        .as_deref()
+        .filter(|kind| *kind == "display" || !math_spans)
+    {
         let tex = line
             .math_tex
             .as_deref()
@@ -506,6 +544,8 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         .collect::<String>()
         .trim()
         == line.text.trim();
+    let with_math = crate::inline_math::with_inline_math(line);
+    let line = with_math.as_ref().unwrap_or(line);
     let has_prose_text = line
         .spans
         .iter()
@@ -558,6 +598,11 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
     };
 
     for span in &line.spans {
+        if with_math.is_some() && span.is_math {
+            flush_pending(&mut parts, &mut pending_text, &mut pending_style);
+            parts.push(span.text.clone());
+            continue;
+        }
         let code = span.is_monospace && has_prose_text;
         let escaped = if code {
             span.text.clone()
@@ -583,11 +628,11 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         }
     }
     flush_pending(&mut parts, &mut pending_text, &mut pending_style);
-    if exact_spacing {
+    guard_link_brackets(if exact_spacing {
         parts.concat()
     } else {
         safe_join_texts(&parts)
-    }
+    })
 }
 
 pub(crate) fn is_plain_line_record(line: &StructuredLineRecord) -> bool {

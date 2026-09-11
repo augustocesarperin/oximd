@@ -522,6 +522,7 @@ fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockRe
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    is_math: false,
                     bbox: None,
                 }],
                 math_kind: None,

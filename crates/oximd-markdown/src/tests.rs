@@ -23,6 +23,7 @@ fn ai_structure_renders_exact_span_spacing_without_splitting_words() {
                 bold: index == 2,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             })
             .collect(),
@@ -255,6 +256,7 @@ fn code_lines(texts: &[&str], monospace: bool) -> Vec<StructuredLineRecord> {
                 bold: false,
                 italic: false,
                 is_monospace: monospace,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -532,6 +534,7 @@ fn render_structured_payload_does_not_fence_monospace_spaced_prose() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -544,6 +547,7 @@ fn render_structured_payload_does_not_fence_monospace_spaced_prose() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -568,6 +572,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -580,6 +585,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -592,6 +598,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -604,6 +611,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -625,6 +633,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -637,6 +646,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -649,6 +659,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -661,6 +672,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -687,6 +699,7 @@ fn render_structured_payload_fences_single_anchor_code_with_continuation() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -699,6 +712,7 @@ fn render_structured_payload_fences_single_anchor_code_with_continuation() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -721,6 +735,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -733,6 +748,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -745,6 +761,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -769,6 +786,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -781,6 +799,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -815,6 +834,7 @@ fn render_structured_payload_does_not_treat_semicolon_prose_as_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -830,6 +850,7 @@ fn render_structured_payload_does_not_treat_semicolon_prose_as_code() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -870,6 +891,7 @@ fn render_and_finalize_do_not_fence_real_intro_excerpt() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -894,6 +916,7 @@ fn render_structured_payload_drops_stray_quote_line() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -913,6 +936,7 @@ fn render_structured_payload_formats_heading() {
             bold: true,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -932,6 +956,7 @@ fn render_structured_payload_respects_explicit_code_kind() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -944,6 +969,7 @@ fn render_structured_payload_respects_explicit_code_kind() {
                 bold: false,
                 italic: false,
                 is_monospace: true,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -974,6 +1000,7 @@ fn render_structured_payload_fences_c_preprocessor_lines_as_code() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -997,6 +1024,7 @@ fn render_structured_payload_keeps_hash_headings_out_of_code_fences() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1063,6 +1091,7 @@ fn render_structured_payload_splits_explicit_mixed_code_and_prose() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1103,6 +1132,7 @@ fn render_structured_payload_downgrades_prompt_marker_prose_artifact() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1127,6 +1157,7 @@ fn render_structured_payload_skips_furniture_like_blocks() {
             bold: true,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1146,6 +1177,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -1158,6 +1190,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             math_kind: Some("display".to_string()),
@@ -1171,6 +1204,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -1194,6 +1228,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -1206,6 +1241,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()
@@ -1229,6 +1265,7 @@ fn render_list_still_normalizes_hierarchical_markers() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1248,6 +1285,7 @@ fn render_list_preserves_uppercase_section_markers() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1268,6 +1306,7 @@ fn render_multiline_list_preserves_entry_breaks() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             math_kind: None,
@@ -1281,6 +1320,7 @@ fn render_multiline_list_preserves_entry_breaks() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             math_kind: None,
@@ -1350,6 +1390,7 @@ fn render_paragraph_normalizes_curly_quote_prose_spacing() {
             bold: false,
             italic: false,
             is_monospace: false,
+            is_math: false,
             bbox: None,
         }],
         ..Default::default()
@@ -1378,6 +1419,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             })
             .collect(),
@@ -1403,6 +1445,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             })
             .collect(),
@@ -1418,6 +1461,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                     bold: false,
                     italic: false,
                     is_monospace: false,
+                    is_math: false,
                     bbox: None,
                 })
                 .collect(),
@@ -1575,6 +1619,253 @@ fn finalize_markdown_output_normalizes_decorative_heading_lines() {
     );
     assert!(finalized.contains("# 2 Getting Started"));
     assert!(finalized.contains("This first chapter gets us going with Rust and its tooling."));
+}
+
+fn math_line(parts: &[(&str, f64, bool, f64)]) -> StructuredLineRecord {
+    let mut x = 0.0;
+    let spans: Vec<StructuredSpanRecord> = parts
+        .iter()
+        .map(|&(text, size, is_math, baseline)| {
+            let width = text.chars().count() as f64 * size * 0.5;
+            let span = StructuredSpanRecord {
+                text: text.to_string(),
+                size,
+                is_math,
+                bbox: Some((x, baseline - size, x + width, baseline)),
+                ..Default::default()
+            };
+            x += width;
+            span
+        })
+        .collect();
+    StructuredLineRecord {
+        text: parts.iter().map(|part| part.0).collect(),
+        spans,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_variable_with_a_lowered_index_becomes_inline_math() {
+    let line = math_line(&[
+        ("where the input ", 10.0, false, 100.0),
+        ("x", 10.0, true, 100.0),
+        ("i", 7.0, true, 102.0),
+        (" grows", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "where the input $x_{i}$ grows"
+    );
+}
+
+#[test]
+fn operators_between_math_pieces_stay_in_the_formula() {
+    let line = math_line(&[
+        ("so ", 10.0, false, 100.0),
+        ("F", 10.0, true, 100.0),
+        ("(", 10.0, false, 100.0),
+        ("x", 10.0, true, 100.0),
+        (") ", 10.0, false, 100.0),
+        ("\u{2264}", 10.0, true, 100.0),
+        (" ", 10.0, false, 100.0),
+        ("\u{03B1}", 10.0, true, 100.0),
+        (" holds.", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "so $F(x) \\leq \\alpha$ holds."
+    );
+}
+
+#[test]
+fn a_raised_index_becomes_a_power() {
+    let line = math_line(&[
+        ("the cost is ", 10.0, false, 100.0),
+        ("n", 10.0, true, 100.0),
+        ("2", 7.0, false, 96.0),
+        (" steps", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "the cost is $n^{2}$ steps"
+    );
+}
+
+#[test]
+fn an_index_on_a_greek_letter_sits_right_after_it() {
+    let line = math_line(&[
+        ("denoted by ", 10.0, false, 100.0),
+        ("\u{03C6}", 10.0, true, 100.0),
+        ("F", 7.0, true, 102.0),
+        (" here", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "denoted by $\\phi_{F}$ here"
+    );
+}
+
+#[test]
+fn a_line_marked_as_inline_math_still_wraps_its_math_spans() {
+    let mut line = math_line(&[
+        ("ture, ", 10.0, false, 100.0),
+        ("\u{03C9}", 10.0, true, 100.0),
+        (" = ", 10.0, false, 100.0),
+        ("d", 10.0, true, 100.0),
+        ("\u{03BB}", 10.0, true, 100.0),
+        (". Then it holds.", 10.0, false, 100.0),
+    ]);
+    line.math_kind = Some("inline".to_string());
+    line.math_tex = Some(line.text.clone());
+    assert_eq!(
+        render_structured_line_record(&line),
+        "ture, $\\omega = d\\lambda$. Then it holds."
+    );
+}
+
+#[test]
+fn a_lone_angle_bracket_from_a_math_font_stays_text() {
+    let line = math_line(&[
+        ("the value of the final ", 10.0, false, 100.0),
+        ("\u{27E8}", 10.0, true, 100.0),
+        ("exp", 10.0, false, 100.0),
+        ("\u{27E9}", 10.0, true, 100.0),
+        (" is returned", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "the value of the final \u{27E8}exp\u{27E9} is returned"
+    );
+}
+
+#[test]
+fn brackets_with_only_punctuation_between_them_stay_text() {
+    let line = math_line(&[
+        ("looks up the ", 10.0, false, 100.0),
+        ("\u{27E8}", 10.0, true, 100.0),
+        ("op", 10.0, false, 100.0),
+        ("\u{27E9}", 10.0, true, 100.0),
+        (", ", 10.0, false, 100.0),
+        ("\u{27E8}", 10.0, true, 100.0),
+        ("type", 10.0, false, 100.0),
+        ("\u{27E9}", 10.0, true, 100.0),
+        (" entry", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "looks up the \u{27E8}op\u{27E9}, \u{27E8}type\u{27E9} entry"
+    );
+}
+
+#[test]
+fn a_paragraph_with_an_inline_formula_takes_its_continuation() {
+    let joined = join_paragraph_continuation(
+        "so the value $x_{i}$ grows without the",
+        "optimization that the next page describes.",
+        &std::collections::HashSet::new(),
+    );
+    assert_eq!(
+        joined.as_deref(),
+        Some("so the value $x_{i}$ grows without the optimization that the next page describes.")
+    );
+}
+
+#[test]
+fn a_formula_takes_in_the_bracket_it_left_open() {
+    let line = math_line(&[
+        ("where ", 10.0, false, 100.0),
+        ("z", 10.0, true, 100.0),
+        (" ", 10.0, false, 100.0),
+        ("\u{223C}", 10.0, true, 100.0),
+        (" ", 10.0, false, 100.0),
+        ("N", 10.0, true, 100.0),
+        ("(0, ", 10.0, false, 100.0),
+        ("1).", 10.0, false, 100.0),
+        (" Then it holds", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "where $z \\sim N(0, 1)$. Then it holds"
+    );
+}
+
+#[test]
+fn a_bullet_set_in_a_math_font_stays_a_bullet() {
+    let line = math_line(&[
+        ("\u{2022}", 10.0, true, 100.0),
+        (" First item of the list", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "\u{2022} First item of the list"
+    );
+}
+
+#[test]
+fn a_display_equation_line_becomes_latex_with_its_number_as_a_tag() {
+    let line = math_line(&[
+        ("Cal", 10.0, true, 100.0),
+        ("M", 7.0, true, 102.0),
+        ("(", 10.0, false, 100.0),
+        ("\u{03C6}", 10.0, true, 100.0),
+        ("F", 7.0, true, 102.0),
+        (") = ", 10.0, false, 100.0),
+        ("F", 10.0, true, 100.0),
+        ("(", 10.0, false, 100.0),
+        ("x", 10.0, true, 100.0),
+        (")      (3)", 10.0, false, 100.0),
+    ]);
+    let (math, all) = math_share(&line);
+    assert!(math * 10 >= all * 6, "{math}/{all}");
+    assert_eq!(
+        display_tex(&line).as_deref(),
+        Some("Cal_{M}(\\phi_{F}) = F(x) \\tag{3}")
+    );
+}
+
+#[test]
+fn prose_with_a_little_math_is_mostly_not_math() {
+    let line = math_line(&[
+        ("so the value of ", 10.0, false, 100.0),
+        ("x", 10.0, true, 100.0),
+        (" grows with every step we take", 10.0, false, 100.0),
+    ]);
+    let (math, all) = math_share(&line);
+    assert!(math * 10 < all * 6, "{math}/{all}");
+}
+
+#[test]
+fn a_display_block_is_not_joined_to_the_paragraph_before_it() {
+    assert_eq!(
+        join_paragraph_continuation(
+            "admits the Calabi homomorphism:",
+            "$$",
+            &std::collections::HashSet::new()
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_citation_in_brackets_is_not_escaped() {
+    let line = math_line(&[("as shown in [9] and [12], it holds.", 10.0, false, 100.0)]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "as shown in [9] and [12], it holds."
+    );
+}
+
+#[test]
+fn text_shaped_like_a_link_stays_text() {
+    let line = math_line(&[
+        ("see [click]", 10.0, false, 100.0),
+        ("(here) and [^1]", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "see [click\\](here) and \\[^1]"
+    );
 }
 
 #[test]
@@ -1775,6 +2066,7 @@ fn styled_line(parts: &[(&str, bool)]) -> StructuredLineRecord {
                 bold: false,
                 italic: false,
                 is_monospace,
+                is_math: false,
                 bbox: None,
             })
             .collect(),
@@ -1991,7 +2283,7 @@ fn heading_markup_is_escaped_once_through_finalize() {
     let document = format!("{heading}\n\nThe chapter opens with a short note.\n");
     let finalized = finalize_markdown_output(&document, true, 40);
     assert!(
-        finalized.contains(r"# Chapter 2 \| Quotes \[draft\] \<= 5"),
+        finalized.contains(r"# Chapter 2 \| Quotes [draft] \<= 5"),
         "{finalized}"
     );
 }

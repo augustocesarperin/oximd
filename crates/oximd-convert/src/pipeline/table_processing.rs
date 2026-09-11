@@ -1004,6 +1004,7 @@ fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec
                 bold: false,
                 italic: false,
                 is_monospace: false,
+                is_math: false,
                 bbox: None,
             }],
             ..Default::default()

@@ -403,6 +403,8 @@ pub struct StructuredSpanRecord {
     pub bold: bool,
     pub italic: bool,
     pub is_monospace: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<(f64, f64, f64, f64)>,
 }

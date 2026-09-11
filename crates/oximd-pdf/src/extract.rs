@@ -196,6 +196,7 @@ fn extract_page(
             .collect(),
         ..image_signals(&interpreter, doc, page_id)
     };
+    unflag_prose_set_in_math_fonts(&mut interpreter.spans);
     let blocks = spans_to_blocks(&interpreter.spans, mcid_order, page_top);
     let pieces: Vec<TextPiece> = interpreter
         .spans
@@ -403,6 +404,7 @@ struct TextSpanOut {
     bold: bool,
     italic: bool,
     monospace: bool,
+    math: bool,
     mcid: Option<u32>,
     seq: usize,
 }
@@ -780,6 +782,7 @@ impl<'a> Interpreter<'a> {
             bold: style.bold,
             italic: style.italic,
             monospace: style.monospace,
+            math: style.math,
             mcid: self.current_mcid(),
             seq,
         });
@@ -939,6 +942,87 @@ impl<'a> Interpreter<'a> {
         }
     }
 }
+
+fn unflag_prose_set_in_math_fonts(spans: &mut [TextSpanOut]) {
+    for run in math_runs(spans) {
+        if !reads_as_prose(&run.words) {
+            continue;
+        }
+        for index in run.spans {
+            let span = &mut spans[index];
+            if span
+                .text
+                .chars()
+                .all(|ch| ch.is_alphabetic() || ch.is_whitespace() || ch.is_ascii_punctuation())
+            {
+                span.math = false;
+            }
+        }
+    }
+}
+
+struct MathRun {
+    spans: Vec<usize>,
+    words: Vec<String>,
+}
+
+fn math_runs(spans: &[TextSpanOut]) -> Vec<MathRun> {
+    let mut runs: Vec<(Vec<usize>, String)> = Vec::new();
+    let mut previous: Option<&TextSpanOut> = None;
+    for (index, span) in spans.iter().enumerate() {
+        if !span.math {
+            if span.text.chars().any(char::is_alphanumeric) {
+                previous = None;
+            }
+            continue;
+        }
+        let touches = previous.is_some_and(|before| {
+            (span.y - before.y).abs() <= before.size * SAME_BASELINE_EM
+                && (span.x - span_end(before)).abs() <= before.size * WORD_GAP_MAX_EM
+        });
+        if previous.is_none() {
+            runs.push((Vec::new(), String::new()));
+        }
+        let (members, text) = runs.last_mut().expect("a run was opened");
+        if !touches {
+            text.push(' ');
+        }
+        text.push_str(&span.text);
+        members.push(index);
+        previous = Some(span);
+    }
+    runs.into_iter()
+        .map(|(spans, text)| MathRun {
+            spans,
+            words: text
+                .split(|ch: char| !ch.is_alphabetic())
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect(),
+        })
+        .collect()
+}
+
+fn reads_as_prose(words: &[String]) -> bool {
+    let long_words = words
+        .iter()
+        .filter(|word| word.chars().count() >= PROSE_WORD_MIN_LETTERS)
+        .count();
+    let joining = words
+        .iter()
+        .filter(|word| JOINING_WORDS.contains(&word.as_str()))
+        .count();
+    long_words >= PROSE_MIN_WORDS || (words.len() >= PROSE_MIN_WORDS && joining * 5 >= words.len())
+}
+
+const PROSE_WORD_MIN_LETTERS: usize = 3;
+const PROSE_MIN_WORDS: usize = 5;
+const WORD_GAP_MAX_EM: f64 = 0.15;
+const JOINING_WORDS: [&str; 40] = [
+    "the", "and", "of", "to", "in", "is", "for", "that", "with", "as", "on", "are", "be", "by",
+    "this", "an", "or", "it", "from", "at", "which", "we", "they", "their", "can", "not", "de",
+    "que", "do", "da", "em", "um", "uma", "para", "com", "os", "no", "na", "se", "por",
+];
 
 fn text_band(spans: &[TextSpanOut]) -> Option<(f64, f64)> {
     let chars = |sideways: bool| -> usize {
@@ -1742,6 +1826,7 @@ impl BlockBuilder<'_> {
                 bold: span.bold,
                 italic: span.italic,
                 is_monospace: span.monospace,
+                is_math: span.math,
                 bbox: Some(span_bbox),
             });
         }

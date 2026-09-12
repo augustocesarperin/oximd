@@ -264,6 +264,163 @@ fn code_lines(texts: &[&str], monospace: bool) -> Vec<StructuredLineRecord> {
         .collect()
 }
 
+fn positioned_code(lines: &[(&str, f64, f64)]) -> Vec<StructuredLineRecord> {
+    lines
+        .iter()
+        .map(|&(text, x, top)| StructuredLineRecord {
+            text: text.to_string(),
+            spans: vec![StructuredSpanRecord {
+                text: text.to_string(),
+                size: 10.0,
+                bold: false,
+                italic: false,
+                is_monospace: true,
+                is_math: false,
+                bbox: Some((x, top, x + 6.0 * text.chars().count() as f64, top + 10.0)),
+            }],
+            ..Default::default()
+        })
+        .collect()
+}
+
+#[test]
+fn a_listing_indented_by_position_keeps_its_indentation() {
+    let lines = positioned_code(&[
+        ("fn main() {", 72.0, 100.0),
+        ("let x = 1;", 96.0, 112.0),
+        ("if x > 0 {", 96.0, 124.0),
+        ("print(x);", 120.0, 136.0),
+        ("}", 96.0, 148.0),
+        ("}", 72.0, 160.0),
+    ]);
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered
+            .contains("fn main() {\n    let x = 1;\n    if x > 0 {\n        print(x);\n    }\n}"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn listings_without_measurable_offsets_are_left_as_written() {
+    let render = |lines: &[StructuredLineRecord]| {
+        render_structured_payload_markdown(BlockKind::Code, None, 0, lines, None).join("\n")
+    };
+    let single = positioned_code(&[("let x = compute(1, 2);", 96.0, 100.0)]);
+    assert!(
+        render(&single).contains("\nlet x = compute(1, 2);"),
+        "{}",
+        render(&single)
+    );
+
+    let flush = positioned_code(&[
+        ("fn main() {", 72.0, 100.0),
+        ("run();", 72.0, 112.0),
+        ("}", 72.0, 124.0),
+    ]);
+    assert!(
+        render(&flush).contains("fn main() {\nrun();\n}"),
+        "{}",
+        render(&flush)
+    );
+
+    let mut zero_width = positioned_code(&[
+        ("fn main() {", 72.0, 100.0),
+        ("run();", 96.0, 112.0),
+        ("}", 72.0, 124.0),
+    ]);
+    for line in &mut zero_width {
+        for span in &mut line.spans {
+            span.bbox = span.bbox.map(|(x0, y0, _, y1)| (x0, y0, x0, y1));
+        }
+    }
+    assert!(
+        render(&zero_width).contains("fn main() {\nrun();\n}"),
+        "{}",
+        render(&zero_width)
+    );
+
+    let tabbed = positioned_code(&[
+        ("fn main() {", 72.0, 100.0),
+        ("\trun();", 72.0, 112.0),
+        ("}", 72.0, 124.0),
+    ]);
+    assert!(
+        render(&tabbed).contains("fn main() {\n\trun();\n}"),
+        "{}",
+        render(&tabbed)
+    );
+}
+
+#[test]
+fn one_far_aligned_line_does_not_flatten_the_whole_listing() {
+    let lines = positioned_code(&[
+        ("fn main() {", 72.0, 100.0),
+        ("let total = add(1,", 96.0, 112.0),
+        ("2);", 342.0, 124.0),
+        ("if total > 0 {", 96.0, 136.0),
+        ("print(total);", 120.0, 148.0),
+        ("}", 96.0, 160.0),
+        ("}", 72.0, 172.0),
+    ]);
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains(
+            "fn main() {\n    let total = add(1,\n2);\n    if total > 0 {\n        print(total);\n    }\n}"
+        ),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn figure_labels_far_apart_are_not_reindented() {
+    let lines = positioned_code(&[
+        ("y = f(x) for each x {", 72.0, 100.0),
+        ("0.00005", 600.0, 112.0),
+        ("0.00003", 600.0, 124.0),
+    ]);
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains("y = f(x) for each x {\n0.00005\n0.00003"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_listing_with_a_line_number_gutter_is_not_reindented() {
+    let lines = positioned_code(&[
+        (" 8 optional arguments:", 66.0, 100.0),
+        (" 9 -h, --help show help", 66.0, 112.0),
+        ("10 -c COMPANY, --company", 60.0, 124.0),
+        ("linkedin profile page URL.", 246.0, 136.0),
+    ]);
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains(" 8 optional arguments:\n 9 -h, --help show help\n10 -c COMPANY, --company\nlinkedin profile page URL."),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_listing_continued_on_a_page_with_another_margin_keeps_its_indentation() {
+    let lines = positioned_code(&[
+        ("fn a() {", 90.0, 600.0),
+        ("let y = 2;", 114.0, 612.0),
+        ("let z = 3;", 96.0, 80.0),
+        ("}", 72.0, 92.0),
+    ]);
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains("fn a() {\n    let y = 2;\n    let z = 3;\n}"),
+        "{rendered}"
+    );
+}
+
 #[test]
 fn code_font_blocks_keep_their_fence_even_with_wordy_comments() {
     let lines = code_lines(
@@ -1844,6 +2001,273 @@ fn a_display_block_is_not_joined_to_the_paragraph_before_it() {
             &std::collections::HashSet::new()
         ),
         None
+    );
+}
+
+#[test]
+fn a_paragraph_continued_with_inline_code_is_joined() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "Reads the HTTP response",
+            "body into an allocated `String` using `read_to_string`.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("Reads the HTTP response body into an allocated `String` using `read_to_string`.")
+    );
+    assert_eq!(
+        join_paragraph_continuation(
+            "A new vector is made when the program",
+            "calls `Vec::new()` with no capacity.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("A new vector is made when the program calls `Vec::new()` with no capacity.")
+    );
+    assert_eq!(
+        join_paragraph_continuation("Then the program", "let v = Vec::new();", &vocabulary),
+        None
+    );
+}
+
+#[test]
+fn every_bullet_glyph_becomes_a_markdown_item() {
+    for glyph in oximd_core::BULLET_GLYPHS {
+        assert_eq!(
+            normalize_list_line_text(&format!("{glyph}  Who should read this book")),
+            "- Who should read this book",
+            "{glyph:?}"
+        );
+    }
+    assert_eq!(
+        normalize_list_line_text("\u{2014} a dash item"),
+        "- a dash item"
+    );
+    assert_eq!(
+        normalize_list_line_text("\u{25a0}tombstone"),
+        "\u{25a0}tombstone"
+    );
+}
+
+#[test]
+fn a_long_continuation_on_the_next_page_is_still_joined() {
+    let vocabulary = std::collections::HashSet::new();
+    let previous = "It makes her clap her hands over her mouth and laugh loudly. She then";
+    let current = format!(
+        "gets up, walks over to the door and gestures both of us to follow her.{}",
+        " We walk in and sit down at the long table by the window.".repeat(30)
+    );
+    assert_eq!(
+        join_paragraph_continuation(previous, &current, &vocabulary),
+        Some(format!("{previous} {current}"))
+    );
+}
+
+#[test]
+fn a_row_of_figures_does_not_take_the_next_paragraph() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "All 82-83 72.4 73.5 73.4 76.8",
+            "to avoid this at any cost in order to have clear numbers.",
+            &vocabulary
+        ),
+        None
+    );
+    assert_eq!(
+        join_paragraph_continuation(
+            "In 2019 the revenue of the company grew by 12.5",
+            "percent over the previous year.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("In 2019 the revenue of the company grew by 12.5 percent over the previous year.")
+    );
+}
+
+#[test]
+fn portuguese_prose_is_joined_across_the_page_break() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "A regra mais importante da construção",
+            "é aplicada quando o valor muda.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("A regra mais importante da construção é aplicada quando o valor muda.")
+    );
+    assert_eq!(
+        join_paragraph_continuation(
+            "Na construção da função lógica usa std::mem::take e",
+            "depois devolve o valor antigo.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("Na construção da função lógica usa std::mem::take e depois devolve o valor antigo.")
+    );
+}
+
+#[test]
+fn wrapped_chinese_and_japanese_lines_join_without_a_space() {
+    let lines = |texts: &[&str]| {
+        texts
+            .iter()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&["它还旨在加强世界和平与自", "由。我们认识到消除贫困。"]),
+            BlockKind::Paragraph
+        ),
+        "它还旨在加强世界和平与自由。我们认识到消除贫困。"
+    );
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&["日本語の文章は改行を", "またいで続きます。"]),
+            BlockKind::Paragraph
+        ),
+        "日本語の文章は改行をまたいで続きます。"
+    );
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&["한국어는 띄어쓰기를", "사용합니다."]),
+            BlockKind::Paragraph
+        ),
+        "한국어는 띄어쓰기를 사용합니다."
+    );
+}
+
+#[test]
+fn a_caseless_script_continues_across_the_page_break() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "所有国家和所有利益攸关方将携手合作，我们决心让人",
+            "类摆脱贫困和匮乏。",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("所有国家和所有利益攸关方将携手合作，我们决心让人类摆脱贫困和匮乏。")
+    );
+    assert_eq!(
+        join_paragraph_continuation(
+            "وقد اتفقت جميع الدول الأعضاء في الأمم المتحدة على",
+            "خطة التنمية المستدامة.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("وقد اتفقت جميع الدول الأعضاء في الأمم المتحدة على خطة التنمية المستدامة.")
+    );
+    assert_eq!(
+        join_paragraph_continuation(
+            "这是第一句话，到这里就结束了。",
+            "这是第二句话。",
+            &vocabulary
+        ),
+        None
+    );
+    assert_eq!(
+        join_paragraph_continuation("图1 结构示意图", "本节介绍系统的结构。", &vocabulary),
+        None
+    );
+}
+
+#[test]
+fn a_paragraph_that_mentions_code_is_joined() {
+    let vocabulary = std::collections::HashSet::new();
+    for (previous, current) in [
+        (
+            "purpose, as in the case of mpsc::Receiver, where it",
+            "guarantees that the receiving end of a channel is closed.",
+        ),
+        (
+            "sequence of values, like finding the min and max at the",
+            "same time (Itertools::minmax), or where you use a common",
+        ),
+        (
+            "Yacht Supply\", and its .source() might be an io::Error",
+            "with details about the specific network outage that caused it.",
+        ),
+    ] {
+        assert_eq!(
+            join_paragraph_continuation(previous, current, &vocabulary),
+            Some(format!("{previous} {current}")),
+            "{previous} | {current}"
+        );
+    }
+}
+
+#[test]
+fn a_text_line_that_starts_with_tildes_does_not_open_a_code_block() {
+    let document = "Some text first.\n\n~~~ session $ ruby taint.rb Enter a file name to count: test.dat\n\nThe rest of the chapter stays prose.\n\n```\ncode();\n~~~ inside code stays as written\n```\n";
+    let finalized = finalize_markdown_output(document, true, 40);
+    assert!(
+        finalized.contains("\\~~~ session $ ruby taint.rb"),
+        "{finalized}"
+    );
+    assert!(
+        finalized.contains("\n~~~ inside code stays as written\n"),
+        "{finalized}"
+    );
+}
+
+#[test]
+fn a_long_paragraph_that_mentions_code_is_not_fenced() {
+    let document = "The second workaround is to make each of your fields *takeable*. You can\n\n\"take\" an Option by replacing it with None (which is what Option::take does), but you can do this with many other types as well. For example, you can take a `Vec` or `HashMap` by simply replacing them with their cheap-to-construct default values\u{2014}std::mem::take is your friend here. This approach works great if your types have sane \"empty\" values but gets tedious if you must wrap nearly every field in an `Option` and then modify every access of those fields with a matching `unwrap`. The third option is to hold the data inside the `ManuallyDrop` type, which dereferences to the inner type, so there's no need for unwraps. You can also\n\nuse ManuallyDrop::take in drop to take ownership at destruction time. The\nprimary downside of this approach is that ManuallyDrop::take is unsafe. There are no safety mechanisms in place to ensure that you don't try to use the value inside the `ManuallyDrop` after you've called `take` or that you don't call `take` multiple times. If you do, your program will silently exhibit undefined behavior, and bad things will happen.\n\nUltimately, you should choose whichever of these approaches fits your application best. I would err on the side of going with the second option, and switching to the others only if you find yourself in a sea of `Option`s. The `ManuallyDrop` solution is excellent if the code is simple enough that you can easily check the safety of your code, and you are confident in your ability to do so.\n";
+    let finalized = finalize_markdown_output(document, true, 40);
+    assert!(!finalized.contains("```"), "{finalized}");
+}
+
+#[test]
+fn a_call_with_a_long_string_is_not_joined_into_prose() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "When the server starts it logs",
+            "logger.info(\"Starting the server on the given port now\")",
+            &vocabulary
+        ),
+        None
+    );
+}
+
+#[test]
+fn code_lines_are_still_not_joined_into_prose() {
+    let vocabulary = std::collections::HashSet::new();
+    for (previous, current) in [
+        ("Then we create the vector", "let v = Vec::new();"),
+        ("and the call looks like", "value.push_str(foo.bar())"),
+        ("the closure is written as", "move |x| { x + 1 }"),
+        (
+            "the handler is registered with",
+            "app.route(\"/users\", users::user_factory(app))",
+        ),
+    ] {
+        assert_eq!(
+            join_paragraph_continuation(previous, current, &vocabulary),
+            None,
+            "{previous} | {current}"
+        );
+    }
+}
+
+#[test]
+fn a_line_of_dialogue_is_not_joined_to_the_one_before_it() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "She's just a \"nice nurse.\"",
+            "\"Any pilsner you have on tap, please,\" I say to the waitress.",
+            &vocabulary
+        ),
+        None
+    );
+    assert_eq!(
+        join_paragraph_continuation("He said \"wait", "\"and then left.", &vocabulary),
+        Some("He said \"wait \"and then left.".to_string())
     );
 }
 

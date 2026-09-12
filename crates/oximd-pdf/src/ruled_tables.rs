@@ -1,7 +1,8 @@
 use crate::extract::WordGaps;
 use crate::tables::NativeTable;
+use oximd_core::SCRIPT_MAX_SIZE_RATIO;
 
-type Bbox = (f64, f64, f64, f64);
+pub(crate) type Bbox = (f64, f64, f64, f64);
 type Point = (f64, f64);
 
 const AXIS_TOLERANCE: f64 = 1.0;
@@ -58,6 +59,10 @@ const INTERLOCKED_LINE_SHARE: f64 = 0.25;
 const SCRIPT_SIZE_SHARE: f64 = 0.9;
 const MAX_CENTRING_OFFSET: f64 = 0.2;
 const MAX_CELL_SIZE_DIFFERENCE: f64 = 0.05;
+const MAX_DOT_SIZE: f64 = 8.0;
+const MAX_DOT_ASPECT: f64 = 1.3;
+const MAX_DOTS: usize = 512;
+const CROSSING_SLACK: f64 = 0.5;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
@@ -76,6 +81,9 @@ pub(crate) struct PathCollector {
     segments: Vec<Segment>,
     fills: Vec<(Bbox, Vec<Segment>)>,
     fill_edges: usize,
+    curved: bool,
+    dots: Vec<Bbox>,
+    dots_overflowed: bool,
 }
 
 impl PathCollector {
@@ -101,7 +109,52 @@ impl PathCollector {
     }
 
     pub(crate) fn curve_to(&mut self, end: Point) {
+        self.curved = true;
         self.move_to(end);
+    }
+
+    pub(crate) fn bullet_candidates(&self) -> &[Bbox] {
+        &self.dots
+    }
+
+    pub(crate) fn crosses(&self, (x0, y0, x1, y1): Bbox) -> bool {
+        let center = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let reach = (x1 - x0).max(y1 - y0) / 2.0 + CROSSING_SLACK;
+        let inside = |(x, y): Point| {
+            (x0 - CROSSING_SLACK..=x1 + CROSSING_SLACK).contains(&x)
+                && (y0 - CROSSING_SLACK..=y1 + CROSSING_SLACK).contains(&y)
+        };
+        self.segments.iter().any(|segment| {
+            !(inside(segment.from) && inside(segment.to))
+                && distance_to_segment(center, segment) <= reach
+        })
+    }
+
+    pub(crate) fn take_dot(&mut self) {
+        if !std::mem::take(&mut self.curved) || self.dots_overflowed {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = self
+            .subpaths
+            .iter()
+            .flat_map(|subpath| &subpath.points)
+            .map(|&(x, y)| (x, y, x, y))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        else {
+            return;
+        };
+        let (width, height) = (x1 - x0, y1 - y0);
+        let round =
+            width.min(height) > 0.0 && width.max(height) <= width.min(height) * MAX_DOT_ASPECT;
+        if !round || width.max(height) > MAX_DOT_SIZE {
+            return;
+        }
+        if self.dots.len() == MAX_DOTS {
+            self.dots_overflowed = true;
+            self.dots = Vec::new();
+        } else {
+            self.dots.push((x0, y0, x1, y1));
+        }
     }
 
     pub(crate) fn rectangle(&mut self, corners: [Point; 4]) {
@@ -118,12 +171,14 @@ impl PathCollector {
     }
 
     pub(crate) fn stroke(&mut self) {
+        self.curved = false;
         for subpath in std::mem::take(&mut self.subpaths) {
             self.push_edges(&subpath);
         }
     }
 
     pub(crate) fn fill(&mut self) {
+        self.take_dot();
         for mut subpath in std::mem::take(&mut self.subpaths) {
             let (x0, y0, x1, y1) = subpath.points.iter().fold(
                 (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
@@ -175,6 +230,7 @@ impl PathCollector {
     }
 
     pub(crate) fn discard(&mut self) {
+        self.curved = false;
         self.subpaths.clear();
     }
 
@@ -183,6 +239,18 @@ impl PathCollector {
             self.segments.push(segment);
         }
     }
+}
+
+fn distance_to_segment((px, py): Point, segment: &Segment) -> f64 {
+    let ((ax, ay), (bx, by)) = (segment.from, segment.to);
+    let (dx, dy) = (bx - ax, by - ay);
+    let length = dx * dx + dy * dy;
+    let t = if length > 0.0 {
+        (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - (ax + t * dx)).hypot(py - (ay + t * dy))
 }
 
 fn area(bbox: Bbox) -> f64 {
@@ -1552,7 +1620,12 @@ fn cell_text(mut pieces: Vec<&TextPiece>) -> String {
     let mut lines: Vec<Vec<&TextPiece>> = Vec::new();
     for piece in pieces {
         match lines.last_mut() {
-            Some(line) if same_line(line[0], piece) => line.push(piece),
+            Some(line)
+                if same_line(line[0], piece)
+                    || line.iter().any(|other| script_of(other, piece)) =>
+            {
+                line.push(piece)
+            }
             _ => lines.push(vec![piece]),
         }
     }
@@ -1593,9 +1666,78 @@ fn same_line(a: &TextPiece, b: &TextPiece) -> bool {
     (center(a.bbox).1 - center(b.bbox).1).abs() <= height / 2.0
 }
 
+fn script_of(a: &TextPiece, b: &TextPiece) -> bool {
+    let (small, large) = if a.size < b.size { (a, b) } else { (b, a) };
+    let gap = small.bbox.0 - large.bbox.2;
+    small.size <= large.size * SCRIPT_MAX_SIZE_RATIO
+        && small.bbox.1 < large.bbox.3
+        && small.bbox.3 > large.bbox.1
+        && (-SCRIPT_GAP_EM..=SCRIPT_GAP_EM).contains(&(gap / large.size))
+}
+
+const SCRIPT_GAP_EM: f64 = 0.15;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn circle(paths: &mut PathCollector, x: f64, y: f64) {
+        paths.move_to((x + 2.0, y));
+        paths.curve_to((x, y + 2.0));
+        paths.curve_to((x - 2.0, y));
+        paths.curve_to((x, y - 2.0));
+        paths.curve_to((x + 2.0, y));
+        paths.fill();
+    }
+
+    #[test]
+    fn a_page_with_more_dots_than_a_list_could_have_offers_none_as_bullets() {
+        let mut list = PathCollector::default();
+        for row in 0..3_i32 {
+            circle(&mut list, 80.0, 700.0 - 16.0 * f64::from(row));
+        }
+        assert_eq!(list.bullet_candidates().len(), 3);
+
+        let mut chart = PathCollector::default();
+        for point in 0..2000_i32 {
+            circle(
+                &mut chart,
+                f64::from(point % 50) * 6.0,
+                f64::from(point / 50) * 6.0,
+            );
+        }
+        assert!(chart.bullet_candidates().is_empty());
+    }
+
+    fn sized(text: &str, bbox: Bbox, size: f64) -> TextPiece<'_> {
+        TextPiece {
+            bbox,
+            text,
+            size,
+            monospace: false,
+        }
+    }
+
+    #[test]
+    fn a_superscript_sorted_before_its_letter_still_joins_it() {
+        let pieces = [
+            sized("E = mc", (100.0, 100.0, 130.0, 110.0), 10.0),
+            sized("2", (130.0, 97.0, 133.0, 103.0), 6.0),
+        ];
+        assert_eq!(cell_text(pieces.iter().collect()), "E = mc2");
+    }
+
+    #[test]
+    fn subscripts_in_a_cell_stay_with_their_letters() {
+        let pieces = [
+            sized("x", (208.5, 158.4, 213.0, 167.4), 9.0),
+            sized("00", (213.0, 163.4, 221.0, 170.0), 6.6),
+            sized("y", (226.0, 158.4, 230.5, 167.4), 9.0),
+            sized("00", (230.5, 163.4, 238.4, 170.0), 6.6),
+            sized("New patch", (208.5, 171.5, 250.0, 180.5), 9.0),
+        ];
+        assert_eq!(cell_text(pieces.iter().collect()), "x00 y00 New patch");
+    }
 
     fn ruling(pos: f64, start: f64, end: f64) -> Ruling {
         Ruling { pos, start, end }

@@ -322,6 +322,7 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
     let mut out = Vec::new();
     let mut prose_buffer = Vec::new();
     let mut code_buffer = Vec::new();
+    let indents = listing_indents(lines);
 
     let flush_prose = |out: &mut Vec<String>, prose_buffer: &mut Vec<String>| {
         if prose_buffer.is_empty() {
@@ -374,7 +375,7 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
 
         if codeish_flags[index] {
             flush_prose(&mut out, &mut prose_buffer);
-            code_buffer.push(raw.to_string());
+            code_buffer.push(format!("{}{raw}", " ".repeat(indents[index])));
         } else {
             flush_code(&mut out, &mut code_buffer);
             let rendered = render_structured_line_record(line);
@@ -447,7 +448,11 @@ fn render_explicit_code_block(lines: &[StructuredLineRecord]) -> Vec<String> {
 
     let rendered = lines
         .iter()
-        .map(|line| line.text.trim_end().to_string())
+        .zip(listing_indents(lines))
+        .map(|(line, indent)| match line.text.trim_end() {
+            "" => String::new(),
+            text => format!("{}{text}", " ".repeat(indent)),
+        })
         .collect::<Vec<_>>();
     if rendered.iter().all(|line| line.trim().is_empty()) {
         return Vec::new();
@@ -543,8 +548,9 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
     let mut strong_lines = 0usize;
     let mut structural_lines = 0usize;
     let mut rendered: Vec<String> = Vec::with_capacity(lines.len());
+    let indents = listing_indents(lines);
 
-    for line in lines {
+    for (line, indent) in lines.iter().zip(&indents) {
         let raw = line.text.trim_end();
         if raw.trim().is_empty() {
             rendered.push(String::new());
@@ -562,7 +568,7 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
         if is_strong {
             strong_lines += 1;
         }
-        rendered.push(raw.to_string());
+        rendered.push(format!("{}{raw}", " ".repeat(*indent)));
     }
 
     if non_empty < 2 {
@@ -584,6 +590,82 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
     out.push(close);
     out.push(String::new());
     Some(out)
+}
+
+fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
+    let mut indents = vec![0; lines.len()];
+    let written = lines.iter().filter(|line| !line.text.trim().is_empty());
+    let numbered = written
+        .clone()
+        .filter(|line| {
+            let text = line.text.trim_start();
+            let digits = text.chars().take_while(char::is_ascii_digit).count();
+            digits > 0 && !text[digits..].starts_with(|ch: char| ch.is_ascii_digit() || ch == '.')
+        })
+        .count();
+    if numbered * 2 >= written.count().max(1) {
+        return indents;
+    }
+    let Some(advance) = monospace_advance(lines) else {
+        return indents;
+    };
+    let origins: Vec<(usize, f64, f64)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| !line.text.trim().is_empty() && line_monospace_ratio(line) >= 0.5)
+        .filter_map(|(index, line)| {
+            let boxes = line.spans.iter().filter_map(|span| span.bbox);
+            let left = boxes.clone().map(|bbox| bbox.0).reduce(f64::min)?;
+            let top = boxes.map(|bbox| bbox.1).reduce(f64::min)?;
+            Some((index, left, top))
+        })
+        .collect();
+    let page_turns = origins
+        .windows(2)
+        .filter(|pair| pair[1].2 < pair[0].2)
+        .map(|pair| pair[1].0);
+    let mut bounds: Vec<usize> = std::iter::once(0).chain(page_turns).collect();
+    bounds.push(usize::MAX);
+    for segment in bounds.windows(2) {
+        let members = || {
+            origins
+                .iter()
+                .filter(|(index, ..)| (segment[0]..segment[1]).contains(index))
+        };
+        let Some(margin) = members().map(|&(_, left, _)| left).reduce(f64::min) else {
+            continue;
+        };
+        for &(index, left, _) in members() {
+            let indent = ((left - margin) / advance).round() as usize;
+            indents[index] = if indent > MAX_LISTING_INDENT {
+                0
+            } else {
+                indent
+            };
+        }
+    }
+    indents
+}
+
+const MAX_LISTING_INDENT: usize = 40;
+
+fn monospace_advance(lines: &[StructuredLineRecord]) -> Option<f64> {
+    let mut advances: Vec<f64> = lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_monospace)
+        .filter_map(|span| {
+            let (left, _, right, _) = span.bbox?;
+            let chars = span.text.trim_end().chars().count();
+            (chars >= 2 && right > left).then(|| (right - left) / chars as f64)
+        })
+        .collect();
+    if advances.is_empty() {
+        return None;
+    }
+    let middle = advances.len() / 2;
+    let (_, advance, _) = advances.select_nth_unstable_by(middle, f64::total_cmp);
+    Some(*advance)
 }
 
 pub(super) fn code_fence_open(lines: &[String]) -> String {

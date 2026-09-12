@@ -50,11 +50,11 @@ pub(in crate::pipeline) fn is_list_block_native(raw_lines: &[String]) -> bool {
     let mut items: Vec<String> = Vec::new();
     for line in raw_lines.iter().map(|line| normalize_spaces(line)) {
         match items.last_mut() {
-            Some(item) if !STRUCT_LIST_RE.is_match(&line) => {
+            Some(item) if !starts_with_list_marker(&line) => {
                 item.push(' ');
                 item.push_str(&line);
             }
-            None if !STRUCT_LIST_RE.is_match(&line) => return false,
+            None if !starts_with_list_marker(&line) => return false,
             _ => items.push(line),
         }
     }
@@ -500,6 +500,19 @@ mod tests {
 
     fn lines(text: &[&str]) -> Vec<String> {
         text.iter().map(|line| line.to_string()).collect()
+    }
+
+    #[test]
+    fn every_bullet_glyph_the_extraction_starts_an_item_with_makes_a_list() {
+        for glyph in oximd_core::BULLET_GLYPHS {
+            assert!(
+                is_list_block_native(&lines(&[
+                    &format!("{glyph} Solve compatibility problems"),
+                    &format!("{glyph} Keep the build reproducible"),
+                ])),
+                "{glyph:?}"
+            );
+        }
     }
 
     #[test]

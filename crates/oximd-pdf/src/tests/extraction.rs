@@ -63,6 +63,28 @@ fn extract_stream_with_page_boxes(
         "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(500); 256],
     });
+    let cjk_descriptor = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor", "FontName" => "ABCDEE+SimSun", "Flags" => 32,
+        "AvgWidth" => 500, "MaxWidth" => 1008,
+    });
+    let cjk_text_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "ABCDEE+SimSun",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 32, "LastChar" => 126,
+        "Widths" => vec![Object::Integer(500); 95], "FontDescriptor" => cjk_descriptor,
+    });
+    let hebrew_map = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+          1 begincodespacerange <00> <FF> endcodespacerange \
+          5 beginbfchar <61> <05E9> <62> <05DC> <63> <05D5> <64> <05DD> <65> <0640> endbfchar \
+          endcmap end end"
+            .to_vec(),
+    ));
+    let hebrew_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(500); 256], "ToUnicode" => hebrew_map,
+    });
     let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
     let mut page_dictionary = dictionary! {
         "Type" => "Page", "Parent" => pages,
@@ -70,7 +92,8 @@ fn extract_stream_with_page_boxes(
             "Font" => dictionary! {
                 "F1" => font, "F2" => bold_font, "F3" => code_font,
                 "F4" => no_widths_font, "F5" => no_widths_times_bold,
-                "F6" => bold_code_font, "F7" => math_font,
+                "F6" => bold_code_font, "F7" => math_font, "F8" => hebrew_font,
+                "F9" => cjk_text_font,
             }
         },
         "Contents" => contents,
@@ -709,6 +732,337 @@ fn a_long_formula_of_single_letters_stays_math() {
         .filter(|span| span.is_math)
         .count();
     assert_eq!(math, 10);
+}
+
+#[test]
+fn a_listing_spaced_with_no_break_spaces_is_written_with_plain_spaces() {
+    let pages = extract_stream(
+        b"BT /F3 10 Tf 72 700 Td (fn main\\(\\) {) Tj ET \
+          BT /F3 10 Tf 72 688 Td /Span <</ActualText <FEFF00A000A000A000A0>>> BDC (    ) Tj EMC (let x = 1;) Tj ET \
+          BT /F3 10 Tf 72 676 Td (}) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(lines, ["fn main() {", "    let x = 1;", "}"]);
+}
+
+#[test]
+fn a_tab_given_as_actual_text_stays_a_tab() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (1.1 What Is the Internet?) Tj /Span <</ActualText <FEFF0009>>> BDC ( ) Tj EMC (30) Tj ET",
+    );
+    let text: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(text, ["1.1 What Is the Internet?\t30"]);
+}
+
+#[test]
+fn a_bullet_drawn_as_a_dot_starts_its_list_item() {
+    let dot = |cy: f64| {
+        format!(
+            "79 {cy} m 79 {a} 78.1 {b} 77 {b} c 75.9 {b} 75 {a} 75 {cy} c \
+             75 {c} 75.9 {d} 77 {d} c 78.1 {d} 79 {c} 79 {cy} c f ",
+            a = cy + 1.1,
+            b = cy + 2.0,
+            c = cy - 1.1,
+            d = cy - 2.0
+        )
+    };
+    let stream = format!(
+        "{}{}BT /F1 10 Tf 90 700 Td (Out-of-bounds array access) Tj ET \
+         BT /F1 10 Tf 90 684 Td (Integer division by zero) Tj ET \
+         BT /F1 10 Tf 72 660 Td (A ratio 3 \\267 4 is not a list.) Tj ET",
+        dot(703.5),
+        dot(687.5)
+    );
+    let pages = extract_stream(stream.as_bytes());
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "\u{2022} Out-of-bounds array access",
+            "\u{2022} Integer division by zero",
+            "A ratio 3 \u{b7} 4 is not a list."
+        ]
+    );
+}
+
+fn circle_path(cx: f64, cy: f64, r: f64, paint: &str) -> String {
+    let k = r * 0.55;
+    format!(
+        "{} {cy} m {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c \
+         {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c {paint} ",
+        cx + r,
+        cx + r,
+        cy + k,
+        cx + k,
+        cy + r,
+        cy + r,
+        cx - k,
+        cy + r,
+        cx - r,
+        cy + k,
+        cx - r,
+        cx - r,
+        cy - k,
+        cx - k,
+        cy - r,
+        cy - r,
+        cx + k,
+        cy - r,
+        cx + r,
+        cy - k,
+        cx + r
+    )
+}
+
+fn bullet_lines(stream: &str) -> Vec<String> {
+    extract_stream(stream.as_bytes())[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.clone())
+        .collect()
+}
+
+#[test]
+fn a_ring_bullet_drawn_as_two_circles_gives_one_bullet() {
+    let stream = format!(
+        "{}{}{}{}BT /F1 10 Tf 1 0 0 1 90 700 Tm (Out-of-bounds array access) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 90 684 Tm (Integer division by zero) Tj ET",
+        circle_path(77.0, 703.5, 2.0, "f"),
+        circle_path(77.0, 703.5, 1.0, "f"),
+        circle_path(77.0, 687.5, 2.0, "f"),
+        circle_path(77.0, 687.5, 1.0, "f")
+    );
+    assert_eq!(
+        bullet_lines(&stream),
+        [
+            "\u{2022} Out-of-bounds array access",
+            "\u{2022} Integer division by zero"
+        ]
+    );
+}
+
+#[test]
+fn a_bullet_filled_and_stroked_is_still_a_bullet() {
+    let stream = format!(
+        "{}{}BT /F1 10 Tf 1 0 0 1 90 700 Tm (Out-of-bounds array access) Tj ET \
+         BT /F1 10 Tf 1 0 0 1 90 684 Tm (Integer division by zero) Tj ET",
+        circle_path(77.0, 703.5, 2.0, "B"),
+        circle_path(77.0, 687.5, 2.0, "B")
+    );
+    assert_eq!(
+        bullet_lines(&stream),
+        [
+            "\u{2022} Out-of-bounds array access",
+            "\u{2022} Integer division by zero"
+        ]
+    );
+}
+
+#[test]
+fn each_bullet_item_keeps_its_wrapped_lines_and_starts_its_own_block() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 1 0 0 1 72 760 Tm (The advent of personal computers transformed word processing.) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 90 732 Tm (\\225 ) Tj /F2 12 Tf 1 0 0 1 108 732 Tm (WordStar \\(1978\\)) Tj \
+          /F1 12 Tf 1 0 0 1 195 732 Tm (: Developed for the CP/M operating system, was one of) Tj ET \
+          BT /F1 12 Tf 1 0 0 1 108 718 Tm (the first widely used word processing programs. It featured) Tj ET \
+          BT /F1 12 Tf 1 0 0 1 108 704 Tm (features like cut, copy, and paste.) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 90 690 Tm (\\225 ) Tj /F2 12 Tf 1 0 0 1 108 690 Tm (Microsoft Word \\(1983\\)) Tj \
+          /F1 12 Tf 1 0 0 1 230 690 Tm (: Microsoft launched Word in 1983, introducing) Tj ET \
+          BT /F1 12 Tf 1 0 0 1 108 676 Tm (a graphical user interface and mouse support.) Tj ET",
+    );
+    let firsts: Vec<(String, usize)> = pages[0]
+        .iter()
+        .map(|block| {
+            (
+                block.raw_lines[0].chars().take(6).collect(),
+                block.raw_lines.len(),
+            )
+        })
+        .collect();
+    let expected = [("The ad", 1), ("\u{2022} Word", 3), ("\u{2022} Micr", 2)]
+        .map(|(start, lines)| (start.to_string(), lines));
+    assert_eq!(firsts, expected);
+}
+
+#[test]
+fn dots_in_a_figure_are_not_bullets() {
+    let dot = |x: f64, cy: f64| {
+        format!(
+            "{r} {cy} m {r} {a} {m} {b} {x} {b} c {l} {b} {xl} {a} {xl} {cy} c \
+             {xl} {c} {l} {d} {x} {d} c {m} {d} {r} {c} {r} {cy} c f ",
+            r = x + 2.0,
+            m = x + 1.1,
+            l = x - 1.1,
+            xl = x - 2.0,
+            a = cy + 1.1,
+            b = cy + 2.0,
+            c = cy - 1.1,
+            d = cy - 2.0
+        )
+    };
+    let stream = format!(
+        "BT /F1 10 Tf 72 740 Td (Body text sets the size of this page for the reader here.) Tj ET \
+         BT /F1 10 Tf 72 726 Td (More body text keeps the size of this page for the reader.) Tj ET \
+         {}BT /F1 10 Tf 1 0 0 1 90 700 Tm (u4) Tj ET \
+         {}BT /F1 10 Tf 1 0 0 1 90 680 Tm (w4) Tj ET \
+         {}BT /F1 7 Tf 1 0 0 1 220 700 Tm (Approximate, N=5, E=0.0003) Tj ET \
+         {}BT /F1 7 Tf 1 0 0 1 220 690 Tm (Analytic solution of the model) Tj ET \
+         {}BT /F1 10 Tf 1 0 0 1 90 650 Tm (A lone dot before words is not a list) Tj ET \
+         300 623.5 m 324 623.5 l S {}BT /F1 10 Tf 1 0 0 1 332 620 Tm (Approximate, N=10) Tj ET \
+         300 603.5 m 324 603.5 l S {}BT /F1 10 Tf 1 0 0 1 332 600 Tm (Approximate, N=15) Tj ET",
+        dot(80.0, 703.5),
+        dot(80.0, 683.5),
+        dot(212.0, 702.5),
+        dot(212.0, 692.5),
+        dot(80.0, 653.5),
+        dot(312.0, 623.5),
+        dot(312.0, 603.5)
+    );
+    let pages = extract_stream(stream.as_bytes());
+    let bullets = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .filter(|line| line.text.contains('\u{2022}'))
+        .count();
+    assert_eq!(bullets, 0);
+}
+
+#[test]
+fn rotated_mirrored_or_degenerate_text_is_not_italic() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 0 1 -1 0 300 400 Tm (rotated words read upward) Tj ET \
+          BT /F1 10 Tf -1 0 0 1 300 300 Tm (mirrored words) Tj ET \
+          BT /F1 10 Tf 0 0 0 0 100 100 Tm (flattened words) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 72 700 Tm (upright words) Tj ET",
+    );
+    let italic: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.italic)
+        .map(|span| span.text.as_str())
+        .collect();
+    assert!(italic.is_empty(), "{italic:?}");
+}
+
+#[test]
+fn a_no_break_space_inside_actual_text_becomes_a_space_and_empty_actual_text_drops_its_glyphs() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF005800A00059>>> BDC (XY) Tj EMC ET \
+          BT /F1 10 Tf 72 680 Td /Span <</ActualText <FEFF>>> BDC (ZZ) Tj EMC (kept) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(lines, ["X Y", "kept"]);
+}
+
+#[test]
+fn text_painted_twice_in_the_same_place_is_read_once() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (English: The quick brown fox) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 72 700 Tm (English: The quick brown fox) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 72 680 Tm (Bold by overprint) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 72.3 680 Tm (Bold by overprint) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 72 660 Tm (the) Tj ET \
+          BT /F1 10 Tf 1 0 0 1 120 660 Tm (the) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "English: The quick brown fox",
+            "Bold by overprint",
+            "the the"
+        ]
+    );
+}
+
+#[test]
+fn hebrew_drawn_left_to_right_is_read_right_to_left() {
+    let pages = extract_stream(b"BT /F8 10 Tf 72 700 Td (2015 dcba) Tj ET");
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(lines, ["\u{5e9}\u{5dc}\u{5d5}\u{5dd} 2015"]);
+}
+
+#[test]
+fn a_right_to_left_line_keeps_its_spans_in_step_with_its_text() {
+    let pages = extract_stream(
+        b"BT /F8 10 Tf 1 0 0 1 72 700 Tm (11) Tj 1 0 0 1 82 700 Tm (6 ) Tj \
+          1 0 0 1 97 700 Tm (dcba) Tj ET",
+    );
+    let line = &pages[0][0].lines[0];
+    let joined: String = line.spans.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(line.text, "\u{5e9}\u{5dc}\u{5d5}\u{5dd} 116");
+    assert_eq!(joined, line.text);
+}
+
+#[test]
+fn a_kashida_stretching_a_word_is_not_part_of_the_word() {
+    let pages = extract_stream(b"BT /F8 10 Tf 72 700 Td (dceeba) Tj ET");
+    assert_eq!(pages[0][0].lines[0].text, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+    let pages = extract_stream(
+        b"BT /F8 10 Tf 1 0 0 1 72 700 Tm (dc) Tj 1 0 0 1 82 700 Tm (ee) Tj \
+          1 0 0 1 92 700 Tm (ba) Tj ET",
+    );
+    let line = &pages[0][0].lines[0];
+    assert_eq!(line.text, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+    let joined: String = line.spans.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(joined, line.text);
+}
+
+#[test]
+fn half_width_latin_of_a_cjk_font_is_not_monospace() {
+    let pages = extract_stream(
+        b"BT /F9 10 Tf 72 700 Td (Agenda 2030) Tj ET \
+          BT /F3 10 Tf 72 680 Td (let x = 1;) Tj ET",
+    );
+    let monospace: Vec<(&str, bool)> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .map(|span| (span.text.trim(), span.is_monospace))
+        .collect();
+    assert_eq!(monospace, [("Agenda 2030", false), ("let x = 1;", true)]);
+}
+
+#[test]
+fn text_slanted_by_its_matrix_is_italic() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (Panic is for errors that ) Tj \
+          1 0 0.25 1 186 700 Tm (should never happen) Tj \
+          1 0 0 1 286 700 Tm (.) Tj ET",
+    );
+    let italic: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.italic)
+        .map(|span| span.text.trim())
+        .collect();
+    assert_eq!(italic, ["should never happen"]);
 }
 
 #[test]

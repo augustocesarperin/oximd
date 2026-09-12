@@ -315,7 +315,7 @@ pub(super) fn toc_like_block_score(lines: &[&str], text: &str) -> f64 {
             trimmed.ends_with(|ch: char| ch.is_ascii_digit())
                 || trimmed.contains("...")
                 || trimmed.contains(" . . ")
-                || STRUCT_LIST_RE.is_match(trimmed)
+                || starts_with_list_marker(trimmed)
         })
         .count();
     let short_lines = lines

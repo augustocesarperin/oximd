@@ -4,6 +4,7 @@ use super::code_detection::{
     code_line_flags, has_structural_code_signal, looks_like_c_family_code_line,
     looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
 };
+use super::markdown_cleanup::reads_as_prose;
 use super::{
     CODE_OPERATOR_RE, CODE_PROMPT_RE, CodeFences, FenceLine, INDEX_PAGE_REF_RE, backtick_run,
     closing_fence, code_fence_open, parse_markdown_heading_line, strip_markdown_probe_chars,
@@ -69,7 +70,7 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
     let flags: Vec<(bool, bool)> = lines
         .iter()
         .map(|line| {
-            if line.trim_start().starts_with('>') {
+            if line.trim_start().starts_with('>') || reads_as_prose(line) {
                 (false, false)
             } else {
                 code_line_flags(line, 0.0)

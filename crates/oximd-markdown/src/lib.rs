@@ -19,6 +19,7 @@ use std::sync::LazyLock;
 use oximd_core::BlockKind;
 use oximd_core::StructuredLineRecord;
 use oximd_core::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
+use oximd_core::{is_full_stop, needs_space_between, starts_with_list_marker, trim_closing_marks};
 use regex::Regex;
 
 use self::block_rendering::*;
@@ -48,9 +49,6 @@ pub use table_rendering::{estimate_table_row_capacity, render_markdown_table};
 pub(crate) use text_repair::*;
 
 static SENTENCE_END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]+$").unwrap());
-
-static STRUCT_LIST_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[-*+•○◦·]\s+|\d+[\.\)]\s+|[A-Za-z][\.\)]\s+)").unwrap());
 
 static STRUCT_ISBN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bisbn(?:-1[03])?:?\s*(?:97[89][\s-]?)?[\dXx][\dXx\s-]*").unwrap()
@@ -100,8 +98,6 @@ static INLINE_HYPHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static DECORATIVE_RULE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[─-](?:\s*[─-]){5,}").unwrap());
-
-static BULLET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[•○◦·\-–—]\s+").unwrap());
 
 static NUMBERED_PREFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+)[\.\)]\s+").unwrap());

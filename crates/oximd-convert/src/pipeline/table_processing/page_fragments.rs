@@ -271,7 +271,7 @@ pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> Cod
             && !marks.preprocessor
             && !marks.shebang
             && !has_rust_attribute)
-        || STRUCT_LIST_RE.is_match(stripped)
+        || starts_with_list_marker(stripped)
     {
         return prose;
     }
@@ -1031,7 +1031,7 @@ pub(in crate::pipeline) fn should_merge_prose_fragments(
         return false;
     }
 
-    let Some(last_char) = left_joined.chars().last() else {
+    let Some(last_char) = trim_closing_marks(&left_joined).chars().last() else {
         return false;
     };
     if matches!(last_char, '.' | '!' | '?' | ';' | ':') {
@@ -1093,8 +1093,10 @@ fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>)
     let open_clause = ends_with_open_clause(left_joined.as_str())
         && (starts_sentence_continuation(right_joined.as_str())
             || starts_word_continuation_fragment(right_joined.as_str()));
-    let incomplete_sentence = !matches!(left_joined.chars().last(), Some('.' | '!' | '?' | ';'))
-        && starts_sentence_continuation(right_joined.as_str());
+    let incomplete_sentence = !matches!(
+        trim_closing_marks(&left_joined).chars().last(),
+        Some('.' | '!' | '?' | ';')
+    ) && starts_sentence_continuation(right_joined.as_str());
     let math_continuation = block_has_math_annotations(left) || block_has_math_annotations(right);
 
     if !(hyphen_boundary || open_clause || incomplete_sentence) {

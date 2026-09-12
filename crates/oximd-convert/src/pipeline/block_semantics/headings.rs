@@ -59,7 +59,7 @@ pub(in crate::pipeline) fn looks_headingish_line_normalized_native(text: &str) -
     ) {
         return false;
     }
-    if STRUCT_LIST_RE.is_match(text) || text.contains('|') {
+    if starts_with_list_marker(text) || text.contains('|') {
         return false;
     }
     if STRUCT_ISBN_RE.is_match(text) || STRUCT_URLISH_RE.is_match(text) {

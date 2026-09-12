@@ -115,9 +115,22 @@ pub fn finalize_markdown_output_with_options(
         polished
     };
     let normalized = normalized.trim().to_string();
-    normalize_markdown_heading_lines(&normalized)
-        .trim()
-        .to_string()
+    let headed = normalize_markdown_heading_lines(&normalized);
+    let escaped = if headed.contains("~~~") {
+        code_fences::map_prose_lines(&headed, escape_tilde_fence)
+    } else {
+        headed
+    };
+    escaped.trim().to_string()
+}
+
+fn escape_tilde_fence(line: &str) -> std::borrow::Cow<'_, str> {
+    let body = line.trim_start();
+    if body.starts_with("~~~") {
+        std::borrow::Cow::Owned(format!("{}\\{body}", &line[..line.len() - body.len()]))
+    } else {
+        std::borrow::Cow::Borrowed(line)
+    }
 }
 
 fn may_have_orphan_fragment(text: &str, max_len: usize) -> bool {
@@ -135,7 +148,7 @@ fn may_have_orphan_fragment(text: &str, max_len: usize) -> bool {
             && !trimmed.starts_with('#')
             && trimmed != "---"
             && !is_list_line_text(trimmed)
-            && !STRUCT_LIST_RE.is_match(trimmed)
+            && !starts_with_list_marker(trimmed)
         {
             return true;
         }

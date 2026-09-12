@@ -188,6 +188,29 @@ fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .rposition(|window| window == needle)
 }
 
+pub(crate) fn fill_streams_without_length(doc: &mut lopdf::Document, data: &[u8]) {
+    for object in doc.objects.values_mut() {
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        let Some(start) = stream.start_position else {
+            continue;
+        };
+        if !stream.content.is_empty() || stream.dict.has(b"Length") {
+            continue;
+        }
+        if let Some(body) = data.get(start..).and_then(stream_body) {
+            stream.set_content(body.to_vec());
+        }
+    }
+}
+
+fn stream_body(rest: &[u8]) -> Option<&[u8]> {
+    let body = &rest[..find(rest, b"endstream")?];
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
+    Some(body.strip_suffix(b"\r").unwrap_or(body))
+}
+
 pub(crate) fn pin_compressed_objects(doc: &mut lopdf::Document) {
     let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&id, entry) in &doc.reference_table.entries {

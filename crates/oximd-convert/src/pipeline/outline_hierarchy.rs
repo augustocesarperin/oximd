@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord};
+use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord, is_bullet_glyph};
 use oximd_pdf::PdfOutlineEntry;
 
 use super::block_semantics::{BlockSemanticsNative, compact_heading_signal_text_native};
@@ -174,7 +174,8 @@ pub(super) fn apply_pdf_outline_heading_levels(
             continue;
         }
         for (block, block_semantics) in blocks.iter().zip(semantics.iter_mut()) {
-            if !keys.contains(&heading_key(&block.text)) {
+            let list_item = block.text.trim_start().starts_with(is_bullet_glyph);
+            if list_item || !keys.contains(&heading_key(&block.text)) {
                 continue;
             }
             block_semantics.kind = BlockKind::Heading;
@@ -370,6 +371,34 @@ setjmp() and longjmp()",
             Some("6.8 Performing a Nonlocal Goto: setjmp() and longjmp()")
         );
         assert_eq!(semantics[0][0].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn a_list_item_that_repeats_a_bookmarked_title_is_not_the_heading() {
+        let pages = vec![vec![
+            block("\u{2022} Fork-join parallelism"),
+            block("\u{2022} Channels"),
+            block("Fork-Join Parallelism"),
+        ]];
+        let mut semantics = vec![vec![paragraph(), paragraph(), paragraph()]];
+        let outline = [entry("Fork-Join Parallelism", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        let kinds: Vec<BlockKind> = semantics[0]
+            .iter()
+            .map(|semantics| semantics.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Heading
+            ]
+        );
     }
 
     fn entry(title: &str, level: usize) -> PdfOutlineEntry {

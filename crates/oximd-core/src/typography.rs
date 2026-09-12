@@ -1,0 +1,171 @@
+pub const BULLET_GLYPHS: [char; 8] = [
+    '\u{2022}', '\u{25e6}', '\u{25cb}', '\u{25cf}', '\u{25aa}', '\u{25a0}', '\u{2023}', '\u{2043}',
+];
+
+pub const SCRIPT_MAX_SIZE_RATIO: f64 = 0.85;
+
+const MARKDOWN_BULLETS: [char; 4] = ['-', '*', '+', '\u{b7}'];
+const CLOSING_MARKS: [char; 7] = ['"', '\'', '\u{201d}', '\u{2019}', '\u{bb}', ')', ']'];
+
+pub fn is_bullet_glyph(ch: char) -> bool {
+    BULLET_GLYPHS.contains(&ch)
+}
+
+pub fn starts_with_list_marker(line: &str) -> bool {
+    let mut chars = line.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let rest = chars.as_str();
+    let after_marker = if MARKDOWN_BULLETS.contains(&first) || is_bullet_glyph(first) {
+        Some(rest)
+    } else if first.is_numeric() {
+        rest.trim_start_matches(char::is_numeric)
+            .strip_prefix(['.', ')'])
+    } else if first.is_ascii_alphabetic() {
+        rest.strip_prefix(['.', ')'])
+    } else {
+        None
+    };
+    after_marker.is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+pub fn trim_closing_marks(text: &str) -> &str {
+    text.trim_end().trim_end_matches(CLOSING_MARKS)
+}
+
+pub fn writes_without_spaces(ch: char) -> bool {
+    matches!(
+        u32::from(ch),
+        0x3000..=0x312F
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF60
+            | 0x20000..=0x2FFFF
+    )
+}
+
+pub fn needs_space_between(left: &str, right: &str) -> bool {
+    !matches!(
+        (left.trim_end().chars().next_back(), right.trim_start().chars().next()),
+        (Some(before), Some(after)) if writes_without_spaces(before) && writes_without_spaces(after)
+    )
+}
+
+pub fn is_full_stop(ch: char) -> bool {
+    matches!(
+        ch,
+        '.' | '!'
+            | '?'
+            | '\u{3002}'
+            | '\u{ff01}'
+            | '\u{ff1f}'
+            | '\u{061f}'
+            | '\u{06d4}'
+            | '\u{0964}'
+            | '\u{0965}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_markers_are_recognised_in_every_form() {
+        for line in [
+            "- item",
+            "* item",
+            "+ item",
+            "\u{2022} item",
+            "\u{25cb} item",
+            "\u{25e6} item",
+            "\u{b7} item",
+            "\u{25cf} item",
+            "\u{25aa} item",
+            "\u{25a0} item",
+            "\u{2023} item",
+            "\u{2043} item",
+            "1. item",
+            "12) item",
+            "a. item",
+            "B) item",
+            "\u{2022}\titem",
+        ] {
+            assert!(starts_with_list_marker(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_only_resembles_a_marker_is_not_a_list_item() {
+        for line in [
+            "",
+            "-",
+            "-item",
+            "1.5 apples",
+            "e.g. this",
+            "ab. item",
+            "1.item",
+            " - indented",
+            "\u{a7} 3",
+            "x",
+        ] {
+            assert!(!starts_with_list_marker(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn closing_quotes_and_brackets_are_trimmed_from_the_end() {
+        assert_eq!(trim_closing_marks("a \"nice nurse.\"  "), "a \"nice nurse.");
+        assert_eq!(
+            trim_closing_marks("it ended.\u{201d}\u{2019})"),
+            "it ended."
+        );
+        assert_eq!(trim_closing_marks("[see 3.]"), "[see 3.");
+        assert_eq!(trim_closing_marks("plain"), "plain");
+    }
+
+    #[test]
+    fn chinese_and_japanese_join_without_a_space_and_korean_keeps_it() {
+        assert!(!needs_space_between(
+            "\u{548c}\u{5e73}\u{4e0e}\u{81ea}",
+            "\u{7531}"
+        ));
+        assert!(!needs_space_between(
+            "\u{6587}\u{7ae0}\u{306f}",
+            "\u{307e}\u{305f}"
+        ));
+        assert!(!needs_space_between(
+            "\u{8bae}\u{7a0b}\u{3002}",
+            "\u{6211}\u{4eec}"
+        ));
+        assert!(needs_space_between(
+            "\u{d55c}\u{ad6d}\u{c5b4}",
+            "\u{c0ac}\u{c6a9}"
+        ));
+        assert!(needs_space_between("Agenda", "2030"));
+        assert!(needs_space_between("\u{8bae}\u{7a0b}", "2030"));
+    }
+
+    #[test]
+    fn full_stops_of_every_script_end_a_sentence() {
+        for ch in [
+            '.', '!', '?', '\u{3002}', '\u{ff01}', '\u{ff1f}', '\u{061f}', '\u{06d4}', '\u{0964}',
+        ] {
+            assert!(is_full_stop(ch), "{ch:?}");
+        }
+        for ch in [',', ';', ':', '\u{ff0c}', '\u{3001}', 'a'] {
+            assert!(!is_full_stop(ch), "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn only_unambiguous_glyphs_are_bullets() {
+        assert!(BULLET_GLYPHS.iter().all(|&ch| is_bullet_glyph(ch)));
+        for ch in ['-', '*', '\u{b7}', '\u{2013}', 'o', '.'] {
+            assert!(!is_bullet_glyph(ch), "{ch:?}");
+        }
+    }
+}

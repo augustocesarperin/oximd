@@ -13,7 +13,7 @@ use oximd_core::{
     StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
     TextSpacingAudit,
 };
-use oximd_core::{Error, path_operand, run_bounded};
+use oximd_core::{Error, path_operand, run_bounded, starts_with_list_marker, trim_closing_marks};
 use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
@@ -93,9 +93,6 @@ use self::structured_output::{
 };
 pub(crate) use self::text_normalization::normalize_spaces;
 pub(crate) use table_processing::{benchmark_apply_basic_table_heuristics, median_size};
-
-static STRUCT_LIST_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:[-*+•○◦·]\s+|\d+[\.\)]\s+|[A-Za-z][\.\)]\s+)").unwrap());
 
 static NUMBERED_PREFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+)[\.\)]\s+").unwrap());

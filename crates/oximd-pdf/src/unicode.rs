@@ -261,7 +261,8 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         .map(|(code, width)| (*code, *width))
         .collect();
     style.monospace |= (has_uniform_widths(&widths) || has_uniform_widths(&letter_widths))
-        && standard_font_metrics(dict).is_none_or(|metrics| metrics.is_fixed_pitch());
+        && standard_font_metrics(dict).is_none_or(|metrics| metrics.is_fixed_pitch())
+        && !declares_wider_glyphs(doc, dict, &widths);
 
     Font {
         kind: FontKind::Simple {
@@ -563,6 +564,22 @@ fn is_tex_bold_name(bare: &str) -> bool {
 }
 
 const MIN_GLYPHS_FOR_PITCH_CHECK: usize = 12;
+
+fn declares_wider_glyphs(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+    widths: &HashMap<u32, f64>,
+) -> bool {
+    let Some(pitch) = widths.values().copied().find(|&width| width > 0.0) else {
+        return false;
+    };
+    font_descriptor(doc, dict)
+        .and_then(|descriptor| descriptor.get(b"MaxWidth").ok())
+        .and_then(as_f64)
+        .is_some_and(|max| max >= pitch * WIDE_GLYPH_RATIO)
+}
+
+const WIDE_GLYPH_RATIO: f64 = 1.8;
 
 fn has_uniform_widths(widths: &HashMap<u32, f64>) -> bool {
     let mut drawn = widths.values().copied().filter(|&width| width > 0.0);

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use oximd_core::is_bullet_glyph;
 use oximd_core::{
     StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
     StructuredSpanRecord,
@@ -19,7 +20,6 @@ const EDGE_LINE_SIMILARITY: f64 = 0.93;
 const FUZZY_CLUSTER_MAX_CANDIDATES: usize = 400;
 const SKIPPED_FRONT_PAGES: usize = 4;
 const DROP_CAP_SIZE_RATIO: f64 = 1.5;
-const BULLET_MARKERS: [char; 6] = ['•', '◦', '·', '-', '—', '–'];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransformOptions {
@@ -259,7 +259,9 @@ fn kept_spans(
 
 fn is_bullet_marker(text: &str) -> bool {
     let mut chars = text.chars();
-    chars.next().is_some_and(|ch| BULLET_MARKERS.contains(&ch)) && chars.next().is_none()
+    chars.next().is_some_and(|ch| {
+        is_bullet_glyph(ch) || matches!(ch, '\u{b7}' | '-' | '\u{2014}' | '\u{2013}')
+    }) && chars.next().is_none()
 }
 
 fn drop_cap_span(spans: &[StructuredSpanRecord]) -> Option<usize> {

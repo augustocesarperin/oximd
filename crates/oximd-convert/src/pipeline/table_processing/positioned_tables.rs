@@ -46,7 +46,7 @@ fn semantic_two_column_description_cell(text: &str) -> bool {
     let normalized = normalize_spaces(text);
     if normalized.is_empty()
         || STRUCT_URLISH_RE.is_match(normalized.as_str())
-        || STRUCT_LIST_RE.is_match(normalized.as_str())
+        || starts_with_list_marker(normalized.as_str())
         || normalized.contains('|')
     {
         return false;

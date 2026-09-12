@@ -1,6 +1,5 @@
-use oximd_core::{StructuredLineRecord, StructuredSpanRecord};
+use oximd_core::{SCRIPT_MAX_SIZE_RATIO, StructuredLineRecord, StructuredSpanRecord};
 
-const SCRIPT_MAX_SIZE_RATIO: f64 = 0.85;
 const SCRIPT_RAISE_MIN_EM: f64 = 0.2;
 const SCRIPT_DROP_MIN_EM: f64 = 0.1;
 const MARKS: &[char] = &['•', '∗', '†', '‡', '§', '¶', '◦', '·', '∙'];

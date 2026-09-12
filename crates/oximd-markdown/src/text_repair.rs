@@ -2,12 +2,13 @@ use oximd_core::BlockKind;
 use std::borrow::Cow;
 
 use super::{
-    ALPHA_PREFIX_RE, BULLET_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, MARKDOWN_LIST_RE,
-    NUMBERED_PREFIX_RE, SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_LIST_RE,
-    STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE, is_footer_noise,
-    line_has_hard_code_signal_for_reflow,
+    ALPHA_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, MARKDOWN_LIST_RE, NUMBERED_PREFIX_RE,
+    SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE,
+    is_footer_noise, line_has_hard_code_signal_for_reflow,
 };
-use oximd_core::StructuredLineRecord;
+use oximd_core::{
+    StructuredLineRecord, is_bullet_glyph, needs_space_between, starts_with_list_marker,
+};
 
 use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
@@ -215,10 +216,19 @@ pub(crate) fn is_list_line_text(text: &str) -> bool {
     MARKDOWN_LIST_RE.is_match(text.trim())
 }
 
+fn bullet_item_body(line: &str) -> Option<&str> {
+    let mut chars = line.chars();
+    let marker = chars.next()?;
+    let rest = chars.as_str();
+    let is_marker =
+        is_bullet_glyph(marker) || matches!(marker, '\u{b7}' | '-' | '\u{2013}' | '\u{2014}');
+    (is_marker && rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
+}
+
 pub(crate) fn normalize_list_line_text(line: &str) -> String {
     let s = line.trim_start();
-    if BULLET_PREFIX_RE.is_match(s) {
-        return BULLET_PREFIX_RE.replace(s, "- ").to_string();
+    if let Some(body) = bullet_item_body(s) {
+        return format!("- {body}");
     }
     if let Some(caps) = NUMBERED_PREFIX_RE.captures(s) {
         let num = caps.get(1).map(|m| m.as_str()).unwrap_or("1");
@@ -316,7 +326,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
             && !trimmed.starts_with('#')
             && !is_page_break(trimmed)
             && !is_list_line_text(trimmed)
-            && !STRUCT_LIST_RE.is_match(trimmed)
+            && !starts_with_list_marker(trimmed)
         {
             let mut j = out.len();
             while j > 0 && out[j - 1].trim().is_empty() {
@@ -349,7 +359,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
                         )
                         || is_page_break(current)
                         || is_list_line_text(current)
-                        || STRUCT_LIST_RE.is_match(current)
+                        || starts_with_list_marker(current)
                         || looks_headingish_line(probe.as_str()))
                 {
                     out[j - 1] = format!("{} {}", out[j - 1].trim_end(), current)
@@ -740,7 +750,7 @@ pub(crate) fn looks_headingish_line(text: &str) -> bool {
     ) {
         return false;
     }
-    if STRUCT_LIST_RE.is_match(&text) || text.contains('|') {
+    if starts_with_list_marker(&text) || text.contains('|') {
         return false;
     }
     if STRUCT_ISBN_RE.is_match(&text) || STRUCT_URLISH_RE.is_match(&text) {
@@ -803,8 +813,11 @@ pub(crate) fn normalize_joined_parts(parts: &[String]) -> String {
         if !normalized.is_empty() {
             let run = continued_emphasis(&normalized, part);
             normalized.truncate(normalized.len() - run);
-            normalized.push(' ');
-            push_normalized_fragment(&mut normalized, &part.trim_start()[run..]);
+            let rest = &part.trim_start()[run..];
+            if needs_space_between(&normalized, rest) {
+                normalized.push(' ');
+            }
+            push_normalized_fragment(&mut normalized, rest);
             continue;
         }
         push_normalized_fragment(&mut normalized, part);

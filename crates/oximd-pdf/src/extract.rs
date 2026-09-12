@@ -2,12 +2,15 @@ use std::panic::{self, AssertUnwindSafe};
 
 use lopdf::content::Operation;
 use lopdf::{Document, Object, ObjectId};
-use oximd_core::{PageSignals, PlacedImage};
+use oximd_core::{
+    PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, trim_closing_marks,
+};
 use rayon::prelude::*;
 
+use crate::bidi::{in_reading_order, reads_right_to_left};
 use crate::content_stream;
 use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
-use crate::ruled_tables::{self, PathCollector, TextPiece};
+use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
 use crate::structure::{TagRole, TaggedContent, TaggedElement, mcid_reading_order};
 use crate::unicode::{FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
 
@@ -196,7 +199,10 @@ fn extract_page(
             .collect(),
         ..image_signals(&interpreter, doc, page_id)
     };
+    drop_overprinted_spans(&mut interpreter.spans);
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
+    let bullets = drawn_bullets(&interpreter.spans, &interpreter.paths);
+    interpreter.spans.extend(bullets);
     let blocks = spans_to_blocks(&interpreter.spans, mcid_order, page_top);
     let pieces: Vec<TextPiece> = interpreter
         .spans
@@ -394,6 +400,7 @@ struct GlyphLayout {
     ink_end: f64,
 }
 
+#[derive(Clone)]
 struct TextSpanOut {
     text: String,
     x: f64,
@@ -654,9 +661,18 @@ impl<'a> Interpreter<'a> {
                 self.capture_marked_content(&op.operands);
             }
             "m" | "l" | "c" | "v" | "y" | "re" | "h" => self.build_path(op),
-            "S" | "B" | "B*" => self.paths.stroke(),
-            "s" | "b" | "b*" => {
+            "S" => self.paths.stroke(),
+            "B" | "B*" => {
+                self.paths.take_dot();
+                self.paths.stroke();
+            }
+            "s" => {
                 self.paths.close();
+                self.paths.stroke();
+            }
+            "b" | "b*" => {
+                self.paths.close();
+                self.paths.take_dot();
                 self.paths.stroke();
             }
             "f" | "F" | "f*" => self.paths.fill(),
@@ -700,6 +716,12 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn text_is_slanted(&self) -> bool {
+        let [a, b, c, d, ..] = multiply_matrix(self.ctm, self.text_matrix);
+        let axes = a.hypot(b) * c.hypot(d);
+        axes > 0.0 && (a * c + b * d).abs() / axes >= SLANT_MIN_COSINE
+    }
+
     fn rendered_font_size(&self) -> f64 {
         let rendering = multiply_matrix(self.ctm, self.text_matrix);
         let size = (self.font_size * rendering[2].hypot(rendering[3])).abs();
@@ -724,7 +746,18 @@ impl<'a> Interpreter<'a> {
                 }
                 if let Ok(Object::String(bytes, _)) = dict.get(b"ActualText") {
                     let text = decode_pdf_text_string(self.doc, bytes);
-                    scope.actual_text = Some(without_textless_marks(&text));
+                    scope.actual_text = Some(
+                        without_textless_marks(&text)
+                            .chars()
+                            .map(|ch| {
+                                if ch.is_whitespace() && !ch.is_control() {
+                                    ' '
+                                } else {
+                                    ch
+                                }
+                            })
+                            .collect(),
+                    );
                 }
             }
         }
@@ -780,7 +813,7 @@ impl<'a> Interpreter<'a> {
             sideways: (end_y - y).abs() > (end_x - x).abs(),
             size,
             bold: style.bold,
-            italic: style.italic,
+            italic: style.italic || self.text_is_slanted(),
             monospace: style.monospace,
             math: style.math,
             mcid: self.current_mcid(),
@@ -942,6 +975,170 @@ impl<'a> Interpreter<'a> {
         }
     }
 }
+
+fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {
+    let keep: Vec<bool> = {
+        let mut cells: std::collections::HashMap<(&str, i64, i64), Vec<usize>> =
+            std::collections::HashMap::new();
+        spans
+            .iter()
+            .enumerate()
+            .map(|(index, span)| {
+                let text = span.text.trim();
+                let reach = span.size * OVERPRINT_TOLERANCE_EM;
+                if text.is_empty() || reach.is_nan() || reach <= 0.0 {
+                    return true;
+                }
+                let (cell_x, cell_y) = (
+                    (span.x / reach).floor() as i64,
+                    (span.y / reach).floor() as i64,
+                );
+                let overprints = |other: &TextSpanOut| {
+                    other.sideways == span.sideways
+                        && (other.size - span.size).abs() <= span.size * OVERPRINT_SIZE_TOLERANCE
+                        && (other.x - span.x).abs() <= reach
+                        && (other.y - span.y).abs() <= reach
+                };
+                let repeated = (-1..=1).any(|dx| {
+                    (-1..=1).any(|dy| {
+                        cells
+                            .get(&(text, cell_x + dx, cell_y + dy))
+                            .is_some_and(|indices| {
+                                indices.iter().any(|&other| overprints(&spans[other]))
+                            })
+                    })
+                });
+                if !repeated {
+                    cells.entry((text, cell_x, cell_y)).or_default().push(index);
+                }
+                !repeated
+            })
+            .collect()
+    };
+    let mut flags = keep.into_iter();
+    spans.retain(|_| flags.next().unwrap_or(true));
+}
+
+const OVERPRINT_TOLERANCE_EM: f64 = 0.2;
+const OVERPRINT_SIZE_TOLERANCE: f64 = 0.05;
+
+fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec<TextSpanOut> {
+    let dots = paths.bullet_candidates();
+    if dots.is_empty() {
+        return Vec::new();
+    }
+    let Some(body) = body_size(spans) else {
+        return Vec::new();
+    };
+    let mut by_baseline: Vec<&TextSpanOut> =
+        spans.iter().filter(|span| span.y.is_finite()).collect();
+    by_baseline.sort_by(|a, b| compare_f64_asc(a.y, b.y));
+    let tallest = spans.iter().map(|span| span.size).fold(0.0, f64::max);
+    let items: Vec<(Bbox, &TextSpanOut)> = dots
+        .iter()
+        .filter_map(|&dot| Some((dot, bulleted_item(&by_baseline, tallest, dot, body)?)))
+        .filter(|&(dot, _)| !paths.crosses(dot))
+        .collect();
+    let mut bulleted = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter(|((x0, y0, ..), item)| {
+            items.iter().any(|((other_x0, other_y0, ..), _)| {
+                (other_x0 - x0).abs() <= item.size * BULLET_COLUMN_TOLERANCE_EM
+                    && (other_y0 - y0).abs() >= item.size
+            })
+        })
+        .filter(|(_, item)| bulleted.insert(item.seq))
+        .map(|&((x0, _, x1, _), item)| TextSpanOut {
+            text: "\u{2022}".to_string(),
+            x: x0,
+            end_x: x1,
+            bold: false,
+            italic: false,
+            monospace: false,
+            math: false,
+            ..item.clone()
+        })
+        .collect()
+}
+
+fn bulleted_item<'a>(
+    by_baseline: &[&'a TextSpanOut],
+    tallest: f64,
+    (x0, y0, x1, y1): Bbox,
+    body: f64,
+) -> Option<&'a TextSpanOut> {
+    let middle = (y0 + y1) / 2.0;
+    let item = *baseline_window(by_baseline, middle - tallest * BULLET_CENTER_MAX_EM, middle)
+        .iter()
+        .filter(|span| {
+            let diameter = (x1 - x0).max(y1 - y0) / span.size;
+            let height = (middle - span.y) / span.size;
+            !span.sideways
+                && span.x >= x1
+                && span.x - x1 <= span.size * BULLET_GAP_MAX_EM
+                && (BULLET_CENTER_MIN_EM..=BULLET_CENTER_MAX_EM).contains(&height)
+                && (BULLET_MIN_EM..=BULLET_MAX_EM).contains(&diameter)
+        })
+        .min_by(|a, b| compare_f64_asc(a.x, b.x).then(a.seq.cmp(&b.seq)))?;
+    let tolerance = item.size * SAME_BASELINE_EM;
+    let line = baseline_window(by_baseline, item.y - tolerance, item.y + tolerance);
+    let mut after: Vec<&TextSpanOut> = line
+        .iter()
+        .copied()
+        .filter(|span| span.x >= item.x)
+        .collect();
+    after.sort_by(|a, b| compare_f64_asc(a.x, b.x).then(a.seq.cmp(&b.seq)));
+    let mut end = item.x;
+    let letters: usize = after
+        .into_iter()
+        .take_while(|span| {
+            let joined = span.x - end <= item.size * BULLET_GAP_MAX_EM;
+            end = end.max(span_end(span));
+            joined
+        })
+        .map(|span| span.text.chars().filter(|ch| ch.is_alphabetic()).count())
+        .sum();
+    let text_before = line
+        .iter()
+        .any(|span| span.x < x0 && span_end(span) > x0 - item.size * BULLET_GAP_MAX_EM);
+    (item.size >= body * BULLET_ITEM_MIN_BODY && letters >= BULLET_ITEM_MIN_LETTERS && !text_before)
+        .then_some(item)
+}
+
+fn baseline_window<'s, 'a>(
+    by_baseline: &'s [&'a TextSpanOut],
+    low: f64,
+    high: f64,
+) -> &'s [&'a TextSpanOut] {
+    let start = by_baseline.partition_point(|span| span.y < low);
+    let end = by_baseline.partition_point(|span| span.y <= high);
+    &by_baseline[start..end.max(start)]
+}
+
+fn body_size(spans: &[TextSpanOut]) -> Option<f64> {
+    let mut sized: Vec<(f64, usize)> = spans
+        .iter()
+        .map(|span| (span.size, visible_chars(span)))
+        .filter(|&(_, chars)| chars > 0)
+        .collect();
+    sized.sort_by(|a, b| compare_f64_asc(a.0, b.0));
+    let half = sized.iter().map(|&(_, chars)| chars).sum::<usize>() / 2;
+    let mut seen = 0;
+    sized.into_iter().find_map(|(size, chars)| {
+        seen += chars;
+        (seen > half).then_some(size)
+    })
+}
+
+const BULLET_GAP_MAX_EM: f64 = 3.0;
+const BULLET_CENTER_MIN_EM: f64 = 0.1;
+const BULLET_CENTER_MAX_EM: f64 = 0.55;
+const BULLET_MIN_EM: f64 = 0.15;
+const BULLET_MAX_EM: f64 = 0.6;
+const BULLET_COLUMN_TOLERANCE_EM: f64 = 0.1;
+const BULLET_ITEM_MIN_BODY: f64 = 0.9;
+const BULLET_ITEM_MIN_LETTERS: usize = 6;
 
 fn unflag_prose_set_in_math_fonts(spans: &mut [TextSpanOut]) {
     for run in math_runs(spans) {
@@ -1168,7 +1365,6 @@ const GUTTER_MIN_EM: f64 = 0.4;
 const SAME_BASELINE_EM: f64 = 0.35;
 const STAGGERED_ROW_EM: f64 = 0.7;
 const SCRIPT_MARK_MAX_CHARS: usize = 4;
-const SCRIPT_MAX_SIZE_RATIO: f64 = 0.85;
 const SUPERSCRIPT_MAX_RISE_EM: f64 = 0.6;
 const SUBSCRIPT_MAX_DROP_EM: f64 = 0.4;
 const SCRIPT_MAX_GAP_EM: f64 = 0.3;
@@ -1760,7 +1956,11 @@ impl BlockBuilder<'_> {
                 }
                 _ => false,
             });
-        if element_changed {
+        let opens_item = line_spans
+            .iter()
+            .find(|span| !span.text.trim().is_empty())
+            .is_some_and(|span| span.text.trim_start().starts_with(is_bullet_glyph));
+        if element_changed || opens_item {
             self.flush();
         }
         if let Some(prev) = self.prev_y {
@@ -1833,6 +2033,29 @@ impl BlockBuilder<'_> {
         let Some(bbox) = bbox else {
             return;
         };
+        if reads_right_to_left(&text) {
+            let visual: Vec<(char, usize)> = spans
+                .iter()
+                .enumerate()
+                .flat_map(|(index, span)| span.text.chars().map(move |ch| (ch, index)))
+                .collect();
+            let logical = in_reading_order(&visual);
+            text = logical.iter().map(|&(ch, _)| ch).collect();
+            spans = logical
+                .chunk_by(|a, b| a.1 == b.1)
+                .map(|run| oximd_core::StructuredSpanRecord {
+                    text: run.iter().map(|&(ch, _)| ch).collect(),
+                    ..spans[run[0].1].clone()
+                })
+                .collect();
+        }
+        if text.contains(KASHIDA) {
+            text.retain(|ch| ch != KASHIDA);
+            for span in &mut spans {
+                span.text.retain(|ch| ch != KASHIDA);
+            }
+            spans.retain(|span| !span.text.is_empty());
+        }
         self.lines.push(BuiltLine {
             record: oximd_core::StructuredLineRecord {
                 text,
@@ -1921,6 +2144,8 @@ impl BlockBuilder<'_> {
     }
 }
 
+const SLANT_MIN_COSINE: f64 = 0.15;
+const KASHIDA: char = '\u{0640}';
 const PARAGRAPH_GAP_RATIO: f64 = 1.25;
 const DEFAULT_CODE_PITCH_EM: f64 = 1.2;
 const LISTING_PITCH_TOLERANCE: f64 = 0.3;
@@ -1975,9 +2200,7 @@ fn continues_run_in(previous: &oximd_core::StructuredLineRecord, line: &[&TextSp
 const RUN_IN_MIN_WORDS: usize = 4;
 
 fn ends_sentence(text: &str) -> bool {
-    text.trim_end()
-        .trim_end_matches(['"', '\'', '\u{201D}', '\u{2019}', ')'])
-        .ends_with(['.', '!', '?', ':'])
+    trim_closing_marks(text).ends_with(['.', '!', '?', ':'])
 }
 
 const PARAGRAPH_INDENT_MIN_EM: f64 = 0.8;
@@ -2010,7 +2233,7 @@ fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
 
 fn starts_with_list_marker(text: &str) -> bool {
     let text = text.trim_start();
-    if text.starts_with(['\u{2022}', '\u{25e6}', '\u{2013}', '-', '*', '\u{25aa}']) {
+    if text.starts_with(|ch| is_bullet_glyph(ch) || matches!(ch, '\u{2013}' | '-' | '*')) {
         return true;
     }
     let digits = text.chars().take_while(char::is_ascii_digit).count();

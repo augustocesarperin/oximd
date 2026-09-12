@@ -499,30 +499,49 @@ pub fn join_paragraph_continuation(
         || is_markdown_horizontal_rule(current)
         || !is_plain_markdown_reflow_candidate(previous)
         || !is_plain_markdown_reflow_candidate(current)
-        || plain_markdown_code_fragment_boundary(&without_inline_math(previous))
-        || plain_markdown_code_fragment_boundary(&without_inline_math(current))
+        || is_row_of_figures(previous)
     {
         return None;
     }
 
-    let previous_len = previous.chars().count();
-    let current_len = current.chars().count();
     if let Some(merged) = merge_split_word_across_markdown_break(previous, current, vocabulary) {
         return Some(merged);
     }
-    if previous_len + current_len > 1200 {
-        return None;
-    }
 
-    let current_starts_continuation = current.chars().next().is_some_and(|ch| {
-        ch.is_ascii_lowercase() || matches!(ch, '$' | '#' | '\'' | '"' | ')' | ',')
-    });
-    let previous_open = previous
+    let first = current.chars().next();
+    let caseless =
+        first.is_some_and(|ch| ch.is_alphabetic() && !ch.is_lowercase() && !ch.is_uppercase());
+    let current_starts_continuation = first
+        .is_some_and(|ch| ch.is_lowercase() || matches!(ch, '$' | '#' | '\'' | '"' | ')' | ','))
+        || (caseless && previous.chars().count() >= CASELESS_CONTINUATION_MIN_CHARS);
+    let previous_open = trim_closing_marks(previous)
         .chars()
         .last()
-        .is_some_and(|ch| !matches!(ch, '.' | '!' | '?' | ';' | ':'));
-    (previous_open && current_starts_continuation || previous.ends_with(','))
-        .then(|| normalize_spaces(&format!("{previous} {current}")))
+        .is_some_and(|ch| !is_full_stop(ch) && !matches!(ch, ';' | ':' | '\u{ff1b}' | '\u{ff1a}'));
+    (previous_open && current_starts_continuation || previous.ends_with(',')).then(|| {
+        let separator = if needs_space_between(previous, current) {
+            " "
+        } else {
+            ""
+        };
+        normalize_spaces(&format!("{previous}{separator}{current}"))
+    })
+}
+
+const CASELESS_CONTINUATION_MIN_CHARS: usize = 20;
+
+fn is_row_of_figures(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let figures = tokens
+        .iter()
+        .filter(|token| {
+            token.chars().any(|ch| ch.is_ascii_digit())
+                && token.chars().all(|ch| {
+                    ch.is_ascii_digit() || matches!(ch, '.' | ',' | '-' | '\u{2013}' | '%' | '+')
+                })
+        })
+        .count();
+    figures * 2 > tokens.len()
 }
 
 pub(super) fn plain_markdown_code_fragment_boundary(line: &str) -> bool {
@@ -635,19 +654,26 @@ fn leading_alpha_token(text: &str) -> Option<&str> {
     (!token.is_empty() && token.chars().all(|ch| ch.is_ascii_alphabetic())).then_some(token)
 }
 
-fn without_inline_math(line: &str) -> std::borrow::Cow<'_, str> {
-    if line.contains('$') {
-        INLINE_MATH_RE.replace_all(line, "x")
+fn without_inline_spans(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.contains(['$', '`']) {
+        std::borrow::Cow::Owned(
+            INLINE_CODE_RE
+                .replace_all(&INLINE_MATH_RE.replace_all(line, "x"), "x")
+                .into_owned(),
+        )
     } else {
         std::borrow::Cow::Borrowed(line)
     }
 }
 
+static INLINE_CODE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"`[^`]+`").expect("valid inline code regex"));
+
 static INLINE_MATH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$[^\s$][^$]*?\$").expect("valid inline math regex"));
 
 pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {
-    let prose = without_inline_math(line.trim());
+    let prose = without_inline_spans(line.trim());
     let trimmed = prose.as_ref();
     if trimmed.is_empty()
         || is_markdown_horizontal_rule(trimmed)
@@ -660,9 +686,10 @@ pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {
         || trimmed.starts_with("[Image")
         || trimmed.starts_with("*Page ")
         || MARKDOWN_LIST_RE.is_match(trimmed)
-        || STRUCT_LIST_RE.is_match(trimmed)
-        || line_has_hard_code_signal_for_reflow(trimmed)
-        || plain_markdown_code_fragment_boundary(trimmed)
+        || starts_with_list_marker(trimmed)
+        || ((line_has_hard_code_signal_for_reflow(trimmed)
+            || plain_markdown_code_fragment_boundary(trimmed))
+            && !reads_as_prose(trimmed))
     {
         return false;
     }
@@ -688,26 +715,58 @@ fn is_markdown_horizontal_rule(line: &str) -> bool {
 }
 
 pub(super) fn line_has_hard_code_signal_for_reflow(line: &str) -> bool {
+    starts_like_code(line) || has_code_punctuation(line)
+}
+
+fn starts_like_code(line: &str) -> bool {
     (CODE_PROMPT_RE.is_match(line) && !prompt_marker_looks_like_plain_prose(line))
         || starts_with_code_keyword(line)
-        || line.starts_with("package ")
-        || line.starts_with("import ")
-        || line.starts_with("func ")
-        || line.starts_with("fn ")
-        || line.starts_with("let ")
-        || line.starts_with("use ")
-        || line.starts_with("impl ")
-        || line.starts_with("pub ")
-        || line.starts_with("def ")
-        || line.starts_with("class ")
-        || line.contains('{')
-        || line.contains('}')
+        || CODE_LINE_STARTS.iter().any(|start| line.starts_with(start))
+}
+
+fn has_code_punctuation(line: &str) -> bool {
+    line.contains(['{', '}'])
         || line.ends_with(';')
-        || line.contains("::")
-        || line.contains(":=")
-        || line.contains("=>")
+        || ["::", ":=", "=>"].iter().any(|mark| line.contains(mark))
         || DOTTED_CALL_RE.is_match(line)
 }
+
+pub(super) fn reads_as_prose(line: &str) -> bool {
+    let line = line.trim();
+    if starts_like_code(line)
+        || CODE_STATEMENT_START_RE.is_match(line)
+        || line.ends_with(['{', '}', ';'])
+    {
+        return false;
+    }
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let code = tokens
+        .iter()
+        .filter(|token| CODE_TOKEN_RE.is_match(token))
+        .count();
+    let words = tokens
+        .iter()
+        .filter(|token| PROSE_WORD_RE.is_match(token))
+        .count();
+    words >= PROSE_MIN_WORDS && code as f64 <= tokens.len() as f64 * PROSE_MAX_CODE_SHARE
+}
+
+const CODE_LINE_STARTS: [&str; 10] = [
+    "package ", "import ", "func ", "fn ", "let ", "use ", "impl ", "pub ", "def ", "class ",
+];
+const PROSE_MIN_WORDS: usize = 4;
+const PROSE_MAX_CODE_SHARE: f64 = 0.25;
+
+static CODE_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"::|=>|:=|->|[{}=<>]|;\S|\w\(|[A-Za-z_]\.[A-Za-z_]{2,}|[A-Za-z_]{2,}\.[A-Za-z_]|[a-z]_[a-z]|[a-z][A-Z]")
+        .expect("valid code token regex")
+});
+static CODE_STATEMENT_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?://|/\*|#|[A-Za-z_][\w.:]*\(|[A-Za-z_][\w.\[\]]*\s*[-+*/%]?=\s)")
+        .expect("valid code statement regex")
+});
+static PROSE_WORD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\W*\p{L}\p{Ll}+\W*$").expect("valid prose word regex"));
 
 fn prompt_marker_looks_like_plain_prose(line: &str) -> bool {
     let trimmed = line.trim_start();

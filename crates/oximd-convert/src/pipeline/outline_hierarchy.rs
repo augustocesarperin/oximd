@@ -28,9 +28,19 @@ fn title_keys(title: &str) -> Vec<String> {
             keys.push(heading_key(rest));
         }
     }
+    let words: Vec<&str> = title.split_whitespace().collect();
+    if let [label, number, rest @ ..] = words.as_slice() {
+        if !rest.is_empty() && label.chars().all(char::is_alphabetic) && is_ordinal(number) {
+            keys.push(heading_key(&rest.join(" ")));
+        }
+    }
     keys.retain(|key| key.chars().count() >= MIN_TITLE_KEY_CHARS);
     keys.dedup();
     keys
+}
+
+fn largest_line(block: &StructuredBlockRecord) -> f64 {
+    block.line_sizes.iter().copied().fold(0.0, f64::max)
 }
 
 fn is_ordinal(word: &str) -> bool {
@@ -62,11 +72,11 @@ pub(super) fn split_blocks_at_outline_titles(
         {
             continue;
         }
-        let Some((position, title_lines)) = page
-            .iter()
-            .enumerate()
-            .find_map(|(position, block)| leading_title_lines(block, &keys).map(|n| (position, n)))
-        else {
+        let Some((position, title_lines)) = keys.iter().find_map(|key| {
+            page.iter().enumerate().find_map(|(position, block)| {
+                leading_title_lines(block, std::slice::from_ref(key)).map(|n| (position, n))
+            })
+        }) else {
             continue;
         };
         let body = page.remove(position);
@@ -173,20 +183,45 @@ pub(super) fn apply_pdf_outline_heading_levels(
         if keys.is_empty() {
             continue;
         }
-        for (block, block_semantics) in blocks.iter().zip(semantics.iter_mut()) {
-            let list_item = block.text.trim_start().starts_with(is_bullet_glyph);
-            if list_item || !keys.contains(&heading_key(&block.text)) {
-                continue;
-            }
-            block_semantics.kind = BlockKind::Heading;
-            block_semantics.heading_level = Some(entry.level.clamp(1, 6));
-            block_semantics.heading_text =
-                Some(block.text.split_whitespace().collect::<Vec<_>>().join(" "));
-            block_semantics.heading_line_count = block.raw_lines.len().max(1);
-            block_semantics.heading_source = Some("outline");
-            applied += 1;
-            break;
-        }
+        let block_keys: Vec<Option<String>> = blocks
+            .iter()
+            .map(|block| {
+                (!block.text.trim_start().starts_with(is_bullet_glyph))
+                    .then(|| heading_key(&block.text))
+            })
+            .collect();
+        let is_furniture =
+            |block: &StructuredBlockRecord| block.semantic_role.as_deref() == Some("furniture");
+        let find = |furniture_ok: bool| {
+            keys.iter().find_map(|key| {
+                blocks
+                    .iter()
+                    .zip(&block_keys)
+                    .enumerate()
+                    .filter(|(_, (block, block_key))| {
+                        block_key.as_ref() == Some(key) && (furniture_ok || !is_furniture(block))
+                    })
+                    .max_by(|(a, (block_a, _)), (b, (block_b, _))| {
+                        largest_line(block_a)
+                            .total_cmp(&largest_line(block_b))
+                            .then(b.cmp(a))
+                    })
+                    .map(|(at, _)| at)
+            })
+        };
+        let Some(at) = find(false).or_else(|| find(true)) else {
+            continue;
+        };
+        let (Some(block), Some(block_semantics)) = (blocks.get(at), semantics.get_mut(at)) else {
+            continue;
+        };
+        block_semantics.kind = BlockKind::Heading;
+        block_semantics.heading_level = Some(entry.level.clamp(1, 6));
+        block_semantics.heading_text =
+            Some(block.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        block_semantics.heading_line_count = block.raw_lines.len().max(1);
+        block_semantics.heading_source = Some("outline");
+        applied += 1;
     }
     applied
 }
@@ -410,6 +445,118 @@ setjmp() and longjmp()",
     }
 
     #[test]
+    fn a_bookmark_names_the_heading_and_not_the_running_head_above_it() {
+        let mut running_head = block("Case Study");
+        running_head.semantic_role = Some("furniture".to_string());
+        let pages = vec![vec![
+            running_head,
+            block("The goal of software architecture."),
+            block("Case Study"),
+        ]];
+        let mut furniture = paragraph();
+        furniture.kind = BlockKind::Furniture;
+        let mut semantics = vec![vec![furniture, paragraph(), paragraph()]];
+        let outline = [entry("Case Study", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert!(semantics[0][0].kind == BlockKind::Furniture);
+        assert!(semantics[0][2].kind == BlockKind::Heading);
+        assert_eq!(semantics[0][2].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_bookmark_with_a_chapter_label_names_the_title_without_the_label() {
+        let pages = vec![vec![
+            block("What Is Design and Architecture?"),
+            block("There has been a lot of confusion about design."),
+        ]];
+        let mut semantics = vec![vec![paragraph(), paragraph()]];
+        let outline = [entry("Chapter 1 What Is Design and Architecture?", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert_eq!(semantics[0][0].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_bookmark_prefers_its_whole_title_to_the_title_without_a_label() {
+        let pages = vec![vec![block("Changes"), block("Version 2 Changes")]];
+        let mut semantics = vec![vec![paragraph(), paragraph()]];
+        let outline = [entry("Version 2 Changes", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert!(semantics[0][0].kind == BlockKind::Paragraph);
+        assert_eq!(semantics[0][1].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_bookmark_names_the_largest_block_that_carries_its_title() {
+        let mut tab = block("Working with Feedback");
+        tab.line_sizes = vec![8.0];
+        let mut title = block("Working with Feedback");
+        title.line_sizes = vec![26.0];
+        let pages = vec![vec![tab, title, block("Changes in a system can be made.")]];
+        let mut semantics = vec![vec![paragraph(), paragraph(), paragraph()]];
+        let outline = [entry("Chapter 2 Working with Feedback", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert!(semantics[0][0].kind == BlockKind::Paragraph);
+        assert_eq!(semantics[0][1].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_bookmarked_heading_taken_for_a_running_head_is_still_the_heading() {
+        let mut heading = block("Conclusion");
+        heading.semantic_role = Some("furniture".to_string());
+        let pages = vec![vec![
+            heading,
+            block("Good architecture keeps options open."),
+        ]];
+        let mut furniture = paragraph();
+        furniture.kind = BlockKind::Furniture;
+        let mut semantics = vec![vec![furniture, paragraph()]];
+        let outline = [entry("Conclusion", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert!(semantics[0][0].kind == BlockKind::Heading);
+        assert_eq!(semantics[0][0].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_block_led_by_the_whole_bookmarked_title_is_split_before_one_led_by_part_of_it() {
+        let mut pages = vec![vec![
+            block("Changes\nThe first change is small."),
+            block("Version 2 Changes\nThe second release changed more."),
+        ]];
+        let outline = [entry("Version 2 Changes", 1)];
+
+        assert_eq!(split_blocks_at_outline_titles(&mut pages, &outline), 1);
+        let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Changes\nThe first change is small.",
+                "Version 2 Changes",
+                "The second release changed more."
+            ]
+        );
+    }
+
+    #[test]
     fn a_bookmarked_title_on_the_first_lines_of_a_block_becomes_its_own_block() {
         let mut pages = vec![vec![
             block("Some body text."),
@@ -454,6 +601,21 @@ First sentence.",
 Two Stores"
         );
         assert_eq!(pages[0][1].text, "First sentence.");
+    }
+
+    #[test]
+    fn a_title_with_letters_of_a_math_alphabet_matches_its_plain_bookmark() {
+        let mut pages = vec![vec![block(
+            "3. Hilbert modules over ℂ[z1, . . . , zm]
+Let θ ∈ ℳ(ℰ, ℰ∗) be a multiplier for Hilbert spaces.",
+        )]];
+        let outline = [entry("3. Hilbert modules over C[z1, …, zm]", 1)];
+
+        assert_eq!(split_blocks_at_outline_titles(&mut pages, &outline), 1);
+        assert_eq!(
+            pages[0][0].text,
+            "3. Hilbert modules over ℂ[z1, . . . , zm]"
+        );
     }
 
     #[test]

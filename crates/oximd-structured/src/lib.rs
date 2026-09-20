@@ -108,6 +108,7 @@ pub fn build_document_profile_from_structured_records(
         .iter()
         .enumerate()
         .flat_map(|(page, blocks)| blocks.iter().map(move |block| (page, block)))
+        .filter(|(_, block)| block.semantic_role.as_deref() != Some("furniture"))
         .flat_map(|(page, block)| {
             block
                 .raw_lines

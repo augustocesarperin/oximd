@@ -5,12 +5,14 @@ mod block_kind;
 mod chunk_kind;
 mod code_fences;
 mod error;
+mod math_alphabet;
 mod process;
 mod typography;
 pub use block_kind::BlockKind;
 pub use chunk_kind::ChunkKind;
 pub use code_fences::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
 pub use error::Error;
+pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{path_operand, run_bounded};
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, ends_with_page_reference, is_bullet_glyph, is_full_stop,

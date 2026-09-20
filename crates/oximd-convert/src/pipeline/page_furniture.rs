@@ -11,6 +11,9 @@ const RUNNING_HEAD_MIN_PAGES: usize = 3;
 const BODY_FURNITURE_MIN_PAGES: usize = 6;
 const BODY_FURNITURE_MIN_WORDS: usize = 5;
 const RUNNING_HEAD_HEIGHT_TOLERANCE_EM: f64 = 0.5;
+const RUNNING_HEAD_SIZE_TOLERANCE: f64 = 0.1;
+const RUNNING_HEAD_SLOT_PAGE_SHARE: usize = 4;
+const RUNNING_HEAD_GAP_EM: f64 = 0.5;
 const PAGE_NUMBER_MAX_DIGITS: usize = 4;
 const NUMBERED_PAGES_MIN_SHARE: usize = 4;
 
@@ -35,6 +38,42 @@ struct FurnitureCandidate {
 enum FurnitureReach {
     Everywhere,
     AtHeight { top: f64, tolerance: f64 },
+}
+
+#[derive(Clone, Copy)]
+struct RunningHeadSlot {
+    band: PageBand,
+    top: f64,
+    tolerance: f64,
+    size: f64,
+    pages: usize,
+}
+
+impl RunningHeadSlot {
+    fn fits(&self, band: PageBand, top: f64, size: f64) -> bool {
+        band == self.band
+            && (top - self.top).abs() <= self.tolerance
+            && (size - self.size).abs() <= self.size * RUNNING_HEAD_SIZE_TOLERANCE
+    }
+
+    fn holds(&self, candidate: &FurnitureCandidate) -> bool {
+        self.fits(candidate.key.0, candidate.top, candidate.size)
+    }
+}
+
+fn occupied_slots(slots: &[RunningHeadSlot], min_pages: usize) -> Vec<RunningHeadSlot> {
+    slots
+        .iter()
+        .filter(|slot| {
+            slots
+                .iter()
+                .filter(|other| slot.fits(other.band, other.top, other.size))
+                .map(|other| other.pages)
+                .sum::<usize>()
+                >= min_pages
+        })
+        .copied()
+        .collect()
 }
 
 impl FurnitureReach {
@@ -83,6 +122,7 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
 
     let everywhere = (pages.len() / 8).max(RUNNING_HEAD_MIN_PAGES);
     let body_repeats = (pages.len() / 20).max(BODY_FURNITURE_MIN_PAGES);
+    let mut slots: Vec<RunningHeadSlot> = Vec::new();
     let furniture: HashMap<FurnitureKey, FurnitureReach> = sightings
         .into_iter()
         .filter_map(|(key, seen)| {
@@ -101,28 +141,50 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
                 }
                 PageBand::Top | PageBand::Bottom => {}
             }
+            let steady = steady_height(&seen, RUNNING_HEAD_MIN_PAGES);
+            if let Some(FurnitureReach::AtHeight { top, tolerance }) = steady {
+                slots.push(RunningHeadSlot {
+                    band: key.0,
+                    top,
+                    tolerance,
+                    size: seen.iter().map(|sighting| sighting.2).fold(0.0, f64::max),
+                    pages: seen.len(),
+                });
+            }
             if seen.len() >= everywhere {
                 return Some((key, FurnitureReach::Everywhere));
             }
-            let reach = steady_height(&seen, RUNNING_HEAD_MIN_PAGES)?;
-            Some((key, reach))
+            Some((key, steady?))
         })
         .collect();
     if furniture.is_empty() {
         return numbered;
     }
+    let slots = occupied_slots(
+        &slots,
+        (pages.len() / RUNNING_HEAD_SLOT_PAGE_SHARE).max(RUNNING_HEAD_MIN_PAGES),
+    );
 
     let mut marked = numbered;
     for ((page, geometry), index) in pages.iter_mut().zip(&geometries).zip(index_pages) {
         let Some(geometry) = geometry else {
             continue;
         };
-        for block in page.iter_mut() {
-            let is_furniture = candidate_on(block, geometry, index).is_some_and(|candidate| {
-                furniture
-                    .get(&candidate.key)
-                    .is_some_and(|reach| reach.covers(&candidate))
-            });
+        let decisions: Vec<bool> = page
+            .iter()
+            .enumerate()
+            .map(|(at, block)| {
+                candidate_on(block, geometry, index).is_some_and(|candidate| {
+                    furniture
+                        .get(&candidate.key)
+                        .is_some_and(|reach| reach.covers(&candidate))
+                        || (reads_as_title(&block.text)
+                            && slots.iter().any(|slot| slot.holds(&candidate))
+                            && stands_apart_from_text_below(page, at, candidate.size))
+                })
+            })
+            .collect();
+        for (block, is_furniture) in page.iter_mut().zip(decisions) {
             if is_furniture {
                 mark_block_furniture(block);
                 marked += 1;
@@ -202,6 +264,20 @@ fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry)
         })
         .filter_map(|word| word.parse().ok())
         .collect()
+}
+
+fn reads_as_title(text: &str) -> bool {
+    !text.trim_end().ends_with(['.', ',', ';', ':'])
+}
+
+fn stands_apart_from_text_below(page: &[StructuredBlockRecord], at: usize, size: f64) -> bool {
+    let Some((_, top, _, bottom)) = page[at].bbox else {
+        return false;
+    };
+    page.iter()
+        .filter_map(|block| block.bbox)
+        .filter(|&(_, other_top, _, _)| other_top > top + size / 2.0)
+        .all(|(_, other_top, _, _)| other_top - bottom >= size * RUNNING_HEAD_GAP_EM)
 }
 
 fn steady_height(seen: &[(usize, f64, f64)], min_pages: usize) -> Option<FurnitureReach> {

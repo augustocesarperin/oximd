@@ -353,6 +353,109 @@ fn a_letter_of_sideways_margin_text_is_not_a_script_mark() {
 }
 
 #[test]
+fn a_giant_chapter_number_behind_a_title_stays_out_of_its_lines() {
+    let pages = extract_stream(
+        b"BT /F2 36 Tf 112 516 Td (What Is Design) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Archi) Tj (tecture?) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(text.contains("What Is Design"), "{text}");
+    assert!(text.contains("and Architecture?"), "{text}");
+}
+
+#[test]
+fn a_giant_glyph_drawn_behind_a_title_is_page_furniture() {
+    let pages = extract_stream(
+        b"BT /F2 36 Tf 112 516 Td (What Is Design) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Archi) Tj (tecture?) Tj ET",
+    );
+    let blocks: Vec<String> = pages
+        .into_iter()
+        .flatten()
+        .map(|block| format!("{:?} {:?}", block.text, block.semantic_role))
+        .collect();
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block == "\"1\" Some(\"furniture\")"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_giant_chapter_number_beside_a_title_stays_out_of_its_lines() {
+    let pages = extract_stream(
+        b"BT /F2 18 Tf 358 668 Td (Lists and) Tj ET BT /F2 18 Tf 330 648 Td (Dictionaries) Tj ET BT /F1 160 Tf 139 606 Td (2) Tj ET",
+    );
+    let blocks: Vec<String> = pages
+        .into_iter()
+        .flatten()
+        .map(|block| block.text)
+        .collect();
+    assert!(
+        blocks.iter().any(|text| text.contains("Dictionaries")),
+        "{blocks:?}"
+    );
+    assert!(
+        blocks
+            .iter()
+            .all(|text| !(text.contains('2') && text.contains("Dictionaries"))),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn an_icon_beside_a_note_is_not_glued_into_its_text() {
+    let pages = extract_stream(
+        b"BT /F1 10.5 Tf 120 377.1 Td (Users of RHEL and derivatives like) Tj ET BT /F1 24 Tf 66 364.28 Td (*) Tj ET BT /F1 10.5 Tf 120 361.32 Td (enable the EPEL repository) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(
+        text.lines()
+            .any(|line| line == "enable the EPEL repository"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_invisible_ocr_word_of_an_odd_size_keeps_its_place_in_the_text() {
+    let pages = extract_stream(
+        b"BT 3 Tr /F1 3 Tf 100 500 Td (technical show but for) Tj ET BT 3 Tr /F1 8 Tf 110 500 Td (sake) Tj ET",
+    );
+    let blocks: Vec<String> = pages
+        .into_iter()
+        .flatten()
+        .map(|block| format!("{:?} {:?}", block.text, block.semantic_role))
+        .collect();
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block.contains("sake") && block.ends_with("None")),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_big_chapter_numeral_beside_its_label_reads_with_the_label() {
+    let pages = extract_stream(
+        b"BT /F1 16 Tf 67.2 659.9 Td (Chapter) Tj ET BT /F1 72 Tf 158 653.6 Td (1) Tj ET BT /F2 36 Tf 158 593.2 Td (Computer Networks) Tj ET BT /F1 10 Tf 63 472.6 Td (Today the Internet is arguably the largest engineered system ever created.) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(text.lines().any(|line| line == "Chapter 1"), "{text}");
+}
+
+#[test]
+fn text_after_a_small_raised_bullet_stays_on_its_line() {
+    let pages = extract_stream(
+        b"BT /F1 4.8 Tf 111 502 Td (\x95) Tj ET BT /F1 10 Tf 120 500 Td (Use) Tj ( spaces instead of tabs.) Tj ET BT /F1 10 Tf 102 486 Td (Then the next point.) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with('\u{2022}') && line.contains("Use spaces")),
+        "{text}"
+    );
+}
+
+#[test]
 fn ai_structure_blank_pdf_lines_separate_paragraphs() {
     let pages = extract_stream(
         b"BT /F1 12 Tf 14 TL 40 700 Td (First paragraph.) Tj T* ( ) Tj T* (Second paragraph.) Tj ET",

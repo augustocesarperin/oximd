@@ -1831,7 +1831,75 @@ fn operators_between_math_pieces_stay_in_the_formula() {
     ]);
     assert_eq!(
         render_structured_line_record(&line),
-        "so $F(x) \\leq \\alpha$ holds."
+        "so $F(x)\\leq\\alpha$ holds."
+    );
+}
+
+#[test]
+fn the_number_a_relation_compares_against_stays_in_the_formula() {
+    let line = math_line(&[
+        ("so that ", 10.0, false, 100.0),
+        ("\u{03B1}", 10.0, true, 100.0),
+        (" > ", 10.0, true, 100.0),
+        ("0 holds, and ", 10.0, false, 100.0),
+        ("p", 10.0, true, 100.0),
+        (" \u{2264} ", 10.0, true, 100.0),
+        ("0.05.", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "so that $\\alpha>0$ holds, and $p\\leq0.05$."
+    );
+}
+
+#[test]
+fn a_lone_relation_from_a_math_font_leaves_the_number_after_it_as_text() {
+    let line = math_line(&[
+        ("Thus, Fan-in", 10.0, false, 100.0),
+        (" ", 10.0, false, 100.0),
+        ("=", 10.0, true, 100.0),
+        (" 3, and if N", 10.0, false, 100.0),
+        (" ", 10.0, false, 100.0),
+        ("+", 10.0, true, 100.0),
+        (" 1 holds.", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "Thus, Fan-in = 3, and if N + 1 holds."
+    );
+}
+
+#[test]
+fn a_bound_or_approximation_takes_its_whole_number_without_an_operand() {
+    let line = math_line(&[
+        ("only 2 ", 10.0, false, 100.0),
+        ("\u{223C}", 10.0, true, 100.0),
+        ("4 nodes and ", 10.0, false, 100.0),
+        (">", 10.0, true, 100.0),
+        ("0 counts, at ", 10.0, false, 100.0),
+        ("\u{2248}", 10.0, true, 100.0),
+        ("1", 10.0, false, 100.0),
+        ("00 pc.", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "only 2 $\\sim4$ nodes and $>0$ counts, at $\\approx100$ pc."
+    );
+}
+
+#[test]
+fn a_number_after_a_formula_without_a_relation_stays_text() {
+    let line = math_line(&[
+        ("take ", 10.0, false, 100.0),
+        ("x", 10.0, true, 100.0),
+        (" 2 times, or ", 10.0, false, 100.0),
+        ("n", 10.0, true, 100.0),
+        (" = ", 10.0, true, 100.0),
+        ("0th order", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "take $x$ 2 times, or $n=$ 0th order"
     );
 }
 
@@ -1877,7 +1945,7 @@ fn a_line_marked_as_inline_math_still_wraps_its_math_spans() {
     line.math_tex = Some(line.text.clone());
     assert_eq!(
         render_structured_line_record(&line),
-        "ture, $\\omega = d\\lambda$. Then it holds."
+        "ture, $\\omega=d\\lambda$. Then it holds."
     );
 }
 
@@ -1943,7 +2011,7 @@ fn a_formula_takes_in_the_bracket_it_left_open() {
     ]);
     assert_eq!(
         render_structured_line_record(&line),
-        "where $z \\sim N(0, 1)$. Then it holds"
+        "where $z\\sim N(0,1)$. Then it holds"
     );
 }
 
@@ -1977,7 +2045,62 @@ fn a_display_equation_line_becomes_latex_with_its_number_as_a_tag() {
     assert!(math * 10 >= all * 6, "{math}/{all}");
     assert_eq!(
         display_tex(&line).as_deref(),
-        Some("Cal_{M}(\\phi_{F}) = F(x) \\tag{3}")
+        Some("Cal_{M}(\\phi_{F})=F(x)\\tag{3}")
+    );
+}
+
+#[test]
+fn a_formula_is_written_compactly_but_keeps_its_words_apart() {
+    let line = math_line(&[
+        ("\u{03C0}", 10.0, true, 100.0),
+        ("(", 10.0, false, 100.0),
+        ("\u{03BE}", 10.0, true, 100.0),
+        ("): = \u{2212}", 10.0, false, 100.0),
+        ("cQ", 10.0, true, 100.0),
+        (" + ", 10.0, false, 100.0),
+        ("p", 10.0, true, 100.0),
+        (" min(", 10.0, false, 100.0),
+        ("Q, \u{03BE}", 10.0, true, 100.0),
+        ("), \u{2264} ", 10.0, false, 100.0),
+        ("x", 10.0, true, 100.0),
+        ("      (1)", 10.0, false, 100.0),
+    ]);
+    assert_eq!(
+        display_tex(&line).as_deref(),
+        Some("\\pi(\\xi):=-cQ+p min(Q,\\xi),\\leq x\\tag{1}")
+    );
+}
+
+#[test]
+fn a_display_formula_is_written_on_one_line_between_its_delimiters() {
+    let line = StructuredLineRecord {
+        text: "x = 1".to_string(),
+        math_kind: Some("display".to_string()),
+        math_tex: Some("x=1".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(render_structured_line_record(&line), "$$x=1$$");
+}
+
+#[test]
+fn a_script_set_in_several_fonts_stays_one_script() {
+    let line = math_line(&[
+        ("S", 10.0, true, 100.0),
+        ("(", 10.0, false, 100.0),
+        ("e", 10.0, true, 100.0),
+        ("j", 7.0, true, 96.0),
+        ("2", 7.0, false, 96.0),
+        ("\u{03C0}", 7.0, true, 96.0),
+        ("\u{03B8}", 7.0, true, 96.0),
+        (") + ", 10.0, false, 100.0),
+        ("I", 10.0, true, 100.0),
+        ("a", 7.0, true, 103.0),
+        ("+", 7.0, false, 103.0),
+        ("x", 10.0, true, 100.0),
+    ]);
+    assert_eq!(
+        display_tex(&line).as_deref(),
+        Some("S(e^{j2\\pi\\theta})+I_{a+}x")
     );
 }
 
@@ -2002,6 +2125,39 @@ fn a_display_block_is_not_joined_to_the_paragraph_before_it() {
         ),
         None
     );
+}
+
+#[test]
+fn a_display_formula_on_one_line_is_not_joined_to_its_neighbours() {
+    let vocabulary = std::collections::HashSet::new();
+    assert_eq!(
+        join_paragraph_continuation(
+            "the directed information is defined as",
+            "$$I(x\\rightarrow y)=\\sum_{i}I(x;y_{i})$$",
+            &vocabulary
+        ),
+        None
+    );
+    assert_eq!(
+        join_paragraph_continuation(
+            "$$I(x\\rightarrow y)=\\sum_{i}I(x;y_{i})$$",
+            "where the sum runs over every step",
+            &vocabulary
+        ),
+        None
+    );
+}
+
+#[test]
+fn display_formulas_one_after_another_are_not_fenced_as_code() {
+    let text = "First of all, we have\n\n$$I(y\\rightarrow e)=I(y,e_{i}|e)$$\n\n$$i=1$$\n\n$$=h(e_{i}|e)-h(e_{i}|e,y)$$\n\n$$i=1$$\n\nThen, according to Lemma 1, it holds.\n";
+    assert_eq!(crate::code_fences::fence_code_blocks(text), text.trim_end());
+}
+
+#[test]
+fn a_display_formula_is_not_taken_for_an_orphan_fragment() {
+    let text = "**KL-Divergence Loss Random Samples Encoder**\n\n$$Tower \u{1D478}(\u{1D49B}|\u{1D47F},\u{1D480})$$\n\nwhere the noise is white.";
+    assert_eq!(crate::text_repair::defragment_orphans_text(text, 80), text);
 }
 
 #[test]

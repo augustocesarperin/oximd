@@ -1273,7 +1273,7 @@ fn a_short_block_that_is_mostly_math_becomes_display_math() {
     let annotated = annotate_math_document_records(&[vec![equation, prose]]);
     let line = &annotated[0][0].lines[0];
     assert_eq!(line.math_kind.as_deref(), Some("display"));
-    assert_eq!(line.math_tex.as_deref(), Some("F(x) = x^{2}"));
+    assert_eq!(line.math_tex.as_deref(), Some("F(x)=x^{2}"));
     assert_eq!(annotated[0][1].lines[0].math_kind, None);
 }
 
@@ -5035,6 +5035,136 @@ fn a_centred_title_over_text_that_fills_the_column_stays_a_title() {
         plan[0][3].section_path,
         ["The Long Road", "Second Thoughts"]
     );
+}
+
+#[test]
+fn a_running_head_seen_once_is_furniture_where_running_heads_sit() {
+    let page = |head: &str, heading: Option<&str>| {
+        let mut blocks = vec![
+            set_lines(0, &[head], 10.0, true, (419.0, 32.0, 516.0)),
+            set_lines(1, &RUNNING_TEXT, 10.0, false, (126.0, 90.0, 516.0)),
+        ];
+        if let Some(title) = heading {
+            blocks.push(set_lines(2, &[title], 14.0, true, (126.0, 300.0, 272.0)));
+            blocks.push(set_lines(
+                3,
+                &RUNNING_TEXT,
+                10.0,
+                false,
+                (126.0, 330.0, 516.0),
+            ));
+        }
+        blocks
+    };
+    let mut pages = vec![
+        page("Clean Architecture", None),
+        page("The Greater Value", Some("The Greater Value")),
+        page("Clean Architecture", None),
+        page("Food for Thought", None),
+        page("Clean Architecture", None),
+        page("Case Study", None),
+    ];
+
+    super::page_furniture::mark_repeated_page_furniture(&mut pages);
+
+    let heads: Vec<Option<&str>> = pages
+        .iter()
+        .map(|page| page[0].semantic_role.as_deref())
+        .collect();
+    assert_eq!(heads, [Some("furniture"); 6]);
+    assert_eq!(pages[1][2].semantic_role, None);
+}
+
+#[test]
+fn a_line_in_the_running_head_slot_that_runs_on_into_the_text_below_stays() {
+    let head = |text: &str| set_lines(0, &[text], 10.0, true, (419.0, 32.0, 516.0));
+    let body = || set_lines(1, &RUNNING_TEXT, 10.0, false, (126.0, 90.0, 516.0));
+    let mut pages: Vec<StructuredPageRecord> = [
+        "Clean Architecture",
+        "The Greater Value",
+        "Clean Architecture",
+        "Food for Thought",
+        "Clean Architecture",
+        "Case Study",
+    ]
+    .iter()
+    .map(|text| vec![head(text), body()])
+    .collect();
+    pages[3] = vec![
+        set_lines(
+            0,
+            &["Editorial Director K.K. Neelakantan"],
+            10.0,
+            true,
+            (72.0, 32.0, 400.0),
+        ),
+        set_lines(
+            1,
+            &["Marcia Horton", "Senior Editor"],
+            10.0,
+            false,
+            (72.0, 44.0, 400.0),
+        ),
+        body(),
+    ];
+
+    super::page_furniture::mark_repeated_page_furniture(&mut pages);
+
+    assert_eq!(pages[1][0].semantic_role.as_deref(), Some("furniture"));
+    assert_eq!(pages[3][0].semantic_role, None);
+}
+
+#[test]
+fn a_running_head_just_under_a_line_above_a_large_title_is_furniture() {
+    let head = |text: &str| set_lines(0, &[text], 10.0, false, (72.0, 32.0, 200.0));
+    let body = || set_lines(1, &RUNNING_TEXT, 10.0, false, (72.0, 90.0, 516.0));
+    let mut pages: Vec<StructuredPageRecord> = (0..6)
+        .map(|_| vec![head("Definition of terms"), body()])
+        .collect();
+    pages[0] = vec![
+        head("Introduction"),
+        set_lines(
+            1,
+            &["4. Instruction tables"],
+            22.0,
+            true,
+            (72.0, 53.8, 300.0),
+        ),
+        set_lines(2, &RUNNING_TEXT, 10.0, false, (72.0, 140.0, 516.0)),
+    ];
+
+    super::page_furniture::mark_repeated_page_furniture(&mut pages);
+
+    assert_eq!(pages[0][0].semantic_role.as_deref(), Some("furniture"));
+    assert_eq!(pages[0][1].semantic_role, None);
+}
+
+#[test]
+fn a_heading_repeated_at_a_few_page_tops_makes_no_running_head_slot() {
+    let page = |first: &str| {
+        vec![
+            set_lines(0, &[first], 20.0, true, (72.0, 47.0, 400.0)),
+            set_lines(1, &RUNNING_TEXT, 20.0, false, (72.0, 104.0, 540.0)),
+            set_lines(2, &RUNNING_TEXT, 20.0, false, (72.0, 650.0, 540.0)),
+        ]
+    };
+    let mut pages: Vec<StructuredPageRecord> = (0..20)
+        .map(|number| match number % 7 {
+            0 => page("Key Takeaways"),
+            _ => {
+                let word = char::from(b'a' + number as u8).to_string().repeat(4);
+                page(&format!("Filtering {word} Apples"))
+            }
+        })
+        .collect();
+
+    super::page_furniture::mark_repeated_page_furniture(&mut pages);
+
+    let kept = pages
+        .iter()
+        .filter(|page| page[0].text.starts_with("Filtering"))
+        .all(|page| page[0].semantic_role.is_none());
+    assert!(kept);
 }
 
 #[test]

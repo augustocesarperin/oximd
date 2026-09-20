@@ -976,6 +976,16 @@ mod tests {
     }
 
     #[test]
+    fn a_fragment_of_math_letters_is_not_a_heading_in_any_alphabet() {
+        for fragment in ["E P", "E ℙ", "𝔼 ℙ", "𝒜 b"] {
+            assert!(
+                should_suppress_heading_candidate_native(fragment, 12.0, 9.0, None, None),
+                "{fragment}"
+            );
+        }
+    }
+
+    #[test]
     fn a_lone_roman_numbered_bold_line_read_as_a_list_is_a_title() {
         let pages = vec![vec![
             block(&["I. Introduction"], true, 2.0),

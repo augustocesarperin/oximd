@@ -24,6 +24,7 @@ struct Font {
     to_unicode: Option<CMap>,
     style: FontStyle,
     dingbats: bool,
+    alphabet: Option<oximd_core::MathAlphabet>,
 }
 
 enum FontKind {
@@ -128,6 +129,14 @@ impl Font {
     }
 
     fn glyph_for(&self, code: u32, encoded: Option<char>) -> String {
+        let glyph = self.decoded_glyph(code, encoded);
+        match self.alphabet {
+            Some(alphabet) => glyph.chars().map(|ch| alphabet.letter(ch)).collect(),
+            None => glyph,
+        }
+    }
+
+    fn decoded_glyph(&self, code: u32, encoded: Option<char>) -> String {
         if let Some(map) = &self.to_unicode {
             if let Some(s) = map.lookup(code) {
                 return expand_ligatures(s);
@@ -146,6 +155,12 @@ impl Font {
             None => '\u{FFFD}'.to_string(),
         }
     }
+}
+
+fn math_alphabet_of(dict: &lopdf::Dictionary) -> Option<oximd_core::MathAlphabet> {
+    let name = dict.get(b"BaseFont").ok()?.as_name().ok()?;
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    oximd_core::MathAlphabet::of_font(name.rsplit('+').next().unwrap_or(&name))
 }
 
 fn is_dingbat_font(dict: &lopdf::Dictionary) -> bool {
@@ -219,6 +234,7 @@ fn build_font(doc: &Document, dict: &lopdf::Dictionary) -> Font {
         build_simple(doc, dict, to_unicode)
     };
     font.dingbats = is_dingbat_font(dict);
+    font.alphabet = math_alphabet_of(dict);
     font
 }
 
@@ -273,6 +289,7 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         to_unicode,
         style,
         dingbats: false,
+        alphabet: None,
     }
 }
 
@@ -301,6 +318,7 @@ fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<
         to_unicode,
         style,
         dingbats: false,
+        alphabet: None,
     }
 }
 
@@ -1077,7 +1095,7 @@ fn glyph_name_to_char(name: &str) -> Option<char> {
             return glyph_name_to_char(&name[..dot]);
         }
     }
-    if let Some(ch) = standard_glyph(name) {
+    if let Some(ch) = tex_extension_glyph(name).or_else(|| standard_glyph(name)) {
         return Some(ch);
     }
     let mut chars = name.chars();
@@ -1085,6 +1103,54 @@ fn glyph_name_to_char(name: &str) -> Option<char> {
         return Some(c);
     }
     None
+}
+
+const TEX_EXTENSION_SIZES: [&str; 9] = [
+    "display", "text", "Bigg", "bigg", "Big", "big", "widest", "wider", "wide",
+];
+
+const TEX_EXTENSION_SYMBOLS: [(&str, char); 31] = [
+    ("parenleft", '('),
+    ("parenright", ')'),
+    ("bracketleft", '['),
+    ("bracketright", ']'),
+    ("braceleft", '{'),
+    ("braceright", '}'),
+    ("angbracketleft", '⟨'),
+    ("angbracketright", '⟩'),
+    ("floorleft", '⌊'),
+    ("floorright", '⌋'),
+    ("ceilingleft", '⌈'),
+    ("ceilingright", '⌉'),
+    ("slash", '/'),
+    ("backslash", '\\'),
+    ("radical", '√'),
+    ("summation", '∑'),
+    ("product", '∏'),
+    ("coproduct", '∐'),
+    ("integral", '∫'),
+    ("contintegral", '∮'),
+    ("union", '⋃'),
+    ("intersection", '⋂'),
+    ("unionmulti", '⨄'),
+    ("unionsq", '⨆'),
+    ("logicaland", '⋀'),
+    ("logicalor", '⋁'),
+    ("circledot", '⨀'),
+    ("circleplus", '⨁'),
+    ("circlemultiply", '⨂'),
+    ("hat", '^'),
+    ("tilde", '~'),
+];
+
+fn tex_extension_glyph(name: &str) -> Option<char> {
+    let symbol = TEX_EXTENSION_SIZES
+        .iter()
+        .find_map(|size| name.strip_suffix(size))?;
+    TEX_EXTENSION_SYMBOLS
+        .iter()
+        .find(|(base, _)| *base == symbol)
+        .map(|&(_, ch)| ch)
 }
 
 fn standard_glyph(name: &str) -> Option<char> {
@@ -1170,6 +1236,34 @@ mod tests {
     }
 
     #[test]
+    fn tex_math_extension_glyph_names_resolve_to_their_symbols() {
+        let cases = [
+            ("integraltext", '∫'),
+            ("integraldisplay", '∫'),
+            ("summationtext", '∑'),
+            ("summationdisplay", '∑'),
+            ("productdisplay", '∏'),
+            ("contintegraldisplay", '∮'),
+            ("uniondisplay", '⋃'),
+            ("intersectiontext", '⋂'),
+            ("parenleftbig", '('),
+            ("parenrightBig", ')'),
+            ("bracketleftbigg", '['),
+            ("bracketrightBigg", ']'),
+            ("braceleftbigg", '{'),
+            ("angbracketleftBig", '⟨'),
+            ("floorleftbig", '⌊'),
+            ("ceilingrightBigg", '⌉'),
+            ("radicalbig", '√'),
+            ("hatwide", '^'),
+            ("tildewidest", '~'),
+        ];
+        for (name, symbol) in cases {
+            assert_eq!(glyph_name_to_char(name), Some(symbol), "{name}");
+        }
+    }
+
+    #[test]
     fn a_stray_closing_paren_does_not_stall_the_tokenizer() {
         let src = b"beginbfchar ) <41> <0042> endbfchar";
         assert_eq!(tokenize_cmap(src).len(), 4);
@@ -1215,6 +1309,7 @@ mod tests {
             to_unicode: None,
             style: FontStyle::default(),
             dingbats,
+            alphabet: None,
         };
         let text = |font: &Font| -> String {
             font.glyphs(&[0, 0x7A])
@@ -1233,6 +1328,40 @@ mod tests {
         assert!(is_dingbat_font(&dict));
         dict.set("BaseFont", Object::Name(b"ABCDEF+Times-Roman".to_vec()));
         assert!(!is_dingbat_font(&dict));
+    }
+
+    #[test]
+    fn letters_drawn_by_a_math_alphabet_font_are_its_unicode_letters() {
+        let mut encoding = Box::new([None; 256]);
+        encoding[b'R' as usize] = Some('R');
+        encoding[b'x' as usize] = Some('x');
+        let font = |alphabet| Font {
+            kind: FontKind::Simple {
+                encoding: encoding.clone(),
+                widths: HashMap::new(),
+                default_width: 1000.0,
+            },
+            to_unicode: None,
+            style: FontStyle::default(),
+            dingbats: false,
+            alphabet,
+        };
+        let text =
+            |font: &Font| -> String { font.glyphs(b"Rx").into_iter().map(|(_, g)| g).collect() };
+        assert_eq!(
+            text(&font(Some(oximd_core::MathAlphabet::DoubleStruck))),
+            "\u{211D}x"
+        );
+        assert_eq!(text(&font(None)), "Rx");
+
+        let mut dict = lopdf::Dictionary::new();
+        dict.set("BaseFont", Object::Name(b"ABCDEF+MSBM10".to_vec()));
+        assert_eq!(
+            math_alphabet_of(&dict),
+            Some(oximd_core::MathAlphabet::DoubleStruck)
+        );
+        dict.set("BaseFont", Object::Name(b"ABCDEF+CMMI10".to_vec()));
+        assert_eq!(math_alphabet_of(&dict), None);
     }
 
     #[test]

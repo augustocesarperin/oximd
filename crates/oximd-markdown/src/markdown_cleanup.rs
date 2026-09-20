@@ -675,7 +675,14 @@ static INLINE_CODE_RE: LazyLock<Regex> =
 static INLINE_MATH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$[^\s$][^$]*?\$").expect("valid inline math regex"));
 
+pub(crate) fn starts_display_formula(line: &str) -> bool {
+    line.trim_start().starts_with("$$")
+}
+
 pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {
+    if starts_display_formula(line) {
+        return false;
+    }
     let prose = without_inline_spans(line.trim());
     let trimmed = prose.as_ref();
     if trimmed.is_empty()
@@ -684,7 +691,6 @@ pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {
         || trimmed.starts_with('|')
         || trimmed.starts_with('>')
         || trimmed.starts_with("```")
-        || trimmed.starts_with("$$")
         || trimmed.starts_with("![")
         || trimmed.starts_with("[Image")
         || trimmed.starts_with("*Page ")

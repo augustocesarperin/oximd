@@ -94,6 +94,7 @@ fn looks_roman_page_label_heading_native(text: &str) -> bool {
 }
 
 fn looks_sparse_heading_fragment_native(text: &str) -> bool {
+    let text: String = text.chars().map(oximd_core::unstyled_char).collect();
     let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.is_empty() {
         return false;
@@ -657,6 +658,7 @@ pub(super) fn normalize_leading_mixed_heading_block_native(
 
 pub(in crate::pipeline) fn compact_heading_signal_text_native(text: &str) -> String {
     text.chars()
+        .map(oximd_core::unstyled_char)
         .filter(|ch| ch.is_alphanumeric())
         .flat_map(|ch| ch.to_lowercase())
         .collect()

@@ -11,7 +11,9 @@ use oximd_core::{
 };
 
 use crate::code_fences::escape_block_start;
-use crate::markdown_cleanup::{ends_with_page_reference, is_page_reference_list};
+use crate::markdown_cleanup::{
+    ends_with_page_reference, is_page_reference_list, starts_display_formula,
+};
 
 use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
@@ -330,6 +332,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
             && !is_page_break(trimmed)
             && !is_list_line_text(trimmed)
             && !starts_with_list_marker(trimmed)
+            && !starts_display_formula(trimmed)
         {
             let mut j = out.len();
             while j > 0 && out[j - 1].trim().is_empty() {
@@ -344,6 +347,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
                     && !current.starts_with(char::is_uppercase);
                 if continues_sentence
                     && !(prev.starts_with('#')
+                        || starts_display_formula(prev)
                         || is_list_line_text(prev)
                         || prev.starts_with('|')
                         || STRUCT_ISBN_RE.is_match(prev)
@@ -596,7 +600,7 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
             if tex.starts_with("$$") && tex.ends_with("$$") {
                 return tex;
             }
-            return format!("$$\n{}\n$$", tex);
+            return format!("$${tex}$$");
         }
         return tex;
     }

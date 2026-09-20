@@ -412,6 +412,7 @@ struct TextSpanOut {
     italic: bool,
     monospace: bool,
     math: bool,
+    invisible: bool,
     mcid: Option<u32>,
     seq: usize,
 }
@@ -816,6 +817,7 @@ impl<'a> Interpreter<'a> {
             italic: style.italic || self.text_is_slanted(),
             monospace: style.monospace,
             math: style.math,
+            invisible: self.render_mode == INVISIBLE_RENDER_MODE,
             mcid: self.current_mcid(),
             seq,
         });
@@ -1280,16 +1282,32 @@ fn spans_to_blocks(
     });
     let mut lines: Vec<(f64, Vec<&TextSpanOut>)> = Vec::new();
     let mut staggered: Vec<Option<f64>> = Vec::new();
+    let mut ornaments: Vec<&TextSpanOut> = Vec::new();
+    let body = body_size(spans).unwrap_or(0.0);
     for span in ordered {
         if let (Some((y, bucket)), Some(side_y)) = (lines.last_mut(), staggered.last_mut()) {
-            let on_baseline = |base: f64| (span.y - base).abs() <= span.size * SAME_BASELINE_EM;
+            let row_size = bucket.iter().map(|other| other.size).fold(0.0, f64::max);
+            let display_glyph = is_display_glyph(span, row_size.max(body));
+            if display_glyph
+                && (span.y - *y).abs() <= span.size * SAME_BASELINE_EM
+                && overlaps_row(span, bucket, *y)
+            {
+                ornaments.push(span);
+                continue;
+            }
+            let tolerance = if display_glyph {
+                row_size * DISPLAY_GLYPH_BASELINE_EM
+            } else {
+                span.size * SAME_BASELINE_EM
+            };
+            let on_baseline = |base: f64| (span.y - base).abs() <= tolerance;
             let joins_side_row =
                 side_y.is_some_and(|side| on_baseline(side) && !overlaps_row(span, bucket, *y));
             if on_baseline(*y) || joins_side_row {
                 bucket.push(span);
                 continue;
             }
-            if side_y.is_none() && beside_row(span, *y, bucket) {
+            if side_y.is_none() && !display_glyph && beside_row(span, *y, bucket) {
                 *side_y = Some(span.y);
                 bucket.push(span);
                 continue;
@@ -1318,7 +1336,7 @@ fn spans_to_blocks(
     push_flow(&mut builder, &lines, &staggered, 0);
     builder.flush();
     let flow_blocks = builder.blocks.len();
-    for span in spans.iter().filter(|span| in_margin(span)) {
+    for span in spans.iter().filter(|span| in_margin(span)).chain(ornaments) {
         builder.push_line(span.y, &[span]);
         builder.flush();
     }
@@ -1662,6 +1680,19 @@ fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], size: f64, r
             .iter()
             .any(|span| (mark_left - span_end(span)).abs() <= size * SCRIPT_MAX_GAP_EM)
 }
+
+fn is_display_glyph(span: &TextSpanOut, text_size: f64) -> bool {
+    let glyphs = span.text.trim();
+    !span.invisible
+        && text_size > 0.0
+        && span.size > text_size * DISPLAY_GLYPH_MIN_RATIO
+        && (1..=DISPLAY_GLYPH_MAX_CHARS).contains(&glyphs.chars().count())
+        && glyphs.chars().all(char::is_alphanumeric)
+}
+
+const DISPLAY_GLYPH_MIN_RATIO: f64 = 2.0;
+const DISPLAY_GLYPH_MAX_CHARS: usize = 4;
+const DISPLAY_GLYPH_BASELINE_EM: f64 = 1.0;
 
 fn beside_row(span: &TextSpanOut, row_y: f64, row: &[&TextSpanOut]) -> bool {
     let gutter = span.size * STAGGERED_GUTTER_EM;

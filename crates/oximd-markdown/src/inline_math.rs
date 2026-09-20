@@ -5,6 +5,10 @@ const SCRIPT_DROP_MIN_EM: f64 = 0.1;
 const MARKS: &[char] = &['•', '∗', '†', '‡', '§', '¶', '◦', '·', '∙'];
 const DELIMITERS: &[char] = &['⟨', '⟩', '(', ')', '[', ']', '|', '‖', '∥', '/'];
 const OPERATORS: &str = "0123456789=+-−()[]{},.:;/<>|!'*·×÷";
+const RELATIONS: &[char] = &[
+    '=', '<', '>', '≤', '≥', '≠', '≈', '∼', '≡', '∈', '∉', '→', '+', '-', '−', '×', '·', '⋅',
+];
+const QUANTITY_PREFIXES: &[char] = &['<', '>', '≤', '≥', '≈', '∼', '×'];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
@@ -19,19 +23,20 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
     if !line.spans.iter().any(|span| span.is_math) {
         return None;
     }
-    let base = main_baseline(&line.spans);
-    let roles: Vec<Role> = line.spans.iter().map(|span| role(span, base)).collect();
-    let mut spans: Vec<StructuredSpanRecord> = Vec::with_capacity(line.spans.len());
+    let source = with_compared_numbers(&line.spans);
+    let base = main_baseline(&source);
+    let roles: Vec<Role> = source.iter().map(|span| role(span, base)).collect();
+    let mut spans: Vec<StructuredSpanRecord> = Vec::with_capacity(source.len());
     let mut index = 0;
     let mut formulas = 0;
-    while index < line.spans.len() {
+    while index < source.len() {
         if roles[index] != Role::Math {
-            spans.push(line.spans[index].clone());
+            spans.push(source[index].clone());
             index += 1;
             continue;
         }
-        let end = closing_brackets(&line.spans, &roles, index, formula_end(&roles, index));
-        let run = &line.spans[index..end];
+        let end = closing_brackets(&source, &roles, index, formula_end(&roles, index));
+        let run = &source[index..end];
         if !run
             .iter()
             .flat_map(|span| span.text.chars())
@@ -49,6 +54,75 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
         spans,
         ..line.clone()
     })
+}
+
+fn with_compared_numbers(spans: &[StructuredSpanRecord]) -> Vec<StructuredSpanRecord> {
+    let mut out: Vec<StructuredSpanRecord> = Vec::with_capacity(spans.len() + 2);
+    let mut number_open = false;
+    for span in spans {
+        let continues = number_open && span.text.starts_with(|ch: char| ch.is_ascii_digit());
+        number_open = false;
+        let cut = leading_number(&span.text)
+            .filter(|_| !span.is_math && (continues || expects_number(&out)));
+        match cut {
+            Some(cut) => {
+                let (number, rest) = span.text.split_at(cut);
+                let share = number.chars().count() as f64 / span.text.chars().count() as f64;
+                let split_x = span.bbox.map(|(x0, _, x1, _)| x0 + (x1 - x0) * share);
+                out.push(StructuredSpanRecord {
+                    text: number.to_string(),
+                    is_math: true,
+                    bbox: span
+                        .bbox
+                        .zip(split_x)
+                        .map(|((x0, y0, _, y1), x)| (x0, y0, x, y1)),
+                    ..span.clone()
+                });
+                if rest.is_empty() {
+                    number_open = true;
+                } else {
+                    out.push(StructuredSpanRecord {
+                        text: rest.to_string(),
+                        bbox: span
+                            .bbox
+                            .zip(split_x)
+                            .map(|((_, y0, x1, y1), x)| (x, y0, x1, y1)),
+                        ..span.clone()
+                    });
+                }
+            }
+            None => out.push(span.clone()),
+        }
+    }
+    out
+}
+
+fn expects_number(spans: &[StructuredSpanRecord]) -> bool {
+    let formula: Vec<&str> = spans
+        .iter()
+        .rev()
+        .take_while(|span| span.is_math)
+        .map(|span| span.text.as_str())
+        .collect();
+    let formula: String = formula.into_iter().rev().collect();
+    let formula = formula.trim_end();
+    formula.strip_suffix(RELATIONS).is_some_and(|operand| {
+        formula.ends_with(QUANTITY_PREFIXES) || operand.chars().any(char::is_alphanumeric)
+    })
+}
+
+fn leading_number(text: &str) -> Option<usize> {
+    let start = text.len() - text.trim_start().len();
+    let rest = &text[start..];
+    let run = rest
+        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == ','))
+        .unwrap_or(rest.len());
+    let number = rest[..run].trim_end_matches(['.', ',']);
+    if !number.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
+    let end = start + number.len();
+    (!text[end..].starts_with(char::is_alphanumeric)).then_some(end)
 }
 
 fn has_substance(ch: char) -> bool {
@@ -166,7 +240,36 @@ pub fn display_tex(line: &StructuredLineRecord) -> Option<String> {
     }
     let base = main_baseline(&line.spans);
     let roles: Vec<Role> = line.spans.iter().map(|span| role(span, base)).collect();
-    Some(tagged(formula_body(&line.spans, &roles)))
+    Some(compact_tex(&tagged(formula_body(&line.spans, &roles))))
+}
+
+fn compact_tex(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut spaced = false;
+    for ch in body.chars() {
+        if ch.is_whitespace() {
+            spaced = !out.is_empty();
+            continue;
+        }
+        if spaced && keeps_space_before(&out, ch) {
+            out.push(' ');
+        }
+        spaced = false;
+        out.push(ch);
+    }
+    out
+}
+
+fn keeps_space_before(tex: &str, next: char) -> bool {
+    if ends_with_command(tex) {
+        return next.is_ascii_alphabetic();
+    }
+    tex.chars().next_back().is_some_and(char::is_alphanumeric) && next.is_alphanumeric()
+}
+
+fn ends_with_command(tex: &str) -> bool {
+    let name = tex.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
+    name.len() < tex.len() && name.ends_with('\\')
 }
 
 fn tagged(body: String) -> String {
@@ -185,21 +288,40 @@ fn tagged(body: String) -> String {
 
 fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     let mut body = String::new();
-    for (span, role) in spans.iter().zip(roles) {
+    let mut open_script = None;
+    for (span, &role) in spans.iter().zip(roles) {
         match role {
             Role::Raised | Role::Lowered => {
-                body.truncate(body.trim_end().len());
-                let mark = if *role == Role::Raised { '^' } else { '_' };
-                body.push_str(&format!("{mark}{{{}}}", latex(span.text.trim()).trim()));
+                let piece = latex(span.text.trim());
+                let piece = piece.trim();
+                if open_script == Some(role) && body.ends_with('}') {
+                    body.pop();
+                    if ends_with_command(&body)
+                        && piece.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                    {
+                        body.push(' ');
+                    }
+                    body.push_str(piece);
+                    body.push('}');
+                } else {
+                    body.truncate(body.trim_end().len());
+                    let mark = if role == Role::Raised { '^' } else { '_' };
+                    body.push_str(&format!("{mark}{{{piece}}}"));
+                }
+                open_script = Some(role);
             }
-            _ => body.push_str(&latex(&span.text)),
+            _ if open_script.is_some() && span.text.trim().is_empty() => {}
+            _ => {
+                body.push_str(&latex(&span.text));
+                open_script = None;
+            }
         }
     }
     body.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<StructuredSpanRecord> {
-    let mut body = formula_body(spans, roles);
+    let mut body = compact_tex(&formula_body(spans, roles));
     let first = &spans[0].text;
     let last = &spans[spans.len() - 1].text;
     let leading = &first[..first.len() - first.trim_start().len()];
@@ -235,6 +357,10 @@ fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<Structur
 fn latex(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
+        if let Some(letter) = oximd_core::math_letter_latex(ch) {
+            out.push_str(&letter);
+            continue;
+        }
         match latex_symbol(ch) {
             Some(command) => {
                 out.push_str(command);
@@ -307,6 +433,21 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
         '∑' => "\\sum",
         '∏' => "\\prod",
         '∫' => "\\int",
+        '∮' => "\\oint",
+        '⋃' => "\\bigcup",
+        '⋂' => "\\bigcap",
+        '∐' => "\\coprod",
+        '⋀' => "\\bigwedge",
+        '⋁' => "\\bigvee",
+        '⨁' => "\\bigoplus",
+        '⨂' => "\\bigotimes",
+        '⨀' => "\\bigodot",
+        '⨄' => "\\biguplus",
+        '⨆' => "\\bigsqcup",
+        '⌊' => "\\lfloor",
+        '⌋' => "\\rfloor",
+        '⌈' => "\\lceil",
+        '⌉' => "\\rceil",
         '∂' => "\\partial",
         '∇' => "\\nabla",
         '∞' => "\\infty",
@@ -335,4 +476,25 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
         '′' => "'",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::latex;
+
+    #[test]
+    fn letters_of_math_alphabets_take_their_latex_commands() {
+        assert_eq!(
+            latex("x\u{2208}\u{211D}, \u{1D49C}\u{1D524}"),
+            "x\\in \\mathbb{R}, \\mathcal{A}\\mathfrak{g}"
+        );
+    }
+
+    #[test]
+    fn large_operators_and_delimiters_take_their_latex_names() {
+        assert_eq!(
+            latex("∮⋃⋂∐⋀⋁⨁⨂⨀⨄⨆⌊⌋⌈⌉"),
+            "\\oint \\bigcup \\bigcap \\coprod \\bigwedge \\bigvee \\bigoplus \\bigotimes \\bigodot \\biguplus \\bigsqcup \\lfloor \\rfloor \\lceil \\rceil "
+        );
+    }
 }

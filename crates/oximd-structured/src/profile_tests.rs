@@ -73,3 +73,21 @@ fn a_size_used_on_one_page_ranks_no_heading_level() {
     let profile = build_document_profile_from_structured_records(&pages, &[10.0], 3);
     assert_eq!(profile.heading_sizes, vec![30.0]);
 }
+
+#[test]
+fn page_furniture_ranks_no_heading_level() {
+    let pages: Vec<Vec<StructuredBlockRecord>> =
+        [("i", "What You Need"), ("ii", "Book Source Code")]
+            .into_iter()
+            .map(|(glyph, title)| {
+                let mut blocks = page((title, 28.0));
+                blocks.push(StructuredBlockRecord {
+                    semantic_role: Some("furniture".to_string()),
+                    ..sized_block(glyph, 236.0)
+                });
+                blocks
+            })
+            .collect();
+    let profile = build_document_profile_from_structured_records(&pages, &[10.0], 3);
+    assert_eq!(profile.heading_sizes, vec![28.0]);
+}

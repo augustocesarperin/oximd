@@ -250,7 +250,7 @@ fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {
     out.push(close);
 }
 
-fn escape_block_start(line: &str) -> String {
+pub(crate) fn escape_block_start(line: &str) -> String {
     let body = line.trim_start();
     let indent = &line[..line.len() - body.len()];
     let opens_block = parse_markdown_heading_line(body).is_some()

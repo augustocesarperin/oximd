@@ -463,12 +463,16 @@ pub(super) fn reorder_structured_page_for_reading(
         build_xycut_reading_order(layout.as_slice())
             .filter(|order| order.iter().enumerate().any(|(idx, &value)| idx != value))
     };
-    let Some(ordered_indices) = ordered_indices else {
+    let Some(mut ordered_indices) = ordered_indices else {
         return records;
     };
 
     if ordered_indices.len() != records.len() {
         return records;
+    }
+    if let Some(title) = single_line_block_above_the_rest(records.as_slice()) {
+        ordered_indices.retain(|&index| index != title);
+        ordered_indices.insert(0, title);
     }
     let mut seen = vec![false; records.len()];
     for &index in &ordered_indices {
@@ -487,6 +491,21 @@ pub(super) fn reorder_structured_page_for_reading(
         block.index = index;
     }
     ordered
+}
+
+fn single_line_block_above_the_rest(records: &[StructuredBlockRecord]) -> Option<usize> {
+    let top = |record: &StructuredBlockRecord| record.bbox.map_or(f64::INFINITY, |bbox| bbox.1);
+    let (index, first) = records
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| top(a).total_cmp(&top(b)))?;
+    let bottom = first.bbox?.3;
+    let single_line = first.lines.len() <= 1 && first.raw_lines.len() <= 1;
+    let above_the_rest = records
+        .iter()
+        .enumerate()
+        .all(|(other, record)| other == index || top(record) >= bottom);
+    (single_line && above_the_rest).then_some(index)
 }
 
 pub(super) fn reorder_structured_document_for_reading(

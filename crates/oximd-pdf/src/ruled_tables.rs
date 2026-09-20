@@ -52,6 +52,8 @@ const MAX_TRAILING_ROWS: usize = 2;
 const MAX_PADDING_SHARE: f64 = 0.25;
 const MAX_HEADER_ROWS: usize = 3;
 const MIN_LIST_ROWS: usize = 3;
+const MIN_ANCHORED_COLUMNS: usize = 3;
+const MIN_ANCHORED_ROWS: usize = 2;
 const MAX_LIST_CELL_WORDS: usize = 12;
 const MAX_FORM_LABEL_WORDS: usize = 4;
 const MIN_FORM_GUTTER_EM: f64 = 0.6;
@@ -1283,9 +1285,8 @@ fn detect_in<'s>(
     {
         return Vec::new();
     }
-    connected_grids(&horizontal, &vertical)
+    grid_tables(&horizontal, &vertical, pieces)
         .into_iter()
-        .filter_map(|(hs, vs)| table_from_grid(&hs, &vs, pieces))
         .filter(|table| on_the_page(table, page_area))
         .filter(|table| set_at_reading_size(table, pieces, body_size, MIN_TABLE_TEXT_RATIO))
         .filter(|table| max_cell_words.is_none() || columns(table) >= 2)
@@ -1299,6 +1300,28 @@ fn detect_in<'s>(
             })
         })
         .collect()
+}
+
+fn grid_tables(
+    horizontal: &[Ruling],
+    vertical: &[Ruling],
+    pieces: &[TextPiece],
+) -> Vec<NativeTable> {
+    let extended: Vec<NativeTable> = connected_grids(horizontal, vertical)
+        .into_iter()
+        .filter_map(|(hs, vs)| grid_table(&hs, &vs, pieces, true))
+        .collect();
+    let bounds = |table: &NativeTable| table.bbox.unwrap_or_default();
+    let crossing: Vec<NativeTable> = grids_of(horizontal, vertical, false)
+        .into_iter()
+        .filter_map(|(hs, vs)| table_from_grid(&hs, &vs, pieces))
+        .filter(|table| {
+            !extended
+                .iter()
+                .any(|kept| overlaps(bounds(kept), bounds(table)))
+        })
+        .collect();
+    extended.into_iter().chain(crossing).collect()
 }
 
 fn rulings<'s>(
@@ -1364,13 +1387,39 @@ fn merge_collinear(mut rulings: Vec<Ruling>) -> Vec<Ruling> {
 }
 
 fn connected_grids(horizontal: &[Ruling], vertical: &[Ruling]) -> Vec<(Vec<Ruling>, Vec<Ruling>)> {
+    grids_of(horizontal, vertical, true)
+}
+
+fn grids_of(
+    horizontal: &[Ruling],
+    vertical: &[Ruling],
+    join_column_rules: bool,
+) -> Vec<(Vec<Ruling>, Vec<Ruling>)> {
     let mut parent: Vec<usize> = (0..horizontal.len() + vertical.len()).collect();
+    let mut crossed = vec![false; vertical.len()];
     for (h_index, h) in horizontal.iter().enumerate() {
         for (v_index, v) in vertical.iter().enumerate() {
             if h.covers(v.pos) && v.covers(h.pos) {
+                crossed[v_index] = true;
                 let a = root(&mut parent, h_index);
                 let b = root(&mut parent, horizontal.len() + v_index);
                 parent[a] = b;
+            }
+        }
+    }
+    let mut by_extent: Vec<usize> = (0..vertical.len()).collect();
+    by_extent.sort_by(|&a, &b| vertical[a].start.total_cmp(&vertical[b].start));
+    let mut tests = 0usize;
+    for (rank, &a) in by_extent.iter().enumerate().filter(|_| join_column_rules) {
+        for &b in &by_extent[rank + 1..] {
+            tests += 1;
+            if vertical[b].start - vertical[a].start > SNAP || tests > MAX_INTERSECTION_TESTS {
+                break;
+            }
+            if !(crossed[a] && crossed[b]) && (vertical[a].end - vertical[b].end).abs() <= SNAP {
+                let ra = root(&mut parent, horizontal.len() + a);
+                let rb = root(&mut parent, horizontal.len() + b);
+                parent[ra] = rb;
             }
         }
     }
@@ -1406,6 +1455,15 @@ fn boundaries(rulings: &[Ruling]) -> Vec<f64> {
 }
 
 fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option<NativeTable> {
+    grid_table(hs, vs, pieces, false)
+}
+
+fn grid_table(
+    hs: &[Ruling],
+    vs: &[Ruling],
+    pieces: &[TextPiece],
+    anchored_only: bool,
+) -> Option<NativeTable> {
     let mut xs = boundaries(vs);
     let mut ys = boundaries(hs);
     if xs.len() < 2 || ys.len() < 2 {
@@ -1429,6 +1487,12 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
     );
     let rows = ys.len() - 1;
     let cols = xs.len() - 1;
+    let label_rules_only = cols >= MIN_ANCHORED_COLUMNS
+        && ys[1..ys.len() - 1].iter().all(|&y| {
+            has_ruling(hs, y, (xs[0] + xs[1]) / 2.0)
+                && !has_ruling(hs, y, (xs[cols - 1] + xs[cols]) / 2.0)
+        });
+    let mut by_own_line: Vec<(usize, &TextPiece)> = Vec::new();
     let mut cells: Vec<Vec<Vec<&TextPiece>>> = vec![vec![Vec::new(); cols]; rows];
     let mut placed = 0usize;
     let mut crossing = 0usize;
@@ -1444,6 +1508,11 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
         if runs_across_a_border {
             crossing += 1;
         }
+        let mut own_col = band(&xs, cx);
+        while own_col > 0 && !has_ruling(vs, xs[own_col], cy) {
+            own_col -= 1;
+        }
+        by_own_line.push((own_col, piece));
         let mut col = band(&xs, cx);
         let mut row = band(&ys, cy);
         let row_mid = (ys[row] + ys[row + 1]) / 2.0;
@@ -1464,11 +1533,23 @@ fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option
         .iter()
         .flatten()
         .all(|cell| line_centers(cell).len() <= 1 && cell.iter().all(|piece| !piece.monospace));
-    let split_cells: Vec<Vec<Vec<&TextPiece>>> = cells
-        .iter()
-        .cloned()
-        .flat_map(|row| split_unruled_rows(row, ruled_bands))
-        .collect();
+    let anchored = label_rules_only
+        .then(|| rows_anchored_on_values(&by_own_line, &ys[1..ys.len() - 1], cols))
+        .flatten();
+    if anchored_only && anchored.is_none() {
+        return None;
+    }
+    let (cells, split_cells): (Cells, Cells) = match anchored {
+        Some(rows) => (rows.clone(), rows),
+        None => {
+            let split = cells
+                .iter()
+                .cloned()
+                .flat_map(|row| split_unruled_rows(row, ruled_bands))
+                .collect();
+            (cells, split)
+        }
+    };
     let grid = text_grid(cells, cols);
     let columns = grid.first().map_or(0, Vec::len);
     let cells_total = grid.len() * columns;
@@ -1518,6 +1599,124 @@ fn text_grid(cells: Vec<Vec<Vec<&TextPiece>>>, cols: usize) -> Vec<Vec<String>> 
         .filter(|row| row.iter().any(|cell| !cell.is_empty()))
         .map(|row| keep_cols.iter().map(|&col| row[col].clone()).collect())
         .collect()
+}
+
+type Cells<'p> = Vec<Vec<Vec<&'p TextPiece<'p>>>>;
+
+fn rows_anchored_on_values<'p>(
+    pieces: &[(usize, &'p TextPiece<'p>)],
+    sections: &[f64],
+    cols: usize,
+) -> Option<Cells<'p>> {
+    let key = pieces.iter().map(|&(col, _)| col).min()?;
+    let lines_of = |in_key: bool| {
+        let chosen: Vec<&TextPiece> = pieces
+            .iter()
+            .filter(|&&(col, _)| (col == key) == in_key)
+            .map(|&(_, piece)| piece)
+            .collect();
+        line_centers(&chosen)
+    };
+    let anchors = lines_of(false);
+    let key_lines = lines_of(true);
+    if anchors.len() < MIN_ANCHORED_ROWS {
+        return None;
+    }
+    let aligned = |(y, height): (f64, f64), (other, other_height): (f64, f64)| {
+        (y - other).abs() <= height.min(other_height) / 2.0
+    };
+    let section = |y: f64| sections.partition_point(|&rule| rule <= y);
+    let mut slot: Vec<Option<usize>> = key_lines
+        .iter()
+        .map(|&line| anchors.iter().position(|&anchor| aligned(line, anchor)))
+        .collect();
+    for part in 0..=sections.len() {
+        let in_part: Vec<usize> = (0..key_lines.len())
+            .filter(|&index| section(key_lines[index].0) == part)
+            .collect();
+        let Some(&first) = in_part.first() else {
+            continue;
+        };
+        let anchors_in_part = |y: f64, below: bool| {
+            anchors.iter().enumerate().filter(move |&(_, &(at, _))| {
+                section(at) == part && if below { at > y } else { at < y }
+            })
+        };
+        let bottom_aligned =
+            slot[first].is_none() && anchors_in_part(key_lines[first].0, true).next().is_some();
+        for &index in &in_part {
+            if slot[index].is_none() {
+                let y = key_lines[index].0;
+                slot[index] = if bottom_aligned {
+                    anchors_in_part(y, true).next()
+                } else {
+                    anchors_in_part(y, false).next_back()
+                }
+                .map(|(anchor, _)| anchor);
+            }
+        }
+    }
+    let keyed: Vec<bool> = (0..anchors.len())
+        .map(|anchor| slot.contains(&Some(anchor)))
+        .collect();
+    let mut target: Vec<usize> = (0..anchors.len()).collect();
+    for anchor in 1..anchors.len() {
+        if !keyed[anchor] && section(anchors[anchor].0) == section(anchors[anchor - 1].0) {
+            target[anchor] = target[anchor - 1];
+        }
+    }
+    let mut row_of_key: Vec<usize> = Vec::with_capacity(key_lines.len());
+    let mut rows: Vec<f64> = anchors.iter().map(|&(y, _)| y).collect();
+    for (index, assigned) in slot.iter().enumerate() {
+        let row = match assigned {
+            Some(anchor) => target[*anchor],
+            None if index > 0
+                && slot[index - 1].is_none()
+                && section(key_lines[index].0) == section(key_lines[index - 1].0) =>
+            {
+                row_of_key[index - 1]
+            }
+            None => {
+                rows.push(key_lines[index].0);
+                rows.len() - 1
+            }
+        };
+        row_of_key.push(row);
+    }
+    let nearest = |lines: &[(f64, f64)], y: f64| {
+        (0..lines.len()).min_by(|&a, &b| (lines[a].0 - y).abs().total_cmp(&(lines[b].0 - y).abs()))
+    };
+    let mut cells: Cells<'p> = vec![vec![Vec::new(); cols]; rows.len()];
+    for &(col, piece) in pieces {
+        let y = center(piece.bbox).1;
+        let row = if col == key {
+            row_of_key[nearest(&key_lines, y)?]
+        } else {
+            target[nearest(&anchors, y)?]
+        };
+        cells[row][col].push(piece);
+    }
+    let filled = |row: &Vec<Vec<&TextPiece>>| row.iter().filter(|cell| !cell.is_empty()).count();
+    let valued: Vec<usize> = (0..anchors.len())
+        .filter(|&anchor| target[anchor] == anchor)
+        .map(|anchor| filled(&cells[anchor]))
+        .collect();
+    let dense = valued
+        .iter()
+        .filter(|&&count| count >= MIN_ANCHORED_COLUMNS)
+        .count();
+    if dense < MIN_ANCHORED_ROWS || dense * 2 < valued.len() {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| rows[a].total_cmp(&rows[b]));
+    Some(
+        order
+            .into_iter()
+            .map(|row| std::mem::take(&mut cells[row]))
+            .filter(|row| row.iter().any(|cell| !cell.is_empty()))
+            .collect(),
+    )
 }
 
 fn split_unruled_rows<'p>(
@@ -2619,6 +2818,107 @@ mod tests {
                 vec!["1", "Northern alliance", "410"],
                 vec!["2", "River district party", "385"],
                 vec!["3", "Coastal union", "97"],
+            ]
+        );
+    }
+
+    #[test]
+    fn column_rules_of_the_same_height_join_the_grid_their_neighbours_start() {
+        let horizontal = vec![ruling(106.0, 40.0, 120.0), ruling(182.0, 40.0, 120.0)];
+        let mut vertical: Vec<Ruling> = [40.0, 120.0, 200.0, 260.0, 330.0]
+            .into_iter()
+            .map(|x| ruling(x, 80.0, 200.0))
+            .collect();
+        vertical.push(ruling(500.0, 300.0, 400.0));
+        let grids = connected_grids(&horizontal, &vertical);
+        assert_eq!(grids.len(), 1);
+        let positions: Vec<f64> = grids[0].1.iter().map(|ruling| ruling.pos).collect();
+        assert_eq!(positions, [40.0, 120.0, 200.0, 260.0, 330.0]);
+    }
+
+    #[test]
+    fn same_height_lines_of_a_diagram_do_not_extend_a_grid() {
+        let horizontal = vec![
+            ruling(100.0, 40.0, 120.0),
+            ruling(130.0, 40.0, 120.0),
+            ruling(160.0, 40.0, 120.0),
+        ];
+        let vertical: Vec<Ruling> = [40.0, 120.0, 200.0, 280.0]
+            .into_iter()
+            .map(|x| ruling(x, 100.0, 160.0))
+            .collect();
+        let pieces = vec![
+            piece("Box A", 50.0, 110.0),
+            piece("Tunnel", 210.0, 112.0),
+            piece("Box C", 50.0, 140.0),
+            piece("B", 130.0, 140.0),
+            piece("E", 290.0, 140.0),
+        ];
+        let tables = grid_tables(&horizontal, &vertical, &pieces);
+        assert!(
+            tables.iter().all(|table| columns(table) < 3),
+            "{:?}",
+            tables.iter().map(|table| &table.cells).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_ruled_table_beside_another_keeps_its_own_columns() {
+        let horizontal = vec![
+            ruling(100.0, 40.0, 120.0),
+            ruling(200.0, 40.0, 120.0),
+            ruling(100.0, 300.0, 400.0),
+            ruling(200.0, 300.0, 400.0),
+        ];
+        let vertical: Vec<Ruling> = [40.0, 120.0, 300.0, 400.0]
+            .into_iter()
+            .map(|x| ruling(x, 100.0, 200.0))
+            .collect();
+        assert_eq!(connected_grids(&horizontal, &vertical).len(), 2);
+    }
+
+    #[test]
+    fn rows_under_section_underlines_follow_the_values_of_their_line() {
+        let horizontal = vec![ruling(106.0, 40.0, 120.0), ruling(182.0, 40.0, 120.0)];
+        let vertical: Vec<Ruling> = [40.0, 120.0, 200.0, 260.0, 330.0]
+            .into_iter()
+            .map(|x| ruling(x, 80.0, 200.0))
+            .collect();
+        let pieces = vec![
+            piece("Logic", 45.0, 84.0),
+            piece("instructions", 45.0, 94.0),
+            piece("PAND PANDN", 45.0, 110.0),
+            piece("POR PXOR", 45.0, 122.0),
+            piece("v,v", 125.0, 122.0),
+            piece("1", 205.0, 122.0),
+            piece("p015", 265.0, 122.0),
+            piece("PTEST", 45.0, 134.0),
+            piece("v,m", 125.0, 134.0),
+            piece("2", 205.0, 134.0),
+            piece("p0 p5", 265.0, 134.0),
+            piece("PSLLW/D/Q", 45.0, 146.0),
+            piece("PSRAW/D/Q", 45.0, 158.0),
+            piece("mm,mm", 125.0, 158.0),
+            piece("1", 205.0, 158.0),
+            piece("p0", 265.0, 158.0),
+            piece("Strings", 45.0, 170.0),
+            piece("PCMPESTRI", 45.0, 186.0),
+            piece("x,x,i", 125.0, 186.0),
+            piece("8", 205.0, 186.0),
+            piece("6p05", 265.0, 186.0),
+        ];
+
+        let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+        assert_eq!(
+            table.cells,
+            vec![
+                vec!["Logic instructions", "", "", ""],
+                vec!["PAND PANDN POR PXOR", "v,v", "1", "p015"],
+                vec!["PTEST", "v,m", "2", "p0 p5"],
+                vec!["PSLLW/D/Q PSRAW/D/Q", "mm,mm", "1", "p0"],
+                vec!["Strings", "", "", ""],
+                vec!["PCMPESTRI", "x,x,i", "8", "6p05"],
             ]
         );
     }

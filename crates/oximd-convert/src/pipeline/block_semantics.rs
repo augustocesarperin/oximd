@@ -959,6 +959,23 @@ mod tests {
     }
 
     #[test]
+    fn an_index_entry_ending_in_its_page_number_is_not_a_heading() {
+        for entry in [".ASP.NET Core, 286", "WORM, 535", "IBM OS/360, 915-917"] {
+            assert!(
+                should_suppress_heading_candidate_native(entry, 9.0, 9.0, None, None),
+                "{entry}"
+            );
+        }
+        assert!(!should_suppress_heading_candidate_native(
+            "Designing Reusable Classes",
+            12.0,
+            9.0,
+            None,
+            None
+        ));
+    }
+
+    #[test]
     fn a_lone_roman_numbered_bold_line_read_as_a_list_is_a_title() {
         let pages = vec![vec![
             block(&["I. Introduction"], true, 2.0),

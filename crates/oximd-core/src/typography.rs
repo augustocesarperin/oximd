@@ -30,6 +30,30 @@ pub fn starts_with_list_marker(line: &str) -> bool {
     after_marker.is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
+const MAX_PAGE_DIGITS: usize = 4;
+
+fn is_page_reference(reference: &str) -> bool {
+    reference.split(['-', '\u{2013}']).all(|page| {
+        (1..=MAX_PAGE_DIGITS).contains(&page.len()) && page.chars().all(|ch| ch.is_ascii_digit())
+    })
+}
+
+pub fn is_page_reference_list(line: &str) -> bool {
+    let mut references = line
+        .split([',', ' '])
+        .filter(|reference| !reference.is_empty())
+        .peekable();
+    references.peek().is_some() && references.all(is_page_reference)
+}
+
+pub fn ends_with_page_reference(line: &str) -> bool {
+    line.rsplit_once(", ").is_some_and(|(term, reference)| {
+        term.chars().any(char::is_alphabetic)
+            && !reference.is_empty()
+            && is_page_reference(reference)
+    })
+}
+
 pub fn trim_closing_marks(text: &str) -> &str {
     text.trim_end().trim_end_matches(CLOSING_MARKS)
 }

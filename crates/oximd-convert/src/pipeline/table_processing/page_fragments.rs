@@ -17,6 +17,27 @@ struct FragmentMergeContext<'a> {
     right_size: f64,
 }
 
+const MIN_INDEX_PAGE_ENTRIES: usize = 8;
+
+pub(in crate::pipeline) fn closes_an_index_entry(block: &StructuredBlockRecord) -> bool {
+    block_lines(block)
+        .last()
+        .is_some_and(|line| oximd_core::ends_with_page_reference(line))
+}
+
+fn heads_an_index_group(block: &StructuredBlockRecord) -> bool {
+    let mut letters = block.text.trim().chars();
+    letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
+}
+
+pub(in crate::pipeline) fn is_index_page(page: &[StructuredBlockRecord]) -> bool {
+    let entries = page
+        .iter()
+        .filter(|block| closes_an_index_entry(block))
+        .count();
+    entries >= MIN_INDEX_PAGE_ENTRIES && entries * 5 >= page.len() * 3
+}
+
 pub(in crate::pipeline) fn assemble_document_page_fragments(
     pages: &[StructuredPageRecord],
 ) -> StructuredDocumentRecord {
@@ -34,12 +55,17 @@ pub(in crate::pipeline) fn assemble_adjacent_page_fragments(
         return reindex_page_blocks(page);
     }
 
+    let index_page = is_index_page(&page);
+
     let mut merged = Vec::with_capacity(page.len());
     let mut index = 0usize;
 
     while index < page.len() {
         let mut current = page[index].clone();
         while index + 1 < page.len() {
+            if index_page && (closes_an_index_entry(&current) || heads_an_index_group(&current)) {
+                break;
+            }
             let Some(kind) = classify_adjacent_fragment_merge(&current, &page[index + 1]) else {
                 break;
             };

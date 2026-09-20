@@ -81,10 +81,17 @@ pub fn transform_document(
                 .zip(prepared_page)
                 .filter_map(|(block, prepared_block)| {
                     let in_edge_band = in_edge_band(block.bbox, span, top_ratio, bottom_ratio);
-                    let keep: Vec<bool> = prepared_block
-                        .lines
+                    let lines = &prepared_block.lines;
+                    let keep: Vec<bool> = lines
                         .iter()
-                        .map(|line| edges.keeps(&line.text, in_edge_band))
+                        .enumerate()
+                        .map(|(at, line)| {
+                            let ends_an_entry = at
+                                .checked_sub(1)
+                                .is_some_and(|before| lines[before].text.trim_end().ends_with(','))
+                                && oximd_core::is_page_reference_list(line.text.trim());
+                            ends_an_entry || edges.keeps(&line.text, in_edge_band)
+                        })
                         .collect();
                     prepared_block.apply(block, &keep)
                 })
@@ -667,6 +674,39 @@ mod tests {
         source.text = "kept verbatim".to_string();
         let document = transform_document(&[vec![source.clone()]], &PLAIN);
         assert_eq!(document.pages[0][0], source);
+    }
+
+    #[test]
+    fn a_page_number_that_ends_an_index_entry_at_the_page_edge_is_kept() {
+        let page = vec![
+            block(
+                vec![
+                    line(vec![span("classmethod vs. staticmethod decorators,", 9.0)]),
+                    line(vec![span("252", 9.0)]),
+                ],
+                Some((260.0, 72.0, 430.0, 92.0)),
+            ),
+            block(
+                vec![line(vec![span("formatted displays, 253", 9.0)])],
+                Some((260.0, 95.0, 430.0, 400.0)),
+            ),
+            block(
+                vec![line(vec![span("Index", 9.0)]), line(vec![span("763", 9.0)])],
+                Some((260.0, 760.0, 430.0, 780.0)),
+            ),
+        ];
+        let texts: Vec<String> = transform_document(&[page], &PLAIN).pages[0]
+            .iter()
+            .map(|block| block.text.clone())
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "classmethod vs. staticmethod decorators,\n252",
+                "formatted displays, 253",
+                "Index"
+            ]
+        );
     }
 
     #[test]

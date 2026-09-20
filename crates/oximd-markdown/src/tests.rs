@@ -2065,6 +2065,151 @@ fn a_long_continuation_on_the_next_page_is_still_joined() {
 }
 
 #[test]
+fn the_lines_of_an_index_block_stay_one_entry_each() {
+    let lines = |texts: &[&str]| {
+        texts
+            .iter()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&[
+                "Brooks, Fred, 701",
+                "percent of total activity, by size of",
+                "project, 653",
+                "browsers, 709",
+                "brute-force attacks, 629"
+            ]),
+            BlockKind::Paragraph
+        ),
+        "Brooks, Fred, 701\n\npercent of total activity, by size of project, 653\n\nbrowsers, 709\n\nbrute-force attacks, 629"
+    );
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&[
+                "The count rose from 120 to 709",
+                "during the following year."
+            ]),
+            BlockKind::Paragraph
+        ),
+        "The count rose from 120 to 709 during the following year."
+    );
+}
+
+#[test]
+fn an_index_entry_that_starts_like_a_heading_or_a_list_is_escaped() {
+    let lines: Vec<String> = [
+        "!r conversion field, 11",
+        "# operator, 14",
+        "+ operator, 9, 12, 36",
+    ]
+    .iter()
+    .map(|text| text.to_string())
+    .collect();
+    assert_eq!(
+        normalize_rendered_lines_text(&lines, BlockKind::Paragraph),
+        "!r conversion field, 11\n\n\\# operator, 14\n\n\\+ operator, 9, 12, 36"
+    );
+}
+
+#[test]
+fn an_index_entry_that_starts_with_a_hash_does_not_close_the_index() {
+    let entries = [
+        "!r conversion field, 11",
+        "@ operator, 383",
+        "# operator, 14",
+        "@abstractclassmethod, 329",
+        "% operator, 11",
+        "@abstractmethod, 326",
+        "@property decorator, 604",
+        "*= operator, 38, 388",
+        "[:] operator, 225",
+        "*args, 29",
+        "[] (square brackets), 6, 22, 35, 371",
+        "*extra, 60",
+        "^ operator, 258, 288",
+        "+= operator, 38, 388",
+        "_ (underscore), 28, 264",
+        "+ELLIPSIS directive, 7",
+    ];
+    let lines = code_lines(&entries, false);
+    let body = render_structured_payload_markdown(BlockKind::Paragraph, None, 751, &lines, None)
+        .join("\n");
+    let document = format!("# Index\n\n{body}\n");
+    let finalized = finalize_markdown_output(&document, true, 40);
+    assert!(!finalized.contains("```"), "{finalized}");
+    assert!(finalized.contains("\\# operator, 14"), "{finalized}");
+}
+
+#[test]
+fn a_page_number_wrapped_onto_its_own_line_stays_with_its_index_entry() {
+    let lines = |texts: &[&str]| {
+        texts
+            .iter()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&[
+                "actual productivity (of development teams),",
+                "335",
+                "adaptability, 62"
+            ]),
+            BlockKind::Paragraph
+        ),
+        "actual productivity (of development teams), 335\n\nadaptability, 62"
+    );
+    assert_eq!(
+        normalize_rendered_lines_text(
+            &lines(&["actual productivity (of development teams),", "335"]),
+            BlockKind::Paragraph
+        ),
+        "actual productivity (of development teams), 335"
+    );
+}
+
+#[test]
+fn a_paragraph_that_starts_with_a_hash_is_not_a_heading() {
+    let lines = vec!["# (hash), 270, 607".to_string()];
+    assert_eq!(
+        normalize_rendered_lines_text(&lines, BlockKind::Paragraph),
+        "\\# (hash), 270, 607"
+    );
+    let directive = vec!["#define directive, 607".to_string()];
+    assert_eq!(
+        normalize_rendered_lines_text(&directive, BlockKind::Paragraph),
+        "#define directive, 607"
+    );
+}
+
+#[test]
+fn an_index_entry_does_not_take_the_next_entry() {
+    let vocabulary = std::collections::HashSet::new();
+    for (previous, current) in [
+        ("browsers, 709", "brute-force attacks, 629"),
+        ("buffer overflow, 713\u{2013}714", "bus, switching via, 348"),
+        ("abstraction, 5, 38", "accessor methods, 112"),
+    ] {
+        assert_eq!(
+            join_paragraph_continuation(previous, current, &vocabulary),
+            None,
+            "{previous} | {current}"
+        );
+    }
+    assert_eq!(
+        join_paragraph_continuation(
+            "The count rose from 120 to 709",
+            "during the following year.",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("The count rose from 120 to 709 during the following year.")
+    );
+}
+
+#[test]
 fn a_row_of_figures_does_not_take_the_next_paragraph() {
     let vocabulary = std::collections::HashSet::new();
     assert_eq!(

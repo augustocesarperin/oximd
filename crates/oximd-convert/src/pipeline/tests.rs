@@ -3035,6 +3035,142 @@ fn reading_order_keeps_paragraph_columns_under_centered_title() {
 }
 
 #[test]
+fn a_title_set_flush_right_above_two_columns_is_read_first() {
+    let block =
+        |index, text: &str, bbox| record_block(index, text, vec![text], Some(bbox), None, 0.0);
+    let page = vec![
+        block(0, "Index", (385.0, 69.0, 432.0, 94.0)),
+        block(1, "accessibility, 59", (72.0, 211.0, 128.0, 222.0)),
+        block(2, "accountability, 61", (72.0, 233.0, 136.0, 244.0)),
+        block(3, "achievability, 60", (72.0, 255.0, 130.0, 266.0)),
+        block(4, "Ambulance pattern, 312", (259.0, 211.0, 346.0, 222.0)),
+        block(5, "analyzability, 62", (259.0, 233.0, 318.0, 244.0)),
+        block(6, "Apache Camel, 186", (259.0, 255.0, 329.0, 266.0)),
+    ];
+
+    let reordered = reorder_structured_page_for_reading(page);
+    let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
+
+    assert_eq!(
+        texts,
+        vec![
+            "Index",
+            "accessibility, 59",
+            "accountability, 61",
+            "achievability, 60",
+            "Ambulance pattern, 312",
+            "analyzability, 62",
+            "Apache Camel, 186",
+        ]
+    );
+}
+
+#[test]
+fn a_page_number_that_closes_an_index_entry_is_not_furniture() {
+    let texts = [
+        "specification, architectural, 43",
+        "functional, 32, 49, 62, 75, 108,",
+        "110",
+        "interface, 75",
+    ];
+    let page: Vec<StructuredBlockRecord> = texts
+        .iter()
+        .enumerate()
+        .map(|(row, text)| {
+            let top = 211.0 + 10.8 * row as f64;
+            record_block(
+                row,
+                text,
+                vec![text],
+                Some((72.0, top, 230.0, top + 9.0)),
+                None,
+                0.0,
+            )
+        })
+        .collect();
+    let (semantics, _) = super::structured_output::classify_pages(
+        &[page],
+        &[9.0],
+        6,
+        1.2,
+        false,
+        super::structured_output::MaterializedRoles::Apply,
+    );
+    let kinds: Vec<BlockKind> = semantics[0].iter().map(|block| block.kind).collect();
+    assert_eq!(kinds, vec![BlockKind::Paragraph; 4]);
+}
+
+#[test]
+fn the_letter_heading_an_index_group_stays_apart_from_its_first_entry() {
+    let texts = [
+        "byte counter, incrementing, 177",
+        "byte order of architecture, 30",
+        "conversion, 238",
+        "C",
+        "C compilers, 19",
+        "free, 20",
+        "variable data types and, 58",
+        "call instruction, 287",
+        "null bytes from, 290",
+        "callback, 315",
+    ];
+    let page: Vec<StructuredBlockRecord> = texts
+        .iter()
+        .enumerate()
+        .map(|(row, text)| {
+            let top = 111.0 + 11.5 * row as f64;
+            record_block(
+                row,
+                text,
+                vec![text],
+                Some((175.0, top, 300.0, top + 9.0)),
+                None,
+                0.0,
+            )
+        })
+        .collect();
+    let assembled = assemble_adjacent_page_fragments(page);
+    let texts: Vec<&str> = assembled.iter().map(|block| block.text.as_str()).collect();
+    assert!(texts.contains(&"C"), "{texts:?}");
+    assert!(texts.contains(&"C compilers, 19"), "{texts:?}");
+}
+
+#[test]
+fn entries_of_an_index_page_are_not_fused_into_one_line() {
+    let entries = [
+        "accessibility, 59",
+        "accidental architecture anti-pattern, 133",
+        "accidental complexity, 354",
+        "accountability, 61",
+        "achievability, 60",
+        "ACID transactions, 132",
+        "adaptability, 62",
+        "administrators (network), 129",
+        "ADR-tools, 285",
+    ];
+    let page: Vec<StructuredBlockRecord> = entries
+        .iter()
+        .enumerate()
+        .map(|(row, text)| {
+            let top = 211.0 + 10.8 * row as f64;
+            record_block(
+                row,
+                text,
+                vec![text],
+                Some((72.0, top, 230.0, top + 9.0)),
+                None,
+                0.0,
+            )
+        })
+        .collect();
+
+    let assembled = assemble_adjacent_page_fragments(page);
+    let texts: Vec<&str> = assembled.iter().map(|block| block.text.as_str()).collect();
+
+    assert_eq!(texts, entries);
+}
+
+#[test]
 fn reorder_keeps_top_to_bottom_order_on_a_full_letter_page() {
     let block =
         |index, text: &str, bbox| record_block(index, text, vec![text], Some(bbox), None, 0.0);

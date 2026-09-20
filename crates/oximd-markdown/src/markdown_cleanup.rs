@@ -500,6 +500,7 @@ pub fn join_paragraph_continuation(
         || !is_plain_markdown_reflow_candidate(previous)
         || !is_plain_markdown_reflow_candidate(current)
         || is_row_of_figures(previous)
+        || (ends_with_page_reference(previous) && ends_with_page_reference(current))
     {
         return None;
     }
@@ -529,6 +530,8 @@ pub fn join_paragraph_continuation(
 }
 
 const CASELESS_CONTINUATION_MIN_CHARS: usize = 20;
+
+pub(crate) use oximd_core::{ends_with_page_reference, is_page_reference_list};
 
 fn is_row_of_figures(line: &str) -> bool {
     let tokens: Vec<&str> = line.split_whitespace().collect();

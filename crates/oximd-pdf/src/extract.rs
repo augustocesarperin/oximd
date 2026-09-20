@@ -1315,39 +1315,7 @@ fn spans_to_blocks(
         tags: mcid_order,
         ..BlockBuilder::default()
     };
-    let mut runs = column_runs(&lines, &staggered).into_iter().peekable();
-    let mut index = 0;
-    while index < lines.len() {
-        if let Some(run) = runs.next_if(|run| run.start == index) {
-            let run_lines = &lines[run.start..run.end];
-            builder.flush();
-            for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
-                let part = &line_spans[..split];
-                builder.push_line(baseline_of(part, *y), part);
-            }
-            builder.flush();
-            for ((y, line_spans), &split) in run_lines.iter().zip(&run.splits) {
-                let part = &line_spans[split..];
-                builder.push_line(baseline_of(part, *y), part);
-            }
-            builder.flush();
-            index = run.end;
-        } else {
-            let (y, line_spans) = &lines[index];
-            match staggered[index] {
-                Some(side_y) => {
-                    let (upper, lower): (Vec<&TextSpanOut>, Vec<&TextSpanOut>) = line_spans
-                        .iter()
-                        .copied()
-                        .partition(|span| (span.y - y).abs() <= (span.y - side_y).abs());
-                    builder.push_line(*y, &upper);
-                    builder.push_line(side_y, &lower);
-                }
-                None => builder.push_line(*y, line_spans),
-            }
-            index += 1;
-        }
-    }
+    push_flow(&mut builder, &lines, &staggered, 0);
     builder.flush();
     let flow_blocks = builder.blocks.len();
     for span in spans.iter().filter(|span| in_margin(span)) {
@@ -1361,7 +1329,78 @@ fn spans_to_blocks(
     blocks
 }
 
+fn push_flow(
+    builder: &mut BlockBuilder,
+    lines: &[(f64, Vec<&TextSpanOut>)],
+    staggered: &[Option<f64>],
+    depth: usize,
+) {
+    let runs = match depth {
+        0 => column_runs(lines, staggered, false),
+        nested if nested <= MAX_INDEX_COLUMN_DEPTH => column_runs(lines, staggered, true)
+            .into_iter()
+            .filter(|run| run.index)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut runs = runs.into_iter().peekable();
+    let mut entry = String::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if let Some(run) = runs.next_if(|run| run.start == index) {
+            builder.flush();
+            entry.clear();
+            let outer = std::mem::replace(&mut builder.index_entries, run.index);
+            let inner_depth = if run.index { depth + 1 } else { usize::MAX };
+            for left in [true, false] {
+                let side: Vec<(f64, Vec<&TextSpanOut>)> = lines[run.start..run.end]
+                    .iter()
+                    .zip(&run.splits)
+                    .map(|((y, line_spans), &split)| {
+                        let part = if left {
+                            &line_spans[..split]
+                        } else {
+                            &line_spans[split..]
+                        };
+                        (baseline_of(part, *y), part.to_vec())
+                    })
+                    .filter(|(_, part)| !part.is_empty())
+                    .collect();
+                push_flow(builder, &side, &vec![None; side.len()], inner_depth);
+                builder.flush();
+            }
+            builder.index_entries = outer;
+            index = run.end;
+            continue;
+        }
+        let (y, line_spans) = &lines[index];
+        match staggered[index] {
+            Some(side_y) => {
+                let (upper, lower): (Vec<&TextSpanOut>, Vec<&TextSpanOut>) = line_spans
+                    .iter()
+                    .copied()
+                    .partition(|span| (span.y - y).abs() <= (span.y - side_y).abs());
+                builder.push_line(*y, &upper);
+                builder.push_line(side_y, &lower);
+            }
+            None => builder.push_line(*y, line_spans),
+        }
+        if builder.index_entries {
+            entry.push(' ');
+            entry.push_str(&side_text(line_spans));
+            if ends_with_page_reference(&entry) && !entry.trim_end().ends_with(',') {
+                builder.flush();
+                entry.clear();
+            }
+        }
+        index += 1;
+    }
+}
+
 const GUTTER_MIN_EM: f64 = 0.4;
+const MAX_INDEX_COLUMN_DEPTH: usize = 2;
+const INDEX_REFERENCED_SHARE: (usize, usize) = (3, 5);
+const INSIDE_INDEX_REFERENCED_SHARE: (usize, usize) = (1, 2);
 const SAME_BASELINE_EM: f64 = 0.35;
 const STAGGERED_ROW_EM: f64 = 0.7;
 const SCRIPT_MARK_MAX_CHARS: usize = 4;
@@ -1377,6 +1416,8 @@ const COLUMN_MIN_SPLIT_LINES: usize = 3;
 const COLUMN_MIN_PROSE_LINES: usize = 2;
 const COLUMN_MAX_LINE_GAP_EM: f64 = 4.0;
 const COLUMN_FILL_TOLERANCE_EM: f64 = 0.5;
+const MAX_PAGE_REFERENCE_DIGITS: usize = 4;
+const INDEX_ENTRY_INDENT_EM: f64 = 0.5;
 const PARAGRAPH_PITCH_EM: f64 = 1.5;
 const MARGIN_MAX_SHARE: f64 = 0.3;
 const MARGIN_MAX_SIZE_RATIO: f64 = 0.9;
@@ -1385,17 +1426,21 @@ fn baseline_of(part: &[&TextSpanOut], y: f64) -> f64 {
     part.iter().map(|span| span.y).reduce(f64::max).unwrap_or(y)
 }
 
-fn column_runs(lines: &[(f64, Vec<&TextSpanOut>)], staggered: &[Option<f64>]) -> Vec<ColumnRun> {
+fn column_runs(
+    lines: &[(f64, Vec<&TextSpanOut>)],
+    staggered: &[Option<f64>],
+    inside_index: bool,
+) -> Vec<ColumnRun> {
     let mut runs: Vec<ColumnRun> = Vec::new();
     let mut index = 0;
     let mut next_run: Option<(usize, Option<ColumnRun>)> = None;
     while index < lines.len() {
         let here = match next_run.take() {
             Some((at, run)) if at == index => run,
-            _ => detect_column_run(lines, staggered, index),
+            _ => detect_column_run(lines, staggered, index, inside_index),
         };
         let run = here.or_else(|| {
-            let below = detect_column_run(lines, staggered, index + 1);
+            let below = detect_column_run(lines, staggered, index + 1, inside_index);
             let joined = below
                 .as_ref()
                 .and_then(|run| run.with_line_above(&lines[index].1));
@@ -1440,6 +1485,7 @@ struct ColumnRun {
     end: usize,
     splits: Vec<usize>,
     gutter: f64,
+    index: bool,
 }
 
 impl ColumnRun {
@@ -1499,6 +1545,7 @@ impl ColumnRun {
                 .chain(self.splits.iter().copied())
                 .collect(),
             gutter: self.gutter,
+            index: self.index,
         })
     }
 }
@@ -1637,13 +1684,32 @@ fn detect_column_run(
     lines: &[(f64, Vec<&TextSpanOut>)],
     staggered: &[Option<f64>],
     start: usize,
+    inside_index: bool,
 ) -> Option<ColumnRun> {
     let spans = &lines.get(start)?.1;
     let size = dominant_line_style(spans).size;
     let offset = staggered.get(start).is_some_and(Option::is_some);
-    gaps_between_spans(spans, size * GUTTER_MIN_EM)
-        .filter(|&(split, _)| is_prose_split(spans, split, size, offset))
-        .find_map(|(_, band)| grow_column_run(lines, staggered, start, band, size))
+    gaps_between_spans(spans, size * GUTTER_MIN_EM).find_map(|(split, band)| {
+        let (left, right) = spans.split_at(split);
+        let index_only = if is_prose_split(spans, split, size, offset) {
+            false
+        } else if ends_with_page_reference(&side_text(left))
+            && ends_with_page_reference(&side_text(right))
+        {
+            true
+        } else {
+            return None;
+        };
+        grow_column_run(
+            lines,
+            staggered,
+            start,
+            band,
+            size,
+            index_only,
+            inside_index,
+        )
+    })
 }
 
 fn gaps_between_spans<'a>(
@@ -1690,6 +1756,8 @@ fn grow_column_run(
     start: usize,
     mut band: Band,
     size: f64,
+    index_only: bool,
+    inside_index: bool,
 ) -> Option<ColumnRun> {
     let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut parts: Vec<(&[&TextSpanOut], &[&TextSpanOut])> = Vec::new();
@@ -1764,7 +1832,18 @@ fn grow_column_run(
             && reads_as_running_text(&right_lines, x_max, size);
     let notes_in_a_margin =
         sets_notes_in_a_margin(&left_lines, &right_lines, band, x_min, x_max, size);
-    (looks_like_columns || notes_in_a_margin).then(|| ColumnRun {
+    let index_columns = width > 0.0
+        && band.left - x_min >= width * 0.25
+        && x_max - band.right >= width * 0.25
+        && reads_as_index(&left_lines, size, inside_index)
+        && reads_as_index(&right_lines, size, inside_index);
+    let accepted = if index_only {
+        index_columns
+    } else {
+        looks_like_columns || notes_in_a_margin || index_columns
+    };
+    accepted.then(|| ColumnRun {
+        index: index_columns && !looks_like_columns && !notes_in_a_margin,
         start,
         end: start + parts.len(),
         splits: parts.iter().map(|(left, _)| left.len()).collect(),
@@ -1841,6 +1920,89 @@ fn reads_as_running_text(lines: &[&[&TextSpanOut]], column_right: f64, size: f64
     lines.len() >= COLUMN_MIN_SPLIT_LINES && flowing * 5 >= lines.len() * 3
 }
 
+fn side_text(spans: &[&TextSpanOut]) -> String {
+    let word_gaps = WordGaps::new(
+        dominant_line_style(spans).size,
+        spans.windows(2).map(|pair| pair[1].x - span_end(pair[0])),
+    );
+    let mut text = String::new();
+    for (at, span) in spans.iter().enumerate() {
+        if at > 0 && word_gaps.separates(span.x - span_end(spans[at - 1]), &text, &span.text) {
+            text.push(' ');
+        }
+        text.push_str(&span.text);
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn ends_with_page_reference(text: &str) -> bool {
+    let Some(last) = text.split_whitespace().next_back() else {
+        return false;
+    };
+    let reference = last.trim_end_matches([',', '.', ';']);
+    let parts: Vec<&str> = reference.split(['-', '\u{2013}']).collect();
+    parts.len() <= 2
+        && parts.iter().all(|part| {
+            (1..=MAX_PAGE_REFERENCE_DIGITS).contains(&part.len())
+                && part.chars().all(|ch| ch.is_ascii_digit())
+        })
+        && text.chars().any(char::is_alphabetic)
+}
+
+fn reads_as_index(lines: &[&[&TextSpanOut]], size: f64, inside_index: bool) -> bool {
+    if lines.len() < COLUMN_MIN_SPLIT_LINES {
+        return false;
+    }
+    let texts: Vec<String> = lines.iter().map(|spans| side_text(spans)).collect();
+    let referenced = texts
+        .iter()
+        .filter(|text| ends_with_page_reference(text))
+        .count();
+    let multi_digit = texts
+        .iter()
+        .filter(|text| ends_with_page_reference(text))
+        .filter(|text| {
+            text.trim_end_matches([',', '.', ';'])
+                .rsplit(|ch: char| !ch.is_ascii_digit())
+                .next()
+                .is_some_and(|digits| digits.len() >= 2)
+        })
+        .count();
+    let after_comma = texts
+        .iter()
+        .filter(|text| {
+            text.rsplit_once(", ")
+                .is_some_and(|(_, tail)| tail.starts_with(|ch: char| ch.is_ascii_digit()))
+        })
+        .count();
+    let margin = lines
+        .iter()
+        .map(|spans| side_extent(spans).0)
+        .fold(f64::INFINITY, f64::min);
+    let entries: Vec<String> = lines
+        .iter()
+        .zip(&texts)
+        .filter(|(spans, _)| side_extent(spans).0 <= margin + size * INDEX_ENTRY_INDENT_EM)
+        .filter_map(|(_, text)| {
+            text.split(|ch: char| !ch.is_alphanumeric())
+                .find(|word| word.chars().any(char::is_alphabetic))
+                .map(str::to_lowercase)
+        })
+        .collect();
+    let pairs = entries.len().saturating_sub(1);
+    let ascending = entries.windows(2).filter(|pair| pair[0] <= pair[1]).count();
+    let (share, of) = if inside_index {
+        INSIDE_INDEX_REFERENCED_SHARE
+    } else {
+        INDEX_REFERENCED_SHARE
+    };
+    referenced * of >= lines.len() * share
+        && multi_digit * 2 >= referenced
+        && after_comma * 3 >= lines.len()
+        && pairs >= 2
+        && ascending * 10 >= pairs * 7
+}
+
 fn largest_aligned_group(positions: &[f64], tolerance: f64) -> usize {
     positions
         .iter()
@@ -1900,6 +2062,7 @@ struct BlockBuilder<'a> {
     page_top: f64,
     prose_pitch_em: Option<f64>,
     code_pitch: Option<f64>,
+    index_entries: bool,
 }
 
 fn screen_down_bbox(span: &TextSpanOut, page_top: f64) -> (f64, f64, f64, f64) {
@@ -1933,6 +2096,14 @@ impl BlockBuilder<'_> {
             .into_iter()
             .max_by_key(|(_, weight)| *weight)
             .map(|(element, _)| element)
+    }
+
+    fn awaits_page_numbers(&self) -> bool {
+        self.index_entries
+            && self
+                .lines
+                .last()
+                .is_some_and(|line| line.record.text.trim_end().ends_with(','))
     }
 
     fn push_line(&mut self, y: f64, line_spans: &[&TextSpanOut]) {
@@ -1990,7 +2161,11 @@ impl BlockBuilder<'_> {
             }
             match self.blank_lines_within_listing(gap, style.size) {
                 Some(blank) if same_listing => self.push_blank_lines(blank, style.size),
-                _ if gap > style.size * 1.8 || style_changed || paragraph_gap => self.flush(),
+                _ if gap > style.size * 1.8
+                    || ((style_changed || paragraph_gap) && !self.awaits_page_numbers()) =>
+                {
+                    self.flush()
+                }
                 _ => {}
             }
         }
@@ -2099,7 +2274,11 @@ impl BlockBuilder<'_> {
     }
 
     fn flush(&mut self) {
-        let starts = paragraph_starts(&self.lines);
+        let starts = if self.index_entries {
+            Vec::new()
+        } else {
+            paragraph_starts(&self.lines)
+        };
         let line_count = self.lines.len();
         let mut lines = std::mem::take(&mut self.lines).into_iter();
         let mut taken = 0;

@@ -10,6 +10,9 @@ use oximd_core::{
     StructuredLineRecord, is_bullet_glyph, needs_space_between, starts_with_list_marker,
 };
 
+use crate::code_fences::escape_block_start;
+use crate::markdown_cleanup::{ends_with_page_reference, is_page_reference_list};
+
 use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
 pub(crate) fn escape_markdown_text(text: &str) -> String {
@@ -446,7 +449,12 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
             lines.push(String::new());
             continue;
         }
-        if is_footer_noise(line) {
+        let awaits_pages = lines
+            .iter()
+            .rev()
+            .find(|kept| !kept.is_empty())
+            .is_some_and(|kept| kept.ends_with(','));
+        if is_footer_noise(line) && !(awaits_pages && is_page_reference_list(line.trim())) {
             continue;
         }
         if kind == BlockKind::List {
@@ -456,6 +464,38 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
         }
     }
 
+    let entries: Vec<&String> = lines.iter().filter(|line| !line.is_empty()).collect();
+    let indexed = entries
+        .iter()
+        .enumerate()
+        .filter(|(at, line)| {
+            ends_with_page_reference(line)
+                || (is_page_reference_list(line)
+                    && at
+                        .checked_sub(1)
+                        .is_some_and(|before| entries[before].ends_with(',')))
+        })
+        .count();
+    if kind == BlockKind::Paragraph
+        && entries.len() >= MIN_INDEX_BLOCK_ENTRIES
+        && indexed * 5 >= entries.len() * 3
+    {
+        let mut joined: Vec<String> = Vec::new();
+        let mut open = String::new();
+        for entry in entries {
+            if !open.is_empty() {
+                open.push(' ');
+            }
+            open.push_str(entry.trim());
+            if ends_with_page_reference(&open) {
+                joined.push(finish_index_entry(&std::mem::take(&mut open)));
+            }
+        }
+        if !open.is_empty() {
+            joined.push(finish_index_entry(&open));
+        }
+        return joined.join("\n\n");
+    }
     let para = unwrap_hard_breaks_text(&lines);
     if kind == BlockKind::List {
         return para
@@ -494,10 +534,24 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
                 .iter()
                 .map(|item| finish_paragraph_text(item))
                 .collect();
-            format!("{prose}\n\n{}", list.join("\n"))
+            format!("{}\n\n{}", escape_heading_start(prose), list.join("\n"))
         }
-        None => finish_paragraph_text(&para),
+        None => escape_heading_start(finish_paragraph_text(&para)),
     }
+}
+
+const MIN_INDEX_BLOCK_ENTRIES: usize = 3;
+
+fn escape_heading_start(text: String) -> String {
+    if crate::heading_markdown::parse_markdown_heading_line(&text).is_some() {
+        format!("\\{text}")
+    } else {
+        text
+    }
+}
+
+fn finish_index_entry(text: &str) -> String {
+    escape_block_start(&finish_paragraph_text(text))
 }
 
 fn finish_paragraph_text(text: &str) -> String {

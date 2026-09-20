@@ -215,6 +215,7 @@ pub(super) fn should_suppress_heading_candidate_native(
         return false;
     }
     if looks_roman_page_label_heading_native(normalized.as_str())
+        || oximd_core::ends_with_page_reference(normalized.trim_end_matches(','))
         || looks_sparse_heading_fragment_native(normalized.as_str())
         || early_page.is_some_and(|page_index| {
             looks_early_front_matter_heading_noise_native(normalized.as_str(), page_index)

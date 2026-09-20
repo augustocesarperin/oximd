@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use oximd_core::Error;
+use oximd_core::{Error, is_bullet_glyph};
 use oximd_markdown::{Block, render_blocks};
 
 use super::css::{FontSize, Stylesheet, font_size_of};
@@ -18,6 +18,8 @@ const SKIPPED: [&str; 25] = [
     "iframe", "object", "embed", "canvas", "audio", "video", "map", "datalist", "dialog", "title",
     "meta", "link", "base", "param", "source", "track",
 ];
+
+const LEADING_ID_NODES: usize = 6;
 
 #[derive(Default)]
 pub(crate) struct Notes {
@@ -197,7 +199,45 @@ pub(crate) fn convert(dom: &Dom, root: NodeId, page: Page<'_>) -> Vec<Block> {
     };
     converter.children(root);
     converter.flush();
-    join_styled_code(converter.blocks)
+    lists_from_bullet_paragraphs(join_styled_code(converter.blocks))
+}
+
+fn lists_from_bullet_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    let mut open = false;
+    for block in blocks {
+        let item = match &block {
+            Block::Paragraph(text) => bullet_item(text),
+            _ => None,
+        };
+        match (item, out.last_mut()) {
+            (Some(body), Some(Block::List { items, .. })) if open => {
+                items.push(vec![Block::Paragraph(body)]);
+            }
+            (Some(body), _) => {
+                out.push(Block::List {
+                    ordered: false,
+                    start: 1,
+                    items: vec![vec![Block::Paragraph(body)]],
+                });
+                open = true;
+            }
+            (None, _) => {
+                out.push(block);
+                open = false;
+            }
+        }
+    }
+    out
+}
+
+fn bullet_item(text: &str) -> Option<String> {
+    let mut chars = text.chars();
+    let glyph = chars.next()?;
+    let rest = chars.as_str();
+    (is_bullet_glyph(glyph) && rest.starts_with(char::is_whitespace))
+        .then(|| rest.trim_start().to_string())
+        .filter(|body| !body.is_empty())
 }
 
 pub(crate) fn body(dom: &Dom) -> NodeId {
@@ -1017,10 +1057,17 @@ impl<'d> Converter<'d, '_> {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         if is_note(el) {
-            let key = own.or_else(|| self.leading_id(id)).map_or_else(
-                || format!("{}##{id}", self.page.path),
-                |value| self.key(value),
-            );
+            let referenced = own
+                .into_iter()
+                .chain(self.leading_ids(id))
+                .map(|value| self.key(value))
+                .find(|key| self.page.notes.labels.contains_key(key));
+            let key = referenced.unwrap_or_else(|| {
+                own.or_else(|| self.leading_ids(id).next()).map_or_else(
+                    || format!("{}##{id}", self.page.path),
+                    |value| self.key(value),
+                )
+            });
             return Some(self.page.notes.label(&key));
         }
         let dom = self.dom;
@@ -1031,25 +1078,20 @@ impl<'d> Converter<'d, '_> {
         if holds_notes {
             return None;
         }
-        let anchor = own.or_else(|| self.leading_id(id))?;
+        let anchor = own.or_else(|| self.leading_ids(id).next())?;
         let key = self.key(anchor);
         self.page.notes.labels.get(&key).copied()
     }
 
-    fn leading_id(&self, id: NodeId) -> Option<&'d str> {
+    fn leading_ids(&self, id: NodeId) -> impl Iterator<Item = &'d str> + 'd {
         let dom = self.dom;
-        for node in dom.descendants(id).take(6) {
-            match dom.data(node) {
-                NodeData::Text(text) if !text.trim().is_empty() => return None,
-                NodeData::Element(el) => {
-                    if let Some(value) = el.attr("id").map(str::trim).filter(|v| !v.is_empty()) {
-                        return Some(value);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+        dom.descendants(id)
+            .take(LEADING_ID_NODES)
+            .take_while(move |&node| {
+                !matches!(dom.data(node), NodeData::Text(text) if !text.trim().is_empty())
+            })
+            .filter_map(move |node| dom.element(node))
+            .filter_map(|el| el.attr("id").map(str::trim).filter(|value| !value.is_empty()))
     }
 
     fn note(&mut self, id: NodeId, label: usize) -> Option<Block> {
@@ -1692,6 +1734,34 @@ mod tests {
         assert_eq!(
             md,
             "A\n\nB\n\nC\n\n![Two slices](d%20%281%29.png) D\n\n```\n![Image](path/to/img.png)\n```"
+        );
+    }
+
+    #[test]
+    fn a_note_that_opens_with_a_page_marker_keeps_the_label_of_its_reference() {
+        let html = "<p>Tools by Don Roberts<sup><a href=\"#en11a\" id=\"en11\">11</a></sup>.</p>\
+            <p class=\"footnote\"><a id=\"page_398\"></a><sup><a href=\"#en11\" id=\"en11a\">11</a></sup> \
+            Roberts, Don. An Automated Refactoring Tool.</p>";
+        assert_eq!(
+            markdown(html),
+            "Tools by Don Roberts[^1].\n\n[^1]: Roberts, Don. An Automated Refactoring Tool."
+        );
+    }
+
+    #[test]
+    fn paragraphs_written_with_a_bullet_glyph_become_one_list() {
+        let html = "<p>Some common names:</p>\
+            <p>\u{2022} <code>from</code>\u{2014}A <em>type-conversion</em> method</p>\
+            <p>\u{2022}\u{a0}<code>of</code>\u{2014}An aggregation method</p>\
+            <p>After the list.</p>\
+            <p>\u{2022}Not an item without its space</p>";
+        assert_eq!(
+            markdown(html),
+            "Some common names:\n\
+             - `from`\u{2014}A *type-conversion* method\n\
+             - `of`\u{2014}An aggregation method\n\n\
+             After the list.\n\n\
+             \u{2022}Not an item without its space"
         );
     }
 

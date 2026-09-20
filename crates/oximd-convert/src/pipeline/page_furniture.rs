@@ -55,6 +55,16 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
         pages.iter().map(|page| page_band_geometry(page)).collect();
     let numbered = mark_numbered_page_edges(pages, &geometries);
 
+    let index_pages: Vec<bool> = pages
+        .iter()
+        .map(|page| super::table_processing::is_index_page(page))
+        .collect();
+    let candidate_on = |block: &StructuredBlockRecord, geometry: &PageBandGeometry, index: bool| {
+        if index && super::table_processing::closes_an_index_entry(block) {
+            return None;
+        }
+        furniture_candidate(block, geometry)
+    };
     let mut sightings: HashMap<FurnitureKey, Vec<(usize, f64, f64)>> = HashMap::new();
     for (page_index, (page, geometry)) in pages.iter().zip(&geometries).enumerate() {
         let Some(geometry) = geometry else {
@@ -62,7 +72,7 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
         };
         for candidate in page
             .iter()
-            .filter_map(|block| furniture_candidate(block, geometry))
+            .filter_map(|block| candidate_on(block, geometry, index_pages[page_index]))
         {
             let seen = sightings.entry(candidate.key).or_default();
             if seen.last().map(|sighting| sighting.0) != Some(page_index) {
@@ -103,12 +113,12 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
     }
 
     let mut marked = numbered;
-    for (page, geometry) in pages.iter_mut().zip(&geometries) {
+    for ((page, geometry), index) in pages.iter_mut().zip(&geometries).zip(index_pages) {
         let Some(geometry) = geometry else {
             continue;
         };
         for block in page.iter_mut() {
-            let is_furniture = furniture_candidate(block, geometry).is_some_and(|candidate| {
+            let is_furniture = candidate_on(block, geometry, index).is_some_and(|candidate| {
                 furniture
                     .get(&candidate.key)
                     .is_some_and(|reach| reach.covers(&candidate))
@@ -224,16 +234,21 @@ pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageReco
         let Some(geometry) = page_band_geometry(page) else {
             continue;
         };
-        for block in page.iter_mut() {
+        let index_parts: Vec<bool> = (0..page.len())
+            .map(|at| is_part_of_an_index_entry(page, at))
+            .collect();
+        for (block, index_part) in page.iter_mut().zip(index_parts) {
             if block.semantic_role.as_deref() == Some("furniture") {
                 continue;
             }
-            if !looks_standalone_page_number_block(block) {
+            if index_part || !looks_standalone_page_number_block(block) {
                 continue;
             }
             if let Some((_, y0, _, y1)) = block.bbox {
                 let in_band = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
-                if !in_band && block.raw_lines.len() > 1 {
+                let lone_letter = block.text.trim().chars().count() == 1
+                    && block.text.trim().chars().all(char::is_alphabetic);
+                if !in_band && (block.raw_lines.len() > 1 || lone_letter) {
                     continue;
                 }
             }
@@ -242,6 +257,29 @@ pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageReco
         }
     }
     marked
+}
+
+pub(in crate::pipeline) fn is_part_of_an_index_entry(
+    page: &[StructuredBlockRecord],
+    at: usize,
+) -> bool {
+    let text = page[at].text.trim();
+    let mut letters = text.chars();
+    if let (Some(letter), None) = (letters.next(), letters.next()) {
+        return letter.is_uppercase()
+            && page.get(at + 1).is_some_and(|next| {
+                !looks_standalone_page_number_block(next)
+                    && next
+                        .text
+                        .chars()
+                        .find(|ch| ch.is_alphabetic())
+                        .is_some_and(|first| first.to_lowercase().eq(letter.to_lowercase()))
+            });
+    }
+    oximd_core::is_page_reference_list(text)
+        && at
+            .checked_sub(1)
+            .is_some_and(|before| page[before].text.trim_end().ends_with(','))
 }
 
 fn mark_block_furniture(block: &mut StructuredBlockRecord) {
@@ -537,6 +575,81 @@ mod running_head_tests {
             .collect();
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages[10..13]).iter().all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_letter_heading_an_index_group_mid_page_is_not_a_page_number() {
+        let mut page = vec![
+            line_block("bootstrap, 339, 340", 100.0, 9.0, false),
+            line_block("C", 380.0, 9.0, false),
+            line_block("Cargo, 7, 8, 34, 179, 183", 400.0, 9.0, false),
+            line_block("Cart-pole problem, 128", 700.0, 9.0, false),
+            line_block("v", 760.0, 9.0, false),
+        ];
+        mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
+        let furniture: Vec<&str> = page
+            .iter()
+            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .map(|block| block.text.as_str())
+            .collect();
+        assert_eq!(furniture, vec!["v"]);
+    }
+
+    #[test]
+    fn a_sub_entry_repeated_at_the_foot_of_index_pages_is_not_a_running_footer() {
+        let mut pages: Vec<StructuredPageRecord> = (0..6)
+            .map(|page| {
+                let mut blocks: Vec<StructuredBlockRecord> = (0..10)
+                    .map(|row| {
+                        let entry = format!("entry {page}-{row}, {}", 100 + row);
+                        line_block(&entry, 80.0 + 60.0 * row as f64, 9.0, false)
+                    })
+                    .collect();
+                let reference = [205, 863, 531, 188, 475, 1050][page];
+                blocks.push(line_block(
+                    &format!("prototype, {reference}"),
+                    760.0,
+                    9.0,
+                    false,
+                ));
+                blocks
+            })
+            .collect();
+        mark_repeated_page_furniture(pages.as_mut_slice());
+        let furniture: Vec<&str> = pages
+            .iter()
+            .flatten()
+            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .map(|block| block.text.as_str())
+            .collect();
+        assert!(furniture.is_empty(), "{furniture:?}");
+    }
+
+    #[test]
+    fn index_parts_at_the_page_edge_or_after_an_open_entry_are_not_page_numbers() {
+        let mut page = vec![
+            line_block("V", 30.0, 9.0, false),
+            line_block(
+                "visibility, using to internalize UX design, 131",
+                50.0,
+                9.0,
+                false,
+            ),
+            line_block("I", 60.0, 9.0, false),
+            line_block("\"-ilities\", 4", 75.0, 9.0, false),
+            line_block("functional, 32, 49, 62, 75, 108,", 300.0, 9.0, false),
+            line_block("110", 312.0, 9.0, false),
+            line_block("interface, 75", 324.0, 9.0, false),
+            line_block("X", 740.0, 9.0, false),
+            line_block("xi", 760.0, 9.0, false),
+        ];
+        mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
+        let furniture: Vec<&str> = page
+            .iter()
+            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .map(|block| block.text.as_str())
+            .collect();
+        assert_eq!(furniture, vec!["X", "xi"]);
     }
 
     #[test]

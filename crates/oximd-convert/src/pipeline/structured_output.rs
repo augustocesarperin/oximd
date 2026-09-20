@@ -145,6 +145,14 @@ pub(super) fn classify_pages(
                     semantics
                 })
                 .collect();
+            for (at, semantics) in page_semantics.iter_mut().enumerate() {
+                if semantics.kind == BlockKind::Furniture
+                    && page[at].semantic_role.as_deref() != Some("furniture")
+                    && super::page_furniture::is_part_of_an_index_entry(page, at)
+                {
+                    semantics.kind = BlockKind::Paragraph;
+                }
+            }
             normalize_page_semantics_for_document_context_native(
                 page,
                 page_semantics.as_mut_slice(),

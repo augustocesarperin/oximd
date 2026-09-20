@@ -36,14 +36,13 @@ fn sort_by_reading_position(blocks: &mut [LayoutBlock]) {
     });
 }
 
+const NESTED_COLUMN_MIN_WIDTH: f64 = 0.6;
+const COLUMN_MIN_PAGE_SHARE: f64 = 0.1;
+
 pub(super) fn build_two_column_plan(
     blocks: &[(usize, f64, f64, f64, f64)],
 ) -> Option<TwoColumnPlan> {
-    if blocks.len() < 4 {
-        return None;
-    }
-
-    let mut layout_blocks: Vec<LayoutBlock> = blocks
+    let layout_blocks: Vec<LayoutBlock> = blocks
         .iter()
         .copied()
         .map(|(index, x0, y0, x1, y1)| LayoutBlock {
@@ -54,6 +53,19 @@ pub(super) fn build_two_column_plan(
             y1,
         })
         .collect();
+    plan_columns(layout_blocks, None)
+}
+
+fn plan_columns(
+    mut layout_blocks: Vec<LayoutBlock>,
+    page_column_width: Option<f64>,
+) -> Option<TwoColumnPlan> {
+    let min_side_blocks = if page_column_width.is_some() { 1 } else { 2 };
+    let block_count = layout_blocks.len();
+    if block_count < 2 * min_side_blocks {
+        return None;
+    }
+
     let current_order: Vec<usize> = layout_blocks.iter().map(|block| block.index).collect();
 
     let page_x0 = layout_blocks
@@ -118,9 +130,19 @@ pub(super) fn build_two_column_plan(
         }
     }
 
-    if left.len() < 2 || right.len() < 2 {
+    if left.len() < min_side_blocks || right.len() < min_side_blocks {
         return None;
     }
+    if page_column_width.is_some_and(|width| {
+        [&left, &right]
+            .iter()
+            .any(|side| extent_width(side) < width * NESTED_COLUMN_MIN_WIDTH)
+    }) {
+        return None;
+    }
+    let column_width = page_column_width.unwrap_or_else(|| {
+        typical_width(left.iter().chain(right.iter())).max(page_width * COLUMN_MIN_PAGE_SHARE)
+    });
 
     sort_by_reading_position(&mut left);
     sort_by_reading_position(&mut right);
@@ -136,7 +158,7 @@ pub(super) fn build_two_column_plan(
         return None;
     }
 
-    let mut ordered = Vec::with_capacity(blocks.len());
+    let mut ordered = Vec::with_capacity(block_count);
     let mut left_pos = 0usize;
     let mut right_pos = 0usize;
     let mut previous_separator_bottom = f64::NEG_INFINITY;
@@ -174,7 +196,7 @@ pub(super) fn build_two_column_plan(
 
         if !left_band.is_empty() || !right_band.is_empty() {
             band_count += 1;
-            ordered.extend(order_column_band(left_band, right_band));
+            ordered.extend(order_column_band(left_band, right_band, column_width));
         }
         ordered.push(separator.index);
         previous_separator_bottom = separator.y1;
@@ -198,10 +220,10 @@ pub(super) fn build_two_column_plan(
     }
     if !left_band.is_empty() || !right_band.is_empty() {
         band_count += 1;
-        ordered.extend(order_column_band(left_band, right_band));
+        ordered.extend(order_column_band(left_band, right_band, column_width));
     }
 
-    if ordered.len() != blocks.len() {
+    if ordered.len() != block_count {
         return None;
     }
 
@@ -214,24 +236,43 @@ pub(super) fn build_two_column_plan(
 }
 
 fn order_column_band(
-    mut left_band: Vec<LayoutBlock>,
-    mut right_band: Vec<LayoutBlock>,
+    left_band: Vec<LayoutBlock>,
+    right_band: Vec<LayoutBlock>,
+    column_width: f64,
 ) -> Vec<usize> {
-    sort_by_reading_position(&mut left_band);
-    sort_by_reading_position(&mut right_band);
+    let mut order = order_column(left_band, column_width);
+    order.extend(order_column(right_band, column_width));
+    order
+}
 
-    if left_band.is_empty() || right_band.is_empty() {
-        let mut merged = left_band;
-        merged.extend(right_band);
-        sort_by_reading_position(&mut merged);
-        return merged.into_iter().map(|block| block.index).collect();
-    }
+fn order_column(mut blocks: Vec<LayoutBlock>, column_width: f64) -> Vec<usize> {
+    sort_by_reading_position(&mut blocks);
+    let in_place = blocks.iter().map(|block| block.index).collect();
+    plan_columns(blocks, Some(column_width)).map_or(in_place, |plan| plan.ordered_indices)
+}
 
-    left_band
+fn extent_width(blocks: &[LayoutBlock]) -> f64 {
+    let (left, right) = blocks.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(left, right), block| (left.min(block.x0), right.max(block.x1)),
+    );
+    right - left
+}
+
+fn typical_width<'a>(blocks: impl Iterator<Item = &'a LayoutBlock>) -> f64 {
+    let mut sized: Vec<(f64, f64)> = blocks
+        .map(|block| (block.x1 - block.x0, block.y1 - block.y0))
+        .collect();
+    sized.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = sized.iter().map(|&(_, height)| height).sum::<f64>() / 2.0;
+    let mut reached = 0.0;
+    sized
         .into_iter()
-        .chain(right_band)
-        .map(|block| block.index)
-        .collect()
+        .find_map(|(width, height)| {
+            reached += height;
+            (reached >= half).then_some(width)
+        })
+        .unwrap_or(0.0)
 }
 
 fn build_xycut_reading_order(blocks: &[(usize, f64, f64, f64, f64)]) -> Option<Vec<usize>> {
@@ -520,9 +561,9 @@ pub(super) fn reorder_structured_document_for_reading(
 pub(super) fn extract_native_document_from_pdf_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    preview_only: bool,
+    options: &oximd_core::Options,
 ) -> Result<NativeDocument, Error> {
-    let limit = if preview_only { 3 } else { usize::MAX };
+    let limit = if options.preview_only { 3 } else { usize::MAX };
     let phase = std::time::Instant::now();
     let mut document = oximd_document::extract_native_document(input_pdf, pdf_password, limit)?;
     log_phase_timing("extract.native_pages", phase);
@@ -530,6 +571,10 @@ pub(super) fn extract_native_document_from_pdf_path(
         .into_iter()
         .map(reorder_structured_page_for_reading)
         .collect();
-    document.pages = page_furniture::remove_repeated_page_furniture(pages);
+    document.pages = if options.remove_headers_footers {
+        page_furniture::remove_repeated_page_furniture(pages)
+    } else {
+        pages
+    };
     Ok(document)
 }

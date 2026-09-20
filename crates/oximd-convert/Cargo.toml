@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 aho-corasick = "1"
+encoding_rs = "0.8"
 epub = "2.1"
 html5ever = "0.27"
 rayon = "1.11"

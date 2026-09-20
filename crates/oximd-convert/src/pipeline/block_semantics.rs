@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn a_fragment_of_math_letters_is_not_a_heading_in_any_alphabet() {
-        for fragment in ["E P", "E ℙ", "𝔼 ℙ", "𝒜 b"] {
+        for fragment in ["E P", "E ℙ", "𝔼 ℙ", "𝒜 b", "-1 T T", "T −1 T"] {
             assert!(
                 should_suppress_heading_candidate_native(fragment, 12.0, 9.0, None, None),
                 "{fragment}"

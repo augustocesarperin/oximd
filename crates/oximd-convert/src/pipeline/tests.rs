@@ -44,7 +44,11 @@ pub(super) fn extract_native_document_bundle_from_pdf_path(
     pdf_password: Option<&str>,
     preview_only: bool,
 ) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
-    extract_native_document_from_pdf_path(input_pdf, pdf_password, preview_only)
+    let options = Options {
+        preview_only,
+        ..Options::default()
+    };
+    extract_native_document_from_pdf_path(input_pdf, pdf_password, &options)
         .map(|document| document.pages)
 }
 
@@ -1392,6 +1396,28 @@ fn audit_ignores_normal_short_word_pairs_in_prose() {
 }
 
 #[test]
+fn short_words_of_other_languages_are_not_broken_english_words() {
+    for text in [
+        "A linguagem de programação com base em tipos de dados permite que o programa use a \
+         memória e se encerre sem erro, com variáveis e funções de cada módulo.",
+        "El sistema de control con todos los datos en un solo lugar permite que se use de forma \
+         segura, y el usuario puede leer el texto en el archivo de salida.",
+        "Le monde en développement a besoin de programmes de qualité, et dans le cas présent \
+         il faut en particulier que tous les pays en aient les moyens.",
+        "Il programma con i dati e le funzioni di un modulo si apre con un comando, ed è per \
+         questo che al termine il re dei linguaggi se ne va e te lo lascia.",
+        "Das Programm an der Stelle, an der er es beendet, zeigt, wie er die Daten an den \
+         Speicher gibt und was er danach an das System schreibt.",
+    ] {
+        let audit = build_document_audit_records(&vec![page_of(text); 12], &[11.0; 12], None);
+        let spacing = &audit.pages[0].spacing;
+
+        assert_eq!(spacing.suspicious_split_count, 0, "{:?}", spacing.samples);
+        assert!(!audit.ocr_recommended, "{text}");
+    }
+}
+
+#[test]
 fn audit_does_not_warn_for_repairable_bare_apostrophe_suffixes() {
     let page = vec![record_block(
         0,
@@ -1933,6 +1959,98 @@ fn minority_ocr_pages_do_not_force_document_ocr() {
             .any(|warning| warning.code == "document_ocr_recommended")
     );
     assert!(audit.pages.iter().any(|page| page.needs_ocr));
+}
+
+fn page_of(text: &str) -> Vec<StructuredBlockRecord> {
+    vec![record_block(
+        0,
+        text,
+        vec![text],
+        Some((10.0, 10.0, 320.0, 48.0)),
+        None,
+        0.0,
+    )]
+}
+
+const CLEAN_PROSE: &str = "This is a normal text-heavy page with enough prose to avoid OCR recommendations, and every \
+     word of it is spelled in one piece.";
+const BROKEN_WORDS: &str =
+    "He beg an h is in tern sh ip and com plete d a techn ical Profession al report.";
+
+#[test]
+fn a_clean_document_full_of_tables_is_not_sent_to_ocr() {
+    let table = record_block(
+        0,
+        "Instruction Operands Latency Throughput ADD r,r 1 0.25 ADD r,m 5 0.5 SUB r,r 1 0.25 \
+         SUB m,r 6 1 MUL r 3 1 DIV r 26 6 POPCNT r,r 3 1",
+        vec![
+            "Instruction  Operands  Latency  Throughput",
+            "ADD  r,r  1  0.25",
+            "POPCNT  r,r  3",
+        ],
+        Some((72.0, 72.0, 520.0, 300.0)),
+        Some(vec![
+            vec!["Instruction", "Operands", "Latency", "Throughput"],
+            vec!["ADD", "r,r", "1", "0.25"],
+            vec!["POPCNT", "r,r", "3", ""],
+        ]),
+        0.95,
+    );
+    let pages = vec![vec![table]; 12];
+    let audit = build_document_audit_records(&pages, &[11.0; 12], None);
+
+    assert!(audit.pages.iter().all(|page| page.confidence < 0.70));
+    assert!(!audit.ocr_recommended, "{:?}", audit.warnings);
+    assert!(
+        !audit
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "needs_ocr")
+    );
+    let options = Options {
+        ocr_mode: "auto".to_string(),
+        ..Options::default()
+    };
+    assert!(ocr_routing::auto_ocr_page_indexes(&pages, &audit, Vec::new(), &options).is_empty());
+}
+
+#[test]
+fn broken_words_on_a_quarter_of_the_pages_recommend_ocr() {
+    let document = |broken_pages: usize| {
+        let mut pages = vec![page_of(BROKEN_WORDS); broken_pages];
+        pages.resize(12, page_of(CLEAN_PROSE));
+        build_document_audit_records(&pages, &[11.0; 12], None)
+    };
+    let audit = document(3);
+    assert!(audit.ocr_recommended, "{:?}", audit.warnings);
+    assert!(
+        audit
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "document_text_layer_untrusted")
+    );
+    assert!(!document(2).ocr_recommended);
+}
+
+#[test]
+fn a_scanned_cover_does_not_keep_the_pages_with_broken_words_from_ocr() {
+    let mut pages = vec![Vec::new()];
+    pages.extend(vec![page_of(BROKEN_WORDS); 4]);
+    pages.resize(12, page_of(&CLEAN_PROSE.repeat(5)));
+    let mut signals = vec![oximd_core::PageSignals::default(); 12];
+    signals[0].image_count = 1;
+    signals[0].image_coverage = 0.95;
+    let audit = build_document_audit_records_with_images(&pages, &[11.0; 12], None, &signals);
+    let options = Options {
+        ocr_mode: "auto".to_string(),
+        ..Options::default()
+    };
+
+    assert!(audit.ocr_recommended, "{:?}", audit.warnings);
+    assert_eq!(
+        ocr_routing::auto_ocr_page_indexes(&pages, &audit, Vec::new(), &options),
+        [0, 1, 2, 3, 4]
+    );
 }
 
 #[test]
@@ -2890,7 +3008,82 @@ fn reading_order_handles_wide_column_layout_without_dropping_blocks() {
 
     let reordered = reorder_structured_page_for_reading(page);
     let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
-    assert_eq!(texts, vec!["C1", "C1b", "C2", "C3", "C2b", "C3b"]);
+    assert_eq!(texts, vec!["C1", "C1b", "C2", "C2b", "C3", "C3b"]);
+}
+
+type PlacedText = (&'static str, (f64, f64, f64, f64));
+
+fn reading_order_of(blocks: &[PlacedText]) -> Vec<String> {
+    let page = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, &(text, bbox))| record_block(index, text, vec![text], Some(bbox), None, 0.0))
+        .collect();
+    reorder_structured_page_for_reading(page)
+        .into_iter()
+        .map(|block| block.text)
+        .collect()
+}
+
+#[test]
+fn three_columns_under_a_title_and_around_a_wide_caption_are_read_in_order() {
+    let order = reading_order_of(&[
+        ("Title", (40.0, 40.0, 560.0, 60.0)),
+        ("A1", (40.0, 80.0, 200.0, 300.0)),
+        ("C1", (400.0, 79.0, 560.0, 200.0)),
+        ("B1", (220.0, 80.0, 380.0, 250.0)),
+        ("C2", (400.0, 210.0, 560.0, 300.0)),
+        ("B2", (220.0, 260.0, 380.0, 300.0)),
+        ("A2", (40.0, 310.0, 200.0, 700.0)),
+        ("Wide caption", (220.0, 310.0, 560.0, 330.0)),
+        ("C3", (400.0, 340.0, 560.0, 700.0)),
+        ("B3", (220.0, 340.0, 380.0, 700.0)),
+    ]);
+    assert_eq!(
+        order,
+        [
+            "Title",
+            "A1",
+            "A2",
+            "B1",
+            "B2",
+            "C1",
+            "C2",
+            "Wide caption",
+            "B3",
+            "C3"
+        ]
+    );
+}
+
+#[test]
+fn small_cells_side_by_side_in_one_of_two_columns_are_read_row_by_row() {
+    let order = reading_order_of(&[
+        ("A1", (40.0, 80.0, 270.0, 300.0)),
+        ("B1", (330.0, 80.0, 560.0, 200.0)),
+        ("Name", (340.0, 220.0, 410.0, 232.0)),
+        ("Value", (470.0, 220.0, 540.0, 232.0)),
+        ("size", (340.0, 240.0, 410.0, 252.0)),
+        ("four", (470.0, 240.0, 540.0, 252.0)),
+        ("A2", (40.0, 310.0, 270.0, 700.0)),
+        ("B2", (330.0, 270.0, 560.0, 700.0)),
+    ]);
+    assert_eq!(
+        order,
+        ["A1", "A2", "B1", "Name", "Value", "size", "four", "B2"]
+    );
+}
+
+#[test]
+fn columns_that_keep_narrowing_do_not_nest_without_end() {
+    let blocks: Vec<(usize, f64, f64, f64, f64)> = (0..5_000)
+        .map(|index| {
+            let x = 1e300 * 0.8_f64.powi((index as i32 - 1).max(0));
+            (index, x, 0.0, x, 10.0)
+        })
+        .collect();
+    let plan = build_two_column_plan(&blocks);
+    assert_eq!(plan.unwrap().ordered_indices.len(), blocks.len());
 }
 
 #[test]
@@ -3510,16 +3703,8 @@ fn pre_render_processors_keep_interleaved_multicolumn_order() {
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
-    let routing = classify_document_routing_records(
-        prepared.transformed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        4,
-        Options::default().heading_size_ratio,
-        Options::default().caps_to_headings,
-    );
     let processed = apply_structured_pre_render_processors(
         prepared.transformed.as_slice(),
-        &routing,
         should_preserve_book_context_for_content_mode(Options::default().content_mode.as_str()),
     );
     let text = processed[0]
@@ -3543,16 +3728,8 @@ fn post_pre_render_reorder_is_idempotent_for_interleaved_multicolumn_order() {
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
-    let routing = classify_document_routing_records(
-        prepared.transformed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        4,
-        Options::default().heading_size_ratio,
-        Options::default().caps_to_headings,
-    );
     let processed = apply_structured_pre_render_processors(
         prepared.transformed.as_slice(),
-        &routing,
         should_preserve_book_context_for_content_mode(Options::default().content_mode.as_str()),
     );
     let processed = reorder_structured_document_for_reading(processed);
@@ -3724,17 +3901,7 @@ fn pre_render_processor_removes_toc_from_structured_pages() {
             ),
         ],
     ];
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "book".to_string(),
-        front_matter_likely: true,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: true,
-    };
-
-    let processed = apply_structured_pre_render_processors(&pages, &routing, false);
+    let processed = apply_structured_pre_render_processors(&pages, false);
     let text = processed
         .iter()
         .flatten()
@@ -3744,6 +3911,118 @@ fn pre_render_processor_removes_toc_from_structured_pages() {
 
     assert!(!text.contains("A Tale of Two Values"));
     assert!(text.contains("This chapter body is real prose"));
+}
+
+#[test]
+fn an_introduction_that_walks_through_the_chapters_is_not_contents() {
+    let paragraphs = [
+        "How to Use This Book",
+        "Chapter 1 explains how to install the tools, how to write a first program and how to run it.",
+        "In Chapter 16, we walk through models of concurrent programming and see how they differ.",
+        "Chapter 18 is a reference on patterns, which are powerful ways of expressing ideas.",
+        "In Chapter 20, we complete a project and build a small multithreaded web server.",
+    ];
+    let page = paragraphs
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let top = 60.0 + 60.0 * index as f64;
+            record_block(
+                index,
+                text,
+                vec![*text],
+                Some((40.0, top, 520.0, top + 40.0)),
+                None,
+                0.0,
+            )
+        })
+        .collect::<Vec<_>>();
+    let pages = vec![page.clone(), page];
+    let processed = apply_structured_pre_render_processors(&pages, false);
+
+    for kept in &processed {
+        let texts: Vec<&str> = kept.iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(texts, paragraphs);
+    }
+}
+
+#[test]
+fn leaving_out_the_index_on_purpose_does_not_lower_the_audit() {
+    let page_of = |lines: Vec<String>| {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let top = 60.0 + 24.0 * index as f64;
+                record_block(
+                    index,
+                    line,
+                    vec![line.as_str()],
+                    Some((40.0, top, 520.0, top + 14.0)),
+                    None,
+                    0.0,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let topics = ["streams", "tables", "fonts", "pages", "lines", "words"];
+    let prose = (0..24).map(|page| {
+        page_of(vec![
+            format!(
+                "The chapter on {} opens with a short story about a reader.",
+                topics[page % 6]
+            ),
+            format!(
+                "Every part of the reader keeps its own list of {}.",
+                topics[(page + 1) % 6]
+            ),
+        ])
+    });
+    let index = ["ab", "fg", "st"].map(|letters| {
+        page_of(
+            letters
+                .chars()
+                .flat_map(|letter| {
+                    (1..=8).map(move |entry| {
+                        format!("{letter}{}, {}", "nchor point".repeat(entry), 9 * entry)
+                    })
+                })
+                .collect(),
+        )
+    });
+    let pages: Vec<StructuredPageRecord> = prose.chain(index).collect();
+    let compiled = |content_mode: &str| {
+        let options = Options {
+            content_mode: content_mode.to_string(),
+            ..Options::default()
+        };
+        let outputs =
+            compile_extracted_document_outputs_for_request(pages.clone(), &options, false)
+                .expect("compiled");
+        (outputs.markdown, outputs.audit.expect("audit"))
+    };
+
+    let (smart_markdown, smart) = compiled("smart");
+    let (llm_markdown, llm) = compiled("llm");
+
+    assert!(
+        smart_markdown.contains("anchor point, 9"),
+        "{smart_markdown}"
+    );
+    assert!(!llm_markdown.contains("anchor point, 9"), "{llm_markdown}");
+    let codes = |audit: &DocumentAudit| -> Vec<String> {
+        audit
+            .warnings
+            .iter()
+            .map(|warning| warning.code.clone())
+            .collect()
+    };
+    let confidences = |audit: &DocumentAudit| -> Vec<f64> {
+        audit.pages.iter().map(|page| page.confidence).collect()
+    };
+    assert_eq!(codes(&llm), codes(&smart));
+    assert_eq!(confidences(&llm), confidences(&smart));
+    assert_eq!(llm.confidence, smart.confidence);
 }
 
 #[test]
@@ -3796,17 +4075,7 @@ fn a_dropped_contents_page_keeps_later_pages_at_their_numbers() {
         chapter("1 Getting Started"),
         chapter("2 Values and Types"),
     ];
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "book".to_string(),
-        front_matter_likely: true,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: true,
-    };
-
-    let processed = apply_structured_pre_render_processors(&pages, &routing, false);
+    let processed = apply_structured_pre_render_processors(&pages, false);
 
     assert_eq!(processed.len(), pages.len());
     assert!(processed[0].is_empty(), "{:?}", processed[0]);
@@ -3881,19 +4150,8 @@ fn smart_pre_render_preserves_book_front_matter_before_body_start() {
             ),
         ],
     ];
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "book".to_string(),
-        front_matter_likely: true,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: true,
-    };
-
     let processed = apply_structured_pre_render_processors(
         &pages,
-        &routing,
         should_preserve_book_context_for_content_mode("smart"),
     );
     let text = processed
@@ -4028,17 +4286,7 @@ fn structural_start_selector_preserves_clean_opening() {
             0.0,
         ),
     ]];
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "document".to_string(),
-        front_matter_likely: false,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: false,
-    };
-
-    let processed = apply_structured_pre_render_processors(&pages, &routing, false);
+    let processed = apply_structured_pre_render_processors(&pages, false);
     let text = processed
         .iter()
         .flatten()
@@ -4098,17 +4346,7 @@ fn pre_render_processor_drops_leading_pure_toc_pages() {
             ),
         ],
     ];
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "document".to_string(),
-        front_matter_likely: true,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: true,
-    };
-
-    let processed = apply_structured_pre_render_processors(&pages, &routing, false);
+    let processed = apply_structured_pre_render_processors(&pages, false);
     let text = processed
         .iter()
         .flatten()
@@ -4309,17 +4547,7 @@ fn pre_render_processor_normalizes_split_toc_pages_into_compact_lists() {
             0.0,
         ),
     ]];
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "article".to_string(),
-        front_matter_likely: false,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: false,
-    };
-
-    let processed = apply_structured_pre_render_processors(&pages, &routing, true);
+    let processed = apply_structured_pre_render_processors(&pages, true);
     let markdown =
         render_document_markdown_records(processed.as_slice(), &[11.0], 4, 1.15, true, false, &[]);
 
@@ -5197,4 +5425,97 @@ fn a_title_repeated_in_the_side_margin_page_after_page_is_page_furniture() {
             BlockKind::Furniture,
         ]
     );
+}
+
+fn pdf_with_a_running_head_and_page_numbers(pages: usize) -> Vec<u8> {
+    let page_ids: Vec<usize> = (0..pages).map(|page| 4 + 2 * page).collect();
+    let kids: Vec<String> = page_ids.iter().map(|id| format!("{id} 0 R")).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            kids.join(" ")
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string(),
+    ];
+    for (page, id) in page_ids.iter().enumerate() {
+        let mut content = String::from("BT /F1 9 Tf 72 760 Td (Stream Processing Notes) Tj ET\n");
+        for line in 0..12 {
+            content.push_str(&format!(
+                "BT /F1 11 Tf 72 {} Td (Line {line} of page {} carries ordinary prose.) Tj ET\n",
+                640 - 14 * line,
+                page + 1
+            ));
+        }
+        content.push_str(&format!("BT /F1 9 Tf 300 40 Td ({}) Tj ET\n", page + 1));
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            id + 1
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        ));
+    }
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+    }
+    let xref = pdf.len();
+    pdf.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    pdf.into_bytes()
+}
+
+fn markdown_of_pdf(pdf: &[u8], options: Options) -> String {
+    let temp_dir = native_temp_dir_impl("oximd_running_head_test").expect("temp dir");
+    let input = temp_dir.join("running.pdf");
+    fs::write(&input, pdf).expect("write pdf");
+    let request = ConvertRequest {
+        input_pdf: input.to_string_lossy().into_owned(),
+        pdf_password: None,
+        paths: ConvertPaths {
+            output_md: temp_dir.join("out.md").to_string_lossy().into_owned(),
+            output_json: None,
+            output_chunks: None,
+            output_audit: None,
+        },
+        options,
+    };
+    let markdown = convert_path(&request).expect("convert path");
+    let _ = fs::remove_dir_all(temp_dir);
+    markdown
+}
+
+#[test]
+fn turning_off_header_and_footer_removal_keeps_the_running_head() {
+    let pdf = pdf_with_a_running_head_and_page_numbers(6);
+
+    let removed = markdown_of_pdf(&pdf, Options::default());
+    let kept = markdown_of_pdf(
+        &pdf,
+        Options {
+            remove_headers_footers: false,
+            ..Options::default()
+        },
+    );
+
+    assert!(
+        removed.contains("Line 3 of page 2 carries ordinary prose."),
+        "{removed}"
+    );
+    assert!(!removed.contains("Stream Processing Notes"), "{removed}");
+    assert_eq!(kept.matches("Stream Processing Notes").count(), 6, "{kept}");
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 pub mod ast;
 
@@ -16,6 +17,7 @@ use oximd_core::{
     StructuredPageRecord,
 };
 use oximd_markdown::render_markdown_table;
+use regex::Regex;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug)]

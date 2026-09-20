@@ -37,11 +37,6 @@ pub struct OcrEnvironmentStatus {
     pub backends: Vec<OcrBackendStatus>,
 }
 
-pub fn is_markup_document(input_path: &str) -> bool {
-    extraction::epub::file_looks_like_epub(input_path)
-        || extraction::html::file_looks_like_html(input_path)
-}
-
 pub fn default_cache_dir() -> PathBuf {
     dirs_home()
         .unwrap_or_else(|| PathBuf::from("."))

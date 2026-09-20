@@ -2,10 +2,12 @@ use std::panic::{self, AssertUnwindSafe};
 
 use lopdf::content::Operation;
 use lopdf::{Document, Object, ObjectId};
+use rayon::prelude::*;
+use unicode_normalization::char::compose;
+
 use oximd_core::{
     PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, trim_closing_marks,
 };
-use rayon::prelude::*;
 
 use crate::bidi::{in_reading_order, reads_right_to_left};
 use crate::content_stream;
@@ -31,6 +33,7 @@ const MIN_WORD_GAP_EM: f64 = 0.08;
 const TRACKED_WORD_GAP_EM: f64 = 0.12;
 const MIN_LETTER_GAPS: usize = 3;
 const MAX_PLACED_IMAGES: usize = 256;
+const ACCENT_MAX_RISE_EM: f64 = 0.5;
 
 pub struct ExtractedPage {
     pub blocks: Vec<oximd_core::StructuredBlockRecord>,
@@ -200,6 +203,7 @@ fn extract_page(
         ..image_signals(&interpreter, doc, page_id)
     };
     drop_overprinted_spans(&mut interpreter.spans);
+    join_drop_caps(&mut interpreter.spans);
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
     let bullets = drawn_bullets(&interpreter.spans, &interpreter.paths);
     interpreter.spans.extend(bullets);
@@ -397,7 +401,57 @@ fn is_stray_control(ch: char) -> bool {
 struct GlyphLayout {
     text: String,
     advance: f64,
+    first_ink_end: Option<f64>,
+    last_ink_start: f64,
     ink_end: f64,
+}
+
+struct DrawnGlyph {
+    ch: char,
+    start_x: f64,
+    end_x: f64,
+    y: f64,
+    size: f64,
+    math: bool,
+}
+
+impl DrawnGlyph {
+    fn as_accent_of(&self, letter: &DrawnGlyph) -> Option<String> {
+        let mark = combining_mark(self.ch)?;
+        let center = (self.start_x + self.end_x) / 2.0;
+        let on_the_letter = (letter.start_x..letter.end_x).contains(&center)
+            && (self.y - letter.y).abs() <= self.size * ACCENT_MAX_RISE_EM;
+        (on_the_letter && letter.ch.is_alphabetic() && !letter.math)
+            .then(|| accented(letter.ch, mark))
+    }
+}
+
+fn combining_mark(accent: char) -> Option<char> {
+    Some(match accent {
+        '`' => '\u{300}',
+        '\u{b4}' => '\u{301}',
+        '^' | '\u{2c6}' => '\u{302}',
+        '~' | '\u{2dc}' => '\u{303}',
+        '\u{af}' => '\u{304}',
+        '\u{2d8}' => '\u{306}',
+        '\u{2d9}' => '\u{307}',
+        '\u{a8}' => '\u{308}',
+        '\u{2da}' => '\u{30a}',
+        '\u{2dd}' => '\u{30b}',
+        '\u{2c7}' => '\u{30c}',
+        '\u{b8}' => '\u{327}',
+        '\u{2db}' => '\u{328}',
+        _ => return None,
+    })
+}
+
+fn accented(letter: char, mark: char) -> String {
+    let dotted = match letter {
+        '\u{131}' => 'i',
+        '\u{237}' => 'j',
+        other => other,
+    };
+    compose(dotted, mark).map_or_else(|| format!("{letter}{mark}"), String::from)
 }
 
 #[derive(Clone)]
@@ -436,6 +490,7 @@ struct Interpreter<'a> {
     graphics_stack: Vec<GraphicsState>,
     ctm: [f64; 6],
     marked_content: Vec<MarkedContent>,
+    last_glyph: Option<DrawnGlyph>,
     span_seq: usize,
     form_depth: usize,
     active_forms: Vec<lopdf::ObjectId>,
@@ -489,6 +544,7 @@ impl<'a> Interpreter<'a> {
             graphics_stack: Vec::new(),
             ctm: IDENTITY,
             marked_content: Vec::new(),
+            last_glyph: None,
             span_seq: 0,
             form_depth: 0,
             active_forms: Vec::new(),
@@ -779,11 +835,19 @@ impl<'a> Interpreter<'a> {
         let font = self.font_name.clone().unwrap_or_default();
         let mut glyphs = self.fonts.glyphs(&font, raw);
         clean_glyph_text(&mut glyphs);
+        let draws_symbols = self.fonts.draws_symbols(&font);
         let actual_text = self
             .marked_content
             .iter_mut()
             .rev()
             .find(|scope| scope.actual_text.is_some())
+            .filter(|scope| {
+                !(draws_symbols
+                    && scope
+                        .actual_text
+                        .as_deref()
+                        .is_some_and(is_private_use_only))
+            })
             .map(|scope| {
                 if std::mem::replace(&mut scope.consumed, true) {
                     String::new()
@@ -792,18 +856,42 @@ impl<'a> Interpreter<'a> {
                 }
             });
         let (tx, ty) = transform_point(self.text_matrix, 0.0, self.rise);
-        let (x, y) = transform_point(self.ctm, tx, ty);
+        let (mut x, y) = transform_point(self.ctm, tx, ty);
         let size = self.rendered_font_size();
         let layout = self.lay_out_glyphs(&font, &glyphs);
         let start_matrix = self.text_matrix;
         self.text_matrix = translate_x(start_matrix, layout.advance);
-        let text = actual_text.unwrap_or(layout.text);
+        let mut text = actual_text.unwrap_or(layout.text);
         if text.is_empty() {
             return Ok(());
         }
-        let (tx, ty) = transform_point(translate_x(start_matrix, layout.ink_end), 0.0, self.rise);
-        let (end_x, end_y) = transform_point(self.ctm, tx, ty);
+        let at_offset = |offset: f64| {
+            let (tx, ty) = transform_point(translate_x(start_matrix, offset), 0.0, self.rise);
+            transform_point(self.ctm, tx, ty)
+        };
+        let (end_x, end_y) = at_offset(layout.ink_end);
+        let first_end_x = at_offset(layout.first_ink_end.unwrap_or(layout.ink_end)).0;
+        let last_start_x = at_offset(layout.last_ink_start).0;
         let style = self.fonts.style(&font);
+        let drawn = |ch: Option<char>, start_x: f64, end_x: f64| {
+            ch.map(|ch| DrawnGlyph {
+                ch,
+                start_x,
+                end_x,
+                y,
+                size,
+                math: style.math,
+            })
+        };
+        if let Some(first) = drawn(text.chars().next(), x, first_end_x) {
+            if self.join_accent(first, &mut text) {
+                x = first_end_x;
+            }
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.last_glyph = drawn(text.chars().next_back(), last_start_x, end_x);
         let seq = self.span_seq;
         self.span_seq += 1;
         self.spans.push(TextSpanOut {
@@ -822,6 +910,32 @@ impl<'a> Interpreter<'a> {
             seq,
         });
         Ok(())
+    }
+
+    fn join_accent(&mut self, first: DrawnGlyph, text: &mut String) -> bool {
+        let (Some(previous), Some(before)) = (self.last_glyph.take(), self.spans.last_mut()) else {
+            return false;
+        };
+        if let Some(letter) = previous.as_accent_of(&first) {
+            before.text.pop();
+            before.end_x = previous.start_x;
+            if before.text.is_empty() {
+                self.spans.pop();
+            }
+            text.replace_range(..first.ch.len_utf8(), &letter);
+            return false;
+        }
+        let Some(letter) = first.as_accent_of(&previous) else {
+            return false;
+        };
+        before.text.pop();
+        before.text.push_str(&letter);
+        text.remove(0);
+        self.last_glyph = letter
+            .chars()
+            .next_back()
+            .map(|ch| DrawnGlyph { ch, ..previous });
+        true
     }
 
     fn lay_out_glyphs(&self, font: &str, glyphs: &[(u32, String)]) -> GlyphLayout {
@@ -858,7 +972,9 @@ impl<'a> Interpreter<'a> {
                 gap_after_previous = self.char_spacing >= WORD_GAP_EM * em;
             }
             if !glyph.is_empty() {
+                layout.last_ink_start = layout.advance;
                 layout.ink_end = layout.advance + width * scale;
+                layout.first_ink_end.get_or_insert(layout.ink_end);
             }
             layout.advance += (width + spacing) * scale;
         }
@@ -1020,6 +1136,105 @@ fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {
     let mut flags = keep.into_iter();
     spans.retain(|_| flags.next().unwrap_or(true));
 }
+
+fn join_drop_caps(spans: &mut Vec<TextSpanOut>) {
+    let Some(body) = body_size(spans) else {
+        return;
+    };
+    let letters: Vec<usize> = (0..spans.len())
+        .filter(|&index| {
+            let span = &spans[index];
+            !span.sideways
+                && span.size > body * DISPLAY_GLYPH_MIN_RATIO
+                && is_opening_letter(&span.text)
+        })
+        .take(MAX_DROP_CAPS)
+        .collect();
+    for letter in letters {
+        let beside = lines_beside_drop_cap(spans, letter, body);
+        let [first, others @ ..] = beside.as_slice() else {
+            continue;
+        };
+        let left = spans[letter].x;
+        let others_start = others
+            .iter()
+            .map(|&line| spans[line].x)
+            .fold(f64::INFINITY, f64::min);
+        let text = std::mem::take(&mut spans[letter].text);
+        let opening = &mut spans[*first];
+        let is_a_word = opening.x - others_start >= opening.size * WORD_GAP_EM;
+        let space = if is_a_word { " " } else { "" };
+        opening.text = format!("{}{space}{}", text.trim(), opening.text);
+        for line in beside {
+            spans[line].x = left;
+        }
+    }
+    spans.retain(|span| !span.text.is_empty());
+}
+
+fn is_opening_letter(text: &str) -> bool {
+    let mut chars = text
+        .trim()
+        .trim_start_matches([
+            '"', '\'', '\u{201c}', '\u{2018}', '\u{ab}', '\u{bf}', '\u{a1}',
+        ])
+        .chars();
+    chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
+}
+
+fn lines_beside_drop_cap(spans: &[TextSpanOut], letter: usize, body: f64) -> Vec<usize> {
+    let cap = &spans[letter];
+    let edge = span_end(cap);
+    let mut touching: Vec<usize> = (0..spans.len())
+        .filter(|&index| {
+            let line = &spans[index];
+            let gap = (line.x - edge) / line.size;
+            !line.sideways
+                && visible_chars(line) > 0
+                && line.size >= body * DROP_CAP_LINE_MIN_BODY
+                && cap.size > line.size * DISPLAY_GLYPH_MIN_RATIO
+                && line.y >= cap.y - line.size * SAME_BASELINE_EM
+                && line.y <= cap.y + cap.size
+                && (-SCRIPT_MAX_GAP_EM..=DROP_CAP_MAX_GAP_EM).contains(&gap)
+        })
+        .collect();
+    touching.sort_by(|&a, &b| compare_f64_asc(spans[a].x, spans[b].x));
+    let mut lines: Vec<usize> = Vec::new();
+    for index in touching {
+        let line = &spans[index];
+        let starts_a_line = lines
+            .iter()
+            .all(|&other| (spans[other].y - line.y).abs() > line.size * SAME_BASELINE_EM);
+        if starts_a_line {
+            lines.push(index);
+        }
+    }
+    lines.sort_by(|&a, &b| compare_f64_desc(spans[a].y, spans[b].y));
+    let [first, second, ..] = lines.as_slice() else {
+        return Vec::new();
+    };
+    let (first, size) = (&spans[*first], spans[*second].size);
+    let top = |span: &TextSpanOut| span.y + span.size * CAP_HEIGHT_EM;
+    let level = (top(cap) - top(first)).abs() <= size * DROP_CAP_TOP_TOLERANCE_EM;
+    let goes_on_below = spans.iter().any(|below| {
+        (below.size - size).abs() <= size * DROP_CAP_SIZE_TOLERANCE
+            && (0.5..=DROP_CAP_MAX_PITCH_EM).contains(&((cap.y - below.y) / size))
+            && (cap.x - size..=first.x + size).contains(&below.x)
+    });
+    if level && goes_on_below {
+        lines
+    } else {
+        Vec::new()
+    }
+}
+
+const MAX_DROP_CAPS: usize = 256;
+const DROP_CAP_LINE_MIN_BODY: f64 = 0.7;
+const DROP_CAP_MAX_GAP_EM: f64 = 1.0;
+const DROP_CAP_TOP_TOLERANCE_EM: f64 = 0.6;
+const DROP_CAP_MAX_PITCH_EM: f64 = 3.0;
+const DROP_CAP_SIZE_TOLERANCE: f64 = 0.15;
+const CAP_HEIGHT_EM: f64 = 0.7;
 
 const OVERPRINT_TOLERANCE_EM: f64 = 0.2;
 const OVERPRINT_SIZE_TOLERANCE: f64 = 0.05;
@@ -1333,7 +1548,7 @@ fn spans_to_blocks(
         tags: mcid_order,
         ..BlockBuilder::default()
     };
-    push_flow(&mut builder, &lines, &staggered, 0);
+    push_flow(&mut builder, &lines, &staggered, PAGE_COLUMNS, 0);
     builder.flush();
     let flow_blocks = builder.blocks.len();
     for span in spans.iter().filter(|span| in_margin(span)).chain(ornaments) {
@@ -1351,16 +1566,17 @@ fn push_flow(
     builder: &mut BlockBuilder,
     lines: &[(f64, Vec<&TextSpanOut>)],
     staggered: &[Option<f64>],
+    rules: ColumnRules,
     depth: usize,
 ) {
-    let runs = match depth {
-        0 => column_runs(lines, staggered, false),
-        nested if nested <= MAX_INDEX_COLUMN_DEPTH => column_runs(lines, staggered, true)
-            .into_iter()
-            .filter(|run| run.index)
-            .collect(),
-        _ => Vec::new(),
+    let mut runs = if depth <= MAX_NESTED_COLUMN_DEPTH {
+        column_runs(lines, staggered, rules)
+    } else {
+        Vec::new()
     };
+    if rules.inside_index {
+        runs.retain(|run| run.index);
+    }
     let mut runs = runs.into_iter().peekable();
     let mut entry = String::new();
     let mut index = 0;
@@ -1369,7 +1585,11 @@ fn push_flow(
             builder.flush();
             entry.clear();
             let outer = std::mem::replace(&mut builder.index_entries, run.index);
-            let inner_depth = if run.index { depth + 1 } else { usize::MAX };
+            let inner_rules = if run.index {
+                INDEX_COLUMNS
+            } else {
+                NESTED_COLUMNS
+            };
             for left in [true, false] {
                 let side: Vec<(f64, Vec<&TextSpanOut>)> = lines[run.start..run.end]
                     .iter()
@@ -1384,7 +1604,13 @@ fn push_flow(
                     })
                     .filter(|(_, part)| !part.is_empty())
                     .collect();
-                push_flow(builder, &side, &vec![None; side.len()], inner_depth);
+                push_flow(
+                    builder,
+                    &side,
+                    &vec![None; side.len()],
+                    inner_rules,
+                    depth + 1,
+                );
                 builder.flush();
             }
             builder.index_entries = outer;
@@ -1415,8 +1641,27 @@ fn push_flow(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ColumnRules {
+    inside_index: bool,
+    min_gutter_em: f64,
+}
+
+const PAGE_COLUMNS: ColumnRules = ColumnRules {
+    inside_index: false,
+    min_gutter_em: GUTTER_MIN_EM,
+};
+const NESTED_COLUMNS: ColumnRules = ColumnRules {
+    inside_index: false,
+    min_gutter_em: NESTED_GUTTER_MIN_EM,
+};
+const INDEX_COLUMNS: ColumnRules = ColumnRules {
+    inside_index: true,
+    min_gutter_em: GUTTER_MIN_EM,
+};
 const GUTTER_MIN_EM: f64 = 0.4;
-const MAX_INDEX_COLUMN_DEPTH: usize = 2;
+const NESTED_GUTTER_MIN_EM: f64 = 1.0;
+const MAX_NESTED_COLUMN_DEPTH: usize = 2;
 const INDEX_REFERENCED_SHARE: (usize, usize) = (3, 5);
 const INSIDE_INDEX_REFERENCED_SHARE: (usize, usize) = (1, 2);
 const SAME_BASELINE_EM: f64 = 0.35;
@@ -1447,7 +1692,7 @@ fn baseline_of(part: &[&TextSpanOut], y: f64) -> f64 {
 fn column_runs(
     lines: &[(f64, Vec<&TextSpanOut>)],
     staggered: &[Option<f64>],
-    inside_index: bool,
+    rules: ColumnRules,
 ) -> Vec<ColumnRun> {
     let mut runs: Vec<ColumnRun> = Vec::new();
     let mut index = 0;
@@ -1455,10 +1700,10 @@ fn column_runs(
     while index < lines.len() {
         let here = match next_run.take() {
             Some((at, run)) if at == index => run,
-            _ => detect_column_run(lines, staggered, index, inside_index),
+            _ => detect_column_run(lines, staggered, index, rules),
         };
         let run = here.or_else(|| {
-            let below = detect_column_run(lines, staggered, index + 1, inside_index);
+            let below = detect_column_run(lines, staggered, index + 1, rules);
             let joined = below
                 .as_ref()
                 .and_then(|run| run.with_line_above(&lines[index].1));
@@ -1715,12 +1960,12 @@ fn detect_column_run(
     lines: &[(f64, Vec<&TextSpanOut>)],
     staggered: &[Option<f64>],
     start: usize,
-    inside_index: bool,
+    rules: ColumnRules,
 ) -> Option<ColumnRun> {
     let spans = &lines.get(start)?.1;
     let size = dominant_line_style(spans).size;
     let offset = staggered.get(start).is_some_and(Option::is_some);
-    gaps_between_spans(spans, size * GUTTER_MIN_EM).find_map(|(split, band)| {
+    gaps_between_spans(spans, size * rules.min_gutter_em).find_map(|(split, band)| {
         let (left, right) = spans.split_at(split);
         let index_only = if is_prose_split(spans, split, size, offset) {
             false
@@ -1731,15 +1976,7 @@ fn detect_column_run(
         } else {
             return None;
         };
-        grow_column_run(
-            lines,
-            staggered,
-            start,
-            band,
-            size,
-            index_only,
-            inside_index,
-        )
+        grow_column_run(lines, staggered, start, band, size, index_only, rules)
     })
 }
 
@@ -1788,7 +2025,7 @@ fn grow_column_run(
     mut band: Band,
     size: f64,
     index_only: bool,
-    inside_index: bool,
+    rules: ColumnRules,
 ) -> Option<ColumnRun> {
     let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut parts: Vec<(&[&TextSpanOut], &[&TextSpanOut])> = Vec::new();
@@ -1810,7 +2047,7 @@ fn grow_column_run(
                 .first()
                 .map_or(band.right, |span| span.x.min(band.right)),
         };
-        if narrowed.width() < size * GUTTER_MIN_EM {
+        if narrowed.width() < size * rules.min_gutter_em {
             break;
         }
         band = narrowed;
@@ -1866,8 +2103,8 @@ fn grow_column_run(
     let index_columns = width > 0.0
         && band.left - x_min >= width * 0.25
         && x_max - band.right >= width * 0.25
-        && reads_as_index(&left_lines, size, inside_index)
-        && reads_as_index(&right_lines, size, inside_index);
+        && reads_as_index(&left_lines, size, rules.inside_index)
+        && reads_as_index(&right_lines, size, rules.inside_index);
     let accepted = if index_only {
         index_columns
     } else {
@@ -2569,4 +2806,11 @@ fn transform_point(ctm: [f64; 6], x: f64, y: f64) -> (f64, f64) {
         ctm[0] * x + ctm[2] * y + ctm[4],
         ctm[1] * x + ctm[3] * y + ctm[5],
     )
+}
+
+fn is_private_use_only(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch))
 }

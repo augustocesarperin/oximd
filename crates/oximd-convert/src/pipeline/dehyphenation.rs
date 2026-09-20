@@ -6,16 +6,19 @@ use oximd_core::{
 
 const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{AD}'];
 const SOFT_HYPHEN: char = '\u{AD}';
+const TIED_PRONOUNS: [&str; 7] = ["se", "lo", "la", "los", "las", "lhe", "lhes"];
+const MIN_TIED_PRONOUNS: usize = 3;
 
 #[derive(Default)]
-struct Vocabulary {
+pub(super) struct Vocabulary {
     words: HashSet<String>,
     compounds: HashSet<String>,
     compound_parts: HashSet<String>,
+    tied_pronouns: HashSet<String>,
 }
 
 impl Vocabulary {
-    fn of(pages: &[StructuredPageRecord]) -> Self {
+    pub(super) fn of(pages: &[StructuredPageRecord]) -> Self {
         let mut vocabulary = Self::default();
         let mut after_break = false;
         for block in pages.iter().flatten().filter(|block| holds_words(block)) {
@@ -54,13 +57,18 @@ impl Vocabulary {
         if parts.len() < 2 || !all_words {
             return;
         }
+        if let [verb, pronoun] = parts.as_slice() {
+            if TIED_PRONOUNS.contains(&pronoun.as_str()) && verb.chars().count() >= 2 {
+                self.tied_pronouns.insert(format!("{verb}-{pronoun}"));
+            }
+        }
         for pair in parts.windows(2) {
             self.compounds.insert(format!("{}-{}", pair[0], pair[1]));
         }
         self.compound_parts.extend(parts);
     }
 
-    fn is_word(&self, word: &str) -> bool {
+    pub(super) fn is_word(&self, word: &str) -> bool {
         self.words.contains(word) || self.compound_parts.contains(word)
     }
 
@@ -94,7 +102,17 @@ impl Vocabulary {
         }
         let acronym = found.head.chars().count() >= 2 && found.head.chars().all(char::is_uppercase);
         let both_words = self.is_word(&head) && tail.chars().count() >= 3 && self.is_word(&tail);
-        acronym || (both_words && (found.chained || head.chars().count() >= 3))
+        acronym
+            || (both_words && (found.chained || head.chars().count() >= 3))
+            || self.ties_a_pronoun(&head, &tail)
+    }
+
+    fn ties_a_pronoun(&self, head: &str, tail: &str) -> bool {
+        let stressed_end = head.ends_with(['á', 'é', 'ê', 'í', 'ô']) && tail.starts_with('l');
+        let known_verb = head.chars().count() >= 3 && self.words.contains(head);
+        self.tied_pronouns.len() >= MIN_TIED_PRONOUNS
+            && TIED_PRONOUNS.contains(&tail)
+            && (stressed_end || known_verb)
     }
 }
 
@@ -542,6 +560,47 @@ mod tests {
                 paragraph(&["The proof is well-", "known and short."]),
             ])[1],
             "The proof is well-known\nand short."
+        );
+    }
+
+    #[test]
+    fn a_pronoun_tied_to_a_verb_keeps_its_hyphen_at_the_line_end() {
+        let text = joined_text(vec![
+            paragraph(&["O valor torna visível; usa-se aqui, lê-se ali e pode-se testar."]),
+            paragraph(&["Basta usá-lo, vê-la e movê-los."]),
+            paragraph(&[
+                "O programa torna-",
+                "se lento e isso vai ajudá-",
+                "lo quando a clas-",
+                "se e a tabe-",
+                "la forem grandes.",
+            ]),
+        ]);
+        assert_eq!(
+            text[2],
+            "O programa torna-se\nlento e isso vai ajudá-lo\nquando a classe\ne a tabela\nforem grandes."
+        );
+    }
+
+    #[test]
+    fn a_word_end_that_spells_an_article_is_still_joined() {
+        assert_eq!(
+            joined_text(vec![
+                paragraph(&["Plans of class-a, type-a and grade-o are what we ship."]),
+                paragraph(&["The are-", "as of the map are wide."]),
+            ])[1],
+            "The areas\nof the map are wide."
+        );
+    }
+
+    #[test]
+    fn an_english_word_that_ends_like_a_pronoun_is_still_joined() {
+        assert_eq!(
+            joined_text(vec![
+                paragraph(&["The ten rules apply to every verb."]),
+                paragraph(&["It is in the past ten-", "se and that is all."]),
+            ])[1],
+            "It is in the past tense\nand that is all."
         );
     }
 

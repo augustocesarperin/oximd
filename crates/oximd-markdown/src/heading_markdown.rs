@@ -1,3 +1,5 @@
+use oximd_core::{Division, opening_division};
+
 use crate::text_repair::tighten_punctuation_spacing;
 use crate::{
     LOOSE_NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_URLISH_RE, looks_numbered_heading,
@@ -83,9 +85,14 @@ pub(crate) fn split_leading_bold_heading(line: &str) -> Option<(String, &str)> {
 }
 
 pub(crate) fn is_promotable_bold_heading(title: &str) -> bool {
-    let chapter = title
-        .strip_prefix("Chapter ")
-        .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit()));
+    let chapter = chapter_label(title).is_some_and(|label| {
+        let mut words = label.split_whitespace();
+        let numbered = words
+            .next()
+            .is_some_and(|number| number.starts_with(|ch: char| ch.is_ascii_digit()));
+        let rest: Vec<&str> = words.collect();
+        numbered && (rest.is_empty() || rest.iter().any(|word| word.contains(char::is_alphabetic)))
+    });
     let titled_loose_number = looks_loose_numbered_heading(title)
         && title
             .split_whitespace()
@@ -96,9 +103,16 @@ pub(crate) fn is_promotable_bold_heading(title: &str) -> bool {
         && (chapter || looks_numbered_heading(title) || titled_loose_number)
 }
 
+fn chapter_label(title: &str) -> Option<&str> {
+    let (name, label) = title.split_once(' ')?;
+    (name.starts_with(char::is_uppercase) && opening_division(title) == Some(Division::Chapter))
+        .then_some(label)
+}
+
 pub(crate) fn inferred_markdown_heading_level(title: &str) -> usize {
-    let number = if let Some(rest) = title.strip_prefix("Chapter ") {
-        rest.split(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
+    let number = if let Some(label) = chapter_label(title) {
+        label
+            .split(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
             .find(|segment| !segment.is_empty())
             .unwrap_or_default()
     } else {

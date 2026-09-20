@@ -8,23 +8,22 @@ struct TextSpacingToken<'a> {
 }
 
 pub(super) fn build_page_text_spacing_audit(page: &[StructuredBlockRecord]) -> TextSpacingAudit {
-    let mut audit = TextSpacingAudit::default();
-
-    for block in page {
-        if should_skip_text_spacing_audit_block(block) {
-            continue;
-        }
-        for line in &block.lines {
-            let line_text = line.text.trim();
-            if line_text.is_empty() {
-                continue;
-            }
-            if should_skip_text_spacing_audit_line(line, line_text) {
-                continue;
-            }
-            audit.line_count += 1;
-            add_line_text_spacing_audit(&mut audit, line_text);
-        }
+    let lines: Vec<&str> = page
+        .iter()
+        .filter(|block| !should_skip_text_spacing_audit_block(block))
+        .flat_map(|block| &block.lines)
+        .filter_map(|line| {
+            let text = line.text.trim();
+            (!text.is_empty() && !should_skip_text_spacing_audit_line(line, text)).then_some(text)
+        })
+        .collect();
+    let english = reads_as_english(&lines);
+    let mut audit = TextSpacingAudit {
+        line_count: lines.len(),
+        ..TextSpacingAudit::default()
+    };
+    for line in lines {
+        add_line_text_spacing_audit(&mut audit, line, english);
     }
 
     if audit.boundary_count == 0 {
@@ -61,7 +60,30 @@ fn should_skip_text_spacing_audit_line(line: &StructuredLineRecord, line_text: &
         || looks_table_like_numeric_row(line_text)
 }
 
-fn add_line_text_spacing_audit(audit: &mut TextSpacingAudit, line_text: &str) {
+const COMMON_ENGLISH_WORDS: [&str; 11] = [
+    "and", "are", "for", "from", "is", "of", "that", "the", "this", "to", "with",
+];
+const ENGLISH_MIN_COMMON_SHARE: f64 = 0.0625;
+
+fn reads_as_english(lines: &[&str]) -> bool {
+    let words: Vec<&str> = lines
+        .iter()
+        .flat_map(|line| text_spacing_tokens(line))
+        .map(|token| token.text)
+        .filter(|word| word.chars().all(char::is_alphabetic))
+        .collect();
+    let common = words
+        .iter()
+        .filter(|word| {
+            COMMON_ENGLISH_WORDS
+                .iter()
+                .any(|common| word.eq_ignore_ascii_case(common))
+        })
+        .count();
+    common as f64 >= ENGLISH_MIN_COMMON_SHARE * words.len() as f64
+}
+
+fn add_line_text_spacing_audit(audit: &mut TextSpacingAudit, line_text: &str, english: bool) {
     let repaired_line_text = repair_spaced_apostrophe_suffixes(line_text);
     let repaired_line_text = repair_bare_apostrophe_suffixes(repaired_line_text.as_str());
     let line_text = repaired_line_text.as_str();
@@ -84,7 +106,7 @@ fn add_line_text_spacing_audit(audit: &mut TextSpacingAudit, line_text: &str) {
         let separator = &line_text[left.end..right.start];
         if separator.chars().any(char::is_whitespace) {
             audit.inserted_space_count += 1;
-            if suspicious_alpha_split_pair(left.text, right.text) {
+            if english && suspicious_alpha_split_pair(left.text, right.text) {
                 audit.suspicious_split_count += 1;
                 push_spacing_sample(audit, format!("split:'{} {}'", left.text, right.text));
             }

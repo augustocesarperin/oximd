@@ -1601,6 +1601,39 @@ fn dot_leader_contents_lines_are_left_out_of_chunks() {
 }
 
 #[test]
+fn a_row_of_dots_inside_a_paragraph_does_not_hide_it_from_the_chunks() {
+    for text in [
+        "The scale runs from 7 .... 12 and every step doubles the load.",
+        "Pick a value from 7 .... 12",
+        "He paused.... then, in 1998, he left.",
+        "Enter the amount you paid for the home improvement . . . . . . . . 1. ______",
+    ] {
+        let chunks = chunks_of(
+            &document_of(vec![paragraph("p1-b1", 1, &["Body"], text)]),
+            &ChunkOptions::default(),
+        );
+        assert_eq!(chunks.len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn contents_entries_run_together_in_one_block_are_left_out_of_chunks() {
+    for text in [
+        "Preface ........ xi 1 Getting Started ........ 1 1.1 Installing the Tools ........ 4",
+        "Part II\nMemory . . . . . . . 120\nThreads . . . . . . . 161",
+        "........................ 23",
+        "Chapter 4……… 88",
+        "D case analysis. . . . .22 cell. . . . .422 data. . . . .83, 115 derived. . . . .19, 20",
+    ] {
+        let chunks = chunks_of(
+            &document_of(vec![paragraph("p1-b1", 1, &["Contents"], text)]),
+            &ChunkOptions::default(),
+        );
+        assert!(chunks.is_empty(), "{text}: {chunks:?}");
+    }
+}
+
+#[test]
 fn a_long_section_does_not_end_in_a_tiny_chunk() {
     let paragraph_text =
         "Measured words fill this paragraph to a steady size for packing. ".repeat(8);

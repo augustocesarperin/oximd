@@ -3246,6 +3246,18 @@ fn a_running_header_with_a_page_number_is_dropped_after_its_section_heading() {
 }
 
 #[test]
+fn a_chapter_label_in_any_language_is_a_heading_but_not_when_only_numbers_follow_it() {
+    for title in [
+        "Capítulo 3 Ponteiros",
+        "CAPÍTULO 5. FUNÇÕES",
+        "Chapter 4 \u{2014} Concurrency",
+    ] {
+        assert!(is_promotable_bold_heading(title), "{title}");
+    }
+    assert!(!is_promotable_bold_heading("CAPÍTULO 4. 4.1."));
+}
+
+#[test]
 fn a_numbered_bold_lead_becomes_a_heading_before_a_carried_over_sentence() {
     let promoted =
         heading_repair::promote_bold_heading_leads("**6.2. Hiring Plans** they had no plans yet.");
@@ -3267,5 +3279,107 @@ fn code_that_shows_a_fence_is_wrapped_in_a_longer_one() {
     assert!(
         finalized.ends_with("````\n\nAfter the listing."),
         "{finalized}"
+    );
+}
+
+#[test]
+fn text_moved_into_a_guessed_code_block_loses_its_markdown_escapes() {
+    let code = [
+        "#include <stdio.h>",
+        "int main(void) {",
+        "    int total = a * b;",
+        "    printf(\"%d\\n\", total);",
+        "    return re.match(\"a\\{2,3\\}\", text);",
+        "}",
+    ];
+    let escaped: Vec<String> = code
+        .iter()
+        .map(|line| crate::text_repair::escape_markdown_text(line))
+        .collect();
+    let fenced = crate::code_fences::fence_code_blocks(&escaped.join("\n"));
+    assert!(fenced.contains(&code.join("\n")), "{fenced}");
+}
+
+fn emphasized(runs: &[(&str, bool, bool)]) -> String {
+    let spans = runs
+        .iter()
+        .map(|&(text, bold, italic)| StructuredSpanRecord {
+            text: text.to_string(),
+            size: 10.0,
+            bold,
+            italic,
+            is_monospace: false,
+            is_math: false,
+            bbox: None,
+        })
+        .collect();
+    render_structured_line_record(&StructuredLineRecord {
+        text: runs.iter().map(|run| run.0).collect(),
+        spans,
+        math_kind: None,
+        math_tex: None,
+    })
+}
+
+#[test]
+fn a_style_that_changes_inside_a_word_or_path_is_nested() {
+    assert_eq!(
+        emphasized(&[
+            ("/api/v2/", false, true),
+            ("internal", true, true),
+            ("/users", false, true),
+            (" is open", false, false),
+        ]),
+        "*/api/v2/**internal**/users* is open"
+    );
+    assert_eq!(
+        emphasized(&[("goto", true, true), ("s", true, false)]),
+        "***goto*s**"
+    );
+    assert_eq!(
+        emphasized(&[
+            ("do", true, true),
+            ("-", true, false),
+            ("switch", true, true),
+            ("-", true, false),
+            ("if", true, true),
+        ]),
+        "***do*-*switch*-*if***"
+    );
+}
+
+#[test]
+fn punctuation_styled_alone_against_a_word_gets_no_marks() {
+    assert_eq!(
+        emphasized(&[
+            ("behind tunneling", false, false),
+            ("\u{2014}", true, false),
+            ("a key concept", false, false),
+        ]),
+        "behind tunneling\u{2014}a key concept"
+    );
+    assert_eq!(
+        emphasized(&[
+            ("Press ", false, false),
+            ("+", true, false),
+            (" to zoom", false, false),
+        ]),
+        "Press **+** to zoom"
+    );
+}
+
+#[test]
+fn styles_apart_by_a_space_or_with_nothing_in_common_keep_their_own_marks() {
+    assert_eq!(
+        emphasized(&[("Using ", true, false), ("goto", true, true)]),
+        "**Using** ***goto***"
+    );
+    assert_eq!(
+        emphasized(&[("Left", true, false), (": a diagram", false, false)]),
+        "**Left**: a diagram"
+    );
+    assert_eq!(
+        emphasized(&[("A", false, true), ("B", true, false)]),
+        "*A***B**"
     );
 }

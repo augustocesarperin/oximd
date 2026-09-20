@@ -16,6 +16,7 @@ const RUNNING_HEAD_SLOT_PAGE_SHARE: usize = 4;
 const RUNNING_HEAD_GAP_EM: f64 = 0.5;
 const PAGE_NUMBER_MAX_DIGITS: usize = 4;
 const NUMBERED_PAGES_MIN_SHARE: usize = 4;
+const PAGE_NUMBER_STEPS: [u64; 2] = [1, 2];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PageBand {
@@ -32,6 +33,7 @@ struct FurnitureCandidate {
     key: FurnitureKey,
     top: f64,
     size: f64,
+    numbers: Vec<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +107,7 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
         furniture_candidate(block, geometry)
     };
     let mut sightings: HashMap<FurnitureKey, Vec<(usize, f64, f64)>> = HashMap::new();
+    let mut numbers_seen: HashMap<FurnitureKey, Vec<Vec<u64>>> = HashMap::new();
     for (page_index, (page, geometry)) in pages.iter().zip(&geometries).enumerate() {
         let Some(geometry) = geometry else {
             continue;
@@ -113,9 +116,13 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
             .iter()
             .filter_map(|block| candidate_on(block, geometry, index_pages[page_index]))
         {
-            let seen = sightings.entry(candidate.key).or_default();
+            let seen = sightings.entry(candidate.key.clone()).or_default();
             if seen.last().map(|sighting| sighting.0) != Some(page_index) {
                 seen.push((page_index, candidate.top, candidate.size));
+                numbers_seen
+                    .entry(candidate.key)
+                    .or_default()
+                    .push(candidate.numbers);
             }
         }
     }
@@ -126,6 +133,10 @@ pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -
     let furniture: HashMap<FurnitureKey, FurnitureReach> = sightings
         .into_iter()
         .filter_map(|(key, seen)| {
+            let numbers = numbers_seen.remove(&key).unwrap_or_default();
+            if is_numbered_series(&seen, &numbers) {
+                return None;
+            }
             match key.0 {
                 PageBand::Body => {
                     return (seen.len() >= body_repeats)
@@ -485,6 +496,47 @@ fn furniture_candidate(
         key: (band, key),
         top: y0,
         size: block_max_size,
+        numbers: numbers_in(text),
+    })
+}
+
+fn numbers_in(text: &str) -> Vec<u64> {
+    text.split(|ch: char| !ch.is_ascii_digit())
+        .filter_map(|digits| digits.parse().ok())
+        .collect()
+}
+
+fn is_numbered_series(seen: &[(usize, f64, f64)], numbers: &[Vec<u64>]) -> bool {
+    let Some(width) = numbers.first().map(Vec::len) else {
+        return false;
+    };
+    if width == 0 || numbers.len() != seen.len() || numbers.iter().any(|row| row.len() != width) {
+        return false;
+    }
+    (0..width).all(|position| {
+        let values: Vec<u64> = numbers.iter().map(|row| row[position]).collect();
+        let distinct: HashSet<u64> = values.iter().copied().collect();
+        distinct.len() == values.len() && !follows_the_pages(seen, &values)
+    })
+}
+
+fn follows_the_pages(seen: &[(usize, f64, f64)], values: &[u64]) -> bool {
+    let steps: Vec<(u64, u64)> = seen
+        .windows(2)
+        .zip(values.windows(2))
+        .map(|(pages, values)| {
+            (
+                (pages[1].0 - pages[0].0) as u64,
+                values[1].wrapping_sub(values[0]),
+            )
+        })
+        .collect();
+    PAGE_NUMBER_STEPS.iter().any(|&step| {
+        let in_step = steps
+            .iter()
+            .filter(|&&(pages, numbers)| numbers == pages * step)
+            .count();
+        in_step * 4 >= steps.len() * 3
     })
 }
 
@@ -635,6 +687,95 @@ mod running_head_tests {
             .iter()
             .map(|page| page[0].semantic_role.as_deref() == Some("furniture"))
             .collect()
+    }
+
+    fn body_page() -> StructuredPageRecord {
+        page(line_block("", 40.0, 9.0, false)).split_off(1)
+    }
+
+    #[test]
+    fn a_numbered_title_on_neighbouring_pages_is_not_a_page_number() {
+        let chapter_on = |page: usize| match page {
+            8 => Some(6),
+            19 => Some(14),
+            20 => Some(15),
+            _ => None,
+        };
+        let mut pages: Vec<StructuredPageRecord> = (0..24)
+            .map(|number| {
+                let mut page = body_page();
+                if let Some(chapter) = chapter_on(number) {
+                    let title = format!(
+                        "Chapter {chapter} | Quotes From Pages {}-{}",
+                        35 * chapter,
+                        35 * chapter + 29
+                    );
+                    page.push(line_block(&title, 760.0, 10.0, false));
+                }
+                page
+            })
+            .collect();
+
+        mark_repeated_page_furniture(&mut pages);
+
+        let marked: Vec<bool> = pages
+            .iter()
+            .flatten()
+            .filter(|block| block.text.starts_with("Chapter"))
+            .map(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .collect();
+        assert_eq!(marked, [false; 3]);
+    }
+
+    #[test]
+    fn titles_numbered_one_after_another_at_the_top_of_pages_are_not_furniture() {
+        let mut pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|number| {
+                let mut page = body_page();
+                if number % 4 == 0 {
+                    let chapter = number / 4 + 1;
+                    let title = format!(
+                        "Chapter {chapter} | Quotes From Pages {}-{}",
+                        37 * chapter,
+                        37 * chapter + 30
+                    );
+                    page.insert(0, line_block(&title, 40.0, 9.0, false));
+                }
+                page
+            })
+            .collect();
+
+        mark_repeated_page_furniture(&mut pages);
+
+        let titles: Vec<&StructuredBlockRecord> = pages
+            .iter()
+            .flatten()
+            .filter(|block| block.text.starts_with("Chapter"))
+            .collect();
+        assert_eq!(titles.len(), 10);
+        assert!(
+            titles
+                .iter()
+                .all(|block| block.semantic_role.as_deref() != Some("furniture"))
+        );
+    }
+
+    #[test]
+    fn a_running_head_that_carries_the_page_number_is_still_furniture() {
+        let mut pages: Vec<StructuredPageRecord> = (0..40)
+            .map(|number| {
+                page(line_block(
+                    &format!("raywenderlich.com {}", number + 3),
+                    40.0,
+                    9.0,
+                    false,
+                ))
+            })
+            .collect();
+
+        mark_repeated_page_furniture(&mut pages);
+
+        assert!(roles(&pages).iter().all(|marked| *marked));
     }
 
     #[test]

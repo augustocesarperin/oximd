@@ -533,25 +533,50 @@ fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
             .as_ref()
             .is_none_or(|table| table.grid.is_empty());
     let contents_line =
-        block.kind != BlockKind::Code && looks_like_dot_leader_toc(block.text.trim());
+        block.kind != BlockKind::Code && reads_as_contents_entries(block.text.trim());
     furniture || empty || contents_line
 }
 
 const MIN_LEADER_DOTS: usize = 4;
+const MIN_LEADER_DOTS_AFTER_A_NUMBER: usize = 6;
+const MAX_WORDS_PER_CONTENTS_ENTRY: usize = 14;
+const MIN_ENTRIES_RUN_TOGETHER: usize = 3;
 
-fn looks_like_dot_leader_toc(text: &str) -> bool {
-    let mut run = 0;
-    let mut longest = 0;
-    for ch in text.chars() {
-        match ch {
-            '.' => run += 1,
-            '\u{2026}' => run += 3,
-            ' ' | '\u{a0}' => {}
-            _ => run = 0,
+static LEADER_TO_PAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)((?:[.\x{2026}][ \x{a0}]*){2,})(?:\d{1,4}|[ivxlc]{1,7})\b([ \x{a0}]*$)?")
+        .expect("valid contents leader regex")
+});
+
+fn reads_as_contents_entries(text: &str) -> bool {
+    let mut entries = 0;
+    let mut ends_a_line = false;
+    for found in LEADER_TO_PAGE_RE.captures_iter(text) {
+        let leader = &found[1];
+        let dots: usize = leader
+            .chars()
+            .map(|ch| match ch {
+                '.' => 1,
+                '\u{2026}' => 3,
+                _ => 0,
+            })
+            .sum();
+        let before = text[..found.get(1).map_or(0, |leader| leader.start())].trim_end();
+        let needed = if before.ends_with(|ch: char| ch.is_ascii_digit()) {
+            MIN_LEADER_DOTS_AFTER_A_NUMBER
+        } else {
+            MIN_LEADER_DOTS
+        };
+        if dots >= needed {
+            entries += 1;
+            ends_a_line |= found.get(2).is_some();
         }
-        longest = longest.max(run);
     }
-    longest >= MIN_LEADER_DOTS && text.chars().any(|ch| ch.is_ascii_digit())
+    let words = text
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .count();
+    (ends_a_line || entries >= MIN_ENTRIES_RUN_TOGETHER)
+        && words <= entries * MAX_WORDS_PER_CONTENTS_ENTRY
 }
 
 fn build_chunk_full_text(heading_path: &[String], text: &str) -> String {

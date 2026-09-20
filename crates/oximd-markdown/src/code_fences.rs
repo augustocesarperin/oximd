@@ -5,6 +5,7 @@ use super::code_detection::{
     looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
 };
 use super::markdown_cleanup::{reads_as_prose, starts_display_formula};
+use super::text_repair::unescape_markdown_text;
 use super::{
     CODE_OPERATOR_RE, CODE_PROMPT_RE, CodeFences, FenceLine, INDEX_PAGE_REF_RE, backtick_run,
     closing_fence, code_fence_open, parse_markdown_heading_line, strip_markdown_probe_chars,
@@ -161,13 +162,14 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
             if kind == FenceLine::Opening
                 && buffer_can_prefix_following_fence(&buf, code_lines, structural_lines)
             {
+                let code: Vec<String> = buf.drain(..).map(|line| unescape_code(&line)).collect();
                 let open = if trimmed.trim() == "```" {
-                    code_fence_open(buf.as_slice())
+                    code_fence_open(&code)
                 } else {
                     line.to_string()
                 };
                 out.push(open);
-                out.append(&mut buf);
+                out.extend(code);
                 code_lines = 0;
                 strong_lines = 0;
                 structural_lines = 0;
@@ -235,7 +237,8 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
 }
 
 fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {
-    let open = code_fence_open(buf.as_slice());
+    let code: Vec<String> = buf.iter().map(|line| unescape_code(line)).collect();
+    let open = code_fence_open(&code);
     if open.trim() == "```" && short_fenced_body_looks_like_prose(buf.as_slice()) {
         out.append(buf);
         return;
@@ -244,13 +247,31 @@ fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {
     if let Some(split) =
         split_mixed_fenced_code_and_prose(&Some(open.clone()), buf.as_slice(), &close)
     {
-        out.extend(split);
+        let mut fences = CodeFences::default();
+        out.extend(split.into_iter().map(|line| match fences.classify(&line) {
+            FenceLine::Code => unescape_code(&line),
+            _ => line,
+        }));
         buf.clear();
         return;
     }
     out.push(open);
-    out.append(buf);
+    out.extend(code);
     out.push(close);
+    buf.clear();
+}
+
+fn unescape_code(line: &str) -> String {
+    let body = line.trim_start();
+    let opens_block = body
+        .strip_prefix('\\')
+        .filter(|rest| rest.starts_with(['#', '>', '-', '+', '*', '~', '`']));
+    match opens_block {
+        Some(rest) => {
+            unescape_markdown_text(&format!("{}{rest}", &line[..line.len() - body.len()]))
+        }
+        None => unescape_markdown_text(line),
+    }
 }
 
 pub(crate) fn escape_block_start(line: &str) -> String {

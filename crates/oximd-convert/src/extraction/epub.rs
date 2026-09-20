@@ -6,6 +6,7 @@ use std::path::Path;
 use epub::doc::{EpubDoc, NavPoint};
 use oximd_core::Error;
 
+use super::charset::decode_markup;
 use super::css::Stylesheet;
 use super::dom;
 use super::html::{self, Assets, Notes, Page};
@@ -203,8 +204,8 @@ pub fn convert_epub_to_markdown(
 }
 
 fn parse_chapter<R: Read + Seek>(doc: &mut EpubDoc<R>, id: &str) -> Option<dom::Dom> {
-    doc.get_resource_str(id)
-        .map(|(content, _)| dom::parse(&content, true))
+    doc.get_resource(id)
+        .map(|(content, _)| dom::parse(&decode_markup(&content), true))
 }
 
 fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> (Option<String>, String) {
@@ -233,7 +234,8 @@ fn book_style<R: Read + Seek>(doc: &mut EpubDoc<R>) -> Stylesheet {
     sheets.sort();
     let sources: Vec<String> = sheets
         .iter()
-        .filter_map(|(_, id)| doc.get_resource_str(id).map(|(text, _)| text))
+        .filter_map(|(_, id)| doc.get_resource(id))
+        .map(|(sheet, _)| decode_markup(&sheet).into_owned())
         .collect();
     Stylesheet::parse(sources.iter().map(String::as_str))
 }
@@ -292,6 +294,14 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn write_epub(path: &Path, chapters: &[(&str, &str)]) {
+        write_encoded_epub(path, chapters, |text| text.as_bytes().to_vec());
+    }
+
+    fn write_encoded_epub(
+        path: &Path,
+        chapters: &[(&str, &str)],
+        encode: impl Fn(&str) -> Vec<u8>,
+    ) {
         let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
         let stored =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -317,7 +327,10 @@ mod tests {
             .unwrap();
         for (i, (title, body)) in chapters.iter().enumerate() {
             zip.start_file(format!("OEBPS/c{i}.xhtml"), stored).unwrap();
-            write!(zip, r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{title}</title><link rel="stylesheet" href="book.css"/></head><body><h1>{title}</h1>{body}</body></html>"#).unwrap();
+            let page = format!(
+                r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>{title}</title><link rel="stylesheet" href="book.css"/></head><body><h1>{title}</h1>{body}</body></html>"#
+            );
+            zip.write_all(&encode(&page)).unwrap();
         }
         zip.finish().unwrap();
     }
@@ -351,6 +364,24 @@ mod tests {
             md,
             "# Sample Book\n\n# Chapter One\n\nOpening words[^1].\n- first point\n- second point\n\n# Chapter Two\n\nUse `cargo build` here.\n\n```\nlet x = 1;\nlet y = 2;\n```\n\n| Name | Qty |\n| --- | --- |\n| Apple | 3 |\n\n[^1]: The note."
         );
+    }
+
+    #[test]
+    fn chapters_stored_in_utf16_are_not_lost() {
+        let dir = std::env::temp_dir().join(format!("tp_epub_utf16_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("wide.epub");
+        write_encoded_epub(&book, &[("Capítulo Um", "<p>Começo.</p>")], |text| {
+            let marked = format!("\u{feff}{text}");
+            marked.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        });
+        let md = convert_epub_to_markdown(
+            book.to_str().unwrap(),
+            dir.join("wide.md").to_str().unwrap(),
+            false,
+        );
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(md.unwrap(), "# Sample Book\n\n# Capítulo Um\n\nComeço.");
     }
 
     #[test]

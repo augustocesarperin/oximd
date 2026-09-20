@@ -570,7 +570,6 @@ fn transform_stage_keeps_numeric_units_in_positioned_table_fixture() {
     let transformed = oximd_transform::transform_document(
         &extracted,
         &oximd_transform::TransformOptions {
-            strip_drop_caps: true,
             wide_edge_bands: false,
             remove_running_edges: true,
         },

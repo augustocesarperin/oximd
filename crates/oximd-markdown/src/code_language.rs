@@ -374,7 +374,18 @@ struct LanguageScores([u32; LANGUAGES.len()]);
 impl LanguageScores {
     fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
         let mut scores = [0u32; LANGUAGES.len()];
-        for line in lines.into_iter().filter(|line| !line.trim().is_empty()) {
+        let mut lines = lines
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .peekable();
+        if lines
+            .peek()
+            .is_some_and(|line| opens_with_a_shell_prompt(line))
+        {
+            scores[Shell as usize] = CONFIDENT_SCORE + CONFIDENT_MARGIN;
+            return Self(scores);
+        }
+        for line in lines {
             for index in RULE_SET.matches(line.as_bytes()).iter() {
                 let rule = &RULES[index];
                 for &language in rule.languages {
@@ -432,6 +443,13 @@ impl LanguageScores {
         }
         (best >= CONFIDENT_SCORE && best > runner_up).then_some(language)
     }
+}
+
+fn opens_with_a_shell_prompt(line: &str) -> bool {
+    line.trim_start_matches(|ch: char| ch.is_whitespace() || !ch.is_ascii())
+        .strip_prefix("$ ")
+        .and_then(|command| command.trim_start().chars().next())
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || matches!(ch, '.' | '/' | '~' | '_'))
 }
 
 pub(crate) fn detect_code_language<'a>(
@@ -539,6 +557,20 @@ mod tests {
             Some("toml")
         );
         assert_eq!(detect("SELECT name FROM users WHERE id = 1;"), Some("sql"));
+    }
+
+    #[test]
+    fn a_block_that_opens_with_a_shell_prompt_is_a_shell_session() {
+        for session in [
+            "$ wfuzz -z list,GET-HEAD-POST -X FUZZ http://testsite.com/api/\nv2/account",
+            "$ go list -json hash\n{\n    \"Dir\": \"/home/go/src/hash\",\n    \"Name\": \"hash\"\n}",
+            "\u{2776} $ ./run --fast\nlet x = 1;\nfn main() {}",
+        ] {
+            assert_eq!(detect(session), Some("bash"), "{session}");
+        }
+        let book = "```\nfn main() {\n    println!(\"hi\");\n}\n```\n\n".repeat(MIN_PRIOR_BLOCKS)
+            + "```\n$ rustup override set nightly\n```";
+        assert!(label_code_fences(&book).ends_with("```bash\n$ rustup override set nightly\n```"));
     }
 
     #[test]

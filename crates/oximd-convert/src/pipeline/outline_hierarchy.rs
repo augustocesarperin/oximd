@@ -51,6 +51,93 @@ fn is_ordinal(word: &str) -> bool {
     digits || roman || letter
 }
 
+pub(super) fn join_labels_to_outline_titles(
+    pages: &mut [StructuredPageRecord],
+    outline: &[PdfOutlineEntry],
+) -> usize {
+    let mut joined = 0;
+    for entry in outline {
+        let Some(page) = entry
+            .page
+            .and_then(|page| page.checked_sub(1))
+            .and_then(|index| pages.get_mut(index))
+        else {
+            continue;
+        };
+        let Some((label, separator)) = label_of_title(&entry.title) else {
+            continue;
+        };
+        let label_key = heading_key(label);
+        let whole = heading_key(&entry.title);
+        let Some(title_key) = whole.strip_prefix(&label_key).filter(|key| !key.is_empty()) else {
+            continue;
+        };
+        let Some(at) = page.windows(2).position(|pair| {
+            pair.iter().all(may_be_part_of_a_title)
+                && heading_key(&pair[0].text) == label_key
+                && heading_key(&pair[1].text) == title_key
+        }) else {
+            continue;
+        };
+        let title = page.remove(at + 1);
+        append_title(&mut page[at], title, separator);
+        for (index, block) in page.iter_mut().enumerate() {
+            block.index = index;
+        }
+        joined += 1;
+    }
+    joined
+}
+
+fn label_of_title(title: &str) -> Option<(&str, &str)> {
+    let title = title.trim();
+    let is_label = |label: &str| {
+        let words: Vec<&str> = label.split_whitespace().collect();
+        words.len() <= MAX_LABEL_WORDS && words.last().is_some_and(|word| is_ordinal(word))
+    };
+    let punctuated = [". ", ": "]
+        .iter()
+        .filter_map(|separator| title.find(separator))
+        .min()
+        .map(|end| (&title[..end], &title[end..=end]));
+    let spaced = title
+        .match_indices(char::is_whitespace)
+        .nth(1)
+        .map(|(end, _)| (&title[..end], ""));
+    [punctuated, spaced]
+        .into_iter()
+        .flatten()
+        .find(|(label, _)| is_label(label))
+}
+
+fn may_be_part_of_a_title(block: &StructuredBlockRecord) -> bool {
+    block.table_grid.is_none()
+        && block.semantic_role.is_none()
+        && block.raw_lines.len() <= MAX_TITLE_LINES
+}
+
+fn append_title(label: &mut StructuredBlockRecord, title: StructuredBlockRecord, separator: &str) {
+    if !label.text.trim_end().ends_with(separator) {
+        if let Some(line) = label.raw_lines.last_mut() {
+            line.push_str(separator);
+        }
+        if let Some(line) = label.lines.last_mut() {
+            line.text.push_str(separator);
+            if let Some(span) = line.spans.last_mut() {
+                span.text.push_str(separator);
+            }
+        }
+    }
+    label.raw_lines.extend(title.raw_lines);
+    label.line_sizes.extend(title.line_sizes);
+    label.lines.extend(title.lines);
+    label.text = label.raw_lines.join("\n");
+    label.bbox = match (label.bbox, title.bbox) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        (a, b) => a.or(b),
+    };
+}
+
 pub(super) fn split_blocks_at_outline_titles(
     pages: &mut [StructuredPageRecord],
     outline: &[PdfOutlineEntry],
@@ -375,6 +462,63 @@ mod tests {
             heading_text: None,
             heading_line_count: 0,
             heading_source: None,
+        }
+    }
+
+    #[test]
+    fn a_label_printed_beside_its_title_joins_it_when_the_bookmark_names_both() {
+        let mut label = block("Topic 2");
+        label.line_sizes = vec![9.0];
+        let mut pages = vec![vec![
+            block("The first topic ends here."),
+            label,
+            block("The Cat Ate My Source Code"),
+            block("One of the cornerstones of the philosophy is responsibility."),
+        ]];
+        let outline = [entry("Topic 2. The Cat Ate My Source Code", 2)];
+
+        assert_eq!(join_labels_to_outline_titles(&mut pages, &outline), 1);
+
+        let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "The first topic ends here.",
+                "Topic 2.\nThe Cat Ate My Source Code",
+                "One of the cornerstones of the philosophy is responsibility.",
+            ]
+        );
+        assert_eq!(pages[0][1].raw_lines.len(), 2);
+        assert_eq!(pages[0][1].line_sizes, [9.0, 10.0]);
+        let mut semantics = vec![vec![paragraph(), paragraph(), paragraph()]];
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert_eq!(
+            semantics[0][1].heading_text.as_deref(),
+            Some("Topic 2. The Cat Ate My Source Code")
+        );
+    }
+
+    #[test]
+    fn a_line_above_a_title_that_is_not_its_label_stays_apart() {
+        let blocks = || {
+            vec![vec![
+                block("Case Study"),
+                block("Working with Feedback"),
+                block("Chapter 3"),
+                block("Sensing and Separation"),
+            ]]
+        };
+        for title in ["Working with Feedback", "Chapter 2: Sensing and Separation"] {
+            let mut pages = blocks();
+
+            assert_eq!(
+                join_labels_to_outline_titles(&mut pages, &[entry(title, 2)]),
+                0
+            );
+            assert_eq!(pages, blocks());
         }
     }
 

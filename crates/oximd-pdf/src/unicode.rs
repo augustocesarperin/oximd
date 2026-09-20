@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use lopdf::{Document, Object, ObjectId};
 
 use crate::standard_fonts::{StandardMetrics, standard_metrics};
+use crate::symbol_fonts::SymbolFont;
 
 const FALLBACK_WIDTH: f64 = 500.0;
 
@@ -25,6 +26,7 @@ struct Font {
     style: FontStyle,
     dingbats: bool,
     alphabet: Option<oximd_core::MathAlphabet>,
+    symbols: Option<SymbolFont>,
 }
 
 enum FontKind {
@@ -83,6 +85,12 @@ impl FontMaps {
         }
     }
 
+    pub(crate) fn draws_symbols(&self, font: &str) -> bool {
+        self.fonts
+            .get(font)
+            .is_some_and(|font| font.symbols.is_some())
+    }
+
     pub(crate) fn applies_word_spacing(&self, font: &str) -> bool {
         !matches!(self.fonts.get(font).map(|font| &font.kind),
             Some(FontKind::Composite { bytes_per_code, .. }) if *bytes_per_code != 1)
@@ -137,10 +145,18 @@ impl Font {
     }
 
     fn decoded_glyph(&self, code: u32, encoded: Option<char>) -> String {
-        if let Some(map) = &self.to_unicode {
-            if let Some(s) = map.lookup(code) {
-                return expand_ligatures(s);
-            }
+        if let Some(text) = self.to_unicode.as_ref().and_then(|map| map.lookup(code)) {
+            return match self
+                .symbols
+                .and_then(|font| font.char_for_mapped_text(&text))
+            {
+                Some(Some(drawn)) => drawn.to_string(),
+                Some(None) if self.dingbats => '\u{2022}'.to_string(),
+                _ => expand_ligatures(text),
+            };
+        }
+        if let Some(drawn) = self.symbol_for_code(code, encoded) {
+            return drawn.to_string();
         }
         if self.dingbats {
             let marker = if encoded == Some(' ') {
@@ -154,6 +170,17 @@ impl Font {
             Some(ch) => expand_ligatures(ch.to_string()),
             None => '\u{FFFD}'.to_string(),
         }
+    }
+
+    fn symbol_for_code(&self, code: u32, encoded: Option<char>) -> Option<char> {
+        let font = self.symbols?;
+        if !matches!(self.kind, FontKind::Simple { .. }) {
+            return None;
+        }
+        let fallback = usize::try_from(code).ok().and_then(winansi_char);
+        (encoded.is_none() || encoded == fallback)
+            .then(|| font.char_for(code))
+            .flatten()
     }
 }
 
@@ -235,6 +262,11 @@ fn build_font(doc: &Document, dict: &lopdf::Dictionary) -> Font {
     };
     font.dingbats = is_dingbat_font(dict);
     font.alphabet = math_alphabet_of(dict);
+    font.symbols = dict
+        .get(b"BaseFont")
+        .ok()
+        .and_then(|name| name.as_name().ok())
+        .and_then(|name| SymbolFont::of_base_font(&String::from_utf8_lossy(name)));
     font
 }
 
@@ -290,6 +322,7 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         style,
         dingbats: false,
         alphabet: None,
+        symbols: None,
     }
 }
 
@@ -319,6 +352,7 @@ fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<
         style,
         dingbats: false,
         alphabet: None,
+        symbols: None,
     }
 }
 
@@ -1031,6 +1065,11 @@ fn control_whitespace(code: usize) -> Option<char> {
     matches!(code, 0x09 | 0x0A | 0x0D).then_some(' ')
 }
 
+fn winansi_char(code: usize) -> Option<char> {
+    static TABLE: OnceLock<[Option<char>; 256]> = OnceLock::new();
+    TABLE.get_or_init(winansi_base).get(code).copied().flatten()
+}
+
 fn winansi_base() -> [Option<char>; 256] {
     let mut t: [Option<char>; 256] = std::array::from_fn(control_whitespace);
     for b in 0x20u32..=0x7E {
@@ -1310,6 +1349,7 @@ mod tests {
             style: FontStyle::default(),
             dingbats,
             alphabet: None,
+            symbols: None,
         };
         let text = |font: &Font| -> String {
             font.glyphs(&[0, 0x7A])
@@ -1331,6 +1371,70 @@ mod tests {
     }
 
     #[test]
+    fn symbol_font_codes_mapped_to_private_use_read_as_what_the_font_draws() {
+        let font = |symbols, dingbats| Font {
+            kind: FontKind::Composite {
+                widths: HashMap::new(),
+                default_width: 1000.0,
+                bytes_per_code: 2,
+            },
+            to_unicode: Some(parse_cmap(
+                b"6 beginbfchar <0001> <F075> <0002> <F0B7> <0003> <F061> \
+                  <0004> <F0FC> <0005> <F0FA> <0006> <00A7> endbfchar",
+            )),
+            style: FontStyle::default(),
+            dingbats,
+            alphabet: None,
+            symbols,
+        };
+        let glyph = |font: &Font, code: u8| -> String {
+            font.glyphs(&[0, code])
+                .into_iter()
+                .map(|(_, g)| g)
+                .collect()
+        };
+        let wingdings_2 = font(Some(SymbolFont::Wingdings2), true);
+        assert_eq!(glyph(&wingdings_2, 1), "\u{2776}");
+        assert_eq!(glyph(&wingdings_2, 5), "\u{2022}");
+        let wingdings = font(Some(SymbolFont::Wingdings), true);
+        assert_eq!(glyph(&wingdings, 4), "\u{2713}");
+        assert_eq!(glyph(&wingdings, 6), "\u{25AA}");
+        let symbol = font(Some(SymbolFont::Symbol), false);
+        assert_eq!(glyph(&symbol, 2), "\u{2022}");
+        assert_eq!(glyph(&symbol, 3), "\u{3B1}");
+        assert_eq!(glyph(&symbol, 6), "\u{A7}");
+        let icons = font(None, false);
+        assert_eq!(glyph(&icons, 1), "\u{F075}");
+    }
+
+    #[test]
+    fn a_symbol_font_without_a_character_map_reads_its_codes_through_its_table() {
+        let font = |symbols, dingbats, encoding: Box<[Option<char>; 256]>| Font {
+            kind: FontKind::Simple {
+                encoding,
+                widths: HashMap::new(),
+                default_width: 1000.0,
+            },
+            to_unicode: None,
+            style: FontStyle::default(),
+            dingbats,
+            alphabet: None,
+            symbols,
+        };
+        let text = |font: &Font, raw: &[u8]| -> String {
+            font.glyphs(raw).into_iter().map(|(_, g)| g).collect()
+        };
+        let mut builtin = Box::new(winansi_base());
+        builtin[0x61] = Some('\u{3B1}');
+        let symbol = font(Some(SymbolFont::Symbol), false, builtin);
+        assert_eq!(text(&symbol, b"ab"), "\u{3B1}\u{3B2}");
+        let wingdings = font(Some(SymbolFont::Wingdings), true, Box::new(winansi_base()));
+        assert_eq!(text(&wingdings, b"\xFC \xFF"), "\u{2713} \u{2022}");
+        let plain = font(None, false, Box::new(winansi_base()));
+        assert_eq!(text(&plain, b"ab"), "ab");
+    }
+
+    #[test]
     fn letters_drawn_by_a_math_alphabet_font_are_its_unicode_letters() {
         let mut encoding = Box::new([None; 256]);
         encoding[b'R' as usize] = Some('R');
@@ -1345,6 +1449,7 @@ mod tests {
             style: FontStyle::default(),
             dingbats: false,
             alphabet,
+            symbols: None,
         };
         let text =
             |font: &Font| -> String { font.glyphs(b"Rx").into_iter().map(|(_, g)| g).collect() };

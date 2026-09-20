@@ -11,6 +11,7 @@ mod ruled_tables;
 mod standard_fonts;
 mod stream;
 mod structure;
+mod symbol_fonts;
 mod tables;
 mod unicode;
 

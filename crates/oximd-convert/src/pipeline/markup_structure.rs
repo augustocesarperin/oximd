@@ -1,9 +1,16 @@
 use oximd_core::{
-    BlockKind, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredMetadataOut,
-    StructuredPageOut, StructuredTableOut,
+    AuditSeverity, AuditWarning, BlockKind, DocumentAudit, PageAudit, PageClassifierSignals,
+    StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredMetadataOut,
+    StructuredPageOut, StructuredTableOut, compute_readiness_score,
 };
 
+use oximd_document::detect_encoding_issues;
+
+use super::audit::{audit_warning, calculate_page_confidence};
 use super::structured_output::build_document_outline_from_structured_pages;
+
+const LITTLE_TEXT_CHARS: usize = 200;
+const LITTLE_TEXT_CONFIDENCE: f64 = 0.60;
 
 #[derive(Debug, PartialEq)]
 enum Piece {
@@ -51,6 +58,7 @@ pub(super) fn structured_document_from_markdown(
         .map(|block| block.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
+    let audit = audit_markup_text(&text);
     let pages = vec![StructuredPageOut {
         page: 1,
         body_size: 0.0,
@@ -66,7 +74,7 @@ pub(super) fn structured_document_from_markdown(
             ocr_mode: "off".to_string(),
             ocr_backend: ocr_backend.to_string(),
             preview_only: false,
-            audit: None,
+            audit: Some(audit),
             document_routing: None,
             table_of_contents: build_document_outline_from_structured_pages(&pages),
             page_routing: Vec::new(),
@@ -74,6 +82,67 @@ pub(super) fn structured_document_from_markdown(
         },
         pages,
     }
+}
+
+fn audit_markup_text(text: &str) -> DocumentAudit {
+    let chars = text.chars().count();
+    let share = |matches: fn(char) -> bool| {
+        text.chars().filter(|&ch| matches(ch)).count() as f64 / chars.max(1) as f64
+    };
+    let whitespace_ratio = share(char::is_whitespace);
+    let suspicious_encoding = detect_encoding_issues(text);
+    let little_text = chars < LITTLE_TEXT_CHARS;
+    let mut confidence =
+        calculate_page_confidence(false, suspicious_encoding, false, 0.0, false, false, false);
+    if little_text {
+        confidence = confidence.min(LITTLE_TEXT_CONFIDENCE);
+    }
+    let mut warnings: Vec<AuditWarning> = Vec::new();
+    let mut recommendations = Vec::new();
+    if suspicious_encoding {
+        warnings.push(audit_warning(
+            "document_encoding",
+            AuditSeverity::Warning,
+            "Letters were lost: the text holds replacement or control characters.",
+            None,
+        ));
+        recommendations
+            .push("Save the source again as UTF-8 and convert it once more.".to_string());
+    }
+    if little_text {
+        warnings.push(audit_warning(
+            "document_little_text",
+            AuditSeverity::Warning,
+            "Almost no text was found; a page built by scripts saves without its content.",
+            None,
+        ));
+        recommendations
+            .push("Check that the saved file holds the text you see in the browser.".to_string());
+    }
+    let mut audit = DocumentAudit {
+        confidence,
+        pages_requiring_attention: if warnings.is_empty() { vec![] } else { vec![1] },
+        suspicious_encoding,
+        warnings,
+        recommendations,
+        pages: vec![PageAudit {
+            page: 1,
+            confidence,
+            text_chars: chars,
+            text_density: 0.0,
+            alpha_ratio: share(char::is_alphabetic) / (1.0 - whitespace_ratio).max(f64::EPSILON),
+            whitespace_ratio,
+            suspicious_encoding,
+            classifier: PageClassifierSignals {
+                replacement_char_ratio: share(|ch| ch == '\u{fffd}'),
+                ..PageClassifierSignals::default()
+            },
+            ..PageAudit::default()
+        }],
+        ..DocumentAudit::default()
+    };
+    audit.readiness_score = compute_readiness_score(&audit);
+    audit
 }
 
 fn block(
@@ -293,6 +362,49 @@ mod tests {
             vec![vec!["Op", "Blocks"], vec!["send", "yes"]]
         );
         assert_eq!(document.metadata.table_of_contents.len(), 3);
+    }
+
+    fn embed_gate_of(markdown: &str) -> serde_json::Value {
+        let document = structured_document_from_markdown(markdown, "quality", "auto");
+        let export = oximd_structured::export_structured_document(
+            &document,
+            &oximd_structured::ChunkOptions::default(),
+        )
+        .unwrap();
+        let chunks: serde_json::Value = serde_json::from_str(&export.chunks).unwrap();
+        chunks["embed_gate"].clone()
+    }
+
+    #[test]
+    fn a_readable_book_is_ready_to_embed() {
+        let gate = embed_gate_of(&BOOK.repeat(3));
+        assert_eq!(gate["ready_to_embed"], true, "{gate}");
+        assert_eq!(gate["refuse_to_embed"], false, "{gate}");
+        assert!(gate["reason_codes"].is_null(), "{gate}");
+    }
+
+    #[test]
+    fn a_page_with_lost_letters_or_almost_no_text_is_not_ready_to_embed() {
+        let damaged = "A programa\u{fffd}\u{fffd}o \u{e9} r\u{fffd}pida. ".repeat(20);
+        for markdown in [
+            damaged.as_str(),
+            "Please enable JavaScript to run this app.",
+        ] {
+            let gate = embed_gate_of(markdown);
+            assert_eq!(gate["ready_to_embed"], false, "{gate}");
+            assert_eq!(
+                gate["reason_codes"],
+                serde_json::json!(["below_ready_threshold"]),
+                "{gate}"
+            );
+        }
+        let warnings = |markdown| {
+            let document = structured_document_from_markdown(markdown, "quality", "auto");
+            let audit = document.metadata.audit.unwrap();
+            audit.warnings[0].code.clone()
+        };
+        assert_eq!(warnings(damaged.as_str()), "document_encoding");
+        assert_eq!(warnings("Enable JavaScript."), "document_little_text");
     }
 
     #[test]

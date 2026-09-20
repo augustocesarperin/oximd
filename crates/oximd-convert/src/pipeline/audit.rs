@@ -13,7 +13,7 @@ use oximd_core::{
 };
 use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
-fn audit_warning(
+pub(super) fn audit_warning(
     code: &str,
     severity: AuditSeverity,
     message: impl Into<String>,
@@ -205,7 +205,7 @@ fn is_trivial_decorative_page_text(text: &str) -> bool {
     alpha_chars == 0 && digit_chars == 0 && decorative_chars > 0
 }
 
-fn calculate_page_confidence(
+pub(super) fn calculate_page_confidence(
     needs_ocr: bool,
     suspicious_encoding: bool,
     suspicious_reading_order: bool,
@@ -375,20 +375,6 @@ pub(super) fn build_document_audit_records_with_images(
         flags.math = counts.math.saturating_mul(8) > total_pages;
         flags.ocr |= counts.ocr * 4 > total_pages;
     }
-    let low_confidence_page_count = page_audits
-        .iter()
-        .filter(|page| page.confidence < ATTENTION_CONFIDENCE)
-        .count();
-    let text_layer_untrusted_for_ai = document_text_layer_untrusted_for_ai(
-        total_pages,
-        confidence,
-        pages_requiring_attention.len(),
-        low_confidence_page_count,
-        counts.encoding,
-        counts.spacing,
-        counts.ocr,
-    );
-    flags.ocr |= text_layer_untrusted_for_ai;
     if front_matter_only_ocr_pages(page_audits.as_slice(), document_text_chars) {
         flags.ocr = false;
         let reliable_pages = page_audits
@@ -403,13 +389,15 @@ pub(super) fn build_document_audit_records_with_images(
                 / reliable_pages.len() as f64;
         }
     }
+    let text_layer_untrusted = text_layer_is_untrusted(page_audits.as_slice());
+    flags.ocr |= text_layer_untrusted;
     if total_pages >= 20 && flags.tables && counts.reading_order * 10 <= total_pages {
         flags.reading_order = false;
     }
     let native_text_unusable = !page_audits.is_empty() && document_text_chars < 800;
     let ocr_page_majority = !page_audits.is_empty() && counts.ocr * 2 >= total_pages;
     let needs_ocr =
-        flags.ocr && (native_text_unusable || ocr_page_majority || text_layer_untrusted_for_ai);
+        flags.ocr && (native_text_unusable || ocr_page_majority || text_layer_untrusted);
     let confidence = apply_document_risk_confidence_adjustments(
         confidence,
         total_pages,
@@ -418,12 +406,8 @@ pub(super) fn build_document_audit_records_with_images(
         &counts,
         !pages_requiring_attention.is_empty(),
     );
-    let (warnings, recommendations) = document_warnings(
-        flags,
-        text_layer_untrusted_for_ai,
-        needs_ocr,
-        counts.spacing,
-    );
+    let (warnings, recommendations) =
+        document_warnings(flags, text_layer_untrusted, needs_ocr, counts.spacing);
     let furniture_blocks = pages
         .iter()
         .flatten()
@@ -896,29 +880,14 @@ fn audit_metric_json_value(value: f64) -> serde_json::Value {
     serde_json::json!(rounded)
 }
 
-fn document_text_layer_untrusted_for_ai(
-    total_pages: usize,
-    average_page_confidence: f64,
-    attention_page_count: usize,
-    low_confidence_page_count: usize,
-    suspicious_encoding_page_count: usize,
-    suspicious_spacing_page_count: usize,
-    ocr_needed_page_count: usize,
-) -> bool {
-    if total_pages < 8 {
-        return false;
-    }
-    let ratio = |count: usize| count as f64 / total_pages as f64;
-    let attention_ratio = ratio(attention_page_count);
-    let low_ratio = ratio(low_confidence_page_count);
-    let encoding_ratio = ratio(suspicious_encoding_page_count);
-    let spacing_ratio = ratio(suspicious_spacing_page_count);
-    let ocr_ratio = ratio(ocr_needed_page_count);
+pub(super) fn has_damaged_text(page: &PageAudit) -> bool {
+    page.suspicious_encoding || has_suspicious_spacing(page)
+}
 
-    (average_page_confidence < 0.70 && attention_ratio >= 0.50 && ocr_ratio < 0.25)
-        || (low_ratio >= 0.30 && (encoding_ratio >= 0.01 || spacing_ratio >= 0.05))
-        || (encoding_ratio >= 0.05 && low_ratio >= 0.20)
-        || spacing_ratio >= 0.25
+pub(super) fn text_layer_is_untrusted(pages: &[PageAudit]) -> bool {
+    let damaged = pages.iter().filter(|page| has_damaged_text(page)).count();
+    pages.len() >= UNTRUSTED_TEXT_MIN_PAGES
+        && damaged as f64 >= BLOCKING_OCR_PAGE_SHARE * pages.len() as f64
 }
 
 fn apply_document_risk_confidence_adjustments(
@@ -992,6 +961,8 @@ fn front_matter_only_ocr_pages(pages: &[PageAudit], document_text_chars: usize) 
 
 const BLOCKING_OCR_PAGE_SHARE: f64 = 0.25;
 
+const UNTRUSTED_TEXT_MIN_PAGES: usize = 8;
+
 const DOCUMENT_ENCODING_PAGE_SHARE: f64 = 0.1;
 
 const SCANNED_PAGE_MAX_TEXT_CHARS: usize = 40;
@@ -1058,30 +1029,4 @@ pub(super) fn page_has_blocking_low_confidence(audit: &DocumentAudit, page: &Pag
     !(page.needs_ocr
         && page.page <= 3
         && front_matter_only_ocr_pages(audit.pages.as_slice(), document_text_chars))
-}
-
-pub(super) fn document_audit_text_layer_untrusted_for_ai(audit: &DocumentAudit) -> bool {
-    let total_pages = audit.pages.len();
-    let average = audit_average_page_confidence(audit).unwrap_or(audit.confidence);
-    let low_confidence_page_count = audit_low_confidence_pages(audit).len();
-    let suspicious_encoding_page_count = audit
-        .pages
-        .iter()
-        .filter(|page| page.suspicious_encoding)
-        .count();
-    let suspicious_spacing_page_count = audit
-        .pages
-        .iter()
-        .filter(|page| page.spacing.confidence < 0.70)
-        .count();
-    let ocr_needed_page_count = audit.pages.iter().filter(|page| page.needs_ocr).count();
-    document_text_layer_untrusted_for_ai(
-        total_pages,
-        average,
-        audit.pages_requiring_attention.len(),
-        low_confidence_page_count,
-        suspicious_encoding_page_count,
-        suspicious_spacing_page_count,
-        ocr_needed_page_count,
-    )
 }

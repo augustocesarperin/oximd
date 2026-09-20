@@ -1,31 +1,18 @@
 use super::structured_output::{MaterializedRoles, classify_pages};
 use super::*;
+use oximd_core::{
+    is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
+};
 
 fn routing_probe_text(text: &str) -> String {
     normalize_spaces(text)
 }
 
 fn routing_is_book_heading_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "preface"
-            | "foreword"
-            | "forward"
-            | "introduction"
-            | "contents"
-            | "brief contents"
-            | "contents in detail"
-            | "acknowledgments"
-            | "acknowledgements"
-            | "bibliography"
-            | "references"
-            | "glossary"
-            | "index"
-    ) || lower.starts_with("chapter ")
-        || lower.starts_with("part ")
-        || lower.starts_with("appendix ")
-        || lower.starts_with("section ")
+    is_front_matter_title(text)
+        || is_contents_title(text)
+        || is_back_matter_title(text)
+        || opening_division(text).is_some()
 }
 
 fn routing_is_cover_signal_text(text: &str) -> bool {
@@ -163,13 +150,7 @@ pub(super) fn classify_document_routing_records(
             if is_late && routing_is_back_matter_signal_text(text.as_str()) {
                 late_signals += 1;
             }
-            if is_late
-                && is_heading
-                && matches!(
-                    text.to_ascii_lowercase().as_str(),
-                    "bibliography" | "references" | "glossary" | "index"
-                )
-            {
+            if is_late && is_heading && is_back_matter_title(text.as_str()) {
                 late_back_headings += 1;
             }
         }

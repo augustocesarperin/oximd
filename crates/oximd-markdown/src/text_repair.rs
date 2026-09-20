@@ -130,35 +130,20 @@ fn url_length(candidate: &str) -> usize {
     end
 }
 
-fn unescape_markdown_text(text: &str) -> String {
+pub(crate) fn unescape_markdown_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        let escapes_next = ch == '\\'
-            && chars
-                .peek()
-                .is_some_and(|next| "\\`*{[]}<>|".contains(*next));
-        if !escapes_next {
-            out.push(ch);
-        }
+        let escaped = (ch == '\\')
+            .then(|| chars.next_if(|next| "\\`*{[]}<>|".contains(*next)))
+            .flatten();
+        out.push(escaped.unwrap_or(ch));
     }
     out
 }
 
-pub(crate) fn wrap_inline_text(text: &str, bold: bool, italic: bool) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    if bold && italic {
-        format!("***{}***", text)
-    } else if bold {
-        format!("**{}**", text)
-    } else if italic {
-        format!("*{}*", text)
-    } else {
-        text.to_string()
-    }
-}
+const BOLD_MARK: &str = "**";
+const ITALIC_MARK: &str = "*";
 
 fn wrap_inline_code(code: &str) -> String {
     let fence = if code.contains('`') { "``" } else { "`" };
@@ -618,22 +603,15 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         .spans
         .iter()
         .any(|span| !span.is_monospace && span.text.chars().any(char::is_alphabetic));
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<StyledText> = Vec::new();
     let mut pending_text: Vec<String> = Vec::new();
     let mut pending_style: Option<(bool, bool, bool)> = None;
 
-    let flush_pending = |parts: &mut Vec<String>,
+    let flush_pending = |parts: &mut Vec<StyledText>,
                          pending_text: &mut Vec<String>,
                          pending_style: &mut Option<(bool, bool, bool)>| {
         let Some((bold, italic, code)) = *pending_style else {
             return;
-        };
-        let decorate = |body: &str| {
-            if code {
-                wrap_inline_code(body)
-            } else {
-                wrap_inline_text(body, bold, italic)
-            }
         };
         let merged = if exact_spacing {
             pending_text.concat()
@@ -641,25 +619,21 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
             safe_join_texts(pending_text)
         };
         if !merged.is_empty() {
-            if (bold || italic || code) && (exact_spacing || !code) {
-                let body = merged.trim();
-                let leading = merged.len() - merged.trim_start().len();
-                let trailing = merged.trim_end().len();
-                if body.is_empty() {
-                    parts.push(merged);
+            let body = merged.trim();
+            parts.push(if code && !body.is_empty() {
+                let (before, after) = outer_spaces(&merged);
+                StyledText::plain(if exact_spacing {
+                    format!("{before}{}{after}", wrap_inline_code(body))
                 } else {
-                    parts.push(format!(
-                        "{}{}{}",
-                        &merged[..leading],
-                        decorate(body),
-                        &merged[trailing..],
-                    ));
-                }
-            } else if code {
-                parts.push(decorate(merged.trim()));
+                    wrap_inline_code(body)
+                })
             } else {
-                parts.push(merged);
-            }
+                StyledText {
+                    bold: bold && !body.is_empty(),
+                    italic: italic && !body.is_empty(),
+                    text: merged,
+                }
+            });
         }
         pending_text.clear();
         *pending_style = None;
@@ -668,7 +642,7 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
     for span in &line.spans {
         if with_math.is_some() && span.is_math {
             flush_pending(&mut parts, &mut pending_text, &mut pending_style);
-            parts.push(span.text.clone());
+            parts.push(StyledText::plain(span.text.clone()));
             continue;
         }
         let code = span.is_monospace && has_prose_text;
@@ -696,11 +670,108 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         }
     }
     flush_pending(&mut parts, &mut pending_text, &mut pending_style);
+    if exact_spacing {
+        unstyle_attached_punctuation(&mut parts);
+    }
     guard_link_brackets(if exact_spacing {
-        parts.concat()
+        parts
+            .chunk_by(|left, right| left.runs_into(right))
+            .map(nested_emphasis)
+            .collect()
     } else {
+        let parts: Vec<String> = parts.chunks(1).map(nested_emphasis).collect();
         safe_join_texts(&parts)
     })
+}
+
+struct StyledText {
+    text: String,
+    bold: bool,
+    italic: bool,
+}
+
+impl StyledText {
+    fn plain(text: String) -> Self {
+        Self {
+            text,
+            bold: false,
+            italic: false,
+        }
+    }
+
+    fn has(&self, mark: &str) -> bool {
+        if mark == BOLD_MARK {
+            self.bold
+        } else {
+            self.italic
+        }
+    }
+
+    fn runs_into(&self, next: &Self) -> bool {
+        ((self.bold && next.bold) || (self.italic && next.italic))
+            && !self.text.ends_with(char::is_whitespace)
+            && !next.text.starts_with(char::is_whitespace)
+    }
+}
+
+fn unstyle_attached_punctuation(parts: &mut [StyledText]) {
+    for index in 0..parts.len() {
+        let text = &parts[index].text;
+        let after_text = index > 0
+            && !text.starts_with(char::is_whitespace)
+            && !parts[index - 1].text.ends_with(char::is_whitespace);
+        let before_text = index + 1 < parts.len()
+            && !text.ends_with(char::is_whitespace)
+            && !parts[index + 1].text.starts_with(char::is_whitespace);
+        if (after_text || before_text) && !text.contains(char::is_alphanumeric) {
+            let shares = |other: &StyledText| {
+                (other.bold && parts[index].bold) || (other.italic && parts[index].italic)
+            };
+            let nests = (after_text && shares(&parts[index - 1]))
+                || (before_text && shares(&parts[index + 1]));
+            if !nests {
+                parts[index].bold = false;
+                parts[index].italic = false;
+            }
+        }
+    }
+}
+
+fn outer_spaces(text: &str) -> (&str, &str) {
+    let start = text.len() - text.trim_start().len();
+    (&text[..start], &text[text.trim_end().len().max(start)..])
+}
+
+fn nested_emphasis(parts: &[StyledText]) -> String {
+    let mut out = String::new();
+    let mut open: Vec<&str> = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let (before, after) = outer_spaces(&part.text);
+        if let Some(at) = open.iter().position(|mark| !part.has(mark)) {
+            out.extend(open.drain(at..).rev());
+        }
+        out.push_str(before);
+        let lasts = |mark: &str| {
+            parts[index..]
+                .iter()
+                .take_while(|next| next.has(mark))
+                .count()
+        };
+        let mut marks = [BOLD_MARK, ITALIC_MARK];
+        marks.sort_by_key(|mark| std::cmp::Reverse(lasts(mark)));
+        for mark in marks {
+            if part.has(mark) && !open.contains(&mark) {
+                out.push_str(mark);
+                open.push(mark);
+            }
+        }
+        out.push_str(part.text.trim());
+        if index + 1 == parts.len() {
+            out.extend(open.drain(..).rev());
+        }
+        out.push_str(after);
+    }
+    out
 }
 
 pub(crate) fn is_plain_line_record(line: &StructuredLineRecord) -> bool {

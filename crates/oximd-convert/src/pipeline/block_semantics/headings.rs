@@ -1,4 +1,5 @@
 use super::*;
+use oximd_core::{Division, opening_division, opens_a_caption};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pipeline) struct HeadingStyleSignatureNative {
@@ -108,9 +109,10 @@ fn looks_sparse_heading_fragment_native(text: &str) -> bool {
     }
     tokens.len() <= 4
         && text.chars().count() <= 16
-        && tokens
-            .iter()
-            .all(|token| token.chars().all(|ch| ch.is_ascii_alphanumeric()) && token.len() <= 2)
+        && tokens.iter().all(|token| {
+            let symbol = token.trim_start_matches(['-', '+', '\u{2212}']);
+            (1..=2).contains(&symbol.len()) && symbol.chars().all(|ch| ch.is_ascii_alphanumeric())
+        })
 }
 
 fn looks_captionish_heading_native(text: &str) -> bool {
@@ -121,26 +123,18 @@ fn looks_captionish_heading_native(text: &str) -> bool {
     ) {
         return false;
     }
-    lower.starts_with("figure ")
-        || lower.starts_with("table ")
-        || lower.starts_with("listing ")
-        || lower.starts_with("diagram ")
+    opens_a_caption(text)
 }
 
 fn looks_codeish_heading_native(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
-    let lower = text.to_ascii_lowercase();
     let words = text.split_whitespace().count();
     if words == 0 || words > 10 {
         return false;
     }
-    if lower.starts_with("chapter ")
-        || lower.starts_with("part ")
-        || lower.starts_with("appendix ")
-        || lower.starts_with("section ")
-    {
+    if opening_division(text).is_some() {
         return false;
     }
 
@@ -313,18 +307,11 @@ pub(super) fn explicit_heading_level_hint_native(text: &str) -> Option<usize> {
     if looks_like_false_heading_payload_native(text) {
         return None;
     }
-    let lower = normalized.to_ascii_lowercase();
-    if lower.starts_with("part ") || lower.starts_with("chapter ") || lower.starts_with("appendix ")
-    {
-        return Some(1);
+    match opening_division(&normalized) {
+        Some(Division::Section) => numbered_heading_depth_native(&normalized).or(Some(2)),
+        Some(_) => Some(1),
+        None => numbered_heading_depth_native(&normalized),
     }
-    if let Some(depth) = numbered_heading_depth_native(&normalized) {
-        return Some(depth);
-    }
-    if lower.starts_with("section ") {
-        return Some(2);
-    }
-    None
 }
 
 pub(in crate::pipeline) fn looks_like_chapter_prose_reference_native(text: &str) -> bool {
@@ -341,10 +328,7 @@ pub(in crate::pipeline) fn looks_like_chapter_prose_reference_native(text: &str)
     {
         return true;
     }
-    if !(lower.starts_with("chapter ")
-        || lower.starts_with("appendix ")
-        || lower.starts_with("part "))
-    {
+    if opening_division(&normalized).is_none_or(|division| division == Division::Section) {
         return false;
     }
     if chars > 72 {

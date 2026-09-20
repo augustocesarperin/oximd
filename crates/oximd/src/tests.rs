@@ -34,25 +34,41 @@ fn a_conversion_with_a_password_never_uses_the_cache() {
 }
 
 #[test]
-fn strict_gates_refuse_markup_instead_of_passing_it() {
+fn strict_gates_judge_markup_by_its_own_text() {
     let dir = temp_output_dir("oximd_strict_markup");
-    let input = dir.join("page.html");
-    fs::write(
-        &input,
-        "<html><body><h1>Title</h1><p>Some text here.</p></body></html>",
-    )
-    .unwrap();
-    let output = dir.join("page.md");
+    let page = |name: &str, text: &str| {
+        let input = dir.join(name);
+        let html = format!("<html><body><h1>Title</h1><p>{text}</p></body></html>");
+        fs::write(&input, html).unwrap();
+        input
+    };
+    let clean = page("clean.html", &"Readable text stays readable. ".repeat(20));
+    let damaged = page(
+        "damaged.html",
+        &"A programa\u{fffd}\u{fffd}o b\u{fffd}sica. ".repeat(20),
+    );
     let mut args = base_args();
     args.no_cache = true;
-    let mut options = build_cli_options(&args).unwrap();
-    options.strict_quality = true;
-    let refused = convert_one(&input, &output, &options, &args, &dir.join("cache"));
-    options.strict_quality = false;
-    let converted = convert_one(&input, &output, &options, &args, &dir.join("cache"));
+    args.export_audit = true;
+    args.strict_quality = true;
+    args.strict_embed = true;
+    let options = build_cli_options(&args).unwrap();
+    let convert = |input: &Path| {
+        let output = input.with_extension("md");
+        let result = convert_one(input, &output, &options, &args, &dir.join("cache"));
+        (
+            result,
+            output.exists(),
+            input.with_extension("audit.json").exists(),
+        )
+    };
+    let (passed, refused) = (convert(&clean), convert(&damaged));
     let _ = fs::remove_dir_all(&dir);
-    assert!(matches!(refused, Err(Error::Conversion(_))));
-    assert!(converted.is_ok());
+    assert!(passed.0.is_ok(), "{:?}", passed.0);
+    assert_eq!((passed.1, passed.2), (true, true));
+    let message = refused.0.unwrap_err().to_string();
+    assert!(message.contains("encoding_suspect"), "{message}");
+    assert_eq!((refused.1, refused.2), (false, true));
 }
 
 #[test]
@@ -97,6 +113,25 @@ fn mode_builds_clean_profile() {
     let options = build_cli_options(&args).expect("options");
     assert_eq!(options.profile, "quality");
     assert_eq!(options.content_mode, "smart");
+}
+
+#[test]
+fn the_older_no_options_turn_their_repair_off() {
+    let defaults = build_cli_options(&base_args()).expect("options");
+    assert!(defaults.caps_to_headings && defaults.defragment_short);
+    assert!(defaults.remove_headers_footers);
+    let args = Args::try_parse_from([
+        "oximd",
+        "--no-caps-to-headings",
+        "--no-defragment-short",
+        "--no-remove-headers-footers",
+        "dummy.pdf",
+    ])
+    .expect("args");
+    let options = build_cli_options(&args).expect("options");
+    assert!(!options.caps_to_headings);
+    assert!(!options.defragment_short);
+    assert!(!options.remove_headers_footers);
 }
 
 #[test]

@@ -12,4 +12,5 @@ flate2 = "1.1"
 weezl = "0.1"
 lopdf = "*"
 rayon = "1.11"
+unicode-normalization = "0.1"
 oximd-core = { path = "../oximd-core" }

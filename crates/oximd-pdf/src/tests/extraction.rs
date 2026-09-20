@@ -85,6 +85,23 @@ fn extract_stream_with_page_boxes(
         "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(500); 256], "ToUnicode" => hebrew_map,
     });
+    let wingdings_map = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+          1 begincodespacerange <00> <FF> endcodespacerange \
+          1 beginbfchar <75> <F075> endbfchar endcmap end end"
+            .to_vec(),
+    ));
+    let wingdings_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "HCJAJJ+Wingdings2",
+        "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(800); 256], "ToUnicode" => wingdings_map,
+    });
+    let symbol_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "SymbolMT",
+        "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(500); 256],
+    });
     let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
     let mut page_dictionary = dictionary! {
         "Type" => "Page", "Parent" => pages,
@@ -93,7 +110,7 @@ fn extract_stream_with_page_boxes(
                 "F1" => font, "F2" => bold_font, "F3" => code_font,
                 "F4" => no_widths_font, "F5" => no_widths_times_bold,
                 "F6" => bold_code_font, "F7" => math_font, "F8" => hebrew_font,
-                "F9" => cjk_text_font,
+                "F9" => cjk_text_font, "F10" => wingdings_font, "F11" => symbol_font,
             }
         },
         "Contents" => contents,
@@ -197,6 +214,65 @@ fn rect(values: [i64; 4]) -> Vec<Object> {
 fn block_y_extent(block: &oximd_core::StructuredBlockRecord) -> (String, f64, f64) {
     let (_, top, _, bottom) = block.bbox.expect("native blocks carry a bbox");
     (block.text.clone(), top, bottom)
+}
+
+#[test]
+fn symbol_and_wingdings_codes_read_as_the_characters_they_draw() {
+    let text = text_of(extract_stream(
+        b"BT /F10 12 Tf 72 700 Td (u) Tj ET BT /F11 12 Tf 72 660 Td (a \\267 b) Tj ET",
+    ));
+    assert!(text.contains('\u{2776}'), "{text}");
+    assert!(text.contains("\u{3B1} \u{2022} \u{3B2}"), "{text}");
+}
+
+#[test]
+fn a_private_code_given_as_actual_text_for_a_symbol_font_reads_as_the_symbol() {
+    let text = text_of(extract_stream(
+        b"BT /F10 12 Tf 72 700 Td /Span <</ActualText <FEFFF075>>> BDC (u) Tj EMC ET \
+          BT /F1 12 Tf 72 680 Td /Span <</ActualText <FEFFF075>>> BDC (u) Tj EMC ET",
+    ));
+    assert!(text.contains('\u{2776}'), "{text}");
+    assert!(text.contains('\u{F075}'), "{text}");
+}
+
+#[test]
+fn an_accent_drawn_under_or_over_the_next_letter_is_one_letter_with_it() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td [(A programa\xb8)500(c)8(\x98)500(ao em C)]TJ ET",
+    ));
+    assert_eq!(text, "A programa\u{e7}\u{e3}o em C");
+}
+
+#[test]
+fn an_accent_placed_on_its_own_joins_the_first_letter_of_the_text_after_it() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td [(uma vari)]TJ 41.2 0.2 Td [(\xb4)]TJ -1.2 -0.2 Td [(avel em SEQ)]TJ 56.2 2 Td [(\xa8)]TJ -1.2 -2 Td [(U)]TJ 6.2 2 Td [(\x88)]TJ -1.2 -2 Td [(ENCIA)]TJ ET",
+    ));
+    assert_eq!(text, "uma vari\u{e1}vel em SEQ\u{dc}\u{ca}NCIA");
+}
+
+#[test]
+fn an_accent_drawn_back_over_the_letter_before_it_is_one_letter_with_it() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td [(uma relac)417(\xb8)]TJ 46.2 0.2 Td [(\x98)]TJ -1.2 -0.2 Td [(ao das fac)417(\xb8as)]TJ ET",
+    ));
+    assert_eq!(text, "uma rela\u{e7}\u{e3}o das fa\u{e7}as");
+}
+
+#[test]
+fn an_accent_over_a_letter_without_a_composed_form_keeps_its_mark() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td [(the value \x88)500(q of the sum)]TJ ET",
+    ));
+    assert_eq!(text, "the value q\u{302} of the sum");
+}
+
+#[test]
+fn a_tilde_or_a_backquote_before_a_word_stays_a_character_of_its_own() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td [(cd ~)20(user and type `)20(a)20(` here)]TJ ET",
+    ));
+    assert_eq!(text, "cd ~user and type `a` here");
 }
 
 #[test]
@@ -350,6 +426,56 @@ fn a_letter_of_sideways_margin_text_is_not_a_script_mark() {
     );
     let text = text_of(pages);
     assert!(!text.contains("list.A"), "{text}");
+}
+
+#[test]
+fn a_large_opening_letter_belongs_to_the_first_line_beside_it() {
+    let pages = extract_stream(
+        b"BT /F1 30 Tf 72 680 Td (T) Tj /F1 10 Tf 16 14 Td (HE MATERIAL in this book has been the basis) Tj 0 -14 Td (of the first computer science subject since 1980.) Tj -16 -14 Td (The next line goes back to the margin.) Tj ET",
+    );
+    assert_eq!(
+        block_texts(&pages),
+        [
+            "THE MATERIAL in this book has been the basis\nof the first computer science subject since 1980.\nThe next line goes back to the margin."
+        ]
+    );
+}
+
+#[test]
+fn a_large_opening_letter_in_one_column_leaves_the_other_column_alone() {
+    let pages = extract_stream(
+        b"BT /F1 45 Tf 72 652 Td (\x93W) Tj /F1 10 Tf 46 26 Td (E study how programs) Tj 0 -13 Td (read and write files) Tj 0 -13 Td (on every system call) Tj -46 -13 Td (made by a process that runs.) Tj 0 -13 Td (It also explains the buffers.) Tj ET \
+          BT /F1 10 Tf 320 678 Td (The second column starts here) Tj 0 -13 Td (and talks about other things,) Tj 0 -13 Td (line after line, at the same) Tj 0 -13 Td (heights as the first column,) Tj 0 -13 Td (until the page comes to its end.) Tj ET",
+    );
+    assert_eq!(
+        block_texts(&pages),
+        [
+            "\u{201c}WE study how programs\nread and write files\non every system call\nmade by a process that runs.\nIt also explains the buffers.",
+            "The second column starts here\nand talks about other things,\nline after line, at the same\nheights as the first column,\nuntil the page comes to its end."
+        ]
+    );
+}
+
+#[test]
+fn a_one_letter_word_set_large_keeps_the_space_after_it() {
+    let pages = extract_stream(
+        b"BT /F1 30 Tf 72 680 Td (A) Tj /F1 10 Tf 20 14 Td (proposal by Harlan Mills offers) Tj -4 -14 Td (a fresh and creative solution.) Tj -16 -14 Td (Mills proposes a team for each part.) Tj ET",
+    );
+    assert_eq!(
+        block_texts(&pages),
+        [
+            "A proposal by Harlan Mills offers\na fresh and creative solution.\nMills proposes a team for each part."
+        ]
+    );
+}
+
+#[test]
+fn a_large_appendix_letter_beside_a_two_line_title_is_not_an_opening_letter() {
+    let pages = extract_stream(
+        b"BT /F1 60 Tf 72 640 Td (B) Tj /F1 20 Tf 36 26 Td (Installing the Compiler) Tj 0 -26 Td (and Its Tools) Tj /F1 9 Tf -36 -60 Td (This appendix explains how to install the compiler on every system that it supports.) Tj ET",
+    );
+    let text = block_texts(&pages).join("\n");
+    assert!(!text.contains("BInstalling"), "{text}");
 }
 
 #[test]
@@ -1252,6 +1378,117 @@ fn a_narrow_gutter_still_separates_columns() {
             "Left one alpha words here\nLeft two betas words here\nLeft six gamma words here\nLeft ten delta words here",
             "Right one alpha words here\nRight two betas words here\nRight six gamma words here\nRight ten delta words",
         ]
+    );
+}
+
+fn side_by_side(size: f64, columns: &[(f64, &[&str])]) -> String {
+    let rows = columns
+        .iter()
+        .map(|(_, lines)| lines.len())
+        .max()
+        .unwrap_or(0);
+    (0..rows)
+        .flat_map(|row| {
+            columns.iter().filter_map(move |(x, lines)| {
+                let y = 700.0 - row as f64 * size * 1.2;
+                let line = lines.get(row)?;
+                Some(format!("BT /F1 {size} Tf {x} {y} Td ({line}) Tj ET "))
+            })
+        })
+        .collect()
+}
+
+const HARBOUR: [&str; 4] = [
+    "The harbour wakes before the sun does",
+    "and the first boats leave while the",
+    "streets behind the docks stay silent",
+    "for another hour or so each morning.",
+];
+const MARKET: [&str; 4] = [
+    "Markets open later on the high square",
+    "where farmers bring fruit and bread",
+    "from villages scattered over the hills",
+    "that close the valley to the north.",
+];
+const STATION: [&str; 4] = [
+    "Trains arrive at noon with the papers",
+    "and the few visitors who come to walk",
+    "along the old walls until the evening",
+    "bells call everyone back for dinner.",
+];
+const THEATRE: [&str; 4] = [
+    "The theatre opens its doors at eight",
+    "and fills with people from the whole",
+    "region who talk until the lights are",
+    "dimmed and the first actor walks in.",
+];
+
+#[test]
+fn three_columns_of_text_are_read_one_after_the_other() {
+    let stream = side_by_side(
+        8.0,
+        &[(54.0, &HARBOUR), (226.0, &MARKET), (398.0, &STATION)],
+    );
+    let pages = extract_stream(stream.as_bytes());
+    assert_eq!(
+        block_texts(&pages),
+        [HARBOUR, MARKET, STATION].map(|lines| lines.join("\n"))
+    );
+}
+
+#[test]
+fn four_columns_of_text_are_read_one_after_the_other() {
+    let stream = side_by_side(
+        6.0,
+        &[
+            (54.0, &HARBOUR),
+            (182.0, &MARKET),
+            (310.0, &STATION),
+            (438.0, &THEATRE),
+        ],
+    );
+    let pages = extract_stream(stream.as_bytes());
+    assert_eq!(
+        block_texts(&pages),
+        [HARBOUR, MARKET, STATION, THEATRE].map(|lines| lines.join("\n"))
+    );
+}
+
+#[test]
+fn word_gaps_that_line_up_inside_one_of_two_columns_do_not_split_it() {
+    let left = [
+        "The harbour wakes before the sun does",
+        "and the first boats leave while the",
+        "streets behind the docks stay silent",
+        "for another hour or so each morning",
+        "before the gulls come back to land",
+        "and the nets are hung along the pier",
+        "where children run between the poles",
+        "until the school bell calls them in.",
+    ];
+    let mut stream = side_by_side(8.0, &[(54.0, &left)]);
+    let right = [
+        ("Markets open later", "on the high square"),
+        ("where farmers come", "with fruit and bread"),
+        ("from many villages", "spread over the hills"),
+    ];
+    for row in 0..left.len() {
+        let y = 700.0 - row as f64 * 9.6;
+        stream += &match right.get(row) {
+            Some((start, end)) => format!(
+                "BT /F1 8 Tf 320 {y} Td ({start}) Tj ET BT /F1 8 Tf 397 {y} Td ({end}) Tj ET "
+            ),
+            None => {
+                format!("BT /F1 8 Tf 320 {y} Td (that close the valley to the north side,) Tj ET ")
+            }
+        };
+    }
+    let texts = block_texts(&extract_stream(stream.as_bytes()));
+    assert!(
+        texts.iter().any(|text| text.contains(
+            "Markets open later on the high square\nwhere farmers come with fruit and bread"
+        )),
+        "{texts:?}"
     );
 }
 

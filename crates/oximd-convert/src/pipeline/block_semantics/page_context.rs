@@ -1,4 +1,7 @@
 use super::*;
+use oximd_core::{
+    Division, is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
+};
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::pipeline) struct PageDocumentContextNative {
@@ -7,10 +10,7 @@ pub(in crate::pipeline) struct PageDocumentContextNative {
 }
 
 pub(in crate::pipeline) fn is_explicit_contents_heading_native(text: &str) -> bool {
-    matches!(
-        compact_heading_signal_text_native(text).as_str(),
-        "contents" | "tableofcontents" | "briefcontents" | "contentsindetail"
-    )
+    is_contents_title(text)
 }
 
 fn count_dot_leader_runs_native(text: &str) -> usize {
@@ -86,22 +86,10 @@ pub(in crate::pipeline) fn looks_tocish_line_native(text: &str) -> bool {
     {
         return false;
     }
-    let lower = normalized.to_ascii_lowercase();
     let words = normalized.split_whitespace().count();
     if is_explicit_contents_heading_native(&normalized)
-        || lower.starts_with("chapter ")
-        || lower.starts_with("part ")
-        || lower.starts_with("appendix ")
-        || matches!(
-            lower.as_str(),
-            "forward"
-                | "foreword"
-                | "preface"
-                | "introduction"
-                | "afterword"
-                | "acknowledgments"
-                | "acknowledgements"
-        )
+        || opening_division(&normalized).is_some_and(|division| division != Division::Section)
+        || is_front_matter_title(&normalized)
         || looks_numbered_heading_normalized_native(&normalized)
     {
         return true;
@@ -201,21 +189,10 @@ fn is_probable_front_matter_page_native(
             sentence_blocks += 1;
         }
         if semantics.kind == BlockKind::Heading {
-            let upper = text.to_uppercase();
-            if matches!(
-                upper.as_str(),
-                "ABOUT"
-                    | "PREFACE"
-                    | "FOREWORD"
-                    | "INTRODUCTION"
-                    | "ACKNOWLEDGMENTS"
-                    | "ACKNOWLEDGEMENTS"
-                    | "CONTENTS"
-                    | "INDEX"
-                    | "GLOSSARY"
-            ) {
-                front_heading = true;
-            }
+            front_heading |= text.eq_ignore_ascii_case("about")
+                || is_front_matter_title(&text)
+                || is_contents_title(&text)
+                || is_back_matter_title(&text);
         }
     }
     total_chars <= 320

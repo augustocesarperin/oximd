@@ -58,13 +58,17 @@ use oximd_markdown::finalize_markdown_output;
 
 mod audit;
 mod block_semantics;
+mod broken_items;
+mod chapter_lists;
 mod dehyphenation;
 mod document_routing;
 mod footnote_links;
 mod image_ocr;
+mod letter_spacing;
 mod markdown_finalization;
 mod markup_structure;
 mod math;
+mod navigation_pages;
 mod ocr_routing;
 mod outline_hierarchy;
 mod page_furniture;
@@ -258,16 +262,32 @@ struct StructuredCompileRequest<'a> {
     pdf_outline: &'a [oximd_pdf::PdfOutlineEntry],
 }
 
-fn write_markup_sidecars(markdown: &str, request: &ConvertRequest) -> Result<(), Error> {
+fn write_markup_outputs(markdown: &str, request: &ConvertRequest) -> Result<String, Error> {
     let options = &request.options;
-    if !options.export_json && !options.export_chunks {
-        return Ok(());
+    let markdown = apply_format_independent_cleanups(markdown);
+    let write_markdown = || fs::write(request.paths.output_md.as_str(), markdown.as_bytes());
+    if !should_compile_sidecar_analysis(options) && !options.strict_quality {
+        write_markdown()?;
+        return Ok(markdown);
     }
     let document = markup_structure::structured_document_from_markdown(
-        markdown,
+        &markdown,
         options.profile.as_str(),
         options.ocr_backend.as_str(),
     );
+    let audit = document.metadata.audit.as_ref();
+    if let Some((path, audit)) = request
+        .paths
+        .output_audit
+        .as_deref()
+        .filter(|_| options.export_audit)
+        .zip(audit)
+    {
+        fs::write(path, serialize_document_audit_json(audit)?)?;
+    }
+    if let Some(error) = strict_quality_error(audit, options) {
+        return Err(error.into());
+    }
     let StructuredExport { json, chunks } = export_structured_document(
         &document,
         &ChunkOptions {
@@ -278,6 +298,10 @@ fn write_markup_sidecars(markdown: &str, request: &ConvertRequest) -> Result<(),
         },
     )
     .map_err(|err| err.to_string())?;
+    if let Some(error) = strict_embed_error(&chunks, options) {
+        return Err(error.into());
+    }
+    write_markdown()?;
     if let Some(path) = request
         .paths
         .output_json
@@ -294,7 +318,7 @@ fn write_markup_sidecars(markdown: &str, request: &ConvertRequest) -> Result<(),
     {
         fs::write(path, chunks)?;
     }
-    Ok(())
+    Ok(markdown)
 }
 
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
@@ -304,10 +328,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
             request.paths.output_md.as_str(),
             request.options.export_images,
         )?;
-        let markdown = apply_format_independent_cleanups(markdown.as_str());
-        fs::write(request.paths.output_md.as_str(), markdown.as_bytes())?;
-        write_markup_sidecars(&markdown, request)?;
-        return Ok(markdown);
+        return write_markup_outputs(&markdown, request);
     }
 
     if crate::extraction::html::file_looks_like_html(request.input_pdf.as_str()) {
@@ -316,10 +337,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
             request.paths.output_md.as_str(),
             request.options.export_images,
         )?;
-        let markdown = apply_format_independent_cleanups(markdown.as_str());
-        fs::write(request.paths.output_md.as_str(), markdown.as_bytes())?;
-        write_markup_sidecars(&markdown, request)?;
-        return Ok(markdown);
+        return write_markup_outputs(&markdown, request);
     }
 
     let output_json = if request.options.export_json {
@@ -444,10 +462,10 @@ fn native_temp_dir_impl(prefix: &str) -> Result<PathBuf, Error> {
 fn extract_native_document_with_text_fallback(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    preview_only: bool,
+    options: &oximd_core::Options,
 ) -> Result<NativeDocument, Error> {
-    let limit = if preview_only { 3 } else { usize::MAX };
-    match extract_native_document_from_pdf_path(input_pdf, pdf_password, preview_only) {
+    let limit = if options.preview_only { 3 } else { usize::MAX };
+    match extract_native_document_from_pdf_path(input_pdf, pdf_password, options) {
         Err(Error::UnsupportedEncryption) => {
             extract_pdftotext_document_bundle(input_pdf, pdf_password, limit)
                 .map(|pages| NativeDocument {
@@ -553,7 +571,6 @@ fn prepare_document_records(
     } = transform_document(
         &extracted_records,
         &TransformOptions {
-            strip_drop_caps: options.caps_to_headings,
             wide_edge_bands: options.content_mode == "llm",
             remove_running_edges: should_remove_repeating_edges(options),
         },
@@ -561,6 +578,8 @@ fn prepare_document_records(
     log_phase_timing("prepare.transform", phase);
     let phase = Instant::now();
     transformed = reorder_structured_document_for_reading(transformed);
+    broken_items::rejoin_items_drawn_in_pieces(transformed.as_mut_slice());
+    chapter_lists::list_chapters_named_in_a_row(transformed.as_mut_slice());
     transformed = apply_basic_table_heuristics(transformed.as_slice());
     log_phase_timing("prepare.tables", phase);
     let phase = Instant::now();
@@ -572,10 +591,13 @@ fn prepare_document_records(
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
     dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
     dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());
+    letter_spacing::close_up_letter_spaced_words(transformed.as_mut_slice());
     log_phase_timing("prepare.math_fragments_roles", phase);
     let mut prose_column_demotions = 0;
     prose_column_demotions += demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
-    let _ = page_furniture::mark_standalone_page_number_blocks(transformed.as_mut_slice());
+    if options.remove_headers_footers {
+        page_furniture::mark_standalone_page_number_blocks(transformed.as_mut_slice());
+    }
     normalize_structural_table_metadata_in_place(transformed.as_mut_slice());
     let body_sizes = estimate_body_sizes_from_structured_document_records(transformed.as_slice());
     Ok(PreparedDocumentRecords {
@@ -614,7 +636,7 @@ fn log_phase_timing(name: &'static str, started: Instant) {
 }
 
 fn compile_prepared_document_outputs(
-    prepared: PreparedDocumentRecords,
+    mut prepared: PreparedDocumentRecords,
     options: &oximd_core::Options,
     include_structured: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
@@ -635,11 +657,14 @@ fn compile_prepared_document_outputs(
     let phase = Instant::now();
     let processed = apply_structured_pre_render_processors(
         prepared.transformed.as_slice(),
-        &routing_profile,
         should_preserve_book_context_for_content_mode(options.content_mode.as_str()),
     );
     log_phase_timing("compile.pre_render", phase);
+    let left_out: Vec<usize> = (0..processed.len())
+        .filter(|&page| processed[page].is_empty() && !prepared.transformed[page].is_empty())
+        .collect();
     let mut processed = reorder_structured_document_for_reading(processed);
+    outline_hierarchy::join_labels_to_outline_titles(&mut processed, pdf_outline);
     outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
 
     let phase = Instant::now();
@@ -664,12 +689,19 @@ fn compile_prepared_document_outputs(
     );
     log_phase_timing("compile.render_markdown", phase);
     let phase = Instant::now();
+    for &page in &left_out {
+        processed[page] = std::mem::take(&mut prepared.transformed[page]);
+        prepared.source_pages[page].clear();
+    }
     let mut audit = build_document_audit_records_with_images(
         processed.as_slice(),
         prepared.body_sizes.as_slice(),
         coarse_analysis,
         prepared.page_images.as_slice(),
     );
+    for &page in &left_out {
+        processed[page].clear();
+    }
     attach_table_honesty_audit(
         &mut audit,
         processed.as_slice(),
@@ -811,8 +843,7 @@ pub fn audit_path(
     options: &oximd_core::Options,
     coarse_analysis: Option<&PdfAnalysis>,
 ) -> Result<DocumentAudit, Error> {
-    let document =
-        extract_native_document_from_pdf_path(input_pdf, pdf_password, options.preview_only)?;
+    let document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
     let mut prepared = prepare_document_records(document.pages, options)?;
     prepared.page_images = document.page_signals;
     let outputs = compile_prepared_document_outputs(
@@ -833,8 +864,7 @@ pub fn inspect_layout_path(
     pdf_password: Option<&str>,
     options: &oximd_core::Options,
 ) -> Result<LayoutInspectDocument, Error> {
-    let document =
-        extract_native_document_from_pdf_path(input_pdf, pdf_password, options.preview_only)?;
+    let document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
     let prepared = prepare_document_records(document.pages, options)?;
     let mut audit = build_document_audit_records_with_images(
         prepared.transformed.as_slice(),
@@ -963,21 +993,20 @@ pub fn benchmark_profile_document_phases(
     options: &oximd_core::Options,
 ) -> Result<BenchmarkDocumentPhaseProfile, Error> {
     RECORDED_PHASES.set(Some(Vec::new()));
-    let compiled =
-        extract_native_document_with_text_fallback(input_pdf, pdf_password, options.preview_only)
-            .and_then(|document| {
-                let block_count = document.pages.iter().map(Vec::len).sum();
-                compile_extracted_document_outputs_for_request_with_outline(
-                    document.pages,
-                    document.page_signals,
-                    Vec::new(),
-                    options,
-                    true,
-                    document.outline.as_slice(),
-                    document.struct_tree_used,
-                )
-                .map(|outputs| (block_count, outputs))
-            });
+    let compiled = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)
+        .and_then(|document| {
+            let block_count = document.pages.iter().map(Vec::len).sum();
+            compile_extracted_document_outputs_for_request_with_outline(
+                document.pages,
+                document.page_signals,
+                Vec::new(),
+                options,
+                true,
+                document.outline.as_slice(),
+                document.struct_tree_used,
+            )
+            .map(|outputs| (block_count, outputs))
+        });
     let phases = RECORDED_PHASES.take().unwrap_or_default();
     let (block_count, outputs) = compiled?;
     let audit = outputs.audit.unwrap_or_default();
@@ -1002,8 +1031,7 @@ fn compile_pdf_document_outputs_from_path_to_files(
     paths: ConvertPathsBorrowed<'_>,
     options: &oximd_core::Options,
 ) -> Result<String, Error> {
-    let document =
-        extract_native_document_with_text_fallback(input_pdf, pdf_password, options.preview_only)?;
+    let document = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
     let exported_images = export_page_images(
         input_pdf,
         pdf_password,

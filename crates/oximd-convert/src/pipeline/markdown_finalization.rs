@@ -70,7 +70,7 @@ pub(super) fn apply_format_independent_cleanups(markdown: &str) -> String {
     out = normalize_exotic_bullet_glyphs(out.as_str());
     out = split_fused_assembly_comment_instructions(out.as_str());
     out = render_escaped_identifiers_as_inline_code(out.as_str());
-    unescape_markdown_noise_in_code_fences(out.as_str())
+    tighten_spaced_includes_in_code(out.as_str())
 }
 
 pub(super) fn strip_click_here_code_links(markdown: &str) -> String {
@@ -216,31 +216,16 @@ fn names_a_pointer(ident: &str, rest: &str) -> bool {
             .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '(')
 }
 
-pub(super) fn unescape_markdown_noise_in_code_fences(markdown: &str) -> String {
+pub(super) fn tighten_spaced_includes_in_code(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut fences = CodeFences::default();
     for line in markdown.split_inclusive('\n') {
-        let (content, newline) = split_line_ending(line);
-        if fences.classify(content) != FenceLine::Code || !content.contains('\\') {
-            out.push_str(content);
-            out.push_str(newline);
-            continue;
+        if fences.classify(line) == FenceLine::Code && line.trim_start().starts_with("# include <")
+        {
+            out.push_str(&line.replacen("# include <", "#include <", 1));
+        } else {
+            out.push_str(line);
         }
-        let mut cleaned = content
-            .replace("\\\\\\<", "<")
-            .replace("\\\\\\>", ">")
-            .replace("\\\\\\{", "{")
-            .replace("\\\\\\}", "}")
-            .replace("\\<", "<")
-            .replace("\\>", ">")
-            .replace("\\{", "{")
-            .replace("\\}", "}");
-
-        if cleaned.trim_start().starts_with("# include <") {
-            cleaned = cleaned.replacen("# include <", "#include <", 1);
-        }
-        out.push_str(cleaned.as_str());
-        out.push_str(newline);
     }
     out
 }
@@ -615,6 +600,12 @@ mod format_independent_cleanup_tests {
         );
         assert!(out.contains("Intro text."), "prose kept: {out}");
         assert!(out.contains("let x = 1;"), "code kept: {out}");
+    }
+
+    #[test]
+    fn code_keeps_every_backslash() {
+        let md = "```sh\ngrep 'a\\{2,3\\}' notes\nsed 's/\\<word\\>/x/'\n```\n";
+        assert_eq!(clean(md), md);
     }
 
     #[test]

@@ -16,152 +16,17 @@ pub(super) fn should_preserve_book_context_for_content_mode(content_mode: &str) 
 
 pub(super) fn apply_structured_pre_render_processors(
     pages: &[StructuredPageRecord],
-    routing: &DocumentRoutingProfileOut,
     preserve_toc: bool,
 ) -> StructuredDocumentRecord {
     let mut processed = pages.to_vec();
-    let select_start = !preserve_toc && should_select_structural_document_start_native(routing);
-    let body_start = if select_start {
-        clear_leading_structural_toc_pages(&mut processed)
-    } else {
-        0
-    };
-    let body = &mut processed[body_start..];
-    if !preserve_toc && (routing.front_matter_likely || routing.document_kind != "article") {
-        suppress_early_toc_records(body);
+    if !preserve_toc {
+        navigation_pages::clear_navigation_pages(&mut processed);
     }
-    normalize_remaining_toc_records(body);
-    if select_start {
-        clear_leading_structural_toc_pages(body);
-    }
+    normalize_remaining_toc_records(&mut processed);
     processed
 }
 
-fn should_select_structural_document_start_native(routing: &DocumentRoutingProfileOut) -> bool {
-    routing.front_matter_likely || routing.aggressive_cleanup || routing.document_kind != "article"
-}
-
-fn clear_leading_structural_toc_pages(pages: &mut [StructuredPageRecord]) -> usize {
-    let scan_page_limit = pages.len().min(20);
-    let toc_pages = (0..scan_page_limit)
-        .take_while(|&index| structural_page_is_toc_only(index, &pages[index]))
-        .count();
-    if toc_pages >= pages.len() {
-        return 0;
-    }
-    pages[..toc_pages].iter_mut().for_each(Vec::clear);
-    toc_pages
-}
-
-fn structural_page_is_toc_only(page_index: usize, page: &StructuredPageRecord) -> bool {
-    if !page_has_explicit_toc_cluster_native(page_index, page)
-        && !structured_page_has_dense_toc_signals_native(page)
-    {
-        return false;
-    }
-
-    let mut tocish_lines = 0usize;
-    let mut content_lines = 0usize;
-    let mut has_contents_heading = false;
-    for block in page {
-        if block_has_structural_table_native(block)
-            && !structural_block_has_explicit_toc_markers(block)
-        {
-            content_lines += 2;
-            continue;
-        }
-        for line in block_lines(block) {
-            let normalized = normalize_spaces(line.as_str());
-            if normalized.is_empty()
-                || structured_text_is_front_matter_page_label(normalized.as_str())
-                || structured_text_is_printed_page_label_native(normalized.as_str())
-            {
-                continue;
-            }
-            if is_explicit_contents_heading_native(normalized.as_str()) {
-                has_contents_heading = true;
-                tocish_lines += 1;
-                continue;
-            }
-            if structural_line_is_toc_catalog_line(normalized.as_str()) {
-                tocish_lines += 1;
-                continue;
-            }
-            if structural_text_has_substantial_prose(normalized.as_str())
-                || looks_like_sentence_native(normalized.as_str())
-            {
-                content_lines += 2;
-            } else {
-                content_lines += 1;
-            }
-        }
-    }
-
-    tocish_lines >= 3 && content_lines <= 2 && (has_contents_heading || tocish_lines >= 6)
-}
-
-fn structural_line_is_toc_catalog_line(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
-    let stripped = strip_structural_list_marker(normalized.as_str());
-    if stripped.is_empty() {
-        return false;
-    }
-    if extract_toc_entry_parts_native(stripped).is_some()
-        || looks_dense_toc_line_native(stripped)
-        || (looks_tocish_line_native(stripped)
-            && (!looks_like_sentence_native(stripped) || structural_line_has_page_suffix(stripped)))
-    {
-        return true;
-    }
-    structural_line_starts_with_section_number(stripped) && stripped.chars().count() <= 120
-}
-
-fn strip_structural_list_marker(text: &str) -> &str {
-    let trimmed = text.trim_start();
-    for marker in ["- ", "* ", "+ ", "• ", "○ ", "◦ ", "· "] {
-        if let Some(rest) = trimmed.strip_prefix(marker) {
-            return rest.trim_start();
-        }
-    }
-    trimmed
-}
-
-fn structural_line_has_page_suffix(text: &str) -> bool {
-    let Some(last) = text.split_whitespace().last() else {
-        return false;
-    };
-    let token = last.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
-    !token.is_empty()
-        && token.chars().count() <= 6
-        && token.chars().all(|ch| {
-            ch.is_ascii_digit() || matches!(ch.to_ascii_lowercase(), 'i' | 'v' | 'x' | 'l' | 'c')
-        })
-}
-
-fn structural_line_starts_with_section_number(text: &str) -> bool {
-    let Some(first) = text.split_whitespace().next() else {
-        return false;
-    };
-    let token = first.trim_matches(|ch: char| matches!(ch, '#' | '*' | '_' | ':' | ')' | '('));
-    let token = token.trim_end_matches('.');
-    let mut saw_digit = false;
-    for part in token.split('.') {
-        if part.is_empty() || !part.chars().all(|ch| ch.is_ascii_digit()) {
-            return false;
-        }
-        saw_digit = true;
-    }
-    saw_digit
-}
-
-fn structural_block_has_explicit_toc_markers(block: &StructuredBlockRecord) -> bool {
-    block_lines(block).iter().any(|line| {
-        extract_toc_entry_parts_native(line.as_str()).is_some()
-            || looks_dense_toc_line_native(line.as_str())
-    })
-}
-
-fn structural_text_has_substantial_prose(text: &str) -> bool {
+pub(super) fn structural_text_has_substantial_prose(text: &str) -> bool {
     let normalized = normalize_spaces(text);
     let words = normalized.split_whitespace().count();
     words >= 12
@@ -676,123 +541,6 @@ fn is_tail_of_dotted_number(before_page: &str) -> bool {
     )
 }
 
-fn suppress_early_toc_records(pages: &mut [StructuredPageRecord]) {
-    let scan_page_limit = pages.len().min(12);
-    if scan_page_limit == 0 {
-        return;
-    }
-
-    let mut flat_positions = Vec::new();
-    for (page_index, page) in pages.iter().take(scan_page_limit).enumerate() {
-        for block_index in 0..page.len() {
-            flat_positions.push((page_index, block_index));
-        }
-    }
-
-    let Some(start_index) = find_structured_toc_cluster_start(pages, flat_positions.as_slice())
-    else {
-        return;
-    };
-
-    let mut end_index = start_index;
-    let mut toc_entry_score = 0usize;
-    for (flat_index, (page_index, block_index)) in
-        flat_positions.iter().enumerate().skip(start_index)
-    {
-        let Some(block) = pages
-            .get(*page_index)
-            .and_then(|page| page.get(*block_index))
-        else {
-            break;
-        };
-
-        if flat_index == start_index && structured_block_is_toc_heading(block) {
-            end_index = flat_index + 1;
-            continue;
-        }
-
-        let block_score = structured_block_toc_entry_score(block);
-        if block_score > 0 {
-            toc_entry_score += block_score;
-            end_index = flat_index + 1;
-            continue;
-        }
-
-        if toc_entry_score == 0 && structured_block_is_front_matter_page_label(block) {
-            end_index = flat_index + 1;
-            continue;
-        }
-
-        break;
-    }
-
-    if toc_entry_score < 2 || end_index <= start_index {
-        return;
-    }
-
-    let mut drop_by_page = vec![Vec::<usize>::new(); scan_page_limit];
-    for (page_index, block_index) in flat_positions[start_index..end_index].iter().copied() {
-        if let Some(indices) = drop_by_page.get_mut(page_index) {
-            indices.push(block_index);
-        }
-    }
-
-    for (page_index, drop_indices) in drop_by_page.into_iter().enumerate() {
-        if drop_indices.is_empty() {
-            continue;
-        }
-        let mut drop_indices = drop_indices;
-        drop_indices.sort_unstable();
-        let mut next_index = 0usize;
-        let mut kept =
-            Vec::with_capacity(pages[page_index].len().saturating_sub(drop_indices.len()));
-        for (block_index, mut block) in pages[page_index].drain(..).enumerate() {
-            if drop_indices.binary_search(&block_index).is_ok() {
-                continue;
-            }
-            block.index = next_index;
-            next_index += 1;
-            kept.push(block);
-        }
-        pages[page_index] = kept;
-    }
-}
-
-fn find_structured_toc_cluster_start(
-    pages: &[StructuredPageRecord],
-    flat_positions: &[(usize, usize)],
-) -> Option<usize> {
-    if let Some(index) = flat_positions.iter().position(|(page_index, block_index)| {
-        pages
-            .get(*page_index)
-            .and_then(|page| page.get(*block_index))
-            .is_some_and(structured_block_is_toc_heading)
-    }) {
-        return Some(index);
-    }
-
-    let mut run_start = None;
-    let mut run_score = 0usize;
-    for (flat_index, (page_index, block_index)) in flat_positions.iter().enumerate() {
-        let score = pages
-            .get(*page_index)
-            .and_then(|page| page.get(*block_index))
-            .map(structured_block_toc_entry_score)
-            .unwrap_or(0);
-        if score > 0 {
-            run_start.get_or_insert(flat_index);
-            run_score += score;
-            if run_score >= 3 {
-                return run_start;
-            }
-        } else {
-            run_start = None;
-            run_score = 0;
-        }
-    }
-    None
-}
-
 pub(super) fn structured_block_is_toc_heading(block: &StructuredBlockRecord) -> bool {
     if block.table_grid.is_some() {
         return false;
@@ -910,6 +658,22 @@ mod tests {
         ]);
         let rebuilt = rebuild_structured_toc_page_native(&page, 120).expect("contents page");
         assert!(rebuilt[0].text.contains("Ownership and borrowing"));
+    }
+
+    #[test]
+    fn a_contents_title_in_portuguese_is_a_title_and_not_an_entry() {
+        for title in ["SUMÁRIO", "Índice"] {
+            let page = page_of_lines(&[
+                title,
+                "1 Introdução .......... 1",
+                "2 Ponteiros .......... 14",
+                "3 Arquivos .......... 37",
+                "4 Estruturas .......... 52",
+            ]);
+            let rebuilt = rebuild_structured_toc_page_native(&page, 120).expect("contents page");
+            assert_eq!(rebuilt[0].text, title);
+            assert!(rebuilt[1].text.contains("Introdução"));
+        }
     }
 
     #[test]

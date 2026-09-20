@@ -4,8 +4,8 @@ use oximd_core::{DocumentAudit, Error, StructuredPageRecord};
 use oximd_document::{NativeDocument, needs_ocr_probe};
 
 use super::audit::{
-    build_document_audit_records_with_images, document_audit_text_layer_untrusted_for_ai,
-    normalize_document_audit_confidence,
+    build_document_audit_records_with_images, has_damaged_text,
+    normalize_document_audit_confidence, text_layer_is_untrusted,
 };
 use super::image_ocr::read_text_in_page_images;
 use super::page_router::{ensure_page_router_audit, ocr_page_indexes_from_router};
@@ -119,7 +119,7 @@ fn low_text_page_indexes_for_ocr_fallback(
     indexes
 }
 
-fn adjust_auto_ocr_page_indexes(
+pub(super) fn auto_ocr_page_indexes(
     pages: &[StructuredPageRecord],
     audit: &DocumentAudit,
     mut selected_page_indexes: Vec<usize>,
@@ -131,29 +131,15 @@ fn adjust_auto_ocr_page_indexes(
         return selected_page_indexes;
     }
 
-    let router_indexes = ocr_page_indexes_from_router(audit);
-    if !router_indexes.is_empty() {
-        selected_page_indexes = router_indexes;
-        selected_page_indexes.sort_unstable();
-        selected_page_indexes.dedup();
-        return selected_page_indexes;
+    let mut unreadable = ocr_page_indexes_from_router(audit);
+    if text_layer_is_untrusted(audit.pages.as_slice()) {
+        let damaged = audit.pages.iter().filter(|page| has_damaged_text(page));
+        unreadable.extend(damaged.filter_map(|page| page.page.checked_sub(1)));
     }
-
-    if document_audit_text_layer_untrusted_for_ai(audit) {
-        for page in &audit.pages {
-            if page.needs_ocr
-                || page.confidence < 0.75
-                || page.suspicious_encoding
-                || page.spacing.confidence < 0.70
-            {
-                if let Some(index) = page.page.checked_sub(1) {
-                    selected_page_indexes.push(index);
-                }
-            }
-        }
-        selected_page_indexes.sort_unstable();
-        selected_page_indexes.dedup();
-        return selected_page_indexes;
+    if !unreadable.is_empty() {
+        unreadable.sort_unstable();
+        unreadable.dedup();
+        return unreadable;
     }
 
     selected_page_indexes.retain(|&idx| {
@@ -183,7 +169,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         page_signals: page_images,
         outline: pdf_outline,
         struct_tree_used,
-    } = extract_native_document_with_text_fallback(input_pdf, pdf_password, options.preview_only)?;
+    } = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
     let exported_images = export_page_images(
         input_pdf,
         pdf_password,
@@ -212,7 +198,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         );
     }
 
-    selected_page_indexes = adjust_auto_ocr_page_indexes(
+    selected_page_indexes = auto_ocr_page_indexes(
         prepared.transformed.as_slice(),
         &audit,
         selected_page_indexes,

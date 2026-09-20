@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use oximd_core::{Error, is_bullet_glyph};
 use oximd_markdown::{Block, render_blocks};
 
+use super::charset::decode_markup;
 use super::css::{FontSize, Stylesheet, font_size_of};
 use super::dom::{self, Dom, Element, NodeData, NodeId};
+use super::mathml;
 
 const MAX_DEPTH: usize = 256;
 const MAX_SPAN: usize = 256;
@@ -60,7 +62,7 @@ pub fn file_looks_like_html(input_path: &str) -> bool {
     let Ok(read) = file.read(&mut header) else {
         return false;
     };
-    let head = String::from_utf8_lossy(&header[..read]).to_ascii_lowercase();
+    let head = decode_markup(&header[..read]).to_ascii_lowercase();
     head.contains("<!doctype html") || head.contains("<html")
 }
 
@@ -70,15 +72,12 @@ pub fn convert_html_to_markdown(
     export_images: bool,
 ) -> Result<String, Error> {
     let raw = fs::read(input_path).map_err(|err| format!("Failed to read HTML file: {err}"))?;
-    let source = String::from_utf8_lossy(&raw);
+    let source = decode_markup(&raw);
     let path = Path::new(input_path);
     let xhtml = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("xhtml"))
-        || source
-            .trim_start_matches('\u{feff}')
-            .trim_start()
-            .starts_with("<?xml");
+        || source.trim_start().starts_with("<?xml");
     let base = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -122,7 +121,7 @@ pub(crate) fn generic_alt_texts(
     for dom in doms {
         let dom = dom.borrow();
         for id in dom.elements_named(dom.document(), "img") {
-            let alt = dom.element(id).and_then(|el| el.attr("alt")).map(alt_key);
+            let alt = dom.element(id).and_then(|el| el.attr("alt")).map(text_key);
             if let Some(alt) = alt.filter(|alt| !alt.is_empty()) {
                 *uses.entry(alt).or_default() += 1;
             }
@@ -155,8 +154,8 @@ fn link_destination(src: &str) -> String {
     link
 }
 
-fn alt_key(alt: &str) -> String {
-    alt.split_whitespace()
+fn text_key(text: &str) -> String {
+    text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
@@ -181,10 +180,74 @@ fn page_markdown(
         images,
         generic_alts: &generic_alts,
     };
-    render_blocks(&convert(&dom, content_root(&dom), page))
+    let content = dom.children(content_root(&dom));
+    render_blocks(&convert_groups(&dom, [&title_nodes(&dom), content], page))
+}
+
+fn title_nodes(dom: &Dom) -> Vec<NodeId> {
+    let is_shown = |node: NodeId| dom.element(node).is_some_and(|el| !is_ignored(el));
+    let page_header = |title: NodeId| {
+        dom.ancestors(title)
+            .find(|&node| dom.element(node).is_some_and(|el| el.name() == "header"))
+            .filter(|&header| !inside_content(dom, header) && is_shown(header))
+    };
+    let titles: Vec<NodeId> = dom
+        .elements_named(dom.document(), "h1")
+        .filter(|&title| is_shown(title))
+        .collect();
+    let Some((title, header)) = titles
+        .iter()
+        .find_map(|&title| Some((title, page_header(title)?)))
+    else {
+        return Vec::new();
+    };
+    let names_the_page = dom
+        .elements_named(dom.document(), "title")
+        .next()
+        .is_some_and(|node| {
+            text_key(&dom.text_content(node)) == text_key(&dom.text_content(title))
+        });
+    if titles.len() > 1 && !names_the_page {
+        return Vec::new();
+    }
+    let is_site_menu = dom.descendants(header).any(|node| {
+        dom.element(node).is_some_and(|el| {
+            matches!(
+                el.name(),
+                "nav" | "form" | "button" | "input" | "select" | "ul" | "ol" | "menu"
+            ) || el
+                .attr("role")
+                .is_some_and(|role| matches!(role.trim(), "navigation" | "search"))
+        })
+    });
+    if !is_site_menu {
+        return dom.children(header).to_vec();
+    }
+    let is_link = |node: NodeId| dom.element(node).is_some_and(|el| el.name() == "a");
+    if dom.descendants(title).any(is_link) || dom.ancestors(title).any(is_link) {
+        return Vec::new();
+    }
+    vec![title]
+}
+
+fn inside_content(dom: &Dom, id: NodeId) -> bool {
+    dom.ancestors(id).any(|node| {
+        dom.element(node).is_some_and(|el| {
+            matches!(el.name(), "article" | "main" | "section")
+                || el.attr("role").is_some_and(|role| role.trim() == "main")
+        })
+    })
 }
 
 pub(crate) fn convert(dom: &Dom, root: NodeId, page: Page<'_>) -> Vec<Block> {
+    convert_groups(dom, [dom.children(root)], page)
+}
+
+fn convert_groups<'d>(
+    dom: &'d Dom,
+    groups: impl IntoIterator<Item = &'d [NodeId]>,
+    page: Page<'_>,
+) -> Vec<Block> {
     let mut converter = Converter {
         dom,
         page,
@@ -197,8 +260,12 @@ pub(crate) fn convert(dom: &Dom, root: NodeId, page: Page<'_>) -> Vec<Block> {
         in_note: false,
         zero_size: false,
     };
-    converter.children(root);
-    converter.flush();
+    for nodes in groups {
+        for &node in nodes {
+            converter.walk(node);
+        }
+        converter.flush();
+    }
     lists_from_bullet_paragraphs(join_styled_code(converter.blocks))
 }
 
@@ -414,17 +481,7 @@ impl<'d> Converter<'d, '_> {
         let role = el.attr("role").map_or("", str::trim);
         let chrome = matches!(el.name(), "header" | "footer" | "aside")
             || matches!(role, "banner" | "contentinfo" | "complementary" | "search");
-        self.page.web_page && chrome && !self.inside_content(id)
-    }
-
-    fn inside_content(&self, id: NodeId) -> bool {
-        let dom = self.dom;
-        dom.ancestors(id).any(|node| {
-            dom.element(node).is_some_and(|el| {
-                matches!(el.name(), "article" | "main" | "section")
-                    || el.attr("role").is_some_and(|role| role.trim() == "main")
-            })
-        })
+        self.page.web_page && chrome && !inside_content(self.dom, id)
     }
 
     fn font(&self, el: &Element) -> Option<bool> {
@@ -803,7 +860,7 @@ impl<'d> Converter<'d, '_> {
             Some(link) => link,
             None if alt.is_empty()
                 || is_inline_or_script(src)
-                || self.page.generic_alts.contains(&alt_key(raw_alt)) =>
+                || self.page.generic_alts.contains(&text_key(raw_alt)) =>
             {
                 return;
             }
@@ -835,7 +892,7 @@ impl<'d> Converter<'d, '_> {
                     })
                     .map(|node| dom.text_content(node))
             })
-            .unwrap_or_else(|| dom.text_content(id));
+            .unwrap_or_else(|| mathml::tex(dom, id));
         let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
         if tex.is_empty() {
             return;
@@ -1962,6 +2019,66 @@ mod tests {
             md,
             "# Classes\n\n## Scopes and Namespaces\n\nSee the tutorial or https://docs.python.org/ and [this page](https://example.com/a%20b)."
         );
+    }
+
+    #[test]
+    fn a_title_set_in_the_page_header_is_kept() {
+        let pandoc = markdown(
+            r#"<html><head><title>My Paper</title></head><body><header id="title-block-header"><h1 class="title">My Paper</h1><p class="author">Jane Roe</p></header><h1>Intro</h1><p>Text.</p></body></html>"#,
+        );
+        assert_eq!(pandoc, "# My Paper\n\nJane Roe\n\n# Intro\n\nText.");
+        let beside_main = markdown(
+            "<body><header><nav><a href=\"/\">Home</a></nav><h1>The Post</h1><ul><li>Menu</li></ul></header><main><p>Text.</p></main></body>",
+        );
+        assert_eq!(beside_main, "# The Post\n\nText.");
+    }
+
+    #[test]
+    fn a_site_name_in_the_page_header_is_not_the_title() {
+        let md = markdown(
+            "<html><head><title>The Post - My Site</title></head><body><header><h1>My Site</h1><p>Tagline</p></header><main><h1>The Post</h1><p>Text.</p></main></body></html>",
+        );
+        assert_eq!(md, "# The Post\n\nText.");
+        let linked = markdown(
+            "<body><header><h1><a href=\"/\">My Site</a></h1><nav>Menu</nav></header><main><h2>News</h2><p>Text.</p></main></body>",
+        );
+        assert_eq!(linked, "## News\n\nText.");
+    }
+
+    #[test]
+    fn a_fraction_in_a_page_is_not_read_as_one_number() {
+        assert_eq!(
+            markdown("<p>Use <math><mfrac><mn>1</mn><mn>2</mn></mfrac></math> cup.</p>"),
+            r"Use $\frac{1}{2}$ cup."
+        );
+    }
+
+    #[test]
+    fn a_page_that_is_not_utf8_keeps_its_accents() {
+        let dir = std::env::temp_dir().join(format!("tp_html_charset_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let western = dir.join("antiga.html");
+        let wide = dir.join("wide.bin");
+        fs::write(
+            &western,
+            b"<html><body><p>Programa\xe7\xe3o b\xe1sica</p></body></html>",
+        )
+        .unwrap();
+        let units = "\u{feff}<html><body><p>Ação</p></body></html>".encode_utf16();
+        fs::write(&wide, units.flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+        let convert = |path: &Path| {
+            let output = dir.join("out.md");
+            convert_html_to_markdown(path.to_str().unwrap(), output.to_str().unwrap(), false)
+        };
+        let found = (
+            convert(&western),
+            convert(&wide),
+            file_looks_like_html(wide.to_str().unwrap()),
+        );
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(found.0.unwrap(), "Programação básica");
+        assert_eq!(found.1.unwrap(), "Ação");
+        assert!(found.2);
     }
 
     #[test]

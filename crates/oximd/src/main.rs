@@ -9,7 +9,7 @@ use clap::Parser;
 use oximd_convert::{
     DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all,
     cache_get_markdown, cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
-    inspect_ocr_environment, inspect_path, is_markup_document, markdown_output_paths,
+    inspect_ocr_environment, inspect_path, markdown_output_paths,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, build_options};
 use rayon::prelude::*;
@@ -60,7 +60,7 @@ struct Args {
     /// fast skips the slower repairs; quality runs all of them
     #[arg(long, value_parser = ["fast", "quality"])]
     profile: Option<String>,
-    /// preserve keeps the text as extracted, smart tidies it, llm also trims it for language models
+    /// preserve keeps the text as extracted, smart tidies it, llm also leaves out contents and index pages
     #[arg(long = "content-mode", value_parser = ["preserve", "smart", "llm"])]
     content_mode: Option<String>,
     /// Convert only the first three pages
@@ -69,13 +69,13 @@ struct Args {
     /// Treat short lines set in capitals as headings
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     caps_to_headings: bool,
-    #[arg(long = "no-caps-to-headings", action = clap::ArgAction::SetFalse, overrides_with = "caps_to_headings", hide = true)]
-    _no_caps_to_headings: bool,
+    #[arg(long, hide = true)]
+    no_caps_to_headings: bool,
     /// Join short fragments back into their paragraph
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     defragment_short: bool,
-    #[arg(long = "no-defragment-short", action = clap::ArgAction::SetFalse, overrides_with = "defragment_short", hide = true)]
-    _no_defragment_short: bool,
+    #[arg(long, hide = true)]
+    no_defragment_short: bool,
     /// How much larger than body text a line must be to count as a heading
     #[arg(long, default_value_t = 1.15)]
     heading_size_ratio: f64,
@@ -85,8 +85,8 @@ struct Args {
     /// Drop running headers, footers and page numbers
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     remove_headers_footers: bool,
-    #[arg(long = "no-remove-headers-footers", action = clap::ArgAction::SetFalse, overrides_with = "remove_headers_footers", hide = true)]
-    _no_remove_headers_footers: bool,
+    #[arg(long, hide = true)]
+    no_remove_headers_footers: bool,
     /// Mark where each page starts
     #[arg(long)]
     insert_page_breaks: bool,
@@ -272,11 +272,11 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
     options.ocr_language = non_empty(args.ocr_language.as_deref());
     options.tesseract_data_dir = non_empty(args.tesseract_data_dir.as_deref());
     options.preview_only = args.preview_only;
-    options.caps_to_headings = args.caps_to_headings;
-    options.defragment_short = args.defragment_short;
+    options.caps_to_headings = args.caps_to_headings && !args.no_caps_to_headings;
+    options.defragment_short = args.defragment_short && !args.no_defragment_short;
     options.heading_size_ratio = args.heading_size_ratio;
     options.orphan_max_len = args.orphan_max_len;
-    options.remove_headers_footers = args.remove_headers_footers;
+    options.remove_headers_footers = args.remove_headers_footers && !args.no_remove_headers_footers;
     options.insert_page_breaks = args.insert_page_breaks;
     options.chunk_max_chars = args.chunk_max_chars;
     options.chunk_max_tokens = args.chunk_max_tokens;
@@ -390,14 +390,6 @@ fn convert_one(
     if !input_path.exists() {
         return Err(Error::NotFound(input_path.to_path_buf()));
     }
-    if (options.strict_quality || options.strict_embed)
-        && is_markup_document(&input_path.to_string_lossy())
-    {
-        return Err(Error::Conversion(
-            "--strict-quality and --strict-embed check PDF input only; EPUB and HTML cannot pass them"
-                .to_string(),
-        ));
-    }
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -432,12 +424,6 @@ fn convert_one(
         options.clone(),
     )?;
     timer.log("convert_path", started);
-    if options.export_audit && is_markup_document(&input_path.to_string_lossy()) {
-        eprintln!(
-            "[WARN] {}: the audit covers PDF input; it was not written",
-            input_path.display()
-        );
-    }
 
     if use_cache {
         let started = Instant::now();

@@ -19,11 +19,9 @@ const EDGE_CLUSTER_SIMILARITY: f64 = 0.9;
 const EDGE_LINE_SIMILARITY: f64 = 0.93;
 const FUZZY_CLUSTER_MAX_CANDIDATES: usize = 400;
 const SKIPPED_FRONT_PAGES: usize = 4;
-const DROP_CAP_SIZE_RATIO: f64 = 1.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransformOptions {
-    pub strip_drop_caps: bool,
     pub wide_edge_bands: bool,
     pub remove_running_edges: bool,
 }
@@ -51,11 +49,7 @@ pub fn transform_document(
 ) -> TransformedDocument {
     let prepared: Vec<Vec<PreparedBlock>> = pages
         .iter()
-        .map(|page| {
-            page.iter()
-                .map(|block| PreparedBlock::new(block, options.strip_drop_caps))
-                .collect()
-        })
+        .map(|page| page.iter().map(PreparedBlock::new).collect())
         .collect();
     let (header, footer) = if options.remove_running_edges {
         let body_pages = || prepared.iter().skip(SKIPPED_FRONT_PAGES);
@@ -134,32 +128,15 @@ struct PreparedLine {
 }
 
 struct PreparedBlock {
-    dropped_span: Vec<Option<usize>>,
     lines: Vec<PreparedLine>,
 }
 
 impl PreparedBlock {
-    fn new(block: &StructuredBlockRecord, strip_drop_caps: bool) -> Self {
-        let dropped_span: Vec<Option<usize>> = block
-            .lines
-            .iter()
-            .map(|line| {
-                strip_drop_caps
-                    .then(|| drop_cap_span(&line.spans))
-                    .flatten()
-            })
-            .collect();
+    fn new(block: &StructuredBlockRecord) -> Self {
         let texts: Vec<String> = block
             .lines
             .iter()
-            .zip(&dropped_span)
-            .map(|(line, dropped)| {
-                kept_spans(&line.spans, *dropped)
-                    .map(|span| span.text.as_str())
-                    .collect::<String>()
-                    .trim()
-                    .to_string()
-            })
+            .map(|line| spans_text(&line.spans))
             .collect();
 
         let mut lines = Vec::with_capacity(texts.len());
@@ -183,15 +160,11 @@ impl PreparedBlock {
                 index += 1;
             }
         }
-        Self {
-            dropped_span,
-            lines,
-        }
+        Self { lines }
     }
 
     fn is_identity(&self, keep: &[bool]) -> bool {
         keep.iter().all(|&kept| kept)
-            && self.dropped_span.iter().all(Option::is_none)
             && self
                 .lines
                 .iter()
@@ -208,60 +181,43 @@ impl PreparedBlock {
             .zip(keep)
             .filter(|(_, &kept)| kept)
             .map(|(line, _)| match &line.source {
-                MergedLine::Line(index) => self.dropped_line(block, *index),
-                MergedLine::Bullet { marker, item } => self.bullet_line(block, marker, *item),
+                MergedLine::Line(index) => block.lines[*index].clone(),
+                MergedLine::Bullet { marker, item } => bullet_line(block, marker, *item),
             })
             .collect();
         rebuild_block(block, lines)
     }
+}
 
-    fn dropped_line(&self, block: &StructuredBlockRecord, index: usize) -> StructuredLineRecord {
-        let line = &block.lines[index];
-        match self.dropped_span[index] {
-            None => line.clone(),
-            Some(dropped) => rebuild_line(
-                kept_spans(&line.spans, Some(dropped)).cloned().collect(),
-                line,
-            ),
+fn bullet_line(block: &StructuredBlockRecord, marker: &str, item: usize) -> StructuredLineRecord {
+    let item_line = &block.lines[item];
+    let mut spans = item_line.spans.clone();
+    match spans.first_mut() {
+        Some(first) => first.text = format!("{marker} {}", first.text.trim_start()),
+        None => {
+            let style = block.lines[item - 1].spans.first();
+            spans.push(StructuredSpanRecord {
+                text: marker.to_string(),
+                size: style.map_or(0.0, |span| span.size),
+                bold: style.is_some_and(|span| span.bold),
+                italic: style.is_some_and(|span| span.italic),
+                is_monospace: style.is_some_and(|span| span.is_monospace),
+                is_math: style.is_some_and(|span| span.is_math),
+                bbox: None,
+            });
         }
     }
-
-    fn bullet_line(
-        &self,
-        block: &StructuredBlockRecord,
-        marker: &str,
-        item: usize,
-    ) -> StructuredLineRecord {
-        let item_line = self.dropped_line(block, item);
-        let mut spans = item_line.spans.clone();
-        match spans.first_mut() {
-            Some(first) => first.text = format!("{marker} {}", first.text.trim_start()),
-            None => {
-                let style = self.dropped_line(block, item - 1).spans.into_iter().next();
-                spans.push(StructuredSpanRecord {
-                    text: marker.to_string(),
-                    size: style.as_ref().map_or(0.0, |span| span.size),
-                    bold: style.as_ref().is_some_and(|span| span.bold),
-                    italic: style.as_ref().is_some_and(|span| span.italic),
-                    is_monospace: style.as_ref().is_some_and(|span| span.is_monospace),
-                    is_math: style.as_ref().is_some_and(|span| span.is_math),
-                    bbox: None,
-                });
-            }
-        }
-        rebuild_line(spans, &item_line)
+    StructuredLineRecord {
+        text: spans_text(&spans),
+        spans,
+        math_kind: item_line.math_kind.clone(),
+        math_tex: item_line.math_tex.clone(),
     }
 }
 
-fn kept_spans(
-    spans: &[StructuredSpanRecord],
-    dropped: Option<usize>,
-) -> impl Iterator<Item = &StructuredSpanRecord> {
-    spans
-        .iter()
-        .enumerate()
-        .filter(move |(index, _)| Some(*index) != dropped)
-        .map(|(_, span)| span)
+fn spans_text(spans: &[StructuredSpanRecord]) -> String {
+    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    text.trim().to_string()
 }
 
 fn is_bullet_marker(text: &str) -> bool {
@@ -269,27 +225,6 @@ fn is_bullet_marker(text: &str) -> bool {
     chars.next().is_some_and(|ch| {
         is_bullet_glyph(ch) || matches!(ch, '\u{b7}' | '-' | '\u{2014}' | '\u{2013}')
     }) && chars.next().is_none()
-}
-
-fn drop_cap_span(spans: &[StructuredSpanRecord]) -> Option<usize> {
-    let (index, first) = spans
-        .iter()
-        .enumerate()
-        .find(|(_, span)| !span.text.trim().is_empty())?;
-    let mut letter = first.text.trim().chars();
-    if !letter.next().is_some_and(char::is_alphabetic)
-        || letter.next().is_some()
-        || first.size <= 0.0
-    {
-        return None;
-    }
-    let body = median(
-        spans[index + 1..]
-            .iter()
-            .map(|span| span.size)
-            .filter(|size| *size > 0.0),
-    )?;
-    (first.size >= DROP_CAP_SIZE_RATIO * body).then_some(index)
 }
 
 fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -304,23 +239,6 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     } else {
         0.5 * (values[mid - 1] + values[mid])
     })
-}
-
-fn rebuild_line(
-    spans: Vec<StructuredSpanRecord>,
-    source: &StructuredLineRecord,
-) -> StructuredLineRecord {
-    StructuredLineRecord {
-        text: spans
-            .iter()
-            .map(|span| span.text.as_str())
-            .collect::<String>()
-            .trim()
-            .to_string(),
-        spans,
-        math_kind: source.math_kind.clone(),
-        math_tex: source.math_tex.clone(),
-    }
 }
 
 fn rebuild_block(
@@ -593,7 +511,6 @@ mod tests {
     }
 
     const PLAIN: TransformOptions = TransformOptions {
-        strip_drop_caps: false,
         wide_edge_bands: false,
         remove_running_edges: false,
     };
@@ -710,18 +627,14 @@ mod tests {
     }
 
     #[test]
-    fn a_large_initial_letter_is_dropped_from_its_line() {
+    fn a_large_initial_letter_stays_in_its_line() {
         let page = vec![block(
             vec![line(vec![span("T", 30.0), span("he story begins", 10.0)])],
             None,
         )];
-        let options = TransformOptions {
-            strip_drop_caps: true,
-            ..PLAIN
-        };
         assert_eq!(
-            transform_document(&[page], &options).pages[0][0].text,
-            "he story begins"
+            transform_document(&[page], &PLAIN).pages[0][0].text,
+            "The story begins"
         );
     }
 

@@ -5,10 +5,8 @@ use oximd_document::detect_math_signal;
 use rayon::prelude::*;
 use regex::Regex;
 
-use super::document_routing::block_is_codeish_for_routing;
-use super::table_processing::{
-    code_line_flags_native, line_monospace_ratio_native, looks_table_like_numeric_row,
-};
+use super::document_routing::block_looks_like_code_for_routing;
+use super::table_processing::{code_line_signals, looks_table_like_numeric_row};
 
 static ACCOUNTING_REF_FORMULA_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -163,16 +161,16 @@ pub(super) fn annotate_math_document_records(
                     }
                     continue;
                 }
-                let codeish = block_is_codeish_for_routing(block);
+                let code_like = block_looks_like_code_for_routing(block);
                 for line in &mut block.lines {
                     let raw = line.text.trim();
                     if raw.is_empty() {
                         continue;
                     }
-                    let line_mono_ratio = line_monospace_ratio_native(line);
+                    let line_mono_ratio = oximd_markdown::line_monospace_ratio(line);
                     let kind = if line_mono_ratio < 0.6 && is_delimited_display_math(raw) {
                         Some("display")
-                    } else if codeish {
+                    } else if code_like {
                         None
                     } else {
                         math_kind_of_line(raw, line_mono_ratio)
@@ -205,8 +203,8 @@ const DISPLAY_MIN_CHARS: usize = 4;
 const DISPLAY_MIN_MATH_SHARE: f64 = 0.6;
 
 fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<&'static str> {
-    let (is_code_line, is_strong_code_line) = code_line_flags_native(raw, line_mono_ratio);
-    if is_code_line || is_strong_code_line || looks_table_like_numeric_row(raw) {
+    let code = code_line_signals(raw, line_mono_ratio);
+    if code.is_code || code.is_strong || looks_table_like_numeric_row(raw) {
         None
     } else if is_display_candidate(raw) {
         Some("display")

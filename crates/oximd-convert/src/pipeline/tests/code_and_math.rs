@@ -1,0 +1,354 @@
+use super::*;
+
+#[test]
+fn preprocessor_and_shebang_lines_are_code_and_not_headings() {
+    let flags = |line: &str| {
+        let code = code_line_signals(line, 0.0);
+        (code.is_code, code.is_strong)
+    };
+    for line in [
+        "# include \"point.h\"",
+        "#include <stdlib.h>",
+        "#!/usr/bin/env sh",
+        "typedef Uint_32 uint32_t;",
+        "void say_hi()",
+    ] {
+        assert_eq!(flags(line), (true, true), "{line}");
+    }
+    assert_eq!(flags("# Architecture"), (false, false));
+    assert!(code_line_signals("# include \"point.h\"", 0.0).structural);
+    assert!(code_line_signals("typedef Uint_32 uint32_t;", 0.0).structural);
+    assert!(!code_line_signals("# Architecture", 0.0).structural);
+}
+
+#[test]
+fn a_short_block_that_is_mostly_math_becomes_display_math() {
+    let equation = spans_block(
+        0,
+        &[
+            ("F", 10.0, true, 0.0),
+            ("(", 10.0, false, 0.0),
+            ("x", 10.0, true, 0.0),
+            (") = ", 10.0, false, 0.0),
+            ("x", 10.0, true, 0.0),
+            ("2", 7.0, false, -4.0),
+        ],
+        300.0,
+    );
+    let prose = spans_block(
+        1,
+        &[
+            ("so the value of ", 10.0, false, 0.0),
+            ("x", 10.0, true, 0.0),
+            (" grows with every step we take here", 10.0, false, 0.0),
+        ],
+        340.0,
+    );
+    let annotated = annotate_math_document_records(&[vec![equation, prose]]);
+    let line = &annotated[0][0].lines[0];
+    assert_eq!(line.math_kind.as_deref(), Some("display"));
+    assert_eq!(line.math_tex.as_deref(), Some("F(x)=x^{2}"));
+    assert_eq!(annotated[0][1].lines[0].math_kind, None);
+}
+
+#[test]
+fn structured_plan_marks_code_blocks_and_renders_language_fence() {
+    let body = "This section explains how the document interleaves prose and code examples so the structured pipeline must preserve both semantic kinds without flattening the code listing into paragraph text. "
+        .repeat(2);
+    let page = vec![
+        record_block(
+            0,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 72.0, 522.0, 156.0)),
+            None,
+            0.0,
+        ),
+        monospace_block(
+            1,
+            vec![
+                "package main",
+                "import \"fmt\"",
+                "func main() {",
+                "    fmt.Println(\"hi\")",
+                "}",
+            ],
+            Some((92.0, 180.0, 420.0, 272.0)),
+        ),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Paragraph);
+    assert_eq!(plan[0][1].kind, BlockKind::Code);
+
+    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("```go"),
+        "expected explicit go fence for structured code block: {markdown}"
+    );
+}
+
+#[test]
+fn classify_block_does_not_promote_a_code_fragment_to_heading() {
+    let semantics =
+        classify_test_block("open()", &[String::from("open()")], &[12.0], 11.0, 1.08, 8);
+    assert_eq!(semantics.kind, BlockKind::Paragraph);
+}
+
+#[test]
+fn adjacent_fragment_assembly_preserves_math_annotations_on_merged_blocks() {
+    let mut left = record_block(
+        0,
+        "Let E =",
+        vec!["Let E ="],
+        Some((24.0, 20.0, 120.0, 38.0)),
+        None,
+        0.0,
+    );
+    left.lines[0].math_kind = Some("inline".to_string());
+    left.lines[0].math_tex = Some("Let E =".to_string());
+
+    let mut right = record_block(
+        1,
+        "mc^2 in the derivation.",
+        vec!["mc^2 in the derivation."],
+        Some((24.0, 41.0, 220.0, 59.0)),
+        None,
+        0.0,
+    );
+    right.lines[0].math_kind = Some("inline".to_string());
+    right.lines[0].math_tex = Some("mc^2 in the derivation.".to_string());
+
+    let page = assemble_adjacent_page_fragments(vec![left, right]);
+    assert_eq!(page.len(), 1);
+    let tex: Vec<_> = page[0]
+        .lines
+        .iter()
+        .map(|line| (line.math_kind.as_deref(), line.math_tex.as_deref()))
+        .collect();
+    assert_eq!(
+        tex,
+        vec![
+            (Some("inline"), Some("Let E =")),
+            (Some("inline"), Some("mc^2 in the derivation.")),
+        ]
+    );
+}
+
+#[test]
+fn adjacent_fragment_assembly_merges_code_continuations_for_fenced_rendering() {
+    let left = monospace_block(
+        0,
+        vec!["file, err := os.OpenFile(path,"],
+        Some((24.0, 20.0, 220.0, 38.0)),
+    );
+    let right = monospace_block(1, vec!["O_RDONLY, 0644)"], Some((40.0, 40.0, 210.0, 58.0)));
+
+    let page = assemble_adjacent_page_fragments(vec![left, right]);
+    assert_eq!(page.len(), 1);
+    assert_eq!(
+        page[0].raw_lines,
+        vec!["file, err := os.OpenFile(path,", "O_RDONLY, 0644)"]
+    );
+
+    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+    let finalized = finalize_markdown_output(&markdown, false, 40);
+    assert!(
+        finalized.contains("```")
+            && finalized.contains("os.OpenFile(path,")
+            && finalized.contains("O_RDONLY, 0644)"),
+        "markdown={finalized}"
+    );
+}
+
+#[test]
+fn a_lone_line_set_in_the_code_font_is_code() {
+    let prose = "Rust programmers gather their declarations near the top of the file, which keeps them easy to find.";
+    let listing = [
+        "fn post_gcd(form: web::Form<Params>) -> HttpResponse {",
+        "    if form.n == 0 || form.m == 0 {",
+        "        return HttpResponse::BadRequest().finish();",
+        "    }",
+        "    HttpResponse::Ok().body(format!(\"{}\", gcd(form.n, form.m)))",
+        "}",
+        "fn main() {",
+        "    let server = HttpServer::new(|| App::new().route(\"/gcd\", web::post().to(post_gcd)));",
+        "    server.bind(\"127.0.0.1:3000\").expect(\"bind\").run().expect(\"run\");",
+        "}",
+    ];
+    let prose_block = |index| block_from_lines(index, vec![styled_line(&[(prose, false)])]);
+    let mut page = vec![block_from_lines(
+        0,
+        listing
+            .iter()
+            .map(|line| styled_line(&[(line, true)]))
+            .collect(),
+    )];
+    page.extend((1..6).map(prose_block));
+    page.push(block_from_lines(
+        6,
+        vec![styled_line(&[("use serde::Deserialize;", true)])],
+    ));
+    page.push(prose_block(7));
+    page.push(block_from_lines(
+        8,
+        vec![styled_line(&[("Next, define the form type:", false)])],
+    ));
+    page.push(prose_block(9));
+
+    let pages = annotate_pre_repair_semantic_roles(&[page]);
+    let role_of = |text: &str| {
+        pages[0]
+            .iter()
+            .find(|block| block.text == text)
+            .and_then(|block| block.semantic_role.clone())
+    };
+    assert_eq!(role_of("use serde::Deserialize;").as_deref(), Some("code"));
+    assert_ne!(
+        role_of("Next, define the form type:").as_deref(),
+        Some("code")
+    );
+    assert_ne!(role_of(prose).as_deref(), Some("code"));
+}
+
+#[test]
+fn console_output_set_in_the_code_font_stays_one_listing() {
+    let prose = "Having written the program, we can use cargo to fetch the crates, build everything and start it.";
+    let console = [
+        "$ cargo run",
+        "    Updating crates.io index",
+        " Downloading crates ...",
+        "  Downloaded serde v1.0.100",
+        "  Downloaded actix-web v1.0.8",
+        "  Downloaded serde_derive v1.0.100",
+        "   Compiling serde_json v1.0.40",
+        "   Compiling actix-router v0.1.5",
+        "    Finished dev [unoptimized + debuginfo] target(s) in 1m 24s",
+        "Serving on http://localhost:3000...",
+    ];
+    let mut page: Vec<StructuredBlockRecord> = (0..8)
+        .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
+        .collect();
+    page.insert(
+        4,
+        block_from_lines(
+            4,
+            console
+                .iter()
+                .map(|line| styled_line(&[(line, true)]))
+                .collect(),
+        ),
+    );
+
+    let pages = annotate_pre_repair_semantic_roles(&[page]);
+    let listings: Vec<&StructuredBlockRecord> = pages[0]
+        .iter()
+        .filter(|block| block.text.contains("cargo run") || block.text.contains("Downloaded"))
+        .collect();
+    assert_eq!(listings.len(), 1, "{listings:?}");
+    assert_eq!(listings[0].semantic_role.as_deref(), Some("code"));
+    assert!(
+        listings[0]
+            .text
+            .ends_with("Serving on http://localhost:3000...")
+    );
+}
+
+#[test]
+fn prose_lines_with_inline_code_stay_in_their_paragraph() {
+    let lines = vec![
+        styled_line(&[
+            ("In short, when the record also carries a ", false),
+            ("Token", true),
+            (",", false),
+        ]),
+        styled_line(&[
+            ("record that has no ", false),
+            ("Token", true),
+            (" is skipped by the reader, and", false),
+        ]),
+        styled_line(&[("callers may keep any handles it returns.", false)]),
+    ];
+    let pages = annotate_pre_repair_semantic_roles(&[vec![block_from_lines(0, lines)]]);
+    assert_eq!(pages[0].len(), 1);
+    assert_ne!(pages[0][0].semantic_role.as_deref(), Some("code"));
+}
+
+#[test]
+fn a_page_of_short_code_lines_keeps_the_body_size_of_the_book() {
+    let sized = |text: &str, size: f64| StructuredBlockRecord {
+        line_sizes: vec![size],
+        ..record_block(0, text, vec![text], None, None, 0.0)
+    };
+    let prose = |text: &str| sized(text, 11.0);
+    let code = |text: &str| sized(text, 8.0);
+    let prose_page = vec![prose(
+        "A paragraph long enough to set the size the book is read at.",
+    )];
+    let code_page = vec![
+        code("(define (f x)"),
+        code("  (* x x))"),
+        code("(f 2)"),
+        code("(f 3)"),
+        prose("We can read it this way:"),
+    ];
+    let sizes = estimate_body_sizes_from_structured_document_records(&[prose_page, code_page]);
+    assert_eq!(sizes, [11.0, 11.0]);
+}
+
+#[test]
+fn a_literal_fence_in_prose_does_not_open_a_code_block() {
+    let line = |text: &str| StructuredLineRecord {
+        text: text.to_string(),
+        spans: vec![StructuredSpanRecord {
+            text: text.to_string(),
+            size: 10.5,
+            bold: false,
+            italic: false,
+            is_monospace: false,
+            is_math: false,
+            bbox: None,
+        }],
+        ..Default::default()
+    };
+    let block = |index: usize, texts: &[&str], role: &str| StructuredBlockRecord {
+        index,
+        text: texts.join("\n"),
+        raw_lines: texts.iter().map(|text| text.to_string()).collect(),
+        line_sizes: vec![10.5; texts.len()],
+        lines: texts.iter().map(|text| line(text)).collect(),
+        semantic_role: Some(role.to_string()),
+        ..Default::default()
+    };
+    let page = vec![
+        block(
+            0,
+            &["To mark a snippet, wrap it in backticks like this:"],
+            "paragraph",
+        ),
+        block(1, &["```python"], "paragraph"),
+        block(2, &["print(total)"], "paragraph"),
+        block(3, &["```"], "paragraph"),
+        block(4, &["Later the build runs these commands:"], "paragraph"),
+        block(5, &["$ make build", "$ make install"], "code"),
+        block(
+            6,
+            &["Both commands must succeed before release."],
+            "paragraph",
+        ),
+    ];
+
+    let markdown = render_document_markdown_records(&[page], &[10.5], 6, 1.15, true, false, &[]);
+
+    let fences: Vec<&str> = markdown
+        .lines()
+        .filter(|line| line.starts_with("```"))
+        .collect();
+    assert_eq!(fences.len(), 2, "{markdown}");
+    assert!(markdown.contains("\\```python"), "{markdown}");
+    assert!(markdown.lines().any(|line| line == "\\```"), "{markdown}");
+    let commands = markdown.find("$ make build").expect("commands");
+    let fence = markdown[..commands].rfind("```").expect("opening fence");
+    assert!(!markdown[fence..commands].contains("\n\n"), "{markdown}");
+}

@@ -13,16 +13,14 @@ use rayon::prelude::*;
 
 use super::StructuredCompileRequest;
 use super::block_semantics::{
-    BlockClassificationInput, BlockSemanticsNative, PageDocumentContextNative,
-    PageHeadingScaleNative, annotate_code_related_semantics_native,
-    annotate_table_related_semantics_native, apply_materialized_semantic_role_native,
-    classify_block_native, collect_repeated_heading_style_counts_native,
-    demote_callout_labels_native, demote_chart_label_headings_native,
-    document_sets_code_in_monospace, is_compact_toc_list_block_native,
-    looks_like_false_heading_payload_native, normalize_document_heading_levels_native,
-    normalize_page_semantics_for_document_context_native, page_document_context_native,
-    promote_repeated_heading_style_native, promote_standalone_bold_titles_native,
-    title_a_document_without_headings_native,
+    BlockClassificationInput, BlockSemantics, PageDocumentContext, PageHeadingScale,
+    annotate_code_related_semantics, annotate_table_related_semantics,
+    apply_materialized_semantic_role, classify_block, collect_repeated_heading_style_counts,
+    demote_callout_labels, demote_chart_label_headings, document_sets_code_in_monospace,
+    is_compact_toc_list_block, looks_like_false_heading_payload, normalize_document_heading_levels,
+    normalize_page_semantics_for_document_context, page_document_context,
+    promote_repeated_heading_style, promote_standalone_bold_titles,
+    title_a_document_without_headings,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
 use super::markdown_finalization::{
@@ -106,24 +104,21 @@ pub(super) fn classify_pages(
     heading_size_ratio: f64,
     caps_to_headings: bool,
     roles: MaterializedRoles,
-) -> (
-    Vec<Vec<BlockSemanticsNative>>,
-    Vec<PageDocumentContextNative>,
-) {
+) -> (Vec<Vec<BlockSemantics>>, Vec<PageDocumentContext>) {
     let oximd_structured::SizeProfile {
         body_size: profile_body_size,
         heading_sizes: profile_heading_sizes,
     } = build_document_profile_from_structured_records(pages, page_body_sizes, max_heading_levels);
 
-    let mut all_page_semantics: Vec<Vec<BlockSemanticsNative>> = pages
+    let mut all_page_semantics: Vec<Vec<BlockSemantics>> = pages
         .par_iter()
         .enumerate()
         .map(|(page_index, page)| {
             let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
-            let mut page_semantics: Vec<BlockSemanticsNative> = page
+            let mut page_semantics: Vec<BlockSemantics> = page
                 .iter()
                 .map(|block| {
-                    let mut semantics = classify_block_native(BlockClassificationInput {
+                    let mut semantics = classify_block(BlockClassificationInput {
                         text: block.text.as_str(),
                         raw_lines: block.raw_lines.as_slice(),
                         line_sizes: block.line_sizes.as_slice(),
@@ -140,7 +135,7 @@ pub(super) fn classify_pages(
                         page_index,
                     });
                     if roles == MaterializedRoles::Apply {
-                        apply_materialized_semantic_role_native(block, &mut semantics);
+                        apply_materialized_semantic_role(block, &mut semantics);
                     }
                     semantics
                 })
@@ -153,10 +148,10 @@ pub(super) fn classify_pages(
                     semantics.kind = BlockKind::Paragraph;
                 }
             }
-            normalize_page_semantics_for_document_context_native(
+            normalize_page_semantics_for_document_context(
                 page,
                 page_semantics.as_mut_slice(),
-                PageHeadingScaleNative {
+                PageHeadingScale {
                     page_body_size,
                     profile_body_size,
                     profile_heading_sizes: &profile_heading_sizes,
@@ -169,19 +164,15 @@ pub(super) fn classify_pages(
         })
         .collect();
 
-    let mut page_contexts: Vec<PageDocumentContextNative> = pages
+    let mut page_contexts: Vec<PageDocumentContext> = pages
         .iter()
         .enumerate()
         .map(|(page_index, page)| {
-            page_document_context_native(
-                page_index,
-                page,
-                all_page_semantics[page_index].as_slice(),
-            )
+            page_document_context(page_index, page, all_page_semantics[page_index].as_slice())
         })
         .collect();
 
-    let repeated_heading_styles = collect_repeated_heading_style_counts_native(
+    let repeated_heading_styles = collect_repeated_heading_style_counts(
         pages,
         page_body_sizes,
         all_page_semantics.as_slice(),
@@ -198,7 +189,7 @@ pub(super) fn classify_pages(
             }
             let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
             for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
-                if let Some(promoted) = promote_repeated_heading_style_native(
+                if let Some(promoted) = promote_repeated_heading_style(
                     block,
                     semantics,
                     page_body_size,
@@ -213,11 +204,7 @@ pub(super) fn classify_pages(
             .iter()
             .enumerate()
             .map(|(page_index, page)| {
-                page_document_context_native(
-                    page_index,
-                    page,
-                    all_page_semantics[page_index].as_slice(),
-                )
+                page_document_context(page_index, page, all_page_semantics[page_index].as_slice())
             })
             .collect();
     }
@@ -242,18 +229,15 @@ pub(super) fn structured_plan_from_records_with_flags(
         MaterializedRoles::Apply,
     );
 
-    promote_standalone_bold_titles_native(
+    promote_standalone_bold_titles(
         pages,
         all_page_semantics.as_mut_slice(),
         page_contexts.as_slice(),
     );
-    demote_chart_label_headings_native(pages, all_page_semantics.as_mut_slice());
-    demote_callout_labels_native(pages, all_page_semantics.as_mut_slice());
-    title_a_document_without_headings_native(pages, all_page_semantics.as_mut_slice());
-    normalize_document_heading_levels_native(
-        all_page_semantics.as_mut_slice(),
-        page_contexts.as_slice(),
-    );
+    demote_chart_label_headings(pages, all_page_semantics.as_mut_slice());
+    demote_callout_labels(pages, all_page_semantics.as_mut_slice());
+    title_a_document_without_headings(pages, all_page_semantics.as_mut_slice());
+    normalize_document_heading_levels(all_page_semantics.as_mut_slice(), page_contexts.as_slice());
     let outline_applied_count = outline_hierarchy::apply_pdf_outline_heading_levels(
         pages,
         &mut all_page_semantics,
@@ -272,12 +256,8 @@ pub(super) fn structured_plan_from_records_with_flags(
 
     let code_font_known = document_sets_code_in_monospace(pages);
     for (page, page_semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
-        annotate_table_related_semantics_native(page, page_semantics.as_mut_slice());
-        annotate_code_related_semantics_native(
-            page,
-            page_semantics.as_mut_slice(),
-            code_font_known,
-        );
+        annotate_table_related_semantics(page, page_semantics.as_mut_slice());
+        annotate_code_related_semantics(page, page_semantics.as_mut_slice(), code_font_known);
     }
 
     let mut section_stack: Vec<(usize, String)> = Vec::new();
@@ -293,14 +273,14 @@ pub(super) fn structured_plan_from_records_with_flags(
         for (block, mut semantics) in page.iter().zip(page_semantics) {
             if structured_block_is_toc_heading(block) {
                 let toc_text = normalize_spaces(block.text.as_str());
-                if !looks_like_false_heading_payload_native(toc_text.as_str()) {
+                if !looks_like_false_heading_payload(toc_text.as_str()) {
                     semantics.kind = BlockKind::Heading;
                     semantics.heading_level = Some(2);
                     semantics.heading_text = Some(toc_text);
                     semantics.heading_line_count = 1;
                     semantics.heading_source = Some("style");
                 }
-            } else if is_compact_toc_list_block_native(block, &semantics) {
+            } else if is_compact_toc_list_block(block, &semantics) {
                 semantics.kind = BlockKind::List;
                 semantics.heading_level = None;
                 semantics.heading_text = None;
@@ -313,7 +293,7 @@ pub(super) fn structured_plan_from_records_with_flags(
             if (page_context.probable_front_matter || contents_entry)
                 && semantics.kind == BlockKind::Heading
             {
-                semantics = BlockSemanticsNative::default();
+                semantics = BlockSemantics::default();
             }
             if semantics.kind == BlockKind::Heading {
                 if let Some(level) = semantics.heading_level {

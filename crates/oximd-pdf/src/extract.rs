@@ -184,16 +184,26 @@ fn extract_page(
     page_id: ObjectId,
     mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
 ) -> Result<ExtractedPage, String> {
-    let (mut interpreter, _) = interpret_page(doc, page_id)?;
-    if let Some([x0, y0, x1, y1]) = page_box(doc, page_id) {
+    let (mut interpreter, _) = interpret_page(doc, page_id, IDENTITY)?;
+    let mut page_rect = page_box(doc, page_id);
+    if let Some((turn, turned_rect)) = page_rect
+        .zip(sideways_direction(&interpreter.spans))
+        .map(|(rect, direction)| level_page(rect, direction))
+    {
+        (interpreter, _) = interpret_page(doc, page_id, turn)?;
+        page_rect = Some(turned_rect);
+    }
+    if let Some([x0, y0, x1, y1]) = page_rect {
         let (left, right) = (x0.min(x1), x0.max(x1));
         let (bottom, top) = (y0.min(y1), y0.max(y1));
         interpreter.spans.retain(|span| {
             span_end(span) > left && span.x < right && span.y + span.size > bottom && span.y < top
         });
     }
-    let page_top =
-        page_box_top(doc, page_id).unwrap_or_else(|| highest_span_top(&interpreter.spans));
+    let page_top = page_rect.map_or_else(
+        || highest_span_top(&interpreter.spans),
+        |[_, y0, _, y1]| y0.max(y1),
+    );
     let images = PageSignals {
         images: interpreter
             .placed_images
@@ -218,7 +228,7 @@ fn extract_page(
             monospace: span.monospace,
         })
         .collect();
-    let page_area = page_box(doc, page_id).map(|[x0, y0, x1, y1]| {
+    let page_area = page_rect.map(|[x0, y0, x1, y1]| {
         (
             x0.min(x1),
             page_top - y0.max(y1),
@@ -270,8 +280,38 @@ fn page_box(doc: &Document, page_id: ObjectId) -> Option<[f64; 4]> {
         .find_map(|key| inherited_page_rect(doc, page_id, key))
 }
 
-fn page_box_top(doc: &Document, page_id: ObjectId) -> Option<f64> {
-    page_box(doc, page_id).map(|[_, y0, _, y1]| y0.max(y1))
+#[derive(Clone, Copy, PartialEq)]
+enum SidewaysText {
+    RunsUp,
+    RunsDown,
+}
+
+fn sideways_direction(spans: &[TextSpanOut]) -> Option<SidewaysText> {
+    let chars = |direction: Option<SidewaysText>| -> usize {
+        spans
+            .iter()
+            .filter(|span| span.sideways == direction)
+            .map(visible_chars)
+            .sum()
+    };
+    let up = chars(Some(SidewaysText::RunsUp));
+    let down = chars(Some(SidewaysText::RunsDown));
+    let direction = if up >= down {
+        SidewaysText::RunsUp
+    } else {
+        SidewaysText::RunsDown
+    };
+    (up + down > chars(None)).then_some(direction)
+}
+
+fn level_page([x0, y0, x1, y1]: [f64; 4], text: SidewaysText) -> ([f64; 6], [f64; 4]) {
+    let (left, right) = (x0.min(x1), x0.max(x1));
+    let (bottom, top) = (y0.min(y1), y0.max(y1));
+    let turn = match text {
+        SidewaysText::RunsUp => [0.0, -1.0, 1.0, 0.0, -bottom, right],
+        SidewaysText::RunsDown => [0.0, 1.0, -1.0, 0.0, top, -left],
+    };
+    (turn, [0.0, 0.0, top - bottom, right - left])
 }
 
 fn inherited_page_rect(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
@@ -315,7 +355,7 @@ pub(crate) fn measure_page_signals(
     doc: &Document,
     page_id: ObjectId,
 ) -> Result<PageExtractSignals, String> {
-    let (interpreter, inline_images) = interpret_page(doc, page_id)?;
+    let (interpreter, inline_images) = interpret_page(doc, page_id, IDENTITY)?;
     let images = image_signals(&interpreter, doc, page_id);
     let (text_chars, replacement_chars) = interpreter
         .spans
@@ -338,10 +378,15 @@ pub(crate) fn measure_page_signals(
     })
 }
 
-fn interpret_page(doc: &Document, page_id: ObjectId) -> Result<(Interpreter<'_>, usize), String> {
+fn interpret_page(
+    doc: &Document,
+    page_id: ObjectId,
+    ctm: [f64; 6],
+) -> Result<(Interpreter<'_>, usize), String> {
     let content_data = crate::stream::page_content(doc, page_id);
     let page = content_stream::decode(&content_data)?;
     let mut interpreter = Interpreter::new(doc, page_id);
+    interpreter.ctm = ctm;
     for op in &page.operations {
         let _ = interpreter.handle(op);
     }
@@ -460,7 +505,7 @@ struct TextSpanOut {
     x: f64,
     y: f64,
     end_x: f64,
-    sideways: bool,
+    sideways: Option<SidewaysText>,
     size: f64,
     bold: bool,
     italic: bool,
@@ -829,7 +874,7 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         };
         self.shows += 1;
-        if self.render_mode == INVISIBLE_RENDER_MODE {
+        if self.draws_invisibly() {
             self.invisible_shows += 1;
         }
         let font = self.font_name.clone().unwrap_or_default();
@@ -899,17 +944,29 @@ impl<'a> Interpreter<'a> {
             x,
             y,
             end_x,
-            sideways: (end_y - y).abs() > (end_x - x).abs(),
+            sideways: ((end_y - y).abs() > (end_x - x).abs()).then_some(if end_y > y {
+                SidewaysText::RunsUp
+            } else {
+                SidewaysText::RunsDown
+            }),
             size,
             bold: style.bold,
             italic: style.italic || self.text_is_slanted(),
-            monospace: style.monospace,
+            monospace: self.sets_monospace(&font),
             math: style.math,
-            invisible: self.render_mode == INVISIBLE_RENDER_MODE,
+            invisible: self.draws_invisibly(),
             mcid: self.current_mcid(),
             seq,
         });
         Ok(())
+    }
+
+    fn draws_invisibly(&self) -> bool {
+        self.render_mode == INVISIBLE_RENDER_MODE
+    }
+
+    fn sets_monospace(&self, font: &str) -> bool {
+        !self.draws_invisibly() && self.fonts.style(font).monospace
     }
 
     fn join_accent(&mut self, first: DrawnGlyph, text: &mut String) -> bool {
@@ -946,7 +1003,7 @@ impl<'a> Interpreter<'a> {
         } else {
             0.0
         };
-        let spaces_are_columns = self.fonts.style(font).monospace;
+        let spaces_are_columns = self.sets_monospace(font);
         let mut layout = GlyphLayout::default();
         let mut gap_after_previous = false;
         for (code, glyph) in glyphs {
@@ -1144,7 +1201,7 @@ fn join_drop_caps(spans: &mut Vec<TextSpanOut>) {
     let letters: Vec<usize> = (0..spans.len())
         .filter(|&index| {
             let span = &spans[index];
-            !span.sideways
+            span.sideways.is_none()
                 && span.size > body * DISPLAY_GLYPH_MIN_RATIO
                 && is_opening_letter(&span.text)
         })
@@ -1189,7 +1246,7 @@ fn lines_beside_drop_cap(spans: &[TextSpanOut], letter: usize, body: f64) -> Vec
         .filter(|&index| {
             let line = &spans[index];
             let gap = (line.x - edge) / line.size;
-            !line.sideways
+            line.sideways.is_none()
                 && visible_chars(line) > 0
                 && line.size >= body * DROP_CAP_LINE_MIN_BODY
                 && cap.size > line.size * DISPLAY_GLYPH_MIN_RATIO
@@ -1291,7 +1348,7 @@ fn bulleted_item<'a>(
         .filter(|span| {
             let diameter = (x1 - x0).max(y1 - y0) / span.size;
             let height = (middle - span.y) / span.size;
-            !span.sideways
+            span.sideways.is_none()
                 && span.x >= x1
                 && span.x - x1 <= span.size * BULLET_GAP_MAX_EM
                 && (BULLET_CENTER_MIN_EM..=BULLET_CENTER_MAX_EM).contains(&height)
@@ -1442,7 +1499,7 @@ fn text_band(spans: &[TextSpanOut]) -> Option<(f64, f64)> {
     let chars = |sideways: bool| -> usize {
         spans
             .iter()
-            .filter(|span| span.sideways == sideways)
+            .filter(|span| span.sideways.is_some() == sideways)
             .map(visible_chars)
             .sum()
     };
@@ -1452,7 +1509,7 @@ fn text_band(spans: &[TextSpanOut]) -> Option<(f64, f64)> {
     Some(
         spans
             .iter()
-            .filter(|span| !span.sideways)
+            .filter(|span| span.sideways.is_none())
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), span| {
                 (left.min(span.x), right.max(span_end(span)))
             }),
@@ -1470,7 +1527,8 @@ fn spans_to_blocks(
     let band = text_band(spans);
     let in_margin = |span: &TextSpanOut| {
         band.is_some_and(|(left, right)| {
-            span.sideways && (span.x + span.size * 0.5 <= left || span.x - span.size * 0.5 >= right)
+            span.sideways.is_some()
+                && (span.x + span.size * 0.5 <= left || span.x - span.size * 0.5 >= right)
         })
     };
     let mut ordered: Vec<&TextSpanOut> = spans.iter().filter(|span| !in_margin(span)).collect();
@@ -1919,7 +1977,7 @@ fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], size: f64, r
     (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
         && marks
             .iter()
-            .all(|span| !span.sideways && span.size <= size * SCRIPT_MAX_SIZE_RATIO)
+            .all(|span| span.sideways.is_none() && span.size <= size * SCRIPT_MAX_SIZE_RATIO)
         && (-SUBSCRIPT_MAX_DROP_EM..=SUPERSCRIPT_MAX_RISE_EM).contains(&rise)
         && host
             .iter()

@@ -1,0 +1,609 @@
+use super::*;
+
+#[test]
+fn a_numbered_title_on_the_first_line_of_a_paragraph_becomes_a_heading() {
+    let page = vec![
+        multiline_block(
+            0,
+            vec![
+                (
+                    "Earlier prose closes the previous section with a full sentence.",
+                    10.0,
+                    false,
+                ),
+                (
+                    "It goes on for a second line of ordinary words as well.",
+                    10.0,
+                    false,
+                ),
+            ],
+            Some((110.0, 400.0, 468.0, 430.0)),
+        ),
+        multiline_block(
+            1,
+            vec![
+                ("4.2.1 Locking in the Scheduler", 9.7, false),
+                (
+                    "To guard the run queue, the scheduler offers spin locks",
+                    10.0,
+                    false,
+                ),
+                (
+                    "and sleeping locks, condition flags, counting gates and",
+                    10.0,
+                    false,
+                ),
+                (
+                    "wait lists. It hands out each of them in the order they",
+                    10.0,
+                    false,
+                ),
+                (
+                    "were asked for, one at a time, until the queue is empty.",
+                    10.0,
+                    false,
+                ),
+            ],
+            Some((110.0, 578.0, 468.0, 653.0)),
+        ),
+    ];
+    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("### 4.2.1 Locking in the Scheduler\n\nTo guard the run queue"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_date_line_is_not_a_heading() {
+    assert!(!looks_like_heading_line_normalized("Mar 10, 2026"));
+    assert!(!looks_like_heading_line_normalized("2026-03-10"));
+}
+
+#[test]
+fn a_sentence_wrapping_into_a_lowercase_line_is_not_a_heading() {
+    let page = vec![multiline_block(
+        0,
+        vec![
+            (
+                "When this call runs, the pool reuses the instance and puts",
+                13.0,
+                true,
+            ),
+            (
+                "it back for the next caller, so no new instance is created.",
+                11.0,
+                false,
+            ),
+        ],
+        Some((72.0, 70.0, 522.0, 110.0)),
+    )];
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
+    assert_ne!(plan[0][0].kind, BlockKind::Heading, "{plan:?}");
+}
+
+#[test]
+fn render_document_promotes_leading_heading_line_with_paragraph_tail() {
+    let page = vec![multiline_block(
+        0,
+        vec![
+            ("FORWARD", 16.8, true),
+            (
+                "We are delighted that you have decided to join us in learning the system design interviews.",
+                12.0,
+                false,
+            ),
+            (
+                "System design interview questions are the most difficult to tackle among all the technical interviews.",
+                12.0,
+                false,
+            ),
+        ],
+        Some((72.0, 70.0, 522.0, 180.0)),
+    )];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Heading);
+    assert!(plan[0][0].heading_level.is_some());
+    assert_eq!(plan[0][0].heading_text.as_deref(), Some("FORWARD"));
+    assert_eq!(plan[0][0].heading_line_count, 1);
+
+    let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.starts_with("# FORWARD\n\nWe are delighted")
+            || markdown.starts_with("## FORWARD\n\nWe are delighted")
+    );
+    assert!(markdown.contains("System design interview questions are the most difficult"));
+}
+
+#[test]
+fn render_document_promotes_multiline_chapter_heading_with_paragraph_tail() {
+    let page = vec![multiline_block(
+        0,
+        vec![
+            ("CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF", 16.8, true),
+            ("USERS", 16.8, true),
+            (
+                "Designing a system that supports millions of users is challenging, and it is a journey that requires continuous refinement.",
+                12.0,
+                false,
+            ),
+        ],
+        Some((72.0, 70.0, 522.0, 180.0)),
+    )];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Heading);
+    assert_eq!(
+        plan[0][0].heading_text.as_deref(),
+        Some("CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
+    );
+    assert_eq!(plan[0][0].heading_line_count, 2);
+
+    let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("# CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
+            || markdown.contains("## CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
+    );
+    assert!(markdown.contains("Designing a system that supports millions of users is challenging"));
+}
+
+#[test]
+fn build_document_outline_collects_heading_blocks() {
+    let outline = build_document_outline_from_structured_pages(&[StructuredPageOut {
+        page: 1,
+        body_size: 11.0,
+        text: "Chapter 1\nLatency".to_string(),
+        blocks: vec![
+            StructuredBlockOut {
+                id: "p1-b1".to_string(),
+                page: 1,
+                block: 1,
+                kind: BlockKind::Heading,
+                text: "Chapter 1".to_string(),
+                lines: vec![StructuredLineOut {
+                    text: "Chapter 1".to_string(),
+                    spans: Vec::new(),
+                    math_kind: None,
+                    math_tex: None,
+                }],
+                heading_level: Some(1),
+                heading_line_count: 1,
+                bbox: Some(vec![10.0, 20.0, 200.0, 40.0]),
+                table: None,
+                section_path: Some(vec!["Chapter 1".to_string()]),
+                section_title: Some("Chapter 1".to_string()),
+                section_level: Some(1),
+                semantic_role: None,
+                heading_source: None,
+                region: Some("body".to_string()),
+            },
+            StructuredBlockOut {
+                id: "p1-b2".to_string(),
+                page: 1,
+                block: 2,
+                kind: BlockKind::Paragraph,
+                text: "Latency".to_string(),
+                lines: Vec::new(),
+                heading_level: None,
+                heading_line_count: 0,
+                bbox: None,
+                table: None,
+                section_path: Some(vec!["Chapter 1".to_string()]),
+                section_title: Some("Chapter 1".to_string()),
+                section_level: Some(1),
+                semantic_role: None,
+                heading_source: None,
+                region: Some("body".to_string()),
+            },
+        ],
+    }]);
+
+    assert_eq!(outline.len(), 1);
+    assert_eq!(outline[0].id, "p1-b1");
+    assert_eq!(outline[0].title, "Chapter 1");
+    assert_eq!(outline[0].heading_level, 1);
+    assert_eq!(outline[0].page, 1);
+    assert_eq!(outline[0].block, 1);
+    assert_eq!(outline[0].bbox, Some(vec![10.0, 20.0, 200.0, 40.0]));
+}
+
+#[test]
+fn normalize_document_heading_levels_compresses_gaps() {
+    let mut semantics = vec![
+        vec![BlockSemantics {
+            kind: BlockKind::Heading,
+            heading_level: Some(2),
+            heading_text: Some("Chapter 1".to_string()),
+            heading_line_count: 1,
+            heading_source: None,
+        }],
+        vec![BlockSemantics {
+            kind: BlockKind::Heading,
+            heading_level: Some(4),
+            heading_text: Some("Background".to_string()),
+            heading_line_count: 1,
+            heading_source: None,
+        }],
+        vec![BlockSemantics {
+            kind: BlockKind::Heading,
+            heading_level: Some(3),
+            heading_text: Some("Details".to_string()),
+            heading_line_count: 1,
+            heading_source: None,
+        }],
+    ];
+    let page_contexts = vec![PageDocumentContext::default(); 3];
+
+    normalize_document_heading_levels(semantics.as_mut_slice(), page_contexts.as_slice());
+
+    assert_eq!(semantics[0][0].heading_level, Some(1));
+    assert_eq!(semantics[1][0].heading_level, Some(2));
+    assert_eq!(semantics[2][0].heading_level, Some(2));
+}
+
+#[test]
+fn normalize_document_heading_levels_ignores_toc_pages() {
+    let mut semantics = vec![
+        vec![BlockSemantics {
+            kind: BlockKind::Heading,
+            heading_level: Some(5),
+            heading_text: Some("Contents".to_string()),
+            heading_line_count: 1,
+            heading_source: None,
+        }],
+        vec![BlockSemantics {
+            kind: BlockKind::Heading,
+            heading_level: Some(3),
+            heading_text: Some("Chapter 1".to_string()),
+            heading_line_count: 1,
+            heading_source: None,
+        }],
+    ];
+    let page_contexts = vec![
+        PageDocumentContext {
+            probable_toc: true,
+            ..PageDocumentContext::default()
+        },
+        PageDocumentContext::default(),
+    ];
+
+    normalize_document_heading_levels(semantics.as_mut_slice(), page_contexts.as_slice());
+
+    assert_eq!(semantics[0][0].heading_level, Some(5));
+    assert_eq!(semantics[1][0].heading_level, Some(1));
+}
+
+#[test]
+fn structured_plan_promotes_explicit_numbered_heading_without_size_signal() {
+    let body = "This section explains how the service pipeline keeps layout, semantics, and markdown rendering aligned even when the heading uses the same body font size as surrounding prose. "
+        .repeat(3);
+    let page = vec![
+        multiline_block(
+            0,
+            vec![("1. Overview", 12.0, false)],
+            Some((72.0, 70.0, 300.0, 94.0)),
+        ),
+        record_block(
+            1,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 110.0, 522.0, 220.0)),
+            None,
+            0.0,
+        ),
+    ];
+
+    let semantics = classify_test_block(
+        page[0].text.as_str(),
+        page[0].raw_lines.as_slice(),
+        page[0].line_sizes.as_slice(),
+        12.0,
+        1.15,
+        0,
+    );
+    assert_eq!(semantics.kind, BlockKind::Heading);
+    assert_eq!(semantics.heading_text.as_deref(), Some("1. Overview"));
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Heading);
+    assert_eq!(plan[0][0].heading_text.as_deref(), Some("1. Overview"));
+    assert_eq!(plan[0][0].heading_level, Some(1));
+
+    let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("## 1. Overview") || markdown.contains("# 1. Overview"),
+        "markdown={markdown}"
+    );
+}
+
+#[test]
+fn classify_block_does_not_promote_roman_page_label_to_heading() {
+    let semantics = classify_test_block("xxxi", &[String::from("xxxi")], &[16.0], 11.0, 1.15, 2);
+    assert_eq!(semantics.kind, BlockKind::Paragraph);
+}
+
+#[test]
+fn single_word_section_headings_survive_on_a_dense_first_page() {
+    let body = "Large language models read converted documents as plain text, so every lost heading makes the structure harder to follow. ".repeat(3);
+    let page = vec![
+        multiline_block(
+            0,
+            vec![("Abstract", 14.0, true)],
+            Some((72.0, 90.0, 300.0, 108.0)),
+        ),
+        record_block(
+            1,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 112.0, 522.0, 220.0)),
+            None,
+            0.0,
+        ),
+        multiline_block(
+            2,
+            vec![("Introduction", 14.0, true)],
+            Some((72.0, 240.0, 300.0, 258.0)),
+        ),
+        record_block(
+            3,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 262.0, 522.0, 370.0)),
+            None,
+            0.0,
+        ),
+    ];
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Heading, "{plan:?}");
+    assert_eq!(plan[0][2].kind, BlockKind::Heading, "{plan:?}");
+}
+
+#[test]
+fn structured_plan_promotes_repeated_heading_style_across_pages() {
+    let body = "This chapter body is intentionally long so the page is treated as regular content rather than front matter, and it gives the heading pass enough prose context to distinguish real sections from decorative fragments. "
+        .repeat(3);
+    let page_one = vec![
+        multiline_block(
+            0,
+            vec![("FOUNDATIONS", 13.2, true)],
+            Some((72.0, 70.0, 320.0, 94.0)),
+        ),
+        record_block(
+            1,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 110.0, 522.0, 220.0)),
+            None,
+            0.0,
+        ),
+    ];
+    let page_two = vec![
+        multiline_block(
+            0,
+            vec![("OPERATIONS", 13.2, true)],
+            Some((72.0, 70.0, 320.0, 94.0)),
+        ),
+        record_block(
+            1,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 110.0, 522.0, 220.0)),
+            None,
+            0.0,
+        ),
+    ];
+    let page_three = vec![
+        multiline_block(
+            0,
+            vec![("Implementation Details", 13.2, true)],
+            Some((72.0, 70.0, 360.0, 94.0)),
+        ),
+        record_block(
+            1,
+            body.as_str(),
+            vec![body.as_str()],
+            Some((72.0, 110.0, 522.0, 220.0)),
+            None,
+            0.0,
+        ),
+    ];
+
+    let semantics_before = classify_test_block(
+        page_three[0].text.as_str(),
+        page_three[0].raw_lines.as_slice(),
+        page_three[0].line_sizes.as_slice(),
+        12.0,
+        1.15,
+        2,
+    );
+    assert_eq!(semantics_before.kind, BlockKind::Paragraph);
+
+    let pages = vec![page_one.clone(), page_two.clone(), page_three.clone()];
+    let plan = structured_plan_from_records(&pages, &[12.0, 12.0, 12.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[2][0].kind, BlockKind::Heading);
+    assert_eq!(
+        plan[2][0].heading_text.as_deref(),
+        Some("Implementation Details")
+    );
+    assert_eq!(plan[2][0].heading_line_count, 1);
+
+    let markdown =
+        render_document_markdown_records(&pages, &[12.0, 12.0, 12.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("## Implementation Details")
+            || markdown.contains("# Implementation Details"),
+        "markdown={markdown}"
+    );
+}
+
+#[test]
+fn adjacent_fragment_assembly_merges_heading_fragments_before_classification() {
+    let mut left = record_block(
+        0,
+        "Table",
+        vec!["Table"],
+        Some((24.0, 20.0, 120.0, 40.0)),
+        None,
+        0.0,
+    );
+    left.line_sizes = vec![18.0];
+    let mut right = record_block(
+        1,
+        "o f Contents",
+        vec!["o f Contents"],
+        Some((24.0, 42.0, 170.0, 62.0)),
+        None,
+        0.0,
+    );
+    right.line_sizes = vec![18.0];
+    let trailing = record_block(
+        2,
+        "Preface body paragraph starts here.",
+        vec!["Preface body paragraph starts here."],
+        Some((24.0, 90.0, 320.0, 110.0)),
+        None,
+        0.0,
+    );
+
+    let page = assemble_adjacent_page_fragments(vec![left, right, trailing]);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0].raw_lines, vec!["Table of Contents"]);
+
+    let semantics = classify_test_block(
+        page[0].text.as_str(),
+        page[0].raw_lines.as_slice(),
+        page[0].line_sizes.as_slice(),
+        11.0,
+        1.15,
+        0,
+    );
+    assert_eq!(semantics.kind, BlockKind::Heading);
+    assert_eq!(semantics.heading_line_count, 1);
+}
+
+#[test]
+fn lpi_like_prose_fragment_is_not_classified_as_heading() {
+    let text = "80386 was the primary goal of the Linux kernel developers-";
+    let semantics = classify_test_block(text, &[String::from(text)], &[11.0], 11.0, 1.15, 50);
+    assert_ne!(semantics.kind, BlockKind::Heading, "{semantics:?}");
+}
+
+#[test]
+fn numbered_gnu_project_heading_kept_with_numbering_source() {
+    let text = "1.2.1 The GNU Project";
+    let semantics = classify_test_block(text, &[String::from(text)], &[14.0], 11.0, 1.15, 49);
+    assert_eq!(semantics.kind, BlockKind::Heading);
+    assert_eq!(semantics.heading_level, Some(3));
+    assert_eq!(semantics.heading_source, Some("numbering"));
+}
+
+#[test]
+fn the_title_of_a_boxed_aside_stays_out_of_the_section_path() {
+    let page = vec![
+        set_lines(
+            0,
+            &["Deadlocks and Starvation"],
+            16.0,
+            true,
+            (72.0, 60.0, 300.0),
+        ),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (72.0, 90.0, 432.0)),
+        set_lines(2, &["Irony"], 14.0, true, (239.0, 140.0, 265.0)),
+        set_lines(
+            3,
+            &[
+                "Words inside the box are set a little smaller and keep",
+                "clear of both edges of the column, inside the frame.",
+            ],
+            9.5,
+            false,
+            (80.0, 162.0, 424.0),
+        ),
+        set_lines(4, &RUNNING_TEXT, 10.0, false, (72.0, 200.0, 432.0)),
+        set_lines(5, &["Livelock"], 13.0, true, (72.0, 250.0, 110.0)),
+        set_lines(6, &RUNNING_TEXT, 10.0, false, (72.0, 270.0, 432.0)),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Paragraph);
+    assert_eq!(
+        plan[0][6].section_path,
+        ["Deadlocks and Starvation", "Livelock"]
+    );
+}
+
+#[test]
+fn a_small_label_in_the_margin_does_not_title_the_text_beside_it() {
+    let page = vec![
+        set_lines(
+            0,
+            &["Why Construction Matters"],
+            16.0,
+            true,
+            (178.0, 60.0, 420.0),
+        ),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (178.0, 90.0, 536.0)),
+        set_lines(2, &["KEY POINT"], 5.5, true, (133.0, 140.0, 163.0)),
+        set_lines(3, &RUNNING_TEXT, 10.0, false, (178.0, 142.0, 536.0)),
+        set_lines(4, &RUNNING_TEXT, 10.0, false, (178.0, 190.0, 536.0)),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Paragraph);
+    assert_eq!(plan[0][3].section_path, ["Why Construction Matters"]);
+}
+
+#[test]
+fn a_title_hung_in_the_margin_at_full_size_stays_a_title() {
+    let page = vec![
+        set_lines(0, &["Overview"], 16.0, true, (40.0, 60.0, 150.0)),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (178.0, 60.0, 536.0)),
+        set_lines(2, &["Details"], 13.0, true, (40.0, 140.0, 150.0)),
+        set_lines(3, &RUNNING_TEXT, 10.0, false, (178.0, 140.0, 536.0)),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Heading);
+    assert_eq!(plan[0][3].section_path, ["Overview", "Details"]);
+}
+
+#[test]
+fn a_centred_title_over_text_that_fills_the_column_stays_a_title() {
+    let page = vec![
+        set_lines(0, &["The Long Road"], 16.0, true, (72.0, 60.0, 300.0)),
+        set_lines(1, &RUNNING_TEXT, 10.0, false, (72.0, 90.0, 432.0)),
+        set_lines(2, &["Second Thoughts"], 14.0, true, (212.0, 140.0, 292.0)),
+        set_lines(3, &RUNNING_TEXT, 10.0, false, (72.0, 162.0, 432.0)),
+        set_lines(
+            4,
+            &[
+                "An indented quotation sits inside both edges of the",
+                "column but follows ordinary text, not a centred title.",
+            ],
+            9.5,
+            false,
+            (80.0, 200.0, 424.0),
+        ),
+    ];
+
+    let plan =
+        structured_plan_from_records(std::slice::from_ref(&page), &[10.0], 4, 1.15, true, &[]);
+
+    assert_eq!(plan[0][2].kind, BlockKind::Heading);
+    assert_eq!(
+        plan[0][3].section_path,
+        ["The Long Road", "Second Thoughts"]
+    );
+}

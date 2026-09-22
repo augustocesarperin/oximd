@@ -2,7 +2,7 @@ use super::code_fences::remove_empty_code_fence_blocks;
 use super::{
     collapse_markdown_blank_runs, is_markdown_bullet_list_item, is_markdown_heading_line,
     is_markdown_table_line, line_has_hard_code_signal_for_reflow,
-    line_looks_like_sparse_prose_spacing, looks_headingish_line, normalize_heading_markdown,
+    line_looks_like_sparse_prose_spacing, looks_like_heading_line, normalize_heading_markdown,
     normalize_spaces, normalize_table_cell_spacing, split_leading_bold_heading,
     strip_markdown_probe_chars, tighten_punctuation_spacing,
 };
@@ -38,7 +38,7 @@ fn promote_inline_bold_title_block(text: &str) -> String {
     let before = before.trim();
     let after = after.trim();
     if !looks_like_document_title(title.as_str())
-        || !looks_headingish_line(subtitle.as_str())
+        || !looks_like_heading_line(subtitle.as_str())
         || before.split_whitespace().count() < 8
     {
         return text.to_string();

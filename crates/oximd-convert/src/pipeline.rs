@@ -29,7 +29,8 @@ use self::audit::{
 };
 use self::block_semantics::*;
 use self::document_routing::{
-    block_is_codeish_for_routing, classify_document_routing_records, classify_page_routing_records,
+    block_looks_like_code_for_routing, classify_document_routing_records,
+    classify_page_routing_records,
 };
 use self::markdown_finalization::*;
 use self::math::{annotate_math_document_records, contains_explicit_latex, math_density};
@@ -84,7 +85,7 @@ mod text_coverage;
 mod text_normalization;
 mod text_spacing_audit;
 pub(crate) use self::audit::normalize_document_audit_confidence;
-pub(crate) use self::block_semantics::benchmark_classify_block_native;
+pub(crate) use self::block_semantics::benchmark_classify_block;
 pub(crate) use self::document_routing::page_routing_from_document_audit;
 #[cfg(test)]
 use self::math::is_explicit_math_line;
@@ -177,7 +178,7 @@ struct CodeFragmentStats {
 }
 
 impl CodeFragmentStats {
-    fn is_codeish(&self) -> bool {
+    fn looks_like_code(&self) -> bool {
         self.strong_lines > 0
             || self.code_lines >= 2
             || (self.code_lines >= 1 && self.monospace_ratio >= 0.55)
@@ -381,7 +382,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
 }
 
 pub fn read_path(request: &ReadRequest) -> Result<String, Error> {
-    let temp_dir = native_temp_dir_impl("oximd_read")?;
+    let temp_dir = create_temp_dir("oximd_read")?;
     let output_md = temp_dir.join("read.md");
     let output_json = if request.options.export_json {
         Some(temp_dir.join("read.structured.json"))
@@ -441,7 +442,7 @@ fn default_probe_pages(options: &oximd_core::Options) -> usize {
     if is_fast_profile(options) { 1 } else { 3 }
 }
 
-fn native_temp_dir_impl(prefix: &str) -> Result<PathBuf, Error> {
+fn create_temp_dir(prefix: &str) -> Result<PathBuf, Error> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -587,7 +588,7 @@ fn prepare_document_records(
     transformed = reorder_structured_document_for_reading(transformed);
     transformed = assemble_document_page_fragments(transformed.as_slice());
     transformed = reorder_structured_document_for_reading(transformed);
-    transformed = annotate_pre_repair_semantic_roles_native(transformed.as_slice());
+    transformed = annotate_pre_repair_semantic_roles(transformed.as_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
     dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
     dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());

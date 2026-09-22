@@ -9,7 +9,7 @@ pub(super) use headings::*;
 pub(super) use page_context::*;
 
 #[derive(Clone, Debug, Default)]
-pub(in crate::pipeline) struct BlockSemanticsNative {
+pub(in crate::pipeline) struct BlockSemantics {
     pub(in crate::pipeline) kind: BlockKind,
     pub(in crate::pipeline) heading_level: Option<usize>,
     pub(in crate::pipeline) heading_text: Option<String>,
@@ -17,13 +17,13 @@ pub(in crate::pipeline) struct BlockSemanticsNative {
     pub(in crate::pipeline) heading_source: Option<&'static str>,
 }
 
-fn looks_caption_block_native(text: &str, raw_lines: &[String]) -> bool {
+fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
     let normalized = normalize_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 320 || raw_lines.len() > 4 {
         return false;
     }
     if matches!(
-        compact_heading_signal_text_native(normalized.to_ascii_lowercase().as_str()).as_str(),
+        compact_heading_signal_text(normalized.to_ascii_lowercase().as_str()).as_str(),
         "tableofcontents" | "listoffigures" | "listoftables"
     ) {
         return false;
@@ -32,7 +32,7 @@ fn looks_caption_block_native(text: &str, raw_lines: &[String]) -> bool {
     (3..=48).contains(&word_count) && STRUCT_CAPTION_RE.is_match(normalized.as_str())
 }
 
-fn looks_footnote_block_native(
+fn looks_footnote_block(
     text: &str,
     raw_lines: &[String],
     avg_line_size: f64,
@@ -46,7 +46,7 @@ fn looks_footnote_block_native(
     small_text && STRUCT_FOOTNOTE_RE.is_match(normalized.as_str())
 }
 
-pub(in crate::pipeline) fn is_list_block_native(raw_lines: &[String]) -> bool {
+pub(in crate::pipeline) fn is_list_block(raw_lines: &[String]) -> bool {
     let mut items: Vec<String> = Vec::new();
     for line in raw_lines.iter().map(|line| normalize_spaces(line)) {
         match items.last_mut() {
@@ -67,18 +67,18 @@ pub(in crate::pipeline) fn is_list_block_native(raw_lines: &[String]) -> bool {
         && !(wraps && letter_marker)
         && items
             .iter()
-            .all(|item| !looks_numbered_heading_normalized_native(item))
+            .all(|item| !looks_numbered_heading_normalized(item))
 }
 
-pub(in crate::pipeline) fn looks_like_sentence_native(text: &str) -> bool {
+pub(in crate::pipeline) fn looks_like_sentence(text: &str) -> bool {
     text.split_whitespace().count() >= 8 && text.chars().any(|ch| ".!?;:".contains(ch))
 }
 
-fn is_furniture_like_native(text: &str) -> bool {
+fn is_furniture_like(text: &str) -> bool {
     looks_page_edge_marker_block(text)
 }
 
-pub(in crate::pipeline) fn block_is_all_bold_native(block: &StructuredBlockRecord) -> bool {
+pub(in crate::pipeline) fn block_is_all_bold(block: &StructuredBlockRecord) -> bool {
     let mut saw_alpha = false;
     for line in &block.lines {
         if line.text.trim().is_empty() {
@@ -99,7 +99,7 @@ pub(in crate::pipeline) fn block_is_all_bold_native(block: &StructuredBlockRecor
     saw_alpha
 }
 
-pub(in crate::pipeline) fn block_bold_ratio_native(block: &StructuredBlockRecord) -> f64 {
+pub(in crate::pipeline) fn block_bold_ratio(block: &StructuredBlockRecord) -> f64 {
     let mut total = 0usize;
     let mut bold = 0usize;
     for line in &block.lines {
@@ -118,7 +118,7 @@ pub(in crate::pipeline) fn block_bold_ratio_native(block: &StructuredBlockRecord
     }
 }
 
-pub(in crate::pipeline) fn is_numericish_block_native(block: &StructuredBlockRecord) -> bool {
+pub(in crate::pipeline) fn block_is_mostly_numeric(block: &StructuredBlockRecord) -> bool {
     let text = normalize_spaces(block.text.as_str());
     if text.is_empty() || text.chars().count() > 16 {
         return false;
@@ -145,9 +145,7 @@ pub(in crate::pipeline) struct BlockClassificationInput<'a> {
     pub(in crate::pipeline) page_index: usize,
 }
 
-pub(in crate::pipeline) fn classify_block_native(
-    input: BlockClassificationInput<'_>,
-) -> BlockSemanticsNative {
+pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -> BlockSemantics {
     let BlockClassificationInput {
         text,
         raw_lines,
@@ -161,7 +159,7 @@ pub(in crate::pipeline) fn classify_block_native(
         page_index,
     } = input;
     if is_structural_table {
-        return BlockSemanticsNative {
+        return BlockSemantics {
             kind: BlockKind::Table,
             heading_level: None,
             heading_text: None,
@@ -170,10 +168,10 @@ pub(in crate::pipeline) fn classify_block_native(
         };
     }
     if raw_lines.is_empty() {
-        return BlockSemanticsNative::default();
+        return BlockSemantics::default();
     }
-    if looks_caption_block_native(text, raw_lines) {
-        return BlockSemanticsNative {
+    if looks_caption_block(text, raw_lines) {
+        return BlockSemantics {
             kind: BlockKind::Caption,
             heading_level: None,
             heading_text: None,
@@ -183,8 +181,8 @@ pub(in crate::pipeline) fn classify_block_native(
     }
 
     let avg_line_size = average_positive_line_size(line_sizes, page_body_size);
-    if looks_footnote_block_native(text, raw_lines, avg_line_size, page_body_size) {
-        return BlockSemanticsNative {
+    if looks_footnote_block(text, raw_lines, avg_line_size, page_body_size) {
+        return BlockSemantics {
             kind: BlockKind::Footnote,
             heading_level: None,
             heading_text: None,
@@ -197,30 +195,30 @@ pub(in crate::pipeline) fn classify_block_native(
     let likely_body_paragraph = page_index > 0
         && raw_lines.len() == 1
         && text.len() > 48
-        && !is_list_block_native(raw_lines)
+        && !is_list_block(raw_lines)
         && avg_line_size <= page_body_size.max(profile_body_size) * 1.08;
 
     if likely_body_paragraph {
         let text_trimmed = text.trim();
-        let sentence_like = text_trimmed.len() > 48 && looks_like_sentence_native(text_trimmed);
+        let sentence_like = text_trimmed.len() > 48 && looks_like_sentence(text_trimmed);
 
         if sentence_like {
             let (caps_letters, caps_upper) = if caps_to_headings {
-                *caps_counts_cache.get_or_insert_with(|| caps_counts_lines_native(raw_lines))
+                *caps_counts_cache.get_or_insert_with(|| caps_counts_lines(raw_lines))
             } else {
                 (0usize, 0usize)
             };
 
-            let headingish_caps =
-                caps_to_headings && caps_look_headingish(caps_letters, caps_upper);
-            if !headingish_caps {
-                return BlockSemanticsNative::default();
+            let heading_like_caps =
+                caps_to_headings && capitals_look_like_a_heading(caps_letters, caps_upper);
+            if !heading_like_caps {
+                return BlockSemantics::default();
             }
         }
     }
 
-    if is_furniture_like_native(text) {
-        return BlockSemanticsNative {
+    if is_furniture_like(text) {
+        return BlockSemantics {
             kind: BlockKind::Furniture,
             heading_level: None,
             heading_text: None,
@@ -234,15 +232,15 @@ pub(in crate::pipeline) fn classify_block_native(
 
     let heading_by_caps = if caps_to_headings {
         let (caps_letters, caps_upper) =
-            *caps_counts_cache.get_or_insert_with(|| caps_counts_lines_native(raw_lines));
-        caps_look_headingish(caps_letters, caps_upper)
+            *caps_counts_cache.get_or_insert_with(|| caps_counts_lines(raw_lines));
+        capitals_look_like_a_heading(caps_letters, caps_upper)
     } else {
         false
     };
-    let heading_candidate = heading_line_group_native(raw_lines);
+    let heading_candidate = heading_line_group(raw_lines);
     let explicit_heading_level = heading_candidate
         .as_ref()
-        .and_then(|candidate| explicit_heading_level_hint_native(candidate.joined_text.as_str()));
+        .and_then(|candidate| explicit_heading_level_hint(candidate.joined_text.as_str()));
     let heading_candidate =
         if heading_by_size || heading_by_caps || explicit_heading_level.is_some() {
             heading_candidate
@@ -250,7 +248,7 @@ pub(in crate::pipeline) fn classify_block_native(
             None
         };
     let heading_candidate = heading_candidate.and_then(|candidate| {
-        (!should_suppress_heading_candidate_native(
+        (!should_suppress_heading_candidate(
             candidate.joined_text.as_str(),
             avg_line_size,
             page_body_size,
@@ -259,8 +257,8 @@ pub(in crate::pipeline) fn classify_block_native(
         ))
         .then_some(candidate)
     });
-    if is_list_block_native(raw_lines) {
-        return BlockSemanticsNative {
+    if is_list_block(raw_lines) {
+        return BlockSemantics {
             kind: BlockKind::List,
             heading_level: None,
             heading_text: None,
@@ -270,12 +268,12 @@ pub(in crate::pipeline) fn classify_block_native(
     }
     if let Some(candidate) = heading_candidate {
         let heading_level = explicit_heading_level.unwrap_or_else(|| {
-            resolve_heading_level_native(avg_line_size, page_body_size, profile_heading_sizes)
+            resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
         });
         let source =
             heading_source_for_explicit(explicit_heading_level, candidate.joined_text.as_str())
                 .or(Some("style"));
-        return BlockSemanticsNative {
+        return BlockSemantics {
             kind: BlockKind::Heading,
             heading_level: Some(heading_level),
             heading_text: Some(candidate.joined_text),
@@ -284,7 +282,7 @@ pub(in crate::pipeline) fn classify_block_native(
         };
     }
 
-    BlockSemanticsNative::default()
+    BlockSemantics::default()
 }
 
 pub(in crate::pipeline) fn average_positive_line_size(line_sizes: &[f64], fallback: f64) -> f64 {
@@ -321,12 +319,12 @@ pub(in crate::pipeline) fn average_positive_line_size(line_sizes: &[f64], fallba
     }
 }
 
-pub(crate) fn benchmark_classify_block_native(
+pub(crate) fn benchmark_classify_block(
     text: &str,
     raw_lines: &[String],
     line_sizes: &[f64],
 ) -> (BlockKind, Option<usize>, usize) {
-    let semantics = classify_block_native(BlockClassificationInput {
+    let semantics = classify_block(BlockClassificationInput {
         text,
         raw_lines,
         line_sizes,
@@ -345,16 +343,16 @@ pub(crate) fn benchmark_classify_block_native(
     )
 }
 
-pub(in crate::pipeline) fn annotate_table_related_semantics_native(
+pub(in crate::pipeline) fn annotate_table_related_semantics(
     page: &StructuredPageRecord,
-    page_semantics: &mut [BlockSemanticsNative],
+    page_semantics: &mut [BlockSemantics],
 ) {
     if page.len() != page_semantics.len() {
         return;
     }
 
     for table_index in 0..page.len() {
-        if !block_has_structural_table_native(&page[table_index]) {
+        if !block_has_structural_table(&page[table_index]) {
             continue;
         }
         set_auxiliary_table_semantics(&mut page_semantics[table_index], BlockKind::Table);
@@ -362,8 +360,8 @@ pub(in crate::pipeline) fn annotate_table_related_semantics_native(
         if table_index > 0 {
             let candidate_index = table_index - 1;
             let candidate = &page[candidate_index];
-            if is_table_caption_candidate_native(candidate.text.as_str())
-                && blocks_are_near_native(candidate, &page[table_index])
+            if is_table_caption_candidate(candidate.text.as_str())
+                && blocks_are_near(candidate, &page[table_index])
             {
                 set_auxiliary_table_semantics(
                     &mut page_semantics[candidate_index],
@@ -375,18 +373,18 @@ pub(in crate::pipeline) fn annotate_table_related_semantics_native(
         let scan_end = (table_index + 3).min(page.len());
         for candidate_index in (table_index + 1)..scan_end {
             let candidate = &page[candidate_index];
-            if block_has_structural_table_native(candidate) {
+            if block_has_structural_table(candidate) {
                 break;
             }
-            if !blocks_are_near_native(&page[table_index], candidate) {
+            if !blocks_are_near(&page[table_index], candidate) {
                 continue;
             }
-            if is_table_footnote_candidate_native(candidate.text.as_str()) {
+            if is_table_footnote_candidate(candidate.text.as_str()) {
                 set_auxiliary_table_semantics(
                     &mut page_semantics[candidate_index],
                     BlockKind::Footnote,
                 );
-            } else if is_table_caption_candidate_native(candidate.text.as_str()) {
+            } else if is_table_caption_candidate(candidate.text.as_str()) {
                 set_auxiliary_table_semantics(
                     &mut page_semantics[candidate_index],
                     BlockKind::Caption,
@@ -396,9 +394,7 @@ pub(in crate::pipeline) fn annotate_table_related_semantics_native(
     }
 }
 
-pub(in crate::pipeline) fn block_has_structural_table_native(
-    block: &StructuredBlockRecord,
-) -> bool {
+pub(in crate::pipeline) fn block_has_structural_table(block: &StructuredBlockRecord) -> bool {
     block
         .table_grid
         .as_ref()
@@ -406,7 +402,7 @@ pub(in crate::pipeline) fn block_has_structural_table_native(
         .unwrap_or(false)
 }
 
-fn set_auxiliary_table_semantics(semantics: &mut BlockSemanticsNative, kind: BlockKind) {
+fn set_auxiliary_table_semantics(semantics: &mut BlockSemantics, kind: BlockKind) {
     if kind != BlockKind::Table && semantics.kind == BlockKind::Table {
         return;
     }
@@ -417,7 +413,7 @@ fn set_auxiliary_table_semantics(semantics: &mut BlockSemanticsNative, kind: Blo
     semantics.heading_source = None;
 }
 
-fn is_table_caption_candidate_native(text: &str) -> bool {
+fn is_table_caption_candidate(text: &str) -> bool {
     let normalized = normalize_spaces(text);
     let lower = normalized.to_ascii_lowercase();
     let trimmed = lower.trim();
@@ -447,7 +443,7 @@ fn is_table_caption_candidate_native(text: &str) -> bool {
     )
 }
 
-fn is_table_footnote_candidate_native(text: &str) -> bool {
+fn is_table_footnote_candidate(text: &str) -> bool {
     let normalized = normalize_spaces(text);
     let lower = normalized.to_ascii_lowercase();
     let trimmed = lower.trim();
@@ -467,7 +463,7 @@ fn is_table_footnote_candidate_native(text: &str) -> bool {
         || trimmed.starts_with("* ")
 }
 
-pub(in crate::pipeline) fn blocks_are_near_native(
+pub(in crate::pipeline) fn blocks_are_near(
     left: &StructuredBlockRecord,
     right: &StructuredBlockRecord,
 ) -> bool {
@@ -506,7 +502,7 @@ mod tests {
     fn every_bullet_glyph_the_extraction_starts_an_item_with_makes_a_list() {
         for glyph in oximd_core::BULLET_GLYPHS {
             assert!(
-                is_list_block_native(&lines(&[
+                is_list_block(&lines(&[
                     &format!("{glyph} Solve compatibility problems"),
                     &format!("{glyph} Keep the build reproducible"),
                 ])),
@@ -517,21 +513,21 @@ mod tests {
 
     #[test]
     fn a_list_item_may_wrap_onto_lines_without_a_marker() {
-        assert!(is_list_block_native(&lines(&[
+        assert!(is_list_block(&lines(&[
             "• The parser trims each field in most cases, in particular",
             "when reading headers.",
             "• Explicit trimming is needed otherwise.",
         ])));
-        assert!(is_list_block_native(&lines(&[
+        assert!(is_list_block(&lines(&[
             "2. Run the tests before you push, and fix every",
             "failure you find first.",
         ])));
-        assert!(is_list_block_native(&lines(&["a) first", "b) second"])));
-        assert!(!is_list_block_native(&lines(&[
+        assert!(is_list_block(&lines(&["a) first", "b) second"])));
+        assert!(!is_list_block(&lines(&[
             "J. Smith wrote the first version of the",
             "allocator in 1998.",
         ])));
-        assert!(!is_list_block_native(&lines(&[
+        assert!(!is_list_block(&lines(&[
             "The allocator is described below",
             "• as a list of steps",
         ])));
@@ -539,20 +535,11 @@ mod tests {
 
     #[test]
     fn section_numbers_count_their_levels_with_or_without_a_closing_dot() {
-        assert_eq!(
-            numbered_heading_depth_native("3. Impact on Operations"),
-            Some(1)
-        );
-        assert_eq!(
-            numbered_heading_depth_native("3.1 Status of Operations"),
-            Some(2)
-        );
-        assert_eq!(
-            numbered_heading_depth_native("3.1. Status of Operations"),
-            Some(2)
-        );
-        assert_eq!(numbered_heading_depth_native("2.4.1. Sampling"), Some(3));
-        assert_eq!(numbered_heading_depth_native("3.1.Status"), None);
+        assert_eq!(numbered_heading_depth("3. Impact on Operations"), Some(1));
+        assert_eq!(numbered_heading_depth("3.1 Status of Operations"), Some(2));
+        assert_eq!(numbered_heading_depth("3.1. Status of Operations"), Some(2));
+        assert_eq!(numbered_heading_depth("2.4.1. Sampling"), Some(3));
+        assert_eq!(numbered_heading_depth("3.1.Status"), None);
     }
 
     fn block(cells: &[&str], bold: bool, gap: f64) -> StructuredBlockRecord {
@@ -594,8 +581,8 @@ mod tests {
         }
     }
 
-    fn paragraph() -> BlockSemanticsNative {
-        BlockSemanticsNative {
+    fn paragraph() -> BlockSemantics {
+        BlockSemantics {
             kind: BlockKind::Paragraph,
             heading_level: None,
             heading_text: None,
@@ -607,13 +594,13 @@ mod tests {
     const BODY: &str =
         "The survey asked owners how their operations changed over the year and why.";
 
-    fn promote(pages: Vec<StructuredPageRecord>) -> Vec<Vec<BlockSemanticsNative>> {
-        let mut semantics: Vec<Vec<BlockSemanticsNative>> = pages
+    fn promote(pages: Vec<StructuredPageRecord>) -> Vec<Vec<BlockSemantics>> {
+        let mut semantics: Vec<Vec<BlockSemantics>> = pages
             .iter()
             .map(|page| page.iter().map(|_| paragraph()).collect())
             .collect();
-        let contexts = vec![PageDocumentContextNative::default(); pages.len()];
-        promote_standalone_bold_titles_native(&pages, &mut semantics, &contexts);
+        let contexts = vec![PageDocumentContext::default(); pages.len()];
+        promote_standalone_bold_titles(&pages, &mut semantics, &contexts);
         semantics
     }
 
@@ -642,10 +629,10 @@ mod tests {
             block(&[BODY], false, 2.0),
             block(&[BODY], false, 2.0),
         ]];
-        let mut semantics: Vec<Vec<BlockSemanticsNative>> = vec![vec![paragraph(); 5]];
+        let mut semantics: Vec<Vec<BlockSemantics>> = vec![vec![paragraph(); 5]];
         semantics[0][1].kind = BlockKind::List;
-        let contexts = vec![PageDocumentContextNative::default()];
-        promote_standalone_bold_titles_native(&pages, &mut semantics, &contexts);
+        let contexts = vec![PageDocumentContext::default()];
+        promote_standalone_bold_titles(&pages, &mut semantics, &contexts);
         assert_eq!(semantics[0][0].kind, BlockKind::Heading);
         assert_eq!(
             semantics[0][0].heading_text.as_deref(),
@@ -656,7 +643,7 @@ mod tests {
 
     #[test]
     fn chart_values_and_scattered_labels_are_not_titles() {
-        let heading = |text: &str| BlockSemanticsNative {
+        let heading = |text: &str| BlockSemantics {
             kind: BlockKind::Heading,
             heading_level: Some(2),
             heading_text: Some(text.to_string()),
@@ -689,7 +676,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         ];
 
-        demote_chart_label_headings_native(&[page], &mut semantics);
+        demote_chart_label_headings(&[page], &mut semantics);
 
         let kinds: Vec<BlockKind> = semantics[0]
             .iter()
@@ -726,7 +713,7 @@ mod tests {
             placed(BODY, 740.0, 10.0),
             placed("RUNNING FOOTER", 752.0, 7.0),
         ];
-        let heading = || BlockSemanticsNative {
+        let heading = || BlockSemantics {
             kind: BlockKind::Heading,
             heading_level: Some(1),
             heading_text: None,
@@ -741,7 +728,7 @@ mod tests {
             heading(),
         ]];
 
-        demote_chart_label_headings_native(&[page], &mut semantics);
+        demote_chart_label_headings(&[page], &mut semantics);
 
         assert_eq!(semantics[0][0].kind, BlockKind::Heading);
         assert_eq!(semantics[0][4].kind, BlockKind::Paragraph);
@@ -757,7 +744,7 @@ mod tests {
         ]];
         let mut semantics = vec![vec![paragraph(); 4]];
 
-        title_a_document_without_headings_native(&pages, &mut semantics);
+        title_a_document_without_headings(&pages, &mut semantics);
 
         let kinds: Vec<BlockKind> = semantics[0]
             .iter()
@@ -795,7 +782,7 @@ mod tests {
         ]];
         let mut semantics = vec![vec![paragraph(); 3]];
 
-        title_a_document_without_headings_native(&pages, &mut semantics);
+        title_a_document_without_headings(&pages, &mut semantics);
 
         assert!(
             semantics[0]
@@ -823,7 +810,7 @@ mod tests {
         ]];
         let mut semantics = vec![vec![paragraph(); 3]];
 
-        title_a_document_without_headings_native(&pages, &mut semantics);
+        title_a_document_without_headings(&pages, &mut semantics);
 
         assert_eq!(semantics[0][1].kind, BlockKind::Heading);
     }
@@ -837,7 +824,7 @@ mod tests {
         let mut semantics = vec![vec![paragraph(); 2]];
         semantics[0][1].kind = BlockKind::Heading;
 
-        title_a_document_without_headings_native(&pages, &mut semantics);
+        title_a_document_without_headings(&pages, &mut semantics);
 
         assert_eq!(semantics[0][0].kind, BlockKind::Paragraph);
     }
@@ -918,7 +905,7 @@ mod tests {
     #[test]
     fn a_listing_with_blank_lines_stays_one_block() {
         let block = listing(&["void reset(int *n)", "{", "", "    *n = 0;", "}"]);
-        let split = split_mixed_code_prose_block_native(&block, true);
+        let split = split_mixed_code_prose_block(&block, true);
         assert_eq!(split.len(), 1);
         assert_eq!(split[0].raw_lines, block.raw_lines);
     }
@@ -926,7 +913,7 @@ mod tests {
     #[test]
     fn a_plain_word_line_in_the_listing_font_stays_with_the_listing() {
         let block = listing(&["static void", "reset(int *n)", "{", "    *n = 0;", "}"]);
-        assert_eq!(split_mixed_code_prose_block_native(&block, false).len(), 1);
+        assert_eq!(split_mixed_code_prose_block(&block, false).len(), 1);
     }
 
     #[test]
@@ -962,11 +949,11 @@ mod tests {
     fn an_index_entry_ending_in_its_page_number_is_not_a_heading() {
         for entry in [".ASP.NET Core, 286", "WORM, 535", "IBM OS/360, 915-917"] {
             assert!(
-                should_suppress_heading_candidate_native(entry, 9.0, 9.0, None, None),
+                should_suppress_heading_candidate(entry, 9.0, 9.0, None, None),
                 "{entry}"
             );
         }
-        assert!(!should_suppress_heading_candidate_native(
+        assert!(!should_suppress_heading_candidate(
             "Designing Reusable Classes",
             12.0,
             9.0,
@@ -979,7 +966,7 @@ mod tests {
     fn a_fragment_of_math_letters_is_not_a_heading_in_any_alphabet() {
         for fragment in ["E P", "E ℙ", "𝔼 ℙ", "𝒜 b", "-1 T T", "T −1 T"] {
             assert!(
-                should_suppress_heading_candidate_native(fragment, 12.0, 9.0, None, None),
+                should_suppress_heading_candidate(fragment, 12.0, 9.0, None, None),
                 "{fragment}"
             );
         }
@@ -991,10 +978,10 @@ mod tests {
             block(&["I. Introduction"], true, 2.0),
             block(&[BODY], false, 2.0),
         ]];
-        let mut semantics: Vec<Vec<BlockSemanticsNative>> = vec![vec![paragraph(), paragraph()]];
+        let mut semantics: Vec<Vec<BlockSemantics>> = vec![vec![paragraph(), paragraph()]];
         semantics[0][0].kind = BlockKind::List;
-        let contexts = vec![PageDocumentContextNative::default()];
-        promote_standalone_bold_titles_native(&pages, &mut semantics, &contexts);
+        let contexts = vec![PageDocumentContext::default()];
+        promote_standalone_bold_titles(&pages, &mut semantics, &contexts);
         assert_eq!(semantics[0][0].kind, BlockKind::Heading);
         assert_eq!(
             semantics[0][0].heading_text.as_deref(),

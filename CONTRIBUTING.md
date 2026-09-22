@@ -1,0 +1,48 @@
+# Contributing
+
+## Build and test
+
+OxiMD needs Rust 1.89 or later.
+
+```bash
+cargo build --release -p oximd
+cargo test --workspace
+```
+
+Before you push, run what the lint job runs:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -W clippy::perf -W clippy::suspicious -W clippy::style
+git diff --check
+./scripts/check_quality_guards.sh
+```
+
+`docs/ARCHITECTURE.md` explains the stages and where each kind of defect is fixed.
+
+## How a change is made
+
+- **Test first.** Write the test that shows the defect, watch it fail for the right reason, then
+  fix it. Tests build their PDF in code or use the files in `fixtures/`; never put text from a real
+  book in a test.
+- **Fix the class, not the document.** A defect is fixed where it starts (fonts, spacing,
+  geometry, typography), not with word lists or patches for one file.
+- **Show the effect.** A change that alters output is checked on a set of real documents: what
+  changed, and that nothing got worse. A refactor leaves every output byte for byte the same.
+- **Inputs come from strangers.** No panics on malformed files, no slicing a `str` at a byte
+  offset that may not be a character boundary, and an optional step such as table detection never
+  costs a page its text.
+- **One change per commit**, with a subject line that says what the program now does, in the
+  imperative: `Keep titles numbered one after another instead of taking them for running heads`.
+
+## Style
+
+- Idiomatic Rust: names that explain themselves, small functions, no dead code.
+- No comments in code, except a citation of the PDF specification (ISO 32000) or a label in a
+  data table. If code needs a comment, rename or split it.
+- No Python or other scripting files in the tree.
+
+## License
+
+OxiMD is released under the GNU Affero General Public License, version 3 or later. By
+contributing you agree that your contribution is released under the same license.

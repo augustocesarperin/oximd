@@ -352,7 +352,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
                         || is_page_break(current)
                         || is_list_line_text(current)
                         || starts_with_list_marker(current)
-                        || looks_headingish_line(probe.as_str()))
+                        || looks_like_heading_line(probe.as_str()))
                 {
                     out[j - 1] = format!("{} {}", out[j - 1].trim_end(), current)
                         .trim()
@@ -863,7 +863,7 @@ pub(crate) fn looks_numbered_heading(text: &str) -> bool {
     true
 }
 
-pub(crate) fn looks_headingish_line(text: &str) -> bool {
+pub(crate) fn looks_like_heading_line(text: &str) -> bool {
     let text = normalize_spaces(&tighten_punctuation_spacing(text))
         .trim()
         .to_string();

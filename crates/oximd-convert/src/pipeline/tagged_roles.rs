@@ -1,6 +1,6 @@
 use oximd_core::{BlockKind, StructuredBlockRecord};
 
-use super::block_semantics::BlockSemanticsNative;
+use super::block_semantics::BlockSemantics;
 
 fn tagged_heading_level(block: &StructuredBlockRecord) -> Option<usize> {
     block
@@ -13,7 +13,7 @@ fn tagged_heading_level(block: &StructuredBlockRecord) -> Option<usize> {
 
 pub(super) fn apply_tagged_heading_roles(
     pages: &[Vec<StructuredBlockRecord>],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) -> usize {
     if !pages
         .iter()
@@ -41,7 +41,7 @@ pub(super) fn apply_tagged_heading_roles(
                 && block_semantics.kind == BlockKind::Heading
                 && !anchored_to_bookmark
             {
-                *block_semantics = BlockSemanticsNative::default();
+                *block_semantics = BlockSemantics::default();
             }
         }
     }
@@ -67,8 +67,8 @@ mod tests {
         }
     }
 
-    fn guessed(kind: BlockKind, level: Option<usize>) -> BlockSemanticsNative {
-        BlockSemanticsNative {
+    fn guessed(kind: BlockKind, level: Option<usize>) -> BlockSemantics {
+        BlockSemantics {
             kind,
             heading_level: level,
             heading_text: level.map(|_| "guess".to_string()),

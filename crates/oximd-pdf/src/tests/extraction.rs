@@ -842,6 +842,36 @@ fn sideways_text_in_the_margin_is_page_furniture() {
     assert_eq!(body.semantic_role, None);
 }
 
+fn turned_lines(matrix: &str, origins: [(i64, i64); 3]) -> Vec<String> {
+    let lines = [
+        "State law sets the helmet rule for riders",
+        "Alabama asks for a helmet under sixteen",
+        "Alaska leaves the choice to each rider",
+    ];
+    let stream: String = lines
+        .iter()
+        .zip(origins)
+        .map(|(line, (x, y))| format!("BT /F1 10 Tf {matrix} {x} {y} Tm ({line}) Tj ET "))
+        .collect();
+    text_of(extract_stream(stream.as_bytes()))
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_page_turned_on_its_side_is_read_line_by_line() {
+    let expected = [
+        "State law sets the helmet rule for riders",
+        "Alabama asks for a helmet under sixteen",
+        "Alaska leaves the choice to each rider",
+    ];
+    let running_up = turned_lines("0 1 -1 0", [(100, 72), (112, 72), (124, 72)]);
+    let running_down = turned_lines("0 -1 1 0", [(500, 700), (488, 700), (476, 700)]);
+    assert_eq!(running_up, expected);
+    assert_eq!(running_down, expected);
+}
+
 #[test]
 fn a_page_set_entirely_sideways_keeps_its_text() {
     let pages = extract_stream(
@@ -1433,6 +1463,29 @@ fn three_columns_of_text_are_read_one_after_the_other() {
     assert_eq!(
         block_texts(&pages),
         [HARBOUR, MARKET, STATION].map(|lines| lines.join("\n"))
+    );
+}
+
+#[test]
+fn an_invisible_ocr_layer_is_not_code_whatever_its_font_widths() {
+    let pages = extract_stream(b"BT 3 Tr /F3 12 Tf 40 700 Td (The scanned page) Tj ET");
+    assert!(
+        pages[0][0].lines[0]
+            .spans
+            .iter()
+            .all(|span| !span.is_monospace),
+        "{:?}",
+        pages[0][0]
+    );
+}
+
+#[test]
+fn columns_of_an_invisible_ocr_layer_are_read_one_after_the_other() {
+    let stream = side_by_side(6.0, &[(54.0, &HARBOUR), (226.0, &MARKET)]);
+    let pages = extract_stream(stream.replace("/F1", "3 Tr /F3").as_bytes());
+    assert_eq!(
+        block_texts(&pages),
+        [HARBOUR, MARKET].map(|lines| lines.join("\n"))
     );
 }
 

@@ -24,10 +24,7 @@ use regex::Regex;
 
 use self::block_rendering::*;
 use self::markdown_cleanup::*;
-use code_detection::{
-    code_line_flags, has_structural_code_signal, line_monospace_ratio,
-    looks_like_code_continuation_line, looks_like_shell_command_signal,
-};
+use code_detection::{code_line_flags, has_structural_code_signal};
 use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_fenced_blocks};
 use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
 use markdown_readability::polish_markdown_for_ai_readability;
@@ -37,7 +34,11 @@ pub use self::finalize::{
     FinalizeMarkdownOptions, finalize_markdown_output, finalize_markdown_output_with_options,
     repair_plain_text_for_structured_output,
 };
-pub use code_detection::set_in_code_font;
+pub use code_detection::{
+    line_monospace_ratio, looks_like_c_family_code_line, looks_like_c_preprocessor_line,
+    looks_like_code_continuation_line, looks_like_shebang_line, looks_like_shell_command_signal,
+    set_in_code_font,
+};
 pub use code_language::label_code_fences;
 pub use document::{Block, render_blocks};
 pub(crate) use heading_markdown::*;

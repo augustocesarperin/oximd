@@ -200,26 +200,6 @@ pub(in crate::pipeline) fn block_monospace_ratio(block: &StructuredBlockRecord) 
     }
 }
 
-pub(in crate::pipeline) fn line_monospace_ratio_native(line: &StructuredLineRecord) -> f64 {
-    let mut total_chars = 0usize;
-    let mut monospace_chars = 0usize;
-    for span in &line.spans {
-        let count = span.text.chars().count();
-        if count == 0 {
-            continue;
-        }
-        total_chars += count;
-        if span.is_monospace {
-            monospace_chars += count;
-        }
-    }
-    if total_chars == 0 {
-        0.0
-    } else {
-        monospace_chars as f64 / total_chars as f64
-    }
-}
-
 struct CodeMarks {
     keyword: bool,
     prompt: bool,
@@ -240,10 +220,10 @@ impl CodeMarks {
             keyword: oximd_markdown::starts_with_code_keyword(stripped),
             prompt: CODE_PROMPT_RE.is_match(stripped),
             operator: CODE_OPERATOR_RE.is_match(stripped),
-            preprocessor: looks_like_c_preprocessor_line_native(stripped),
-            shebang: looks_like_shebang_line_native(stripped),
-            c_family: looks_like_c_family_code_line_native(stripped),
-            shell: looks_like_shell_command_signal_native(stripped),
+            preprocessor: oximd_markdown::looks_like_c_preprocessor_line(stripped),
+            shebang: oximd_markdown::looks_like_shebang_line(stripped),
+            c_family: oximd_markdown::looks_like_c_family_code_line(stripped),
+            shell: oximd_markdown::looks_like_shell_command_signal(stripped),
             braces: stripped.contains('{') || stripped.contains('}'),
             call_shape: stripped.contains('(') && stripped.contains(')'),
             assignment: stripped.contains('='),
@@ -270,11 +250,6 @@ pub(in crate::pipeline) struct CodeLineSignals {
     pub(in crate::pipeline) is_code: bool,
     pub(in crate::pipeline) is_strong: bool,
     pub(in crate::pipeline) structural: bool,
-}
-
-pub(in crate::pipeline) fn code_line_flags_native(line: &str, mono_ratio: f64) -> (bool, bool) {
-    let signals = code_line_signals(line, mono_ratio);
-    (signals.is_code, signals.is_strong)
 }
 
 pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
@@ -399,236 +374,7 @@ pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> Cod
     }
 }
 
-pub(in crate::pipeline) fn has_structural_code_signal_native(stripped: &str) -> bool {
-    CodeMarks::of(stripped).structural()
-}
-
-fn looks_like_c_preprocessor_line_native(stripped: &str) -> bool {
-    let Some(after_hash) = stripped.strip_prefix('#') else {
-        return false;
-    };
-    let directive = after_hash
-        .trim_start()
-        .split(|ch: char| ch.is_whitespace() || ch == '<' || ch == '"' || ch == '(')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    matches!(
-        directive.as_str(),
-        "include"
-            | "define"
-            | "undef"
-            | "if"
-            | "ifdef"
-            | "ifndef"
-            | "elif"
-            | "else"
-            | "endif"
-            | "pragma"
-            | "error"
-            | "warning"
-            | "line"
-            | "import"
-    )
-}
-
-fn looks_like_shebang_line_native(stripped: &str) -> bool {
-    stripped.starts_with("#!")
-        && stripped
-            .chars()
-            .nth(2)
-            .is_some_and(|ch| ch == '/' || ch.is_ascii_alphabetic())
-}
-
-fn looks_like_c_family_code_line_native(stripped: &str) -> bool {
-    let stripped = stripped.trim();
-    if stripped.is_empty() {
-        return false;
-    }
-
-    let lower = stripped.to_ascii_lowercase();
-    if lower.starts_with("typedef ")
-        || lower.starts_with("struct ")
-        || lower.starts_with("enum ")
-        || lower.starts_with("union ")
-    {
-        return true;
-    }
-
-    let first = lower
-        .split(|ch: char| ch.is_whitespace() || ch == '*' || ch == '&')
-        .next()
-        .unwrap_or_default();
-    let starts_with_c_type = matches!(
-        first,
-        "void"
-            | "char"
-            | "short"
-            | "int"
-            | "long"
-            | "float"
-            | "double"
-            | "signed"
-            | "unsigned"
-            | "size_t"
-            | "bool"
-            | "_bool"
-    ) || first.starts_with("uint")
-        || first.starts_with("int")
-        || first.ends_with("_t");
-
-    if !starts_with_c_type {
-        return false;
-    }
-
-    let has_identifier_tail = lower.split_whitespace().nth(1).is_some();
-    if !has_identifier_tail {
-        return false;
-    }
-
-    (stripped.contains('(') && stripped.contains(')'))
-        || stripped.ends_with(';')
-        || stripped.contains(";}")
-}
-
-pub(in crate::pipeline) fn looks_like_shell_command_signal_native(line: &str) -> bool {
-    let stripped = line.trim();
-    if stripped.is_empty() {
-        return false;
-    }
-
-    let command_line = stripped
-        .strip_prefix("$ ")
-        .or_else(|| stripped.strip_prefix("PS> "))
-        .or_else(|| stripped.strip_prefix("> "))
-        .unwrap_or(stripped)
-        .trim_start();
-
-    let mut parts = command_line.split_whitespace();
-    let Some(raw_command) = parts.next() else {
-        return false;
-    };
-    let command = normalize_shell_command_token_native(raw_command);
-    let rest: Vec<&str> = parts.take(6).collect();
-    if rest.is_empty() {
-        return false;
-    }
-
-    match command.as_str() {
-        "go" => shell_subcommand_signal_native(
-            rest.first().copied(),
-            &[
-                "build", "run", "test", "mod", "env", "fmt", "vet", "tool", "generate", "list",
-            ],
-        ),
-        "cargo" => shell_subcommand_signal_native(
-            rest.first().copied(),
-            &[
-                "build", "run", "test", "bench", "check", "fmt", "clippy", "doc", "clean", "add",
-                "update",
-            ],
-        ),
-        "git" => shell_subcommand_signal_native(
-            rest.first().copied(),
-            &[
-                "status", "clone", "pull", "push", "checkout", "switch", "branch", "commit",
-                "fetch", "diff", "show", "log", "grep",
-            ],
-        ),
-        "npm" | "pnpm" | "yarn" => shell_subcommand_signal_native(
-            rest.first().copied(),
-            &["install", "run", "test", "build", "add", "exec", "dlx"],
-        ),
-        "python" | "python3" | "pip" | "pip3" | "node" | "docker" | "kubectl" | "helm"
-        | "terraform" | "jq" | "curl" | "wget" | "ssh" | "scp" | "rsync" | "grep" | "sed"
-        | "awk" | "tar" | "unzip" | "zip" | "ls" | "pwd" | "cd" | "chmod" | "chown" | "mkdir"
-        | "rm" | "cp" | "mv" => {
-            command_line.contains("://")
-                || command_line.contains(" --")
-                || command_line.contains(" -")
-                || command_line.contains('|')
-                || command_line.contains('>')
-                || command_line.contains('<')
-                || command_line.contains('/')
-                || command_line.contains('\\')
-                || command_line.contains('[')
-                || command_line.contains(']')
-                || command_line.contains('.')
-                || rest.len() <= 2
-        }
-        _ => false,
-    }
-}
-
-pub(in crate::pipeline) fn normalize_shell_command_token_native(raw_command: &str) -> String {
-    raw_command
-        .trim_matches(|ch: char| matches!(ch, ';' | '|' | '&' | '(' | ')'))
-        .to_ascii_lowercase()
-}
-
-pub(in crate::pipeline) fn shell_subcommand_signal_native(
-    first: Option<&str>,
-    expected: &[&str],
-) -> bool {
-    first
-        .map(|token| {
-            let normalized = token.to_ascii_lowercase();
-            expected.iter().any(|candidate| *candidate == normalized)
-        })
-        .unwrap_or(false)
-}
-
-pub(in crate::pipeline) fn looks_like_code_continuation_line_native(line: &str) -> bool {
-    let stripped = line.trim();
-    if stripped.is_empty() || stripped.starts_with("```") {
-        return false;
-    }
-
-    let word_count = stripped.split_whitespace().count();
-    let sentence_like = matches!(stripped.chars().last(), Some('.' | '!' | '?'))
-        && word_count >= 3
-        && !has_structural_code_signal_native(stripped);
-    if sentence_like {
-        return false;
-    }
-
-    let is_brace_fragment = matches!(stripped, "{" | "}" | "[" | "]" | "(" | ")");
-    let has_identifier_dot = contains_identifier_dot_native(stripped);
-    let has_codeish_delimiter = stripped.contains('"')
-        || stripped.contains('(')
-        || stripped.contains(')')
-        || stripped.contains('{')
-        || stripped.contains('}')
-        || stripped.contains('[')
-        || stripped.contains(']')
-        || stripped.contains('/')
-        || stripped.contains('\\')
-        || stripped.contains('_')
-        || stripped.contains(',');
-
-    stripped.chars().count() <= 48
-        && (is_brace_fragment || (word_count <= 2 && (has_codeish_delimiter || has_identifier_dot)))
-}
-
-pub(in crate::pipeline) fn contains_identifier_dot_native(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 3 {
-        return false;
-    }
-
-    for index in 1..chars.len() - 1 {
-        if chars[index] == '.'
-            && chars[index - 1].is_ascii_alphanumeric()
-            && chars[index + 1].is_ascii_alphanumeric()
-        {
-            return true;
-        }
-    }
-
-    false
-}
-
-pub(in crate::pipeline) fn ends_with_code_joiner_native(text: &str) -> bool {
+pub(in crate::pipeline) fn line_ends_with_code_joiner(text: &str) -> bool {
     let trimmed = text.trim_end();
     trimmed.ends_with('(')
         || trimmed.ends_with('[')
@@ -681,18 +427,19 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
 
         stats.non_empty += 1;
         if first_indent.is_none() {
-            stats.first_line_continuation = looks_like_code_continuation_line_native(trimmed);
+            stats.first_line_continuation =
+                oximd_markdown::looks_like_code_continuation_line(trimmed);
             first_indent = Some(raw.chars().take_while(|ch| ch.is_whitespace()).count());
         }
 
         let line_mono_ratio = block
             .lines
             .get(index)
-            .map(line_monospace_ratio_native)
+            .map(oximd_markdown::line_monospace_ratio)
             .filter(|ratio| *ratio > 0.0)
             .unwrap_or(monospace_ratio);
         let signals = code_line_signals(raw, line_mono_ratio);
-        let continuation = looks_like_code_continuation_line_native(raw);
+        let continuation = oximd_markdown::looks_like_code_continuation_line(raw);
         if signals.is_code {
             stats.code_lines += 1;
         }
@@ -705,7 +452,7 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
         if continuation {
             stats.continuation_lines += 1;
         }
-        if !signals.is_code && !continuation && looks_like_sentence_native(trimmed) {
+        if !signals.is_code && !continuation && looks_like_sentence(trimmed) {
             stats.prose_lines += 1;
         }
         last_non_empty = Some(trimmed);
@@ -713,7 +460,7 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
 
     stats.first_indent = first_indent.unwrap_or(0);
     stats.ends_with_code_joiner = last_non_empty
-        .map(ends_with_code_joiner_native)
+        .map(line_ends_with_code_joiner)
         .unwrap_or(false);
     stats
 }
@@ -731,8 +478,8 @@ pub(in crate::pipeline) fn looks_short_heading_fragment(text: &str) -> bool {
     if words == 0 || words > 8 {
         return false;
     }
-    looks_headingish_line_normalized_native(&normalized)
-        || looks_numbered_heading_normalized_native(&normalized)
+    looks_like_heading_line_normalized(&normalized)
+        || looks_numbered_heading_normalized(&normalized)
 }
 
 pub(in crate::pipeline) fn should_merge_heading_fragments(
@@ -752,8 +499,8 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
         return false;
     }
 
-    let left_sentence_like = looks_like_sentence_native(left.text.trim());
-    let right_sentence_like = looks_like_sentence_native(right.text.trim());
+    let left_sentence_like = looks_like_sentence(left.text.trim());
+    let right_sentence_like = looks_like_sentence(right.text.trim());
     if left_sentence_like || right_sentence_like {
         return false;
     }
@@ -763,7 +510,7 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
     {
         let collapsed = collapse_spaced_letter_tokens(merged.as_str());
         return reads_as_heading(collapsed.as_str())
-            || looks_numbered_heading_normalized_native(collapsed.as_str())
+            || looks_numbered_heading_normalized(collapsed.as_str())
             || reads_as_heading(merged.as_str());
     }
 
@@ -771,8 +518,7 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
         return false;
     }
 
-    looks_headingish_line_normalized_native(&merged)
-        || looks_numbered_heading_normalized_native(&merged)
+    looks_like_heading_line_normalized(&merged) || looks_numbered_heading_normalized(&merged)
 }
 
 pub(in crate::pipeline) fn looks_letter_spaced_heading_run(text: &str) -> bool {
@@ -1020,12 +766,12 @@ fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
         return false;
     }
 
-    let left_codeish = left_stats.is_codeish();
-    let right_codeish = right_stats.is_codeish();
+    let left_code_like = left_stats.looks_like_code();
+    let right_code_like = right_stats.looks_like_code();
     let right_continuation =
         right_stats.first_line_continuation || right_stats.continuation_lines > 0;
-    if !(left_codeish && (right_codeish || right_continuation || right_monospace_ratio >= 0.75)
-        || (left_stats.ends_with_code_joiner && (right_codeish || right_continuation)))
+    if !(left_code_like && (right_code_like || right_continuation || right_monospace_ratio >= 0.75)
+        || (left_stats.ends_with_code_joiner && (right_code_like || right_continuation)))
     {
         return false;
     }
@@ -1035,9 +781,7 @@ fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
         normalized_block_joined_text(left_lines),
         normalized_block_joined_text(right_lines)
     ));
-    !merged.is_empty()
-        && !looks_numbered_heading_normalized_native(&merged)
-        && !is_list_block_native(&[merged])
+    !merged.is_empty() && !looks_numbered_heading_normalized(&merged) && !is_list_block(&[merged])
 }
 
 pub(in crate::pipeline) fn should_merge_prose_fragments(
@@ -1068,9 +812,9 @@ pub(in crate::pipeline) fn should_merge_prose_fragments(
     }
 
     let merged = normalize_spaces(&format!("{left_joined} {right_joined}"));
-    looks_like_sentence_native(&merged)
+    looks_like_sentence(&merged)
         && !reads_as_heading(&merged)
-        && !looks_numbered_heading_normalized_native(&merged)
+        && !looks_numbered_heading_normalized(&merged)
 }
 
 fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>) -> bool {
@@ -1099,9 +843,9 @@ fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>)
         return false;
     }
     if reads_as_heading(&right_joined)
-        || looks_numbered_heading_normalized_native(&right_joined)
+        || looks_numbered_heading_normalized(&right_joined)
         || looks_table_like_numeric_row(right_joined.as_str())
-        || is_list_block_native(std::slice::from_ref(&right_joined))
+        || is_list_block(std::slice::from_ref(&right_joined))
     {
         return false;
     }
@@ -1133,14 +877,11 @@ fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>)
     !merged.is_empty()
         && merged.chars().count() <= 240
         && !reads_as_heading(&merged)
-        && !looks_numbered_heading_normalized_native(&merged)
-        && !is_list_block_native(std::slice::from_ref(&merged))
-        && (looks_like_sentence_native(&merged)
-            || hyphen_boundary
-            || open_clause
-            || math_continuation)
-        && !block_is_all_bold_native(left)
-        && !block_is_all_bold_native(right)
+        && !looks_numbered_heading_normalized(&merged)
+        && !is_list_block(std::slice::from_ref(&merged))
+        && (looks_like_sentence(&merged) || hyphen_boundary || open_clause || math_continuation)
+        && !block_is_all_bold(left)
+        && !block_is_all_bold(right)
 }
 
 pub(in crate::pipeline) fn block_has_math_annotations(block: &StructuredBlockRecord) -> bool {
@@ -1286,5 +1027,5 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
 
 fn reads_as_heading(text: &str) -> bool {
     let unquoted = text.trim_end_matches(['"', '\'', '”', '’', ')', ']', '*']);
-    !unquoted.ends_with(['?', '？']) && looks_headingish_line_normalized_native(text)
+    !unquoted.ends_with(['?', '？']) && looks_like_heading_line_normalized(text)
 }

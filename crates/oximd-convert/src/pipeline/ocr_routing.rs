@@ -13,8 +13,9 @@ use super::{
     ConvertPathsBorrowed, compile_extracted_document_outputs_for_request,
     compile_extracted_document_outputs_for_request_with_outline,
     compile_pdf_document_outputs_from_path_to_files, compile_prepared_document_outputs,
-    default_probe_pages, export_page_images, extract_native_document_with_text_fallback,
-    native_temp_dir_impl, prepare_document_records, should_compile_sidecar_analysis, write_outputs,
+    create_temp_dir, default_probe_pages, export_page_images,
+    extract_native_document_with_text_fallback, prepare_document_records,
+    should_compile_sidecar_analysis, write_outputs,
 };
 use crate::extraction::ocr::{
     TesseractExtractionOptions, extract_selected_tesseract_pages_from_pdf_path,
@@ -64,7 +65,7 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
     }
 
     export_page_images(input_pdf, pdf_password, paths.output_md, options, &[])?;
-    let tmpdir = native_temp_dir_impl("oximd_tesseract")?;
+    let tmpdir = create_temp_dir("oximd_tesseract")?;
     let result = (|| -> Result<String, Error> {
         let mut resolved_options = options.clone();
         resolved_options.ocr_backend = "tesseract".to_string();
@@ -205,7 +206,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         options,
     );
 
-    let tmpdir = native_temp_dir_impl("oximd_tesseract_selective")?;
+    let tmpdir = create_temp_dir("oximd_tesseract_selective")?;
     let images_read = read_text_in_page_images(
         &mut native_pages,
         &page_images,

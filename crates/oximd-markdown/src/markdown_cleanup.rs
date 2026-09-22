@@ -186,7 +186,7 @@ fn normalize_fused_markdown_bullet_line(line: &str) -> Option<String> {
     (!body.is_empty()).then(|| format!("{leading}- {body}"))
 }
 
-pub(super) fn cleanup_bookish_markdown_artifacts(text: &str) -> String {
+pub(super) fn clean_up_book_markdown_artifacts(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut after_page_marker = false;

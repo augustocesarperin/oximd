@@ -61,9 +61,9 @@ pub fn finalize_markdown_output_with_options(
     let prose_normalized = timed_finalize_pass("normalize_plain_1", || {
         normalize_plain_markdown_lines(&sanitized)
     });
-    let prose_normalized = if may_have_bookish_markdown_artifacts(prose_normalized.as_str()) {
-        timed_finalize_pass("bookish_artifacts", || {
-            cleanup_bookish_markdown_artifacts(&prose_normalized)
+    let prose_normalized = if may_have_book_markdown_artifacts(prose_normalized.as_str()) {
+        timed_finalize_pass("book_artifacts", || {
+            clean_up_book_markdown_artifacts(&prose_normalized)
         })
     } else {
         prose_normalized
@@ -169,7 +169,7 @@ fn may_have_promotable_bold_heading_leads(text: &str) -> bool {
         })
 }
 
-fn may_have_bookish_markdown_artifacts(text: &str) -> bool {
+fn may_have_book_markdown_artifacts(text: &str) -> bool {
     text.lines().any(|line| {
         let trimmed = line.trim();
         FRONT_MATTER_HEADER_PAGE_LINE_RE.is_match(trimmed)

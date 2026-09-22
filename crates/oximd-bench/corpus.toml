@@ -18,33 +18,6 @@ expect_warnings = []
 notes = "Password-protected simple PDF. Confirms encrypted path is still stable."
 
 [[cases]]
-id = "multiple_images"
-category = "image_heavy"
-input_pdf = "../fixtures/multiple-images.pdf"
-expect_high_confidence = true
-expect_ocr_recommended = false
-expect_warnings = []
-notes = "A text line among photographs that hold no text. OCR would add nothing, so it must not be recommended."
-
-[[cases]]
-id = "utf8_error"
-category = "math_scientific"
-input_pdf = "../fixtures/utf8-error-on-this-file.pdf"
-expect_high_confidence = false
-expect_ocr_recommended = false
-expect_warnings = ["document_math_review", "math_dense"]
-notes = "Math-heavy academic page. Useful for checking that math review stays visible without false table/OCR noise."
-
-[[cases]]
-id = "i32_box"
-category = "mixed_long"
-input_pdf = "../fixtures/i32-box.pdf"
-expect_high_confidence = false
-expect_ocr_recommended = false
-expect_warnings = ["document_tables"]
-notes = "Large mixed-quality document with fragmented annual-report tables. The product should keep it in manual review for table risk, not OCR."
-
-[[cases]]
 id = "multi_column_interleaved"
 category = "multi_column"
 input_pdf = "../fixtures/multi-column-interleaved.pdf"

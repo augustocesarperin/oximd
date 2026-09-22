@@ -1,0 +1,112 @@
+# Architecture
+
+OxiMD turns a PDF, EPUB or HTML file into Markdown, and on request into structured JSON,
+retrieval chunks and a quality audit. A PDF goes through three stages: extraction reads what the
+page draws, preparation repairs it into blocks of text in reading order, and compilation decides
+what each block is and writes the outputs. EPUB and HTML skip extraction and preparation: they
+are parsed as a DOM and join the shared rendering and audit.
+
+## Crates
+
+```
+oximd   oximd-mcp   oximd-bench        programs
+    \        |         /
+                 oximd-convert                                  the pipeline
+       /        /         |            \             \
+oximd-document  oximd-markdown  oximd-transform  oximd-structured  oximd-layout
+      |
+oximd-pdf                                                     oximd-cache
+            every crate depends on oximd-core
+```
+
+| Crate | Role |
+|---|---|
+| `oximd-core` | Records shared by every stage, options, typography rules, the audit types |
+| `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
+| `oximd-document` | Probing, metadata, page images and OCR input around the native engine |
+| `oximd-layout` | XY-cut reading order |
+| `oximd-transform` | Block filtering at the page edges and span merging |
+| `oximd-convert` | The pipeline, document routing, the audit, OCR routing, EPUB and HTML |
+| `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
+| `oximd-structured` | Structured JSON and retrieval chunks with their embed gate |
+| `oximd-cache` | Markdown-only conversion cache, keyed to the file, the options and the build |
+
+Programs call `oximd-convert` only; they never reach into the native engine.
+
+## Records
+
+Pages travel between stages as `StructuredPageRecord`, a list of `StructuredBlockRecord`
+(`oximd-core`). A block holds its `text`, its `raw_lines`, one `StructuredLineRecord` per line
+with styled `StructuredSpanRecord`s (font size, bold, italic, monospace, math, box), its box, an
+optional table grid and an optional semantic role. When the lines and raw lines are aligned,
+`text == raw_lines.join("\n")` and each raw line equals its line's text; every repair that edits
+text keeps these three views in step.
+
+## 1. Extraction (`oximd-pdf`)
+
+The interpreter runs each page's content stream and decodes glyphs through ToUnicode maps, the
+Adobe Glyph List, the built-in encoding of Type 1 programs, the standard 14 metrics and the tables
+of the Symbol, Wingdings and Webdings fonts. Glyphs become spans, spans become lines by baseline
+and gap, lines become blocks by leading and indentation. Ruled tables are read from the drawn
+rules, tagged PDFs lend their structure, and bookmarks become the outline.
+
+The service then reorders each page for reading and marks page furniture: running heads and
+footers that repeat at the same height, and page numbers that follow the pages. A series of
+titles numbered one after another is not furniture. `--no-remove-headers-footers` keeps all of it.
+
+## 2. Preparation (`prepare_document_records`)
+
+In order:
+
+1. Reading order per page: single column by position, two-column plans, XY-cut for the rest.
+2. Edge bands: blocks at the top and bottom margins that repeat become header and footer.
+3. List items drawn in pieces (a number, a bold name and its definition on separate lines) are
+   joined; chapters named one after another in body type become a list.
+4. Borderless and positioned tables are detected.
+5. Math is annotated, page fragments that belong together are merged, and code lines get a
+   first role.
+6. Text repairs on the whole document: private-use glyphs, line-end hyphens (with the document's
+   own vocabulary), identifiers split across lines, words whose letters are spaced apart.
+7. Diagram labels mistaken for tables are demoted, standalone page numbers are marked, and the
+   body text size of each page is estimated.
+
+## 3. Compilation (`compile_prepared_document_outputs`)
+
+1. Document routing decides whether the file reads as a book, an article or another document.
+2. In `--content-mode llm` (and `--ai-rag`), contents and index pages are left out. Nothing else
+   is dropped, and the audit does not count those pages as lost text.
+3. Bookmarks anchor headings: a label printed beside its title is joined to it, and a block that
+   opens with a bookmarked title is split there.
+4. Block semantics decide headings (from bookmarks, numbering and type style), code, lists,
+   captions and furniture, then `oximd-markdown` writes the Markdown.
+5. The audit measures text coverage against the extraction, flags pages that need review or OCR,
+   and gives the document a confidence and a readiness score.
+6. With `--export-json`, `--export-chunks` or `--ai-rag`, `oximd-structured` builds the JSON
+   tree and the chunks, each chunk carrying its section path.
+
+## EPUB and HTML
+
+`oximd-convert/src/extraction` parses the document into a DOM (`html.rs`, `dom.rs`, `css.rs`,
+`epub.rs`), reads headings from the book's contents or from section nesting, and hands blocks to
+the same rendering, chunks and audit.
+
+## OCR
+
+Native text comes first. `--ocr auto` sends pages without usable text, and large pictures on pages
+that have text, to Tesseract; `--ocr force` sends every page. `oximd --ocr-doctor` checks the
+setup.
+
+## Where to fix what
+
+| Symptom | Look in |
+|---|---|
+| Wrong or missing characters | `oximd-pdf/src/unicode.rs`, `symbol_fonts.rs`, `standard_fonts.rs` |
+| Words run together or split | `oximd-pdf/src/extract.rs` (glyph spacing) |
+| Lines or columns in the wrong order | `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
+| Running heads in the text, or text taken for one | `oximd-convert/src/pipeline/page_furniture.rs` |
+| Tables | `oximd-pdf/src/ruled_tables.rs`, `oximd-convert/src/pipeline/table_processing/` |
+| Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |
+| Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
+| Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
+| Chunks | `oximd-structured/src/chunks.rs` |
+| Audit figures | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

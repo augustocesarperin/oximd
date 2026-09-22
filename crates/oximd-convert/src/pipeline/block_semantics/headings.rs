@@ -2,12 +2,12 @@ use super::*;
 use oximd_core::{Division, opening_division, opens_a_caption};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::pipeline) struct HeadingStyleSignatureNative {
+pub(in crate::pipeline) struct HeadingStyleSignature {
     pub(in crate::pipeline) half_point_size: i32,
     pub(in crate::pipeline) boldish: bool,
 }
 
-pub(in crate::pipeline) fn caps_counts_lines_native(raw_lines: &[String]) -> (usize, usize) {
+pub(in crate::pipeline) fn caps_counts_lines(raw_lines: &[String]) -> (usize, usize) {
     let mut letters = 0usize;
     let mut upper = 0usize;
     for line in raw_lines {
@@ -23,11 +23,11 @@ pub(in crate::pipeline) fn caps_counts_lines_native(raw_lines: &[String]) -> (us
     (letters, upper)
 }
 
-pub(in crate::pipeline) fn caps_look_headingish(letters: usize, upper: usize) -> bool {
+pub(in crate::pipeline) fn capitals_look_like_a_heading(letters: usize, upper: usize) -> bool {
     letters > 0 && (letters == upper || (upper as f64 / letters as f64) >= 0.7)
 }
 
-pub(in crate::pipeline) fn looks_numbered_heading_normalized_native(text: &str) -> bool {
+pub(in crate::pipeline) fn looks_numbered_heading_normalized(text: &str) -> bool {
     if !NUMBERED_PREFIX_RE.is_match(text) {
         return false;
     }
@@ -44,14 +44,14 @@ pub(in crate::pipeline) fn looks_numbered_heading_normalized_native(text: &str) 
         return false;
     }
     let tail = NUMBERED_PREFIX_RE.replace(text, "").trim().to_string();
-    !(tail.is_empty() || looks_like_sentence_native(&tail))
+    !(tail.is_empty() || looks_like_sentence(&tail))
 }
 
-pub(in crate::pipeline) fn looks_headingish_line_normalized_native(text: &str) -> bool {
+pub(in crate::pipeline) fn looks_like_heading_line_normalized(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
-    if looks_numbered_heading_normalized_native(text) {
+    if looks_numbered_heading_normalized(text) {
         return true;
     }
     if matches!(
@@ -81,7 +81,7 @@ pub(in crate::pipeline) fn looks_headingish_line_normalized_native(text: &str) -
     !matches!(text.chars().last(), Some('.' | '!' | ';'))
 }
 
-fn looks_roman_page_label_heading_native(text: &str) -> bool {
+fn looks_roman_page_label_heading(text: &str) -> bool {
     let compact: String = text
         .chars()
         .filter(|ch| !ch.is_whitespace())
@@ -94,7 +94,7 @@ fn looks_roman_page_label_heading_native(text: &str) -> bool {
             .all(|ch| matches!(ch, 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'))
 }
 
-fn looks_sparse_heading_fragment_native(text: &str) -> bool {
+fn looks_sparse_heading_fragment(text: &str) -> bool {
     let text: String = text.chars().map(oximd_core::unstyled_char).collect();
     let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.is_empty() {
@@ -115,10 +115,10 @@ fn looks_sparse_heading_fragment_native(text: &str) -> bool {
         })
 }
 
-fn looks_captionish_heading_native(text: &str) -> bool {
+fn heading_looks_like_a_caption(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if matches!(
-        compact_heading_signal_text_native(lower.as_str()).as_str(),
+        compact_heading_signal_text(lower.as_str()).as_str(),
         "tableofcontents" | "listoffigures" | "listoftables"
     ) {
         return false;
@@ -126,7 +126,7 @@ fn looks_captionish_heading_native(text: &str) -> bool {
     opens_a_caption(text)
 }
 
-fn looks_codeish_heading_native(text: &str) -> bool {
+fn heading_looks_like_code(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
@@ -180,7 +180,7 @@ fn names_a_source_file(token: &str) -> bool {
     })
 }
 
-fn looks_early_front_matter_heading_noise_native(text: &str, page_index: usize) -> bool {
+fn looks_early_front_matter_heading_noise(text: &str, page_index: usize) -> bool {
     if page_index > 16 {
         return false;
     }
@@ -195,7 +195,7 @@ fn looks_early_front_matter_heading_noise_native(text: &str, page_index: usize) 
         || STRUCT_PRICE_RE.is_match(text)
 }
 
-pub(super) fn should_suppress_heading_candidate_native(
+pub(super) fn should_suppress_heading_candidate(
     text: &str,
     avg_line_size: f64,
     page_body_size: f64,
@@ -209,20 +209,20 @@ pub(super) fn should_suppress_heading_candidate_native(
     if explicit_heading_level.is_some() {
         return false;
     }
-    if looks_roman_page_label_heading_native(normalized.as_str())
+    if looks_roman_page_label_heading(normalized.as_str())
         || oximd_core::ends_with_page_reference(normalized.trim_end_matches(','))
-        || looks_sparse_heading_fragment_native(normalized.as_str())
+        || looks_sparse_heading_fragment(normalized.as_str())
         || early_page.is_some_and(|page_index| {
-            looks_early_front_matter_heading_noise_native(normalized.as_str(), page_index)
+            looks_early_front_matter_heading_noise(normalized.as_str(), page_index)
         })
-        || looks_captionish_heading_native(normalized.as_str())
-        || looks_like_prose_heading_native(normalized.as_str(), avg_line_size, page_body_size)
+        || heading_looks_like_a_caption(normalized.as_str())
+        || looks_like_prose_heading(normalized.as_str(), avg_line_size, page_body_size)
     {
         return true;
     }
 
     let words = normalized.split_whitespace().count();
-    if looks_codeish_heading_native(normalized.as_str())
+    if heading_looks_like_code(normalized.as_str())
         && words <= 6
         && avg_line_size <= page_body_size * 1.22
     {
@@ -237,7 +237,7 @@ pub(super) fn should_suppress_heading_candidate_native(
         && avg_line_size <= page_body_size * 1.18
 }
 
-pub(in crate::pipeline) fn looks_like_prose_heading_native(
+pub(in crate::pipeline) fn looks_like_prose_heading(
     text: &str,
     avg_line_size: f64,
     page_body_size: f64,
@@ -246,7 +246,7 @@ pub(in crate::pipeline) fn looks_like_prose_heading_native(
     if normalized.is_empty() {
         return false;
     }
-    if explicit_heading_level_hint_native(normalized.as_str()).is_some() {
+    if explicit_heading_level_hint(normalized.as_str()).is_some() {
         return false;
     }
     let chars = normalized.chars().count();
@@ -261,7 +261,7 @@ pub(in crate::pipeline) fn looks_like_prose_heading_native(
         || normalized.ends_with(',')
         || normalized.ends_with(';');
     let bodyish = avg_line_size <= page_body_size * 1.18;
-    let sentenceish = looks_like_sentence_native(normalized.as_str());
+    let sentenceish = looks_like_sentence(normalized.as_str());
     let oversized = chars > 70 || words > 14;
     let lowercase_lead = normalized
         .chars()
@@ -287,7 +287,7 @@ pub(super) fn heading_source_for_explicit(
     level: Option<usize>,
     text: &str,
 ) -> Option<&'static str> {
-    if level.is_some() && explicit_heading_level_hint_native(text).is_some() {
+    if level.is_some() && explicit_heading_level_hint(text).is_some() {
         Some("numbering")
     } else if level.is_some() {
         Some("style")
@@ -296,32 +296,32 @@ pub(super) fn heading_source_for_explicit(
     }
 }
 
-pub(super) fn explicit_heading_level_hint_native(text: &str) -> Option<usize> {
+pub(super) fn explicit_heading_level_hint(text: &str) -> Option<usize> {
     let normalized = normalize_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 120 {
         return None;
     }
-    if looks_like_chapter_prose_reference_native(normalized.as_str()) {
+    if looks_like_chapter_prose_reference(normalized.as_str()) {
         return None;
     }
-    if looks_like_false_heading_payload_native(text) {
+    if looks_like_false_heading_payload(text) {
         return None;
     }
     match opening_division(&normalized) {
-        Some(Division::Section) => numbered_heading_depth_native(&normalized).or(Some(2)),
+        Some(Division::Section) => numbered_heading_depth(&normalized).or(Some(2)),
         Some(_) => Some(1),
-        None => numbered_heading_depth_native(&normalized),
+        None => numbered_heading_depth(&normalized),
     }
 }
 
-pub(in crate::pipeline) fn looks_like_chapter_prose_reference_native(text: &str) -> bool {
+pub(in crate::pipeline) fn looks_like_chapter_prose_reference(text: &str) -> bool {
     let normalized = normalize_spaces(text);
     if normalized.is_empty() {
         return false;
     }
     let lower = normalized.to_ascii_lowercase();
     let chars = normalized.chars().count();
-    if numbered_heading_depth_native(normalized.as_str()).is_some()
+    if numbered_heading_depth(normalized.as_str()).is_some()
         && (lower.contains("listing ")
             || (lower.contains(" chapter ") && chars > 60)
             || chars > 100)
@@ -344,7 +344,7 @@ pub(in crate::pipeline) fn looks_like_chapter_prose_reference_native(text: &str)
         || lower.contains(", where")
 }
 
-pub(in crate::pipeline) fn looks_like_false_heading_payload_native(text: &str) -> bool {
+pub(in crate::pipeline) fn looks_like_false_heading_payload(text: &str) -> bool {
     !reads_like_a_title(text)
 }
 
@@ -361,7 +361,7 @@ fn reads_like_a_title(text: &str) -> bool {
         && digits * 5 <= visible * 2
 }
 
-pub(super) fn numbered_heading_depth_native(text: &str) -> Option<usize> {
+pub(super) fn numbered_heading_depth(text: &str) -> Option<usize> {
     let caps = MULTI_NUMBERED_HEADING_RE.captures(text)?;
     let number = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str())?;
     let depth = number
@@ -371,12 +371,12 @@ pub(super) fn numbered_heading_depth_native(text: &str) -> Option<usize> {
     if depth == 0 { None } else { Some(depth.min(6)) }
 }
 
-pub(super) struct HeadingCandidateNative {
+pub(super) struct HeadingCandidate {
     pub(super) lines: Vec<String>,
     pub(super) joined_text: String,
 }
 
-pub(super) fn heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCandidateNative> {
+pub(super) fn heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
     let mut lines = Vec::with_capacity(raw_lines.len().min(3));
     let mut total_chars = 0usize;
     let mut total_words = 0usize;
@@ -386,7 +386,7 @@ pub(super) fn heading_line_group_native(raw_lines: &[String]) -> Option<HeadingC
         if line.is_empty() {
             continue;
         }
-        if lines.len() >= 3 || !looks_headingish_line_normalized_native(&line) {
+        if lines.len() >= 3 || !looks_like_heading_line_normalized(&line) {
             return None;
         }
         if !lines.is_empty() {
@@ -409,10 +409,10 @@ pub(super) fn heading_line_group_native(raw_lines: &[String]) -> Option<HeadingC
     } else {
         lines.join(" ")
     };
-    Some(HeadingCandidateNative { lines, joined_text })
+    Some(HeadingCandidate { lines, joined_text })
 }
 
-fn leading_heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCandidateNative> {
+fn leading_heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
     let normalized_lines: Vec<String> = raw_lines
         .iter()
         .map(|line| normalize_spaces(line))
@@ -427,7 +427,7 @@ fn leading_heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCand
     let mut total_words = 0usize;
 
     for line in normalized_lines.iter().take(3) {
-        if !looks_headingish_line_normalized_native(line) {
+        if !looks_like_heading_line_normalized(line) {
             break;
         }
         if !lines.is_empty() {
@@ -453,12 +453,10 @@ fn leading_heading_line_group_native(raw_lines: &[String]) -> Option<HeadingCand
     } else {
         lines.join(" ")
     };
-    Some(HeadingCandidateNative { lines, joined_text })
+    Some(HeadingCandidate { lines, joined_text })
 }
 
-fn numbered_title_over_wrapped_prose_native(
-    raw_lines: &[String],
-) -> Option<HeadingCandidateNative> {
+fn numbered_title_over_wrapped_prose(raw_lines: &[String]) -> Option<HeadingCandidate> {
     let mut lines = raw_lines
         .iter()
         .map(|line| normalize_spaces(line))
@@ -468,17 +466,17 @@ fn numbered_title_over_wrapped_prose_native(
     let continuation = lines.next()?;
     let wraps_into_prose = opening.starts_with(char::is_uppercase)
         && continuation.starts_with(char::is_lowercase)
-        && !looks_numbered_heading_normalized_native(&opening);
+        && !looks_numbered_heading_normalized(&opening);
     (wraps_into_prose
-        && looks_headingish_line_normalized_native(&title)
-        && numbered_heading_depth_native(&title).is_some())
-    .then(|| HeadingCandidateNative {
+        && looks_like_heading_line_normalized(&title)
+        && numbered_heading_depth(&title).is_some())
+    .then(|| HeadingCandidate {
         lines: vec![title.clone()],
         joined_text: title,
     })
 }
 
-fn tail_looks_like_paragraph_after_heading_native(
+fn tail_looks_like_paragraph_after_heading(
     raw_lines: &[String],
     heading_line_count: usize,
 ) -> bool {
@@ -501,7 +499,7 @@ fn tail_looks_like_paragraph_after_heading_native(
     {
         return true;
     }
-    if first.split_whitespace().count() >= 8 && !looks_headingish_line_normalized_native(first) {
+    if first.split_whitespace().count() >= 8 && !looks_like_heading_line_normalized(first) {
         return true;
     }
 
@@ -525,15 +523,15 @@ fn tail_looks_like_paragraph_after_heading_native(
         .count();
     if merged_tail.split_whitespace().count() >= 12
         && tail_sentence_endings > 0
-        && looks_like_sentence_native(&merged_tail)
+        && looks_like_sentence(&merged_tail)
     {
         return true;
     }
 
-    let headingish_tail_lines = tail_lines
+    let heading_like_tail_lines = tail_lines
         .iter()
         .take(3)
-        .filter(|line| looks_headingish_line_normalized_native(line))
+        .filter(|line| looks_like_heading_line_normalized(line))
         .count();
     let long_tail_lines = tail_lines
         .iter()
@@ -541,10 +539,10 @@ fn tail_looks_like_paragraph_after_heading_native(
         .filter(|line| line.split_whitespace().count() >= 8 || line.chars().count() >= 64)
         .count();
 
-    long_tail_lines > 0 && headingish_tail_lines == 0
+    long_tail_lines > 0 && heading_like_tail_lines == 0
 }
 
-fn average_leading_heading_size_native(
+fn average_leading_heading_size(
     block: &StructuredBlockRecord,
     heading_line_count: usize,
     fallback: f64,
@@ -564,7 +562,7 @@ fn average_leading_heading_size_native(
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::pipeline) struct PageHeadingScaleNative<'a> {
+pub(in crate::pipeline) struct PageHeadingScale<'a> {
     pub(in crate::pipeline) page_body_size: f64,
     pub(in crate::pipeline) profile_body_size: f64,
     pub(in crate::pipeline) profile_heading_sizes: &'a [f64],
@@ -573,12 +571,12 @@ pub(in crate::pipeline) struct PageHeadingScaleNative<'a> {
     pub(in crate::pipeline) page_index: usize,
 }
 
-pub(super) fn normalize_leading_mixed_heading_block_native(
+pub(super) fn normalize_leading_mixed_heading_block(
     block: &StructuredBlockRecord,
-    semantics: &BlockSemanticsNative,
-    scale: PageHeadingScaleNative,
-) -> Option<BlockSemanticsNative> {
-    let PageHeadingScaleNative {
+    semantics: &BlockSemantics,
+    scale: PageHeadingScale,
+) -> Option<BlockSemantics> {
+    let PageHeadingScale {
         page_body_size,
         profile_body_size,
         profile_heading_sizes,
@@ -590,32 +588,33 @@ pub(super) fn normalize_leading_mixed_heading_block_native(
         return None;
     }
 
-    let heading_candidate = leading_heading_line_group_native(block.raw_lines.as_slice())
+    let heading_candidate = leading_heading_line_group(block.raw_lines.as_slice())
         .filter(|candidate| {
-            tail_looks_like_paragraph_after_heading_native(
+            tail_looks_like_paragraph_after_heading(
                 block.raw_lines.as_slice(),
                 candidate.lines.len(),
             )
         })
-        .or_else(|| numbered_title_over_wrapped_prose_native(block.raw_lines.as_slice()))?;
+        .or_else(|| numbered_title_over_wrapped_prose(block.raw_lines.as_slice()))?;
 
     let avg_line_size =
-        average_leading_heading_size_native(block, heading_candidate.lines.len(), page_body_size);
+        average_leading_heading_size(block, heading_candidate.lines.len(), page_body_size);
     let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
         || avg_line_size >= profile_body_size * heading_size_ratio;
     let (caps_letters, caps_upper) = if caps_to_headings {
-        caps_counts_lines_native(heading_candidate.lines.as_slice())
+        caps_counts_lines(heading_candidate.lines.as_slice())
     } else {
         (0usize, 0usize)
     };
-    let heading_by_caps = caps_to_headings && caps_look_headingish(caps_letters, caps_upper);
+    let heading_by_caps =
+        caps_to_headings && capitals_look_like_a_heading(caps_letters, caps_upper);
     let explicit_heading_level =
-        explicit_heading_level_hint_native(heading_candidate.joined_text.as_str());
+        explicit_heading_level_hint(heading_candidate.joined_text.as_str());
 
     if !heading_by_size && !heading_by_caps && explicit_heading_level.is_none() {
         return None;
     }
-    if should_suppress_heading_candidate_native(
+    if should_suppress_heading_candidate(
         heading_candidate.joined_text.as_str(),
         avg_line_size,
         page_body_size,
@@ -626,12 +625,12 @@ pub(super) fn normalize_leading_mixed_heading_block_native(
     }
 
     let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level_native(avg_line_size, page_body_size, profile_heading_sizes)
+        resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
     });
     let joined = heading_candidate.joined_text;
     let source =
         heading_source_for_explicit(explicit_heading_level, joined.as_str()).or(Some("style"));
-    Some(BlockSemanticsNative {
+    Some(BlockSemantics {
         kind: BlockKind::Heading,
         heading_level: Some(heading_level),
         heading_text: Some(joined),
@@ -640,7 +639,7 @@ pub(super) fn normalize_leading_mixed_heading_block_native(
     })
 }
 
-pub(in crate::pipeline) fn compact_heading_signal_text_native(text: &str) -> String {
+pub(in crate::pipeline) fn compact_heading_signal_text(text: &str) -> String {
     text.chars()
         .map(oximd_core::unstyled_char)
         .filter(|ch| ch.is_alphanumeric())
@@ -648,35 +647,34 @@ pub(in crate::pipeline) fn compact_heading_signal_text_native(text: &str) -> Str
         .collect()
 }
 
-fn heading_style_signature_native(
+fn heading_style_signature(
     block: &StructuredBlockRecord,
     heading_line_count: usize,
     page_body_size: f64,
-) -> Option<HeadingStyleSignatureNative> {
+) -> Option<HeadingStyleSignature> {
     if heading_line_count == 0 {
         return None;
     }
-    let avg_line_size =
-        average_leading_heading_size_native(block, heading_line_count, page_body_size);
+    let avg_line_size = average_leading_heading_size(block, heading_line_count, page_body_size);
     if !(avg_line_size.is_finite() && avg_line_size > 0.0) {
         return None;
     }
-    let boldish = block_is_all_bold_native(block) || block_bold_ratio_native(block) >= 0.55;
+    let boldish = block_is_all_bold(block) || block_bold_ratio(block) >= 0.55;
     if !boldish && avg_line_size < page_body_size * 1.08 {
         return None;
     }
-    Some(HeadingStyleSignatureNative {
+    Some(HeadingStyleSignature {
         half_point_size: (avg_line_size * 2.0).round() as i32,
         boldish,
     })
 }
 
-pub(in crate::pipeline) fn collect_repeated_heading_style_counts_native(
+pub(in crate::pipeline) fn collect_repeated_heading_style_counts(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    all_page_semantics: &[Vec<BlockSemanticsNative>],
-    page_contexts: &[PageDocumentContextNative],
-) -> HashMap<HeadingStyleSignatureNative, usize> {
+    all_page_semantics: &[Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
+) -> HashMap<HeadingStyleSignature, usize> {
     let mut counts = HashMap::new();
 
     for (page_index, (page, page_semantics)) in
@@ -691,11 +689,9 @@ pub(in crate::pipeline) fn collect_repeated_heading_style_counts_native(
             if semantics.kind != BlockKind::Heading {
                 continue;
             }
-            let Some(signature) = heading_style_signature_native(
-                block,
-                semantics.heading_line_count.max(1),
-                page_body_size,
-            ) else {
+            let Some(signature) =
+                heading_style_signature(block, semantics.heading_line_count.max(1), page_body_size)
+            else {
                 continue;
             };
             *counts.entry(signature).or_insert(0) += 1;
@@ -706,20 +702,19 @@ pub(in crate::pipeline) fn collect_repeated_heading_style_counts_native(
     counts
 }
 
-pub(in crate::pipeline) fn promote_repeated_heading_style_native(
+pub(in crate::pipeline) fn promote_repeated_heading_style(
     block: &StructuredBlockRecord,
-    semantics: &BlockSemanticsNative,
+    semantics: &BlockSemantics,
     page_body_size: f64,
     profile_heading_sizes: &[f64],
-    repeated_heading_styles: &HashMap<HeadingStyleSignatureNative, usize>,
-) -> Option<BlockSemanticsNative> {
+    repeated_heading_styles: &HashMap<HeadingStyleSignature, usize>,
+) -> Option<BlockSemantics> {
     if semantics.kind != BlockKind::Paragraph || block.table_grid.is_some() {
         return None;
     }
 
-    let heading_candidate = heading_line_group_native(block.raw_lines.as_slice())?;
-    let signature =
-        heading_style_signature_native(block, heading_candidate.lines.len(), page_body_size)?;
+    let heading_candidate = heading_line_group(block.raw_lines.as_slice())?;
+    let signature = heading_style_signature(block, heading_candidate.lines.len(), page_body_size)?;
     if repeated_heading_styles
         .get(&signature)
         .copied()
@@ -730,10 +725,10 @@ pub(in crate::pipeline) fn promote_repeated_heading_style_native(
     }
 
     let avg_line_size =
-        average_leading_heading_size_native(block, heading_candidate.lines.len(), page_body_size);
+        average_leading_heading_size(block, heading_candidate.lines.len(), page_body_size);
     let explicit_heading_level =
-        explicit_heading_level_hint_native(heading_candidate.joined_text.as_str());
-    if should_suppress_heading_candidate_native(
+        explicit_heading_level_hint(heading_candidate.joined_text.as_str());
+    if should_suppress_heading_candidate(
         heading_candidate.joined_text.as_str(),
         avg_line_size,
         page_body_size,
@@ -743,13 +738,13 @@ pub(in crate::pipeline) fn promote_repeated_heading_style_native(
         return None;
     }
     let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level_native(avg_line_size, page_body_size, profile_heading_sizes)
+        resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
     });
 
     let joined = heading_candidate.joined_text;
     let source =
         heading_source_for_explicit(explicit_heading_level, joined.as_str()).or(Some("style"));
-    Some(BlockSemanticsNative {
+    Some(BlockSemantics {
         kind: BlockKind::Heading,
         heading_level: Some(heading_level),
         heading_text: Some(joined),
@@ -770,10 +765,10 @@ const BOLD_TITLE_MIN_LETTERS: usize = 3;
 
 const BOLD_TITLE_MAX_SPAN_GAP_EM: f64 = 1.5;
 
-pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
+pub(in crate::pipeline) fn promote_standalone_bold_titles(
     pages: &[StructuredPageRecord],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
-    page_contexts: &[PageDocumentContextNative],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
 ) {
     let mut candidates: Vec<(usize, usize, String)> = Vec::new();
     let mut body_paragraphs = 0usize;
@@ -786,7 +781,7 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
             let lone_numbered_item = block_semantics.kind == BlockKind::List
                 && block.raw_lines.len() == 1
                 && opens_with_section_number(block.text.trim());
-            let all_bold = block_is_all_bold_native(block);
+            let all_bold = block_is_all_bold(block);
             if !all_bold && matches!(block_semantics.kind, BlockKind::Paragraph | BlockKind::List) {
                 body_paragraphs += 1;
             }
@@ -798,7 +793,7 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
                 .zip(semantics.get(index + 1))
                 .is_some_and(|(next, next_semantics)| {
                     matches!(next_semantics.kind, BlockKind::Paragraph | BlockKind::List)
-                        && !block_is_all_bold_native(next)
+                        && !block_is_all_bold(next)
                         && !continues_a_sentence(&next.text)
                 });
             let breaks_a_word = index
@@ -840,12 +835,10 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles_native(
 
     for (page_index, index, title) in candidates {
         let line_count = pages[page_index][index].raw_lines.len();
-        all_page_semantics[page_index][index] = BlockSemanticsNative {
+        all_page_semantics[page_index][index] = BlockSemantics {
             kind: BlockKind::Heading,
-            heading_level: Some(
-                explicit_heading_level_hint_native(&title).unwrap_or(deepest_level + 1),
-            ),
-            heading_source: Some(if explicit_heading_level_hint_native(&title).is_some() {
+            heading_level: Some(explicit_heading_level_hint(&title).unwrap_or(deepest_level + 1)),
+            heading_source: Some(if explicit_heading_level_hint(&title).is_some() {
                 "numbering"
             } else {
                 "style"
@@ -926,7 +919,7 @@ fn standalone_bold_title_text(
     {
         return None;
     }
-    let title = match heading_line_group_native(&block.raw_lines) {
+    let title = match heading_line_group(&block.raw_lines) {
         Some(group) => group.joined_text,
         None => numbered_title_line(block)?,
     };
@@ -959,9 +952,9 @@ fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
     (opens_with_section_number(&line) && plain_title).then_some(line)
 }
 
-pub(in crate::pipeline) fn demote_chart_label_headings_native(
+pub(in crate::pipeline) fn demote_chart_label_headings(
     pages: &[StructuredPageRecord],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) {
     let short_document = pages.len() < MAX_PAGES_WITHOUT_REPEATS;
     for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
@@ -976,7 +969,7 @@ pub(in crate::pipeline) fn demote_chart_label_headings_native(
                 .heading_text
                 .as_deref()
                 .unwrap_or(block.text.as_str());
-            let numbered = numbered_heading_depth_native(text).is_some();
+            let numbered = numbered_heading_depth(text).is_some();
             let small_at_the_edge = !numbered
                 && edges.is_some_and(|(top, bottom, body_size)| {
                     let largest = block.line_sizes.iter().copied().fold(0.0, f64::max);
@@ -990,15 +983,15 @@ pub(in crate::pipeline) fn demote_chart_label_headings_native(
                 || (!numbered
                     && !heading_lines_run_contiguously(block, block_semantics.heading_line_count))
             {
-                *block_semantics = BlockSemanticsNative::default();
+                *block_semantics = BlockSemantics::default();
             }
         }
     }
 }
 
-pub(in crate::pipeline) fn demote_callout_labels_native(
+pub(in crate::pipeline) fn demote_callout_labels(
     pages: &[StructuredPageRecord],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) {
     let largest_heading = pages
         .iter()
@@ -1019,7 +1012,7 @@ pub(in crate::pipeline) fn demote_callout_labels_native(
                 .unwrap_or(block.text.as_str());
             if candidate.kind != BlockKind::Heading
                 || candidate.heading_source == Some("outline")
-                || numbered_heading_depth_native(text).is_some()
+                || numbered_heading_depth(text).is_some()
             {
                 continue;
             }
@@ -1049,13 +1042,13 @@ pub(in crate::pipeline) fn demote_callout_labels_native(
         .collect();
     for (page_index, index, side) in &labels {
         let furniture = side.as_deref().is_some_and(|text| running.contains(text));
-        all_page_semantics[*page_index][*index] = BlockSemanticsNative {
+        all_page_semantics[*page_index][*index] = BlockSemantics {
             kind: if furniture {
                 BlockKind::Furniture
             } else {
                 BlockKind::Paragraph
             },
-            ..BlockSemanticsNative::default()
+            ..BlockSemantics::default()
         };
     }
 }
@@ -1120,7 +1113,7 @@ impl TextColumn {
     fn titles_a_box(
         &self,
         page: &[StructuredBlockRecord],
-        semantics: &[BlockSemanticsNative],
+        semantics: &[BlockSemantics],
         index: usize,
     ) -> bool {
         let Some((x0, _, x1, _)) = page[index].bbox else {
@@ -1158,9 +1151,9 @@ impl TextColumn {
     }
 }
 
-pub(in crate::pipeline) fn title_a_document_without_headings_native(
+pub(in crate::pipeline) fn title_a_document_without_headings(
     pages: &[StructuredPageRecord],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) {
     if all_page_semantics
         .iter()
@@ -1199,7 +1192,7 @@ pub(in crate::pipeline) fn title_a_document_without_headings_native(
             {
                 continue;
             }
-            semantics[index] = BlockSemanticsNative {
+            semantics[index] = BlockSemantics {
                 kind: BlockKind::Heading,
                 heading_level: Some(1),
                 heading_text: Some(title),
@@ -1256,7 +1249,7 @@ fn fallback_title(title: &str, words_after: &[usize], larger_than_body: bool) ->
             && words.len() <= FALLBACK_NUMBERED_MAX_WORDS;
     }
     let marked_number = words[0].ends_with(['.', ')']) && opens_with_section_number(title);
-    if marked_number || explicit_heading_level_hint_native(title).is_some() {
+    if marked_number || explicit_heading_level_hint(title).is_some() {
         return title.chars().count() <= FALLBACK_NUMBERED_MAX_CHARS
             && words.len() <= FALLBACK_NUMBERED_MAX_WORDS
             && !title.ends_with(['.', '!', '?']);
@@ -1329,7 +1322,7 @@ fn page_edges(page: &[StructuredBlockRecord]) -> Option<(f64, f64, f64)> {
 
 fn reads_as_figures(text: &str) -> bool {
     let mut words: Vec<&str> = text.split_whitespace().collect();
-    if numbered_heading_depth_native(text).is_some() && words.len() > 1 {
+    if numbered_heading_depth(text).is_some() && words.len() > 1 {
         words.remove(0);
     }
     let figure = |word: &str| {
@@ -1365,9 +1358,9 @@ fn heading_lines_run_contiguously(block: &StructuredBlockRecord, heading_lines: 
     })
 }
 
-pub(in crate::pipeline) fn normalize_document_heading_levels_native(
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
-    page_contexts: &[PageDocumentContextNative],
+pub(in crate::pipeline) fn normalize_document_heading_levels(
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
 ) {
     let mut raw_levels = Vec::new();
 
@@ -1414,7 +1407,7 @@ pub(in crate::pipeline) fn normalize_document_heading_levels_native(
             let explicit_level = semantics
                 .heading_text
                 .as_deref()
-                .and_then(explicit_heading_level_hint_native);
+                .and_then(explicit_heading_level_hint);
             let mut normalized_level = if let Some(explicit_level) = explicit_level {
                 explicit_level.max(1)
             } else {
@@ -1435,7 +1428,7 @@ pub(in crate::pipeline) fn normalize_document_heading_levels_native(
     }
 }
 
-pub(in crate::pipeline) fn resolve_heading_level_native(
+pub(in crate::pipeline) fn resolve_heading_level(
     avg_line_size: f64,
     page_body_size: f64,
     profile_heading_sizes: &[f64],

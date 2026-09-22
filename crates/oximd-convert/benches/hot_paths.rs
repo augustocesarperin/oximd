@@ -1,10 +1,10 @@
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use oximd_convert::{
-    benchmark_apply_basic_table_heuristics_for_perf, benchmark_classify_block_native_for_perf,
+    benchmark_apply_basic_table_heuristics_for_perf, benchmark_classify_block_for_perf,
 };
 use oximd_core::StructuredBlockRecord;
 
-fn bench_classify_block_native(c: &mut Criterion) {
+fn bench_classify_block(c: &mut Criterion) {
     let paragraph_lines = vec![
         "The company reported consolidated revenue growth across the reporting period despite margin pressure.".to_string(),
     ];
@@ -38,14 +38,14 @@ fn bench_classify_block_native(c: &mut Criterion) {
         ),
     ];
 
-    let mut group = c.benchmark_group("classify_block_native");
+    let mut group = c.benchmark_group("classify_block");
     for (name, text, raw_lines, line_sizes) in &samples {
         group.bench_with_input(
             BenchmarkId::from_parameter(name),
             &(text, raw_lines, line_sizes),
             |b, (text, raw_lines, line_sizes)| {
                 b.iter(|| {
-                    black_box(benchmark_classify_block_native_for_perf(
+                    black_box(benchmark_classify_block_for_perf(
                         black_box(text.as_str()),
                         black_box(raw_lines.as_slice()),
                         black_box(line_sizes.as_slice()),
@@ -99,7 +99,7 @@ fn bench_apply_basic_table_heuristics(c: &mut Criterion) {
 
 criterion_group!(
     benches,
-    bench_classify_block_native,
+    bench_classify_block,
     bench_apply_basic_table_heuristics
 );
 criterion_main!(benches);

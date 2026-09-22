@@ -1,5 +1,5 @@
 use super::TABLE_SPLIT_RE;
-use super::block_semantics::looks_like_sentence_native;
+use super::block_semantics::looks_like_sentence;
 use super::math::is_explicit_math_line;
 use super::reading_order::build_two_column_plan;
 use super::table_processing::{block_lines, looks_sticky_numeric_cell};
@@ -115,7 +115,7 @@ fn block_has_strong_gap_table_signal(block: &StructuredBlockRecord) -> bool {
         .iter()
         .filter(|line| {
             let trimmed = line.trim();
-            if trimmed.is_empty() || looks_like_sentence_native(trimmed) {
+            if trimmed.is_empty() || looks_like_sentence(trimmed) {
                 return false;
             }
             let gap_count = TABLE_SPLIT_RE.find_iter(trimmed).count();
@@ -140,37 +140,37 @@ fn block_has_ambiguous_line_table_signal(block: &StructuredBlockRecord) -> bool 
     }
 
     let header_words = lines[0].split_whitespace().count();
-    if !(2..=10).contains(&header_words) || looks_like_sentence_native(lines[0].as_str()) {
+    if !(2..=10).contains(&header_words) || looks_like_sentence(lines[0].as_str()) {
         return false;
     }
 
     let mut data_like_rows = 0usize;
     let mut compact_id_rows = 0usize;
-    let mut numericish_rows = 0usize;
+    let mut numeric_rows = 0usize;
     for line in lines.iter().skip(1) {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < 3 || tokens.len() > 14 || looks_like_sentence_native(line.as_str()) {
+        if tokens.len() < 3 || tokens.len() > 14 || looks_like_sentence(line.as_str()) {
             continue;
         }
-        let has_numericish = tokens.iter().any(|token| {
+        let has_numeric = tokens.iter().any(|token| {
             looks_sticky_numeric_cell(token)
                 || (token.contains(':') && token.chars().any(|ch| ch.is_ascii_digit()))
         });
         let has_compact_id = tokens
             .first()
             .is_some_and(|token| token.contains('-') && token.chars().any(|ch| ch.is_alphabetic()));
-        if has_numericish {
-            numericish_rows += 1;
+        if has_numeric {
+            numeric_rows += 1;
         }
         if has_compact_id {
             compact_id_rows += 1;
         }
-        if has_numericish || has_compact_id {
+        if has_numeric || has_compact_id {
             data_like_rows += 1;
         }
     }
 
-    data_like_rows >= 3 && (numericish_rows >= 2 || compact_id_rows >= 3)
+    data_like_rows >= 3 && (numeric_rows >= 2 || compact_id_rows >= 3)
 }
 
 fn table_confidence_penalty(suspicious_tables: bool, high_risk_table: bool) -> f64 {

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use super::block_semantics::BlockSemanticsNative;
+use super::block_semantics::BlockSemantics;
 use crate::extraction::ocr::run_tesseract_tsv_cli;
 use oximd_core::{
     BlockKind, Error, PageSignals, StructuredBlockRecord, StructuredLineRecord,
@@ -116,12 +116,12 @@ pub(super) fn is_figure_text(block: &StructuredBlockRecord) -> bool {
 
 pub(super) fn keep_figure_text_out_of_headings(
     pages: &[StructuredPageRecord],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) {
     for (page, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         for (block, semantics) in page.iter().zip(semantics.iter_mut()) {
             if is_figure_text(block) && semantics.kind == BlockKind::Heading {
-                *semantics = BlockSemanticsNative::default();
+                *semantics = BlockSemantics::default();
             }
         }
     }

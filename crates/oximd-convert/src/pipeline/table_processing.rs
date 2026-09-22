@@ -64,7 +64,7 @@ fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool 
 
     let mut positioned_blocks = 0usize;
     let mut short_positioned_blocks = 0usize;
-    let mut numericish_blocks = 0usize;
+    let mut numeric_blocks = 0usize;
     let mut multiline_tableish_blocks = 0usize;
     for block in page {
         let text = block.text.as_str();
@@ -83,15 +83,15 @@ fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool 
             if text.trim().chars().count() <= 128 && block.raw_lines.len() <= 3 {
                 short_positioned_blocks += 1;
             }
-            if is_numericish_block_native(block) {
-                numericish_blocks += 1;
+            if block_is_mostly_numeric(block) {
+                numeric_blocks += 1;
             }
         }
     }
 
     multiline_tableish_blocks > 0
-        || (positioned_blocks >= 6 && numericish_blocks >= 2)
-        || (short_positioned_blocks >= 6 && numericish_blocks >= 1)
+        || (positioned_blocks >= 6 && numeric_blocks >= 2)
+        || (short_positioned_blocks >= 6 && numeric_blocks >= 1)
 }
 
 fn apply_line_table_patches(
@@ -189,7 +189,7 @@ pub(super) fn table_candidate_block_evidence(
             if looks_short_label_phrase(trimmed) {
                 short_label_cells += 1;
             }
-            if cell_has_common_prose_stopword(trimmed) || looks_like_sentence_native(trimmed) {
+            if cell_has_common_prose_stopword(trimmed) || looks_like_sentence(trimmed) {
                 prose_cells += 1;
             }
             if trimmed.split_whitespace().count() >= 6 || trimmed.chars().count() >= 44 {
@@ -237,7 +237,7 @@ pub(super) fn table_candidate_block_evidence(
     let stopword_ratio = ratio(stopwords, word_count.max(1));
     let sentence_lines = raw_lines
         .iter()
-        .filter(|line| looks_like_sentence_native(line))
+        .filter(|line| looks_like_sentence(line))
         .count();
     let long_prose_lines = raw_lines
         .iter()

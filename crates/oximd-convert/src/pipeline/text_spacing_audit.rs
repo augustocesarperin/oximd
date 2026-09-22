@@ -44,7 +44,7 @@ fn should_skip_text_spacing_audit_block(block: &StructuredBlockRecord) -> bool {
             block.semantic_role.as_deref(),
             Some("table" | "code" | "math")
         )
-        || block_is_codeish_for_routing(block)
+        || block_looks_like_code_for_routing(block)
 }
 
 fn should_skip_text_spacing_audit_line(line: &StructuredLineRecord, line_text: &str) -> bool {
@@ -52,11 +52,11 @@ fn should_skip_text_spacing_audit_line(line: &StructuredLineRecord, line_text: &
         return true;
     }
 
-    let mono_ratio = line_monospace_ratio_native(line);
-    let (is_code_line, is_strong_code_line) = code_line_flags_native(line_text, mono_ratio);
-    is_code_line
-        || is_strong_code_line
-        || looks_like_code_continuation_line_native(line_text)
+    let mono_ratio = oximd_markdown::line_monospace_ratio(line);
+    let code = code_line_signals(line_text, mono_ratio);
+    code.is_code
+        || code.is_strong
+        || oximd_markdown::looks_like_code_continuation_line(line_text)
         || looks_table_like_numeric_row(line_text)
 }
 

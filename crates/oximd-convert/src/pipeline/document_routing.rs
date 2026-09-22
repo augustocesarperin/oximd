@@ -65,10 +65,10 @@ pub(super) fn page_looks_multi_column_for_routing(page: &[StructuredBlockRecord]
         .is_some_and(|plan| plan.has_columns && plan.ordered_indices.len() >= 4)
 }
 
-pub(super) fn block_is_codeish_for_routing(block: &StructuredBlockRecord) -> bool {
+pub(super) fn block_looks_like_code_for_routing(block: &StructuredBlockRecord) -> bool {
     block.table_grid.is_none()
         && block_code_stats(block)
-            .is_some_and(|stats| stats.is_codeish() && !stats.is_obviously_prose())
+            .is_some_and(|stats| stats.looks_like_code() && !stats.is_obviously_prose())
 }
 
 pub(super) fn classify_document_routing_records(
@@ -123,7 +123,7 @@ pub(super) fn classify_document_routing_records(
         }
         if page
             .iter()
-            .filter(|block| block_is_codeish_for_routing(block))
+            .filter(|block| block_looks_like_code_for_routing(block))
             .count()
             >= 2
         {
@@ -259,7 +259,7 @@ pub(super) fn classify_page_routing_records(
         };
         let code_blocks = page
             .iter()
-            .filter(|block| block_is_codeish_for_routing(block))
+            .filter(|block| block_looks_like_code_for_routing(block))
             .count();
         profile.code_heavy = profile.code_heavy || code_blocks >= 2;
         profile.table_heavy =

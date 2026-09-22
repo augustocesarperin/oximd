@@ -39,7 +39,7 @@ fn semantic_two_column_label_cell(text: &str) -> bool {
         && words <= 9
         && normalized.chars().count() <= 96
         && normalized.chars().any(|ch| ch.is_alphabetic())
-        && !looks_like_sentence_native(normalized.as_str())
+        && !looks_like_sentence(normalized.as_str())
 }
 
 fn semantic_two_column_description_cell(text: &str) -> bool {
@@ -53,7 +53,7 @@ fn semantic_two_column_description_cell(text: &str) -> bool {
     }
     normalized.split_whitespace().count() >= 4
         || normalized.chars().count() >= 36
-        || looks_like_sentence_native(normalized.as_str())
+        || looks_like_sentence(normalized.as_str())
 }
 
 pub(in crate::pipeline) fn block_lines(block: &StructuredBlockRecord) -> Vec<String> {

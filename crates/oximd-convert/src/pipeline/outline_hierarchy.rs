@@ -3,14 +3,14 @@ use std::collections::{HashMap, HashSet};
 use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord, is_bullet_glyph};
 use oximd_pdf::PdfOutlineEntry;
 
-use super::block_semantics::{BlockSemanticsNative, compact_heading_signal_text_native};
+use super::block_semantics::{BlockSemantics, compact_heading_signal_text};
 
 const MIN_TITLE_KEY_CHARS: usize = 4;
 const MAX_TITLE_LINES: usize = 3;
 const MAX_LABEL_WORDS: usize = 3;
 
 fn heading_key(text: &str) -> String {
-    compact_heading_signal_text_native(text)
+    compact_heading_signal_text(text)
 }
 
 fn title_keys(title: &str) -> Vec<String> {
@@ -246,13 +246,13 @@ fn lines_bbox(block: &StructuredBlockRecord) -> Option<(f64, f64, f64, f64)> {
         .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
-fn demote(semantics: &mut BlockSemanticsNative) {
-    *semantics = BlockSemanticsNative::default();
+fn demote(semantics: &mut BlockSemantics) {
+    *semantics = BlockSemantics::default();
 }
 
 pub(super) fn apply_pdf_outline_heading_levels(
     pages: &[Vec<StructuredBlockRecord>],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
     outline: &[PdfOutlineEntry],
 ) -> usize {
     let mut applied = 0;
@@ -315,7 +315,7 @@ pub(super) fn apply_pdf_outline_heading_levels(
 
 pub(super) fn late_demote_unanchored_prose_headings(
     pages: &[Vec<StructuredBlockRecord>],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
     page_body_sizes: &[f64],
 ) -> usize {
     let mut demoted = 0;
@@ -359,7 +359,7 @@ pub(super) fn late_demote_unanchored_prose_headings(
 
 pub(super) fn late_demote_numbering_covered_by_bookmarks(
     pages: &[Vec<StructuredBlockRecord>],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) -> usize {
     let mut demoted = 0;
     for (blocks, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
@@ -386,7 +386,7 @@ pub(super) fn late_demote_numbering_covered_by_bookmarks(
 
 pub(super) fn late_demote_furniture_style_headings(
     pages: &[Vec<StructuredBlockRecord>],
-    all_page_semantics: &mut [Vec<BlockSemanticsNative>],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
 ) -> usize {
     let mut occurrences: HashMap<String, HashSet<usize>> = HashMap::new();
     for (page_index, (blocks, semantics)) in pages.iter().zip(all_page_semantics.iter()).enumerate()
@@ -455,8 +455,8 @@ mod tests {
         }
     }
 
-    fn paragraph() -> BlockSemanticsNative {
-        BlockSemanticsNative {
+    fn paragraph() -> BlockSemantics {
+        BlockSemantics {
             kind: BlockKind::Paragraph,
             heading_level: None,
             heading_text: None,

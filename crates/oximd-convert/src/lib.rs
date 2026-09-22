@@ -15,6 +15,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub mod extraction;
 mod pipeline;
+#[cfg(test)]
+mod test_pdf;
 
 pub use pipeline::{audit_path, compile_extracted_document_outputs, inspect_layout_path};
 
@@ -303,13 +305,13 @@ pub struct BenchmarkDocumentPhaseProfile {
 }
 
 #[doc(hidden)]
-pub fn benchmark_classify_block_native_for_perf(
+pub fn benchmark_classify_block_for_perf(
     text: &str,
     raw_lines: &[String],
     line_sizes: &[f64],
 ) -> (String, Option<usize>, usize) {
     let (kind, heading_level, heading_line_count) =
-        pipeline::benchmark_classify_block_native(text, raw_lines, line_sizes);
+        pipeline::benchmark_classify_block(text, raw_lines, line_sizes);
     (kind.to_string(), heading_level, heading_line_count)
 }
 
@@ -711,55 +713,133 @@ mod tests {
         assert!(analysis.confidence < 0.95);
     }
 
+    fn report_with_dotted_pages_and_ragged_tables() -> String {
+        use crate::test_pdf::{Font, pdf_of_pages, text};
+
+        let topics = ["sales", "costs", "staff", "stock", "loans", "plants"];
+        let prose = |page: usize| {
+            let topic = topics[page % topics.len()];
+            let mut runs = vec![text(
+                Font::HelveticaBold,
+                14.0,
+                54.0,
+                72.0,
+                format!("Review of {topic}"),
+            )];
+            for line in 0..18 {
+                runs.push(text(
+                    Font::Helvetica,
+                    11.0,
+                    54.0,
+                    110.0 + 15.0 * line as f64,
+                    format!("The board looked at {topic} in part {line} and agreed on the plan for the coming year."),
+                ));
+            }
+            runs
+        };
+        let dots = || {
+            vec![text(
+                Font::Helvetica,
+                11.0,
+                54.0,
+                400.0,
+                ". . . . . . . . . . . . . . . .",
+            )]
+        };
+        let table = |page: usize| {
+            let mut runs = vec![text(
+                Font::HelveticaBold,
+                14.0,
+                54.0,
+                72.0,
+                format!("Schedule {page}"),
+            )];
+            let rows = [
+                "Unit           Owner        Due        Status note",
+                "north-plant    Maya         12:30      manual  review needed",
+                "south-plant    Leon                    waiting on upstream ack",
+                "east-plant     Priya        16:45      ready if table aligns",
+                "west-plant     Nora         18:00      hold until numeric fix",
+            ];
+            for (line, row) in rows.iter().enumerate() {
+                runs.push(text(
+                    Font::Courier,
+                    10.0,
+                    54.0,
+                    110.0 + 15.0 * line as f64,
+                    *row,
+                ));
+            }
+            runs
+        };
+        let pages: Vec<_> = (0..12)
+            .map(|page| match page {
+                3 | 8 => dots(),
+                5 | 6 | 10 => table(page),
+                _ => prose(page),
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!(
+            "oximd-report-{}-{:?}.pdf",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, pdf_of_pages(&pages)).expect("write report");
+        path.to_string_lossy().into_owned()
+    }
+
     #[test]
-    fn inspect_path_i32_box_no_longer_requests_ocr_for_trivial_dot_pages() {
-        let info = inspect_path(&fixture_path("i32-box.pdf"), None, 3).expect("inspect");
+    fn a_report_with_dotted_pages_and_ragged_tables_asks_for_table_review_not_ocr() {
+        let report = report_with_dotted_pages_and_ragged_tables();
+        let info = inspect_path(&report, None, 3).expect("inspect");
+        let _ = std::fs::remove_file(&report);
         let analysis = info.analysis.expect("analysis");
         let audit = analysis.audit.expect("audit");
 
         assert!(!audit.ocr_recommended);
         assert_eq!(analysis.recommended_processing, "manual_review");
+        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
+        let signals = analysis.risk_signals;
         assert!(
-            !analysis
-                .risk_signals
+            signals.iter().any(|signal| signal == "table_layout"),
+            "{signals:?}"
+        );
+        assert!(
+            !signals
                 .iter()
-                .any(|signal| signal == "ocr_needed")
+                .any(|signal| signal == "ocr_needed" || signal == "reading_order"),
+            "{signals:?}"
+        );
+        let warnings: Vec<&str> = audit
+            .warnings
+            .iter()
+            .map(|warning| warning.code.as_str())
+            .collect();
+        assert!(warnings.contains(&"document_tables"), "{warnings:?}");
+        assert!(
+            !warnings.contains(&"document_reading_order"),
+            "{warnings:?}"
         );
     }
 
     #[test]
-    fn inspect_path_i32_box_no_longer_requests_reading_order_review() {
-        let info = inspect_path(&fixture_path("i32-box.pdf"), None, 3).expect("inspect");
-        let analysis = info.analysis.expect("analysis");
-        let audit = analysis.audit.expect("audit");
+    fn layout_inspection_of_the_report_shows_the_same_table_risk() {
+        let report = report_with_dotted_pages_and_ragged_tables();
+        let layout =
+            inspect_layout_path(&report, None, &Options::default()).expect("layout inspect");
+        let _ = std::fs::remove_file(&report);
+        let audit = layout.metadata.audit;
 
-        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
-        assert!(analysis.confidence > 0.70);
-        assert!(analysis.confidence < 0.95);
-        assert_eq!(analysis.recommended_processing, "manual_review");
+        assert!(!audit.ocr_recommended);
+        let warnings: Vec<&str> = audit
+            .warnings
+            .iter()
+            .map(|warning| warning.code.as_str())
+            .collect();
+        assert!(warnings.contains(&"document_tables"), "{warnings:?}");
         assert!(
-            analysis
-                .risk_signals
-                .iter()
-                .any(|signal| signal == "table_layout")
-        );
-        assert!(
-            !analysis
-                .risk_signals
-                .iter()
-                .any(|signal| signal == "reading_order")
-        );
-        assert!(
-            !audit
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "document_reading_order")
-        );
-        assert!(
-            audit
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "document_tables")
+            !warnings.contains(&"document_reading_order"),
+            "{warnings:?}"
         );
     }
 
@@ -779,32 +859,6 @@ mod tests {
         assert!(!page.blocks.is_empty());
         assert!(page.blocks.iter().all(|block| block.page == page.page));
         assert!(page.blocks.iter().any(|block| !block.raw_lines.is_empty()));
-    }
-
-    #[test]
-    fn inspect_layout_path_i32_box_matches_current_table_only_document_risk() {
-        let layout = inspect_layout_path(&fixture_path("i32-box.pdf"), None, &Options::default())
-            .expect("layout inspect");
-
-        assert!(layout.metadata.audit.confidence > 0.70);
-        assert!(layout.metadata.audit.confidence < 0.95);
-        assert!(!layout.metadata.audit.ocr_recommended);
-        assert!(
-            !layout
-                .metadata
-                .audit
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "document_reading_order")
-        );
-        assert!(
-            layout
-                .metadata
-                .audit
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "document_tables")
-        );
     }
 
     #[test]

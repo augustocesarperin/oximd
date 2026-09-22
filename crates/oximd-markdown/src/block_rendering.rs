@@ -265,7 +265,7 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
     }
 
     let mut base_code_flags = Vec::with_capacity(lines.len());
-    let mut codeish_flags = Vec::with_capacity(lines.len());
+    let mut code_flags = Vec::with_capacity(lines.len());
     let mut base_code_count = 0usize;
     let mut continuation_count = 0usize;
     let mut prose_count = 0usize;
@@ -300,7 +300,7 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
         let raw = line.text.trim_end();
         let stripped = raw.trim();
         if stripped.is_empty() {
-            codeish_flags.push(false);
+            code_flags.push(false);
             continue;
         }
         let previous_base = base_code_flags[..index]
@@ -313,10 +313,10 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
             .skip(index + 1)
             .copied()
             .find(|flag| *flag);
-        let codeish = base_code_flags[index]
+        let code_like = base_code_flags[index]
             || (looks_like_code_continuation_line(raw)
                 && (previous_base == Some(true) || next_base == Some(true)));
-        codeish_flags.push(codeish);
+        code_flags.push(code_like);
     }
 
     let mut out = Vec::new();
@@ -355,13 +355,13 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
             let written = |(line, _): &(&StructuredLineRecord, &bool)| !line.text.trim().is_empty();
             let prev_code = lines[..index]
                 .iter()
-                .zip(&codeish_flags[..index])
+                .zip(&code_flags[..index])
                 .rev()
                 .find(written)
                 .is_some_and(|(_, flag)| *flag);
             let next_code = lines[index + 1..]
                 .iter()
-                .zip(&codeish_flags[index + 1..])
+                .zip(&code_flags[index + 1..])
                 .find(written)
                 .is_some_and(|(_, flag)| *flag);
             if !code_buffer.is_empty() && prev_code && next_code {
@@ -373,7 +373,7 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
             continue;
         }
 
-        if codeish_flags[index] {
+        if code_flags[index] {
             flush_prose(&mut out, &mut prose_buffer);
             code_buffer.push(format!("{}{raw}", " ".repeat(indents[index])));
         } else {

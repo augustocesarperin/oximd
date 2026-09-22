@@ -2,9 +2,9 @@ use std::cell::OnceCell;
 
 use super::*;
 
-pub(in crate::pipeline) fn annotate_code_related_semantics_native(
+pub(in crate::pipeline) fn annotate_code_related_semantics(
     page: &StructuredPageRecord,
-    page_semantics: &mut [BlockSemanticsNative],
+    page_semantics: &mut [BlockSemantics],
     code_font_known: bool,
 ) {
     if page.len() != page_semantics.len() {
@@ -58,8 +58,10 @@ fn is_primary_code_candidate(stats: &CodeFragmentStats) -> bool {
         return false;
     }
     (stats.structural_lines >= 2 && (stats.code_lines >= 2 || stats.strong_lines > 0))
-        || (stats.is_codeish() && stats.structural_lines > 0 && stats.monospace_ratio >= 0.45)
-        || (stats.is_codeish() && stats.continuation_lines > 0 && stats.monospace_ratio >= 0.72)
+        || (stats.looks_like_code() && stats.structural_lines > 0 && stats.monospace_ratio >= 0.45)
+        || (stats.looks_like_code()
+            && stats.continuation_lines > 0
+            && stats.monospace_ratio >= 0.72)
 }
 
 fn continues_code(
@@ -85,16 +87,16 @@ fn continues_code(
     let previous_is_code = index
         .checked_sub(1)
         .filter(|neighbor| primary_code_flags.get(*neighbor).copied().unwrap_or(false))
-        .is_some_and(|neighbor| blocks_are_near_native(&page[neighbor], block));
+        .is_some_and(|neighbor| blocks_are_near(&page[neighbor], block));
     let next_is_code = primary_code_flags.get(index + 1).copied().unwrap_or(false)
         && page
             .get(index + 1)
-            .is_some_and(|neighbor| blocks_are_near_native(block, neighbor));
+            .is_some_and(|neighbor| blocks_are_near(block, neighbor));
 
     previous_is_code || next_is_code
 }
 
-fn set_auxiliary_code_semantics(semantics: &mut BlockSemanticsNative) {
+fn set_auxiliary_code_semantics(semantics: &mut BlockSemantics) {
     semantics.kind = BlockKind::Code;
     semantics.heading_level = None;
     semantics.heading_text = None;
@@ -103,26 +105,26 @@ fn set_auxiliary_code_semantics(semantics: &mut BlockSemanticsNative) {
 }
 
 #[derive(Clone)]
-struct PreRepairLineSourceNative {
+struct PreRepairLineSource {
     raw: String,
     line: StructuredLineRecord,
     size: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PreRepairLineRoleNative {
+enum PreRepairLineRole {
     Prose,
     Code,
 }
 
 #[derive(Clone, Copy)]
-struct PreRepairLineClassificationNative {
-    role: PreRepairLineRoleNative,
+struct PreRepairLineClassification {
+    role: PreRepairLineRole,
     anchor: bool,
     monospace_ratio: f64,
 }
 
-pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles_native(
+pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles(
     pages: &[StructuredPageRecord],
 ) -> Vec<StructuredPageRecord> {
     let code_font_known = document_sets_code_in_monospace(pages);
@@ -131,9 +133,9 @@ pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles_native(
         .map(|page| {
             let mut split_page = Vec::with_capacity(page.len());
             for block in page {
-                split_page.extend(split_mixed_code_prose_block_native(block, code_font_known));
+                split_page.extend(split_mixed_code_prose_block(block, code_font_known));
             }
-            annotate_pre_repair_page_semantic_roles_native(&mut split_page, code_font_known);
+            annotate_pre_repair_page_semantic_roles(&mut split_page, code_font_known);
             for (index, block) in split_page.iter_mut().enumerate() {
                 block.index = index;
             }
@@ -142,9 +144,9 @@ pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles_native(
         .collect()
 }
 
-pub(in crate::pipeline) fn apply_materialized_semantic_role_native(
+pub(in crate::pipeline) fn apply_materialized_semantic_role(
     block: &StructuredBlockRecord,
-    semantics: &mut BlockSemanticsNative,
+    semantics: &mut BlockSemantics,
 ) {
     match block.semantic_role.as_deref() {
         Some("furniture") => {
@@ -154,12 +156,12 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role_native(
             semantics.heading_line_count = 0;
             semantics.heading_source = None;
         }
-        Some("table") if block_has_structural_table_native(block) => {
+        Some("table") if block_has_structural_table(block) => {
             set_auxiliary_table_semantics(semantics, BlockKind::Table);
         }
         Some("code") => set_auxiliary_code_semantics(semantics),
         Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
-            *semantics = BlockSemanticsNative::default();
+            *semantics = BlockSemantics::default();
         }
         Some("math") => {
             semantics.kind = BlockKind::Math;
@@ -223,18 +225,15 @@ pub(in crate::pipeline) fn set_in_prose_font(
     code_font_known && total > 0 && (monospace as f64) < total as f64 * PROSE_MAX_MONOSPACE_RATIO
 }
 
-fn annotate_pre_repair_page_semantic_roles_native(
-    page: &mut StructuredPageRecord,
-    code_font_known: bool,
-) {
+fn annotate_pre_repair_page_semantic_roles(page: &mut StructuredPageRecord, code_font_known: bool) {
     let code_flags = code_block_flags(page, code_font_known);
 
     for index in 0..page.len() {
-        if block_has_structural_table_native(&page[index]) {
+        if block_has_structural_table(&page[index]) {
             page[index].semantic_role = Some("table".to_string());
             continue;
         }
-        if block_has_math_semantic_role_native(&page[index]) {
+        if block_has_math_semantic_role(&page[index]) {
             page[index].semantic_role = Some("math".to_string());
             continue;
         }
@@ -244,7 +243,7 @@ fn annotate_pre_repair_page_semantic_roles_native(
     }
 }
 
-fn block_has_math_semantic_role_native(block: &StructuredBlockRecord) -> bool {
+fn block_has_math_semantic_role(block: &StructuredBlockRecord) -> bool {
     matches!(block.semantic_role.as_deref(), Some("math"))
         || block
             .lines
@@ -252,12 +251,12 @@ fn block_has_math_semantic_role_native(block: &StructuredBlockRecord) -> bool {
             .any(|line| line.math_kind.is_some() || line.math_tex.is_some())
 }
 
-pub(super) fn split_mixed_code_prose_block_native(
+pub(super) fn split_mixed_code_prose_block(
     block: &StructuredBlockRecord,
     code_font_known: bool,
 ) -> Vec<StructuredBlockRecord> {
-    if block_has_structural_table_native(block)
-        || block_has_math_semantic_role_native(block)
+    if block_has_structural_table(block)
+        || block_has_math_semantic_role(block)
         || matches!(
             block.semantic_role.as_deref(),
             Some("code" | "table" | "math")
@@ -266,7 +265,7 @@ pub(super) fn split_mixed_code_prose_block_native(
         return vec![block.clone()];
     }
 
-    let sources = pre_repair_line_sources_native(block);
+    let sources = pre_repair_line_sources(block);
     if sources.len() < 2 {
         return vec![block.clone()];
     }
@@ -281,20 +280,20 @@ pub(super) fn split_mixed_code_prose_block_native(
     } else {
         CodeFontEvidence::None
     };
-    let mut classifications: Vec<PreRepairLineClassificationNative> = sources
+    let mut classifications: Vec<PreRepairLineClassification> = sources
         .iter()
-        .map(|source| classify_pre_repair_line_native(source, evidence))
+        .map(|source| classify_pre_repair_line(source, evidence))
         .collect();
-    promote_adjacent_terminal_output_lines_native(classifications.as_mut_slice(), &sources);
+    promote_adjacent_terminal_output_lines(classifications.as_mut_slice(), &sources);
     blank_lines_take_their_neighbours_role(classifications.as_mut_slice(), &sources);
 
     let code_lines = classifications
         .iter()
-        .filter(|classification| classification.role == PreRepairLineRoleNative::Code)
+        .filter(|classification| classification.role == PreRepairLineRole::Code)
         .count();
     let prose_lines = classifications.len().saturating_sub(code_lines);
     let has_code_anchor = classifications.iter().any(|classification| {
-        classification.role == PreRepairLineRoleNative::Code && classification.anchor
+        classification.role == PreRepairLineRole::Code && classification.anchor
     });
     if code_lines == 0 || prose_lines == 0 || !has_code_anchor {
         return vec![block.clone()];
@@ -308,7 +307,7 @@ pub(super) fn split_mixed_code_prose_block_native(
         if next_role == run_role {
             continue;
         }
-        split.extend(build_pre_repair_split_block_native(
+        split.extend(build_pre_repair_split_block(
             block,
             &sources[run_start..index],
             run_role,
@@ -316,7 +315,7 @@ pub(super) fn split_mixed_code_prose_block_native(
         run_start = index;
         run_role = next_role;
     }
-    split.extend(build_pre_repair_split_block_native(
+    split.extend(build_pre_repair_split_block(
         block,
         &sources[run_start..],
         run_role,
@@ -329,14 +328,14 @@ pub(super) fn split_mixed_code_prose_block_native(
     }
 }
 
-fn pre_repair_line_sources_native(block: &StructuredBlockRecord) -> Vec<PreRepairLineSourceNative> {
+fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSource> {
     let fallback_size = average_positive_line_size(block.line_sizes.as_slice(), 11.0);
     if !block.lines.is_empty() && block.lines.len() == block.raw_lines.len() {
         return block
             .lines
             .iter()
             .enumerate()
-            .map(|(index, line)| PreRepairLineSourceNative {
+            .map(|(index, line)| PreRepairLineSource {
                 raw: block.raw_lines[index].clone(),
                 line: line.clone(),
                 size: block
@@ -352,7 +351,7 @@ fn pre_repair_line_sources_native(block: &StructuredBlockRecord) -> Vec<PreRepai
             .lines
             .iter()
             .enumerate()
-            .map(|(index, line)| PreRepairLineSourceNative {
+            .map(|(index, line)| PreRepairLineSource {
                 raw: line.text.clone(),
                 line: line.clone(),
                 size: block
@@ -378,7 +377,7 @@ fn pre_repair_line_sources_native(block: &StructuredBlockRecord) -> Vec<PreRepai
                 .get(index)
                 .copied()
                 .unwrap_or(fallback_size);
-            PreRepairLineSourceNative {
+            PreRepairLineSource {
                 line: StructuredLineRecord {
                     text: raw.clone(),
                     spans: vec![StructuredSpanRecord {
@@ -408,20 +407,20 @@ enum CodeFontEvidence {
     Document,
 }
 
-fn classify_pre_repair_line_native(
-    source: &PreRepairLineSourceNative,
+fn classify_pre_repair_line(
+    source: &PreRepairLineSource,
     evidence: CodeFontEvidence,
-) -> PreRepairLineClassificationNative {
+) -> PreRepairLineClassification {
     let trimmed = source.raw.trim();
     if trimmed.is_empty() {
-        return PreRepairLineClassificationNative {
-            role: PreRepairLineRoleNative::Prose,
+        return PreRepairLineClassification {
+            role: PreRepairLineRole::Prose,
             anchor: false,
             monospace_ratio: 0.0,
         };
     }
 
-    let monospace_ratio = line_monospace_ratio_native(&source.line);
+    let monospace_ratio = oximd_markdown::line_monospace_ratio(&source.line);
     let CodeLineSignals {
         is_code,
         is_strong,
@@ -432,23 +431,23 @@ fn classify_pre_repair_line_native(
     let set_in_code_font =
         evidence != CodeFontEvidence::None && monospace_ratio >= CODE_FONT_MIN_RATIO;
     if (is_code || set_in_code_font) && !set_in_prose_font {
-        return PreRepairLineClassificationNative {
-            role: PreRepairLineRoleNative::Code,
+        return PreRepairLineClassification {
+            role: PreRepairLineRole::Code,
             anchor: is_strong || structural || monospace_ratio >= 0.6,
             monospace_ratio,
         };
     }
 
-    PreRepairLineClassificationNative {
-        role: PreRepairLineRoleNative::Prose,
+    PreRepairLineClassification {
+        role: PreRepairLineRole::Prose,
         anchor: false,
         monospace_ratio,
     }
 }
 
-fn promote_adjacent_terminal_output_lines_native(
-    classifications: &mut [PreRepairLineClassificationNative],
-    sources: &[PreRepairLineSourceNative],
+fn promote_adjacent_terminal_output_lines(
+    classifications: &mut [PreRepairLineClassification],
+    sources: &[PreRepairLineSource],
 ) {
     if classifications.len() != sources.len() {
         return;
@@ -456,19 +455,19 @@ fn promote_adjacent_terminal_output_lines_native(
     let anchors: Vec<bool> = classifications
         .iter()
         .map(|classification| {
-            classification.role == PreRepairLineRoleNative::Code && classification.anchor
+            classification.role == PreRepairLineRole::Code && classification.anchor
         })
         .collect();
 
     for index in 0..classifications.len() {
-        if classifications[index].role == PreRepairLineRoleNative::Code {
+        if classifications[index].role == PreRepairLineRole::Code {
             continue;
         }
         if classifications[index].monospace_ratio < 0.72 {
             continue;
         }
         let trimmed = sources[index].raw.trim();
-        if trimmed.is_empty() || looks_like_sentence_native(trimmed) {
+        if trimmed.is_empty() || looks_like_sentence(trimmed) {
             continue;
         }
         let adjacent_code_anchor = index
@@ -478,14 +477,14 @@ fn promote_adjacent_terminal_output_lines_native(
             .unwrap_or(false)
             || anchors.get(index + 1).copied().unwrap_or(false);
         if adjacent_code_anchor {
-            classifications[index].role = PreRepairLineRoleNative::Code;
+            classifications[index].role = PreRepairLineRole::Code;
         }
     }
 }
 
 fn blank_lines_take_their_neighbours_role(
-    classifications: &mut [PreRepairLineClassificationNative],
-    sources: &[PreRepairLineSourceNative],
+    classifications: &mut [PreRepairLineClassification],
+    sources: &[PreRepairLineSource],
 ) {
     let is_blank = |index: usize| sources[index].raw.trim().is_empty();
     let mut previous = None;
@@ -503,10 +502,10 @@ fn blank_lines_take_their_neighbours_role(
     }
 }
 
-fn build_pre_repair_split_block_native(
+fn build_pre_repair_split_block(
     original: &StructuredBlockRecord,
-    sources: &[PreRepairLineSourceNative],
-    role: PreRepairLineRoleNative,
+    sources: &[PreRepairLineSource],
+    role: PreRepairLineRole,
 ) -> Option<StructuredBlockRecord> {
     let first = sources
         .iter()
@@ -527,8 +526,8 @@ fn build_pre_repair_split_block_native(
     let line_sizes: Vec<f64> = sources.iter().map(|source| source.size).collect();
     let text = raw_lines.join("\n");
     let semantic_role = match role {
-        PreRepairLineRoleNative::Code => Some("code".to_string()),
-        PreRepairLineRoleNative::Prose => original
+        PreRepairLineRole::Code => Some("code".to_string()),
+        PreRepairLineRole::Prose => original
             .semantic_role
             .clone()
             .or_else(|| Some("paragraph".to_string())),

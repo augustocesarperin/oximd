@@ -1,7 +1,7 @@
 use super::{CODE_OPERATOR_RE, CODE_PROMPT_RE, MARKDOWN_LIST_RE, starts_with_code_keyword};
 use oximd_core::StructuredLineRecord;
 
-pub(crate) fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
+pub fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
     let mut mono_chars = 0usize;
     let mut total_chars = 0usize;
     for span in &line.spans {
@@ -163,7 +163,7 @@ pub(crate) fn has_structural_code_signal(stripped: &str) -> bool {
         || stripped.starts_with("/*")
 }
 
-pub(crate) fn looks_like_c_preprocessor_line(stripped: &str) -> bool {
+pub fn looks_like_c_preprocessor_line(stripped: &str) -> bool {
     let Some(after_hash) = stripped.strip_prefix('#') else {
         return false;
     };
@@ -192,7 +192,7 @@ pub(crate) fn looks_like_c_preprocessor_line(stripped: &str) -> bool {
     )
 }
 
-pub(crate) fn looks_like_shebang_line(stripped: &str) -> bool {
+pub fn looks_like_shebang_line(stripped: &str) -> bool {
     stripped.starts_with("#!")
         && stripped
             .chars()
@@ -204,7 +204,7 @@ pub(crate) fn looks_like_rust_attribute_line(stripped: &str) -> bool {
     (stripped.starts_with("#[") || stripped.starts_with("#![")) && stripped.contains(']')
 }
 
-pub(crate) fn looks_like_c_family_code_line(stripped: &str) -> bool {
+pub fn looks_like_c_family_code_line(stripped: &str) -> bool {
     let stripped = stripped.trim();
     if stripped.is_empty() {
         return false;
@@ -254,7 +254,7 @@ pub(crate) fn looks_like_c_family_code_line(stripped: &str) -> bool {
         || stripped.contains(";}")
 }
 
-pub(crate) fn looks_like_shell_command_signal(line: &str) -> bool {
+pub fn looks_like_shell_command_signal(line: &str) -> bool {
     let stripped = line.trim();
     if stripped.is_empty() {
         return false;
@@ -346,7 +346,7 @@ fn shell_subcommand_signal(first: Option<&str>, expected: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn looks_like_code_continuation_line(line: &str) -> bool {
+pub fn looks_like_code_continuation_line(line: &str) -> bool {
     let stripped = line.trim();
     if stripped.is_empty() || stripped.starts_with("```") {
         return false;
@@ -362,7 +362,7 @@ pub(crate) fn looks_like_code_continuation_line(line: &str) -> bool {
 
     let is_brace_fragment = matches!(stripped, "{" | "}" | "[" | "]" | "(" | ")");
     let has_identifier_dot = contains_identifier_dot(stripped);
-    let has_codeish_delimiter = stripped.contains('"')
+    let has_code_delimiter = stripped.contains('"')
         || stripped.contains('(')
         || stripped.contains(')')
         || stripped.contains('{')
@@ -374,7 +374,7 @@ pub(crate) fn looks_like_code_continuation_line(line: &str) -> bool {
         || stripped.contains('_');
 
     stripped.chars().count() <= 48
-        && (is_brace_fragment || (word_count <= 2 && (has_codeish_delimiter || has_identifier_dot)))
+        && (is_brace_fragment || (word_count <= 2 && (has_code_delimiter || has_identifier_dot)))
 }
 
 fn contains_identifier_dot(text: &str) -> bool {

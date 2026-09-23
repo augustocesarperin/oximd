@@ -29,6 +29,7 @@ const GARBLED_TEXT_RATIO: f64 = 0.20;
 const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
 const MIN_OUTLINED_TEXT_CURVES: usize = 3000;
 const WORD_GAP_EM: f64 = 0.2;
+const MIN_COLUMN_JUMP_EM: f64 = 2.0;
 const MIN_WORD_GAP_EM: f64 = 0.08;
 const TRACKED_WORD_GAP_EM: f64 = 0.12;
 const MIN_LETTER_GAPS: usize = 3;
@@ -900,15 +901,58 @@ impl<'a> Interpreter<'a> {
                     scope.actual_text.clone().unwrap_or_default()
                 }
             });
+        if actual_text.is_some() || self.sets_monospace(&font) {
+            self.show_glyphs(&font, &glyphs, actual_text);
+            return Ok(());
+        }
+        let mut rest = glyphs.as_slice();
+        while let Some((cell, blank)) = self.column_jump(&font, rest) {
+            self.show_glyphs(&font, &rest[..cell], None);
+            let jump = self.lay_out_glyphs(&font, &rest[cell..cell + blank]);
+            self.text_matrix = translate_x(self.text_matrix, jump.advance);
+            rest = &rest[cell + blank..];
+        }
+        self.show_glyphs(&font, rest, None);
+        Ok(())
+    }
+
+    fn column_jump(&self, font: &str, glyphs: &[(u32, String)]) -> Option<(usize, usize)> {
+        let min_blank = self.font_size.abs() * MIN_COLUMN_JUMP_EM;
+        let mut ink_end = 0;
+        let mut blank = 0.0;
+        for (index, (code, glyph)) in glyphs.iter().enumerate() {
+            if !glyph.chars().all(char::is_whitespace) {
+                if ink_end > 0 && blank >= min_blank {
+                    return Some((ink_end, index - ink_end));
+                }
+                ink_end = index + 1;
+                blank = self.char_spacing;
+            } else {
+                let width = self.fonts.advance_units(font, *code) / 1000.0 * self.font_size;
+                blank += width + self.glyph_spacing(font, *code);
+            }
+        }
+        None
+    }
+
+    fn glyph_spacing(&self, font: &str, code: u32) -> f64 {
+        if code == 32 && self.fonts.applies_word_spacing(font) {
+            self.char_spacing + self.word_spacing
+        } else {
+            self.char_spacing
+        }
+    }
+
+    fn show_glyphs(&mut self, font: &str, glyphs: &[(u32, String)], actual_text: Option<String>) {
         let (tx, ty) = transform_point(self.text_matrix, 0.0, self.rise);
         let (mut x, y) = transform_point(self.ctm, tx, ty);
         let size = self.rendered_font_size();
-        let layout = self.lay_out_glyphs(&font, &glyphs);
+        let layout = self.lay_out_glyphs(font, glyphs);
         let start_matrix = self.text_matrix;
         self.text_matrix = translate_x(start_matrix, layout.advance);
         let mut text = actual_text.unwrap_or(layout.text);
         if text.is_empty() {
-            return Ok(());
+            return;
         }
         let at_offset = |offset: f64| {
             let (tx, ty) = transform_point(translate_x(start_matrix, offset), 0.0, self.rise);
@@ -917,7 +961,7 @@ impl<'a> Interpreter<'a> {
         let (end_x, end_y) = at_offset(layout.ink_end);
         let first_end_x = at_offset(layout.first_ink_end.unwrap_or(layout.ink_end)).0;
         let last_start_x = at_offset(layout.last_ink_start).0;
-        let style = self.fonts.style(&font);
+        let style = self.fonts.style(font);
         let drawn = |ch: Option<char>, start_x: f64, end_x: f64| {
             ch.map(|ch| DrawnGlyph {
                 ch,
@@ -934,7 +978,7 @@ impl<'a> Interpreter<'a> {
             }
         }
         if text.is_empty() {
-            return Ok(());
+            return;
         }
         self.last_glyph = drawn(text.chars().next_back(), last_start_x, end_x);
         let seq = self.span_seq;
@@ -952,13 +996,12 @@ impl<'a> Interpreter<'a> {
             size,
             bold: style.bold,
             italic: style.italic || self.text_is_slanted(),
-            monospace: self.sets_monospace(&font),
+            monospace: self.sets_monospace(font),
             math: style.math,
             invisible: self.draws_invisibly(),
             mcid: self.current_mcid(),
             seq,
         });
-        Ok(())
     }
 
     fn draws_invisibly(&self) -> bool {
@@ -998,17 +1041,12 @@ impl<'a> Interpreter<'a> {
     fn lay_out_glyphs(&self, font: &str, glyphs: &[(u32, String)]) -> GlyphLayout {
         let scale = self.horizontal_scaling / 100.0;
         let em = self.font_size.abs();
-        let word_spacing = if self.fonts.applies_word_spacing(font) {
-            self.word_spacing
-        } else {
-            0.0
-        };
         let spaces_are_columns = self.sets_monospace(font);
         let mut layout = GlyphLayout::default();
         let mut gap_after_previous = false;
         for (code, glyph) in glyphs {
             let width = self.fonts.advance_units(font, *code) / 1000.0 * self.font_size;
-            let spacing = self.char_spacing + if *code == 32 { word_spacing } else { 0.0 };
+            let spacing = self.glyph_spacing(font, *code);
             if glyph == " " {
                 if width + spacing > MIN_WORD_GAP_EM * em
                     && (spaces_are_columns || !layout.text.ends_with(' '))

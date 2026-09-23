@@ -15,7 +15,6 @@ Before you push, run what the lint job runs:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -W clippy::perf -W clippy::suspicious -W clippy::style
 git diff --check
-./scripts/check_quality_guards.sh
 ```
 
 `docs/ARCHITECTURE.md` explains the stages and where each kind of defect is fixed.

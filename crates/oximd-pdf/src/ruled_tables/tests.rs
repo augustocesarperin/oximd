@@ -92,12 +92,16 @@ fn piece(text: &str, x: f64, y: f64) -> TextPiece<'_> {
     }
 }
 
-fn with_prose_below(mut pieces: Vec<TextPiece<'static>>) -> Vec<TextPiece<'static>> {
+fn with_prose_below(pieces: Vec<TextPiece<'static>>) -> Vec<TextPiece<'static>> {
+    with_prose_below_from(pieces, 220.0)
+}
+
+fn with_prose_below_from(mut pieces: Vec<TextPiece<'static>>, top: f64) -> Vec<TextPiece<'static>> {
     for line in 0..24 {
         pieces.push(piece(
             "plain running text of the page",
             50.0,
-            220.0 + 14.0 * line as f64,
+            top + 14.0 * line as f64,
         ));
     }
     pieces
@@ -189,6 +193,132 @@ fn a_table_beside_a_column_of_prose_does_not_take_the_prose() {
 }
 
 #[test]
+fn short_titles_over_two_halves_of_a_table_are_not_page_columns() {
+    let mut pieces = vec![
+        piece("Fall", 120.0, 46.0),
+        piece("semester", 145.0, 46.0),
+        piece("Spring semester", 260.0, 46.0),
+    ];
+    pieces.extend(grid_pieces(
+        &[
+            ["1201", "Business", "2102", "Management"],
+            ["2101", "Economics", "2103", "Statistics"],
+            ["1101", "Writing", "1113", "Speech"],
+            ["1102", "History", "1140", "Computers"],
+        ],
+        60.0,
+    ));
+    let tables = aligned_tables(&with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        tables[0].cells[0],
+        ["1201", "Business", "2102", "Management"]
+    );
+}
+
+#[test]
+fn index_columns_beside_a_short_entry_are_not_a_table() {
+    let mut pieces = vec![
+        piece("expressions", 120.0, 46.0),
+        piece("boolean syntax,", 260.0, 46.0),
+    ];
+    pieces.extend(grid_pieces(
+        &[
+            ["naming, 268", "C++", "see also", "redesign"],
+            ["zeros, 432", "macros", "string", "tables"],
+            ["boss test", "inline, 184", "of data", "using"],
+            ["bottom-up", "layout", "arrays, 299", "control"],
+        ],
+        60.0,
+    ));
+    assert!(aligned_tables(&with_prose_below(pieces)).is_empty());
+}
+
+#[test]
+fn figures_centred_under_each_other_open_a_column_close_to_the_labels() {
+    let mut pieces = Vec::new();
+    for (row, (label, likely, unlikely, unknown)) in [
+        ("Listening to a speech", "118", "27", "12"),
+        ("Sitting in a traffic jam", "60", "82", "15"),
+        ("Driving at night on a road", "90", "47", "15"),
+        ("Giving a speech", "4", "140", "8"),
+        ("Getting out of bed", "121", "29", "2"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 60.0 + 14.0 * row as f64;
+        pieces.push(piece(label, 50.0, y));
+        for (value, middle) in [(likely, 192.5), (unlikely, 250.0), (unknown, 310.0)] {
+            pieces.push(piece(value, middle - value.len() as f64 * 2.5, y));
+        }
+    }
+    let tables = aligned_tables(&with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        tables[0].cells[2],
+        ["Driving at night on a road", "90", "47", "15"]
+    );
+}
+
+#[test]
+fn a_title_set_between_the_names_and_the_figures_opens_no_column() {
+    let mut pieces = vec![
+        piece("Rank", 40.0, 46.0),
+        piece("Country", 148.0, 46.0),
+        piece("Share", 258.0, 46.0),
+    ];
+    for (row, (rank, name, share)) in [
+        ("1", "Norway", "52"),
+        ("2", "Sweden", "48"),
+        ("3", "Finland", "50"),
+        ("4", "Cape Verde", "47"),
+        ("5", "South Africa", "40"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 60.0 + 14.0 * row as f64;
+        pieces.push(piece(rank, 47.0, y));
+        pieces.push(piece(name, 80.0, y));
+        pieces.push(piece(share, 265.0, y));
+    }
+    let tables = aligned_tables(&with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[4], ["4", "Cape Verde", "47"]);
+}
+
+#[test]
+fn a_number_in_a_title_opens_no_column_the_figures_do_not_share() {
+    let mut pieces = vec![
+        piece("(n of", 180.0, 46.0),
+        piece("562)", 209.0, 46.0),
+        piece("(n 140)", 272.5, 46.0),
+    ];
+    for (row, (label, total, few)) in [
+        ("Any in this category", "42", "131"),
+        ("Where I was in my cycle", "20", "19"),
+        ("Unprotected sex before", "118", "10"),
+        ("My partner could not", "8", "4"),
+        ("I thought I was too old", "2", "1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 60.0 + 14.0 * row as f64;
+        pieces.push(piece(label, 40.0, y));
+        for (value, middle) in [(total, 192.0), (few, 290.0)] {
+            pieces.push(piece(value, middle - value.len() as f64 * 2.5, y));
+        }
+    }
+    let rules = [44.0, 58.0, 128.0].map(|y| ruling(y, 40.0, 320.0));
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[0], ["", "(n of 562)", "(n 140)"]);
+    assert_eq!(tables[0].cells[2], ["Where I was in my cycle", "20", "19"]);
+}
+
+#[test]
 fn rows_of_bare_figures_are_chart_labels_not_a_table() {
     let pieces = with_prose_below(grid_pieces(
         &[
@@ -243,6 +373,92 @@ fn a_table_between_rules_takes_its_columns_from_the_gutters() {
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].cells[0], ["Name", "Size", "Count"]);
     assert_eq!(tables[0].cells[3], ["gamma", "8", "1"]);
+}
+
+#[test]
+fn a_table_between_rules_ends_before_the_caption_of_the_next_one() {
+    let rules: Vec<Ruling> = [100.0, 115.0, 162.0, 200.0, 215.0, 248.0]
+        .iter()
+        .map(|&y| ruling(y, 50.0, 350.0))
+        .collect();
+    let mut pieces = Vec::new();
+    three_column_band(
+        &mut pieces,
+        &[
+            ["Age", "Chain", "Cause"],
+            ["5-6 years", "17.9", "9.5"],
+            ["6-7 years", "17.5", "9.2"],
+            ["7-8 years", "10.8", "11.3"],
+        ],
+    );
+    pieces.push(piece("Table 2", 52.0, 172.0));
+    pieces.push(piece("Regression analyses", 52.0, 184.0));
+    for (y, cells) in [
+        (203.0, ["Dependent", "Estimate", "Error"]),
+        (218.0, ["Intercept", "-4.77", "1.80"]),
+        (232.0, ["Efficiency", "7.37", "2.70"]),
+    ] {
+        for (cell, x) in cells.into_iter().zip([52.0, 180.0, 290.0]) {
+            pieces.push(piece(cell, x, y));
+        }
+    }
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below_from(pieces, 270.0));
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0].cells.len(), 4);
+    assert_eq!(tables[1].cells[0], ["Dependent", "Estimate", "Error"]);
+}
+
+#[test]
+fn subscripts_below_a_row_are_not_a_row_of_their_own() {
+    let rules = [
+        ruling(100.0, 50.0, 350.0),
+        ruling(115.0, 50.0, 350.0),
+        ruling(162.0, 50.0, 350.0),
+    ];
+    let mut pieces = Vec::new();
+    three_column_band(
+        &mut pieces,
+        &[
+            ["Entry", "Reagent", "Yield"],
+            ["1", "NaBH", "68"],
+            ["2", "CeCl", "95"],
+            ["3", "BuMe", "78"],
+        ],
+    );
+    for row in 1..=3 {
+        let top = 110.0 + 14.0 * row as f64;
+        pieces.push(sized("4", (170.0, top, 173.0, top + 6.0), 6.0));
+    }
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 4);
+    assert_eq!(tables[0].cells[1], ["1", "NaBH4", "68"]);
+}
+
+#[test]
+fn a_title_over_several_columns_is_not_cut_at_their_gutters() {
+    let rules = [
+        ruling(100.0, 50.0, 350.0),
+        ruling(129.0, 50.0, 350.0),
+        ruling(176.0, 50.0, 350.0),
+    ];
+    let mut pieces = vec![
+        piece("P", 130.0, 103.0),
+        piece("article size distributi", 135.0, 103.0),
+        piece("on", 250.0, 103.0),
+    ];
+    for (y, cells) in [
+        (117.0, ["Index", "Mean", "Widest"]),
+        (132.0, ["MRF-15", "2.5", "8"]),
+        (146.0, ["MRF-25", "2.0", "7"]),
+        (160.0, ["MRF-35", "1.5", "5"]),
+    ] {
+        for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+            pieces.push(piece(cell, x, y));
+        }
+    }
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+    assert_eq!(tables[0].cells[0], ["", "Particle size distribution", ""]);
 }
 
 #[test]
@@ -564,6 +780,129 @@ fn a_fill_inset_inside_a_cell_adds_no_column() {
     assert_eq!(horizontal, 10);
 }
 
+fn course_table(total_row_starts_at: f64, rules_of_every_row: &[f64]) -> NativeTable {
+    let rows = [100.0, 115.0, 130.0, 145.0, 160.0, 175.0];
+    let horizontal: Vec<Ruling> = rows.iter().map(|&y| ruling(y, 50.0, 450.0)).collect();
+    let mut vertical: Vec<Ruling> = [50.0, 350.0, 400.0, 450.0]
+        .iter()
+        .chain(rules_of_every_row)
+        .map(|&x| ruling(x, 100.0, 175.0))
+        .collect();
+    vertical.push(ruling(total_row_starts_at, 160.0, 175.0));
+    let mut pieces = vec![
+        piece("Total of credits", 260.0, 162.0),
+        piece("33", 355.0, 162.0),
+    ];
+    for (row, (course, credits, sector)) in [
+        ("Labour Economics", "12", "SECS"),
+        ("European Labour Law", "9", "IUS"),
+        ("Data Analysis", "6", "STAT"),
+        ("Information Systems", "6", "INF"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 102.0 + 15.0 * row as f64;
+        pieces.push(piece(course, 55.0, y));
+        pieces.push(piece(credits, 355.0, y));
+        pieces.push(piece(sector, 405.0, y));
+    }
+    table_from_grid(&horizontal, &vertical, &pieces).expect("course table")
+}
+
+#[test]
+fn a_cell_divided_in_one_row_only_adds_no_column_to_the_others() {
+    let table = course_table(250.0, &[]);
+    assert_eq!(table.cells[0], ["Labour Economics", "12", "SECS"]);
+    assert_eq!(table.cells[4], ["Total of credits", "33", ""]);
+}
+
+#[test]
+fn a_column_ruled_in_every_row_stays_though_no_row_fills_it_beside_its_neighbour() {
+    let table = course_table(250.0, &[250.0]);
+    assert_eq!(table.cells[0], ["Labour Economics", "", "12", "SECS"]);
+    assert_eq!(table.cells[4], ["", "Total of credits", "33", ""]);
+}
+
+#[test]
+fn value_columns_of_a_table_ruled_in_bands_stay_apart() {
+    let horizontal: Vec<Ruling> = [100.0, 130.0, 160.0, 190.0]
+        .iter()
+        .map(|&y| ruling(y, 50.0, 300.0))
+        .collect();
+    let mut vertical: Vec<Ruling> = [50.0, 150.0, 200.0, 300.0]
+        .iter()
+        .map(|&x| ruling(x, 100.0, 190.0))
+        .collect();
+    vertical.push(ruling(250.0, 100.0, 130.0));
+    let pieces = [
+        piece("FLDZ", 55.0, 105.0),
+        piece("1", 160.0, 105.0),
+        piece("7", 260.0, 105.0),
+        piece("FNSTSW", 55.0, 140.0),
+        piece("3", 160.0, 140.0),
+        piece("2", 210.0, 140.0),
+        piece("FLDCW", 55.0, 170.0),
+        piece("3", 160.0, 170.0),
+        piece("1", 210.0, 170.0),
+    ];
+    let table = table_from_grid(&horizontal, &vertical, &pieces).expect("port table");
+    assert_eq!(table.cells[0], ["FLDZ", "1", "", "7"]);
+    assert_eq!(table.cells[1], ["FNSTSW", "3", "2", ""]);
+}
+
+#[test]
+fn levels_of_a_call_tree_keep_their_columns() {
+    let horizontal: Vec<Ruling> = (0..=5)
+        .map(|row| ruling(100.0 + 15.0 * row as f64, 50.0, 450.0))
+        .collect();
+    let vertical = [
+        ruling(50.0, 100.0, 175.0),
+        ruling(80.0, 100.0, 175.0),
+        ruling(110.0, 145.0, 160.0),
+        ruling(350.0, 100.0, 175.0),
+        ruling(450.0, 100.0, 175.0),
+    ];
+    let mut pieces = Vec::new();
+    for (row, (x, method, time)) in [
+        (55.0, "main", "3000"),
+        (85.0, "First", "2340"),
+        (85.0, "Second", "360"),
+        (115.0, "Helper", "200"),
+        (85.0, "Third", "120"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 102.0 + 15.0 * row as f64;
+        pieces.push(piece(method, x, y));
+        pieces.push(piece(time, 355.0, y));
+    }
+    let table = table_from_grid(&horizontal, &vertical, &pieces).expect("call tree");
+    assert_eq!(table.cells[2], ["", "Second", "", "360"]);
+    assert_eq!(table.cells[3], ["", "", "Helper", "200"]);
+}
+
+#[test]
+fn joining_columns_does_not_make_a_diagram_full_enough_for_a_table() {
+    let horizontal: Vec<Ruling> = (0..=8)
+        .map(|row| ruling(100.0 + 15.0 * row as f64, 50.0, 450.0))
+        .collect();
+    let mut vertical: Vec<Ruling> = [50.0, 100.0, 450.0]
+        .iter()
+        .map(|&x| ruling(x, 100.0, 220.0))
+        .collect();
+    let mut pieces: Vec<TextPiece> = (0..6)
+        .map(|row| piece("RAM", 55.0, 102.0 + 15.0 * row as f64))
+        .collect();
+    for (row, x) in [(0, 150.0), (2, 250.0), (4, 350.0), (6, 400.0)] {
+        let y = 100.0 + 15.0 * row as f64;
+        vertical.push(ruling(x, y, y + 15.0));
+        pieces.push(piece("CPU", x + 5.0, y + 2.0));
+    }
+    assert!(table_from_grid(&horizontal, &vertical, &pieces).is_none());
+}
+
 #[test]
 fn words_on_both_sides_of_a_column_gutter_split_into_two_cells() {
     let mut pieces = Vec::new();
@@ -750,6 +1089,28 @@ fn column_titles_just_above_a_ruled_grid_head_it() {
 }
 
 #[test]
+fn titles_between_a_caption_and_a_table_without_rules_head_it() {
+    let mut pieces = with_prose_below_from(
+        vec![
+            piece("running text of the other column", -200.0, 84.0),
+            piece("Table 2. Seasons by region", 52.0, 70.0),
+            piece("Region", 52.0, 84.0),
+            piece("Morning", 150.0, 84.0),
+            piece("Evening light", 244.0, 84.0),
+        ],
+        220.0,
+    );
+    let mut table = ruled_body(&mut pieces);
+    table.table_type = "aligned";
+
+    let joined = join_stacked_tables(vec![table], &pieces);
+
+    assert_eq!(joined[0].cells[0], ["Region", "Morning", "Evening light"]);
+    assert_eq!(joined[0].cells.len(), 4);
+    assert!(joined[0].bbox.unwrap().2 >= 309.0);
+}
+
+#[test]
 fn a_caption_whose_last_word_passes_a_gutter_does_not_head_the_grid() {
     let mut pieces = vec![
         piece("A caption of the", 126.0, 84.0),
@@ -866,6 +1227,130 @@ fn a_contents_page_between_rules_is_not_a_table() {
         ruling(162.0, 50.0, 350.0),
     ];
     assert!(rule_bounded_tables(&rules, &[], &with_prose_below(pieces)).is_empty());
+}
+
+#[test]
+fn a_contents_page_set_in_two_columns_is_not_a_table() {
+    let pieces = grid_pieces(
+        &[
+            ["Setup", "176", "Scripts", "188"],
+            ["Users", "176", "Roles", "189"],
+            ["Models", "177", "Sessions", "194"],
+            ["Items", "180", "Summary", "204"],
+        ],
+        14.0,
+    );
+    assert!(aligned_tables(&with_prose_below(pieces)).is_empty());
+}
+
+#[test]
+fn a_column_of_quantities_or_ranks_does_not_make_a_contents_page() {
+    let rules = [
+        ruling(100.0, 50.0, 350.0),
+        ruling(115.0, 50.0, 350.0),
+        ruling(162.0, 50.0, 350.0),
+    ];
+    for rows in [
+        [
+            ["SSP100", "1", "2.22"],
+            ["SSP28", "1", "1.42"],
+            ["SSP4S", "1", "0.64"],
+            ["SSP9S", "1", "0.85"],
+        ],
+        [
+            ["1", "Norway", "52.6"],
+            ["2", "Sweden", "52.2"],
+            ["3", "Finland", "50.0"],
+            ["4", "Iceland", "50.0"],
+        ],
+        [
+            ["Intro to Business", "1201", "3"],
+            ["Macroeconomics", "2101", "3"],
+            ["Composition", "1101", "4"],
+            ["College Algebra", "1111", "4"],
+        ],
+    ] {
+        let mut pieces = Vec::new();
+        three_column_band(&mut pieces, &rows);
+        let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+        assert_eq!(tables.len(), 1, "{rows:?}");
+        assert_eq!(tables[0].cells[3], rows[3]);
+    }
+}
+
+fn scores_ruled_between_rows(left: f64) -> (Vec<Ruling>, Vec<TextPiece<'static>>) {
+    let rules = [120.0, 140.0, 160.0, 180.0]
+        .map(|y| ruling(y, left, left + 300.0))
+        .into();
+    let mut pieces = Vec::new();
+    for (row, cells) in [
+        ["2019 Average", "0.26", "2.06"],
+        ["2020 Average", "0.65", "2.01"],
+        ["2021 Average", "0.16", "2.35"],
+        ["2022 Average", "0.39", "2.05"],
+        ["2023 Average", "0.10", "2.29"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (cell, x) in cells.into_iter().zip([2.0, 130.0, 240.0]) {
+            pieces.push(piece(cell, left + x, 105.0 + 20.0 * row as f64));
+        }
+    }
+    (rules, pieces)
+}
+
+#[test]
+fn rules_between_the_rows_keep_the_first_and_the_last_row() {
+    let (rules, pieces) = scores_ruled_between_rows(50.0);
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below_from(pieces, 240.0));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 5);
+    assert_eq!(tables[0].cells[0], ["2019 Average", "0.26", "2.06"]);
+    assert_eq!(tables[0].cells[4], ["2023 Average", "0.10", "2.29"]);
+}
+
+#[test]
+fn text_away_from_rows_ruled_apart_is_no_row_of_theirs() {
+    let (rules, mut pieces) = scores_ruled_between_rows(50.0);
+    pieces.retain(|piece| (110.0..180.0).contains(&piece.bbox.1));
+    pieces.push(piece("Average scores by year", 52.0, 105.0));
+    pieces.push(piece("Source: school district", 52.0, 185.0));
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below_from(pieces, 240.0));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 3);
+}
+
+#[test]
+fn an_outer_row_that_runs_on_past_the_rule_pitch_is_not_cut() {
+    let (rules, mut pieces) = scores_ruled_between_rows(50.0);
+    pieces.push(piece("and every later year", 52.0, 197.0));
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below_from(pieces, 240.0));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 4);
+    assert_eq!(tables[0].cells[0], ["2019 Average", "0.26", "2.06"]);
+}
+
+#[test]
+fn a_table_beside_a_ruled_chart_is_still_found() {
+    let (mut rules, mut pieces) = scores_ruled_between_rows(400.0);
+    for y in [100.0, 150.0, 200.0] {
+        rules.push(ruling(y, 50.0, 350.0));
+    }
+    for (text, x, y) in [
+        ("+0.34", 120.0, 115.0),
+        ("+0.36", 280.0, 115.0),
+        ("-0.05", 90.0, 130.0),
+        ("-0.03", 240.0, 130.0),
+    ] {
+        pieces.push(piece(text, x, y));
+    }
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below_from(pieces, 240.0));
+    assert!(
+        tables
+            .iter()
+            .any(|table| table.cells.iter().any(|row| row[0] == "2021 Average"))
+    );
 }
 
 #[test]

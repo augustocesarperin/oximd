@@ -887,6 +887,38 @@ fn a_page_set_entirely_sideways_keeps_its_text() {
     );
 }
 
+fn spans_of(stream: &[u8]) -> Vec<(String, i64)> {
+    extract_stream(stream)[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| !span.text.trim().is_empty())
+        .map(|span| {
+            let left = span.bbox.expect("placed span").0;
+            (span.text.trim().to_string(), left.round() as i64)
+        })
+        .collect()
+}
+
+#[test]
+fn a_jump_to_another_column_inside_one_string_parts_the_cells() {
+    let spread = spans_of(b"BT /F1 10 Tf 64 700 Td 40 Tc (21) Tj 0 Tc (a) Tj ET");
+    assert_eq!(spread[0], ("2".to_string(), 64));
+    assert!(
+        spread[1].0.starts_with('1') && spread[1].1 > 100,
+        "{spread:?}"
+    );
+    let spaced = spans_of(b"BT /F1 10 Tf 64 700 Td 40 Tw (Name Size) Tj ET");
+    assert_eq!(spaced.len(), 2, "{spaced:?}");
+    assert_eq!(spaced[1].0, "Size");
+}
+
+#[test]
+fn a_letterspaced_title_stays_in_one_piece() {
+    let title = spans_of(b"BT /F1 10 Tf 64 700 Td 6 Tc (CHAPTER) Tj ET");
+    assert_eq!(title.len(), 1, "{title:?}");
+}
+
 #[test]
 fn a_span_set_in_a_math_font_is_marked_as_math() {
     let pages = extract_stream(

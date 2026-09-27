@@ -9,6 +9,7 @@ description = "PDF probing, metadata, images and OCR input for OxiMD"
 publish = false
 
 [dependencies]
+hayro = "*"
 image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
 lopdf = "*"
 oximd-pdf = { path = "../oximd-pdf" }

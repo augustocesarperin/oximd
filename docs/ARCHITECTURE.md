@@ -24,6 +24,7 @@ oximd-pdf                                                     oximd-cache
 | `oximd-core` | Records shared by every stage, options, typography rules, the audit types |
 | `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
 | `oximd-document` | Probing, metadata, page images and OCR input around the native engine |
+| `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules |
 | `oximd-layout` | XY-cut reading order |
 | `oximd-transform` | Block filtering at the page edges and span merging |
 | `oximd-convert` | The pipeline, document routing, the audit, OCR routing, EPUB and HTML |
@@ -92,9 +93,14 @@ the same rendering, chunks and audit.
 
 ## OCR
 
-Native text comes first. `--ocr auto` sends pages without usable text, and large pictures on pages
-that have text, to Tesseract; `--ocr force` sends every page. `oximd --ocr-doctor` checks the
-setup.
+Native text comes first. `--ocr auto` reads pages without usable text, and large pictures on pages
+that have text; `--ocr force` reads every page.
+
+`oximd-document/src/page_images.rs` draws the page, `oximd-ocr` finds and reads its lines with two
+small models embedded in the program, and `oximd-convert/src/extraction/read_page.rs` sets the
+page upright and turns the lines into placed words. From there `lay_out_read_page` sends them
+through the same columns, tables and page edges as the text of any other PDF. Tesseract takes the
+place of `oximd-ocr` for languages its models have no letters for.
 
 ## Where to fix what
 

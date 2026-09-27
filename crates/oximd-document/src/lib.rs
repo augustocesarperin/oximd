@@ -1,3 +1,5 @@
+mod page_images;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
@@ -11,6 +13,8 @@ use oximd_core::{
     StructuredBlockRecord,
 };
 use oximd_pdf::PageExtractSignals;
+
+pub use page_images::{PageImage, PageImages};
 
 const GARBLED_TEXT_RATIO: f64 = 0.05;
 const MIN_IMAGE_DIMENSION: i64 = 24;
@@ -27,7 +31,7 @@ const NATIVE_CAPABILITIES: [&str; 11] = [
     "image_export",
     "encrypted_pdf",
     "fast_pdf_detection",
-    "ocr_tesseract",
+    "ocr",
     "table_heuristics",
     "math_annotation",
 ];
@@ -195,30 +199,6 @@ pub fn needs_ocr_probe(
     Ok(oximd_pdf::sample_needs_ocr(&signals))
 }
 
-pub fn render_pdf_pages_to_png_for_ocr(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    limit: usize,
-    dpi: i32,
-    tmpdir: &Path,
-) -> Result<Vec<(usize, String)>, Error> {
-    let page_count = oximd_pdf::open_document(input_pdf, pdf_password)?
-        .get_pages()
-        .len();
-    let pages: Vec<usize> = (0..page_count.min(limit)).collect();
-    oximd_pdf::render_pages_png(input_pdf, pdf_password, &pages, dpi, tmpdir)
-}
-
-pub fn render_pdf_selected_pages_to_png_for_ocr(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    page_indexes: &[usize],
-    dpi: i32,
-    tmpdir: &Path,
-) -> Result<Vec<(usize, String)>, Error> {
-    oximd_pdf::render_pages_png(input_pdf, pdf_password, page_indexes, dpi, tmpdir)
-}
-
 pub struct NativeDocument {
     pub pages: Vec<Vec<StructuredBlockRecord>>,
     pub page_signals: Vec<PageSignals>,
@@ -320,11 +300,6 @@ type WrittenImage = (PathBuf, (u32, u32));
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 const BYTES_PER_PIXEL: u64 = 4;
 
-fn enlargement_within_budget(width: u32, height: u32, scale: f64) -> f64 {
-    let pixels = f64::from(width) * f64::from(height);
-    scale.min((MAX_IMAGE_PIXELS as f64 / pixels.max(1.0)).sqrt())
-}
-
 fn decode_within_budget(bytes: &[u8]) -> Option<image::DynamicImage> {
     decode_within(bytes, MAX_IMAGE_PIXELS)
 }
@@ -390,23 +365,6 @@ pub fn write_page_images_for_ocr(
         }
     }
     Ok(images)
-}
-
-pub fn enlarge_image(path: &Path, scale: f64) -> Option<WrittenImage> {
-    let image = image::open(path).ok()?;
-    let scale = enlargement_within_budget(image.width(), image.height(), scale);
-    if scale <= 1.0 {
-        return None;
-    }
-    let width = (f64::from(image.width()) * scale).round() as u32;
-    let height = (f64::from(image.height()) * scale).round() as u32;
-    let stem = path.file_stem()?.to_string_lossy();
-    let target = path.with_file_name(format!("{stem}-x{}.png", (scale * 100.0).round()));
-    image
-        .resize_exact(width, height, image::imageops::FilterType::CatmullRom)
-        .save_with_format(&target, ImageFormat::Png)
-        .ok()?;
-    Some((target, (width, height)))
 }
 
 struct ImageObject {
@@ -835,22 +793,6 @@ mod tests {
     use lopdf::dictionary;
 
     #[test]
-    fn rendering_every_page_for_ocr_stops_at_the_last_page() {
-        let input = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/dummy.pdf");
-        let dir = std::env::temp_dir().join(format!("oximd-ocr-pages-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-
-        let rendered = render_pdf_pages_to_png_for_ocr(input, None, usize::MAX, 72, &dir);
-        let _ = std::fs::remove_dir_all(&dir);
-
-        match rendered {
-            Ok(pages) => assert_eq!(pages.len(), 1),
-            Err(Error::MissingTool(_)) => {}
-            Err(err) => panic!("{err}"),
-        }
-    }
-
-    #[test]
     fn math_signal_needs_a_relation_or_markup_beside_letters() {
         assert!(detect_math_signal("Let x = y + 2"));
         assert!(detect_math_signal("\\frac{a}{b}"));
@@ -988,14 +930,6 @@ mod tests {
         let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(extension, "png");
         assert_eq!(decoded.as_raw(), &[255, 0, 0, 255, 0, 0, 255, 0]);
-    }
-
-    #[test]
-    fn enlarging_for_ocr_stays_within_the_pixel_budget() {
-        assert_eq!(enlargement_within_budget(1000, 500, 3.0), 3.0);
-        let capped = enlargement_within_budget(4000, 5000, 4.0);
-        assert!((4000.0 * capped) * (5000.0 * capped) <= MAX_IMAGE_PIXELS as f64 + 1.0);
-        assert!(enlargement_within_budget(8000, 6000, 2.0) < 1.0);
     }
 
     #[test]

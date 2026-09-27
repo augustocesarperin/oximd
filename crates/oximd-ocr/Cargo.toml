@@ -1,0 +1,15 @@
+[package]
+name = "oximd-ocr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Reads the text of page images for OxiMD"
+publish = false
+
+[dependencies]
+image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
+rayon = "1.11"
+rten = "*"
+rten-tensor = "*"
+oximd-core = { path = "../oximd-core" }

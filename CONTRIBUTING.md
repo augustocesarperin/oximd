@@ -2,7 +2,7 @@
 
 ## Build and test
 
-OxiMD needs Rust 1.89 or later.
+OxiMD needs Rust 1.94 or later.
 
 ```bash
 cargo build --release -p oximd

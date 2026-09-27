@@ -17,10 +17,7 @@ use super::{
     extract_native_document_with_text_fallback, prepare_document_records,
     should_compile_sidecar_analysis, write_outputs,
 };
-use crate::extraction::ocr::{
-    TesseractExtractionOptions, extract_selected_tesseract_pages_from_pdf_path,
-    extract_tesseract_document_from_pdf_path,
-};
+use crate::extraction::ocr::{OcrOptions, read_pages};
 
 pub(super) fn compile_pdf_document_outputs_with_ocr_backend_from_path_to_files(
     input_pdf: &str,
@@ -29,17 +26,12 @@ pub(super) fn compile_pdf_document_outputs_with_ocr_backend_from_path_to_files(
     options: &oximd_core::Options,
 ) -> Result<String, Error> {
     match options.ocr_backend.as_str() {
-        "auto" | "tesseract" => compile_pdf_document_outputs_with_tesseract_from_path_to_files(
-            input_pdf,
-            pdf_password,
-            paths,
-            options,
-        ),
+        "auto" | "tesseract" => compile_with_ocr(input_pdf, pdf_password, paths, options),
         other => Err(format!("unsupported OCR backend: {other}").into()),
     }
 }
 
-fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
+fn compile_with_ocr(
     input_pdf: &str,
     pdf_password: Option<&str>,
     paths: ConvertPathsBorrowed<'_>,
@@ -47,12 +39,7 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
 ) -> Result<String, Error> {
     let mode = options.ocr_mode.to_ascii_lowercase();
     if mode == "auto" {
-        return compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_files(
-            input_pdf,
-            pdf_password,
-            paths,
-            options,
-        );
+        return compile_with_ocr_where_text_is_missing(input_pdf, pdf_password, paths, options);
     }
 
     if !matches!(mode.as_str(), "force" | "tesseract") {
@@ -65,26 +52,24 @@ fn compile_pdf_document_outputs_with_tesseract_from_path_to_files(
     }
 
     export_page_images(input_pdf, pdf_password, paths.output_md, options, &[])?;
-    let tmpdir = create_temp_dir("oximd_tesseract")?;
+    let tmpdir = create_temp_dir("oximd_ocr")?;
     let result = (|| -> Result<String, Error> {
-        let mut resolved_options = options.clone();
-        resolved_options.ocr_backend = "tesseract".to_string();
-        let structured_pages = extract_tesseract_document_from_pdf_path(
+        let structured_pages = read_pages(
             input_pdf,
             pdf_password,
+            None,
             &tmpdir,
-            TesseractExtractionOptions {
-                preview_only: resolved_options.preview_only,
-                language: resolved_options.ocr_language.as_deref(),
-                tessdata_dir: resolved_options.tesseract_data_dir.as_deref(),
-            },
-        )?;
+            &OcrOptions::of(options),
+        )?
+        .into_iter()
+        .map(|(_, blocks)| blocks)
+        .collect();
         let outputs = compile_extracted_document_outputs_for_request(
             structured_pages,
-            &resolved_options,
-            should_compile_sidecar_analysis(&resolved_options),
+            options,
+            should_compile_sidecar_analysis(options),
         )?;
-        write_outputs(paths, &resolved_options, outputs)
+        write_outputs(paths, options, outputs)
     })();
     let _ = fs::remove_dir_all(&tmpdir);
     result
@@ -159,7 +144,7 @@ pub(super) fn auto_ocr_page_indexes(
     selected_page_indexes
 }
 
-fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_files(
+fn compile_with_ocr_where_text_is_missing(
     input_pdf: &str,
     pdf_password: Option<&str>,
     paths: ConvertPathsBorrowed<'_>,
@@ -206,7 +191,7 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         options,
     );
 
-    let tmpdir = create_temp_dir("oximd_tesseract_selective")?;
+    let tmpdir = create_temp_dir("oximd_ocr")?;
     let images_read = read_text_in_page_images(
         &mut native_pages,
         &page_images,
@@ -241,16 +226,12 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
         let ocr_pages = if selected_page_indexes.is_empty() {
             Vec::new()
         } else {
-            extract_selected_tesseract_pages_from_pdf_path(
+            read_pages(
                 input_pdf,
                 pdf_password,
-                &selected_page_indexes,
+                Some(&selected_page_indexes),
                 &tmpdir,
-                TesseractExtractionOptions {
-                    preview_only: options.preview_only,
-                    language: options.ocr_language.as_deref(),
-                    tessdata_dir: options.tesseract_data_dir.as_deref(),
-                },
+                &OcrOptions::of(options),
             )?
         };
         for (page_index, page_struct) in ocr_pages {
@@ -261,18 +242,16 @@ fn compile_pdf_document_outputs_with_tesseract_auto_page_routing_from_path_to_fi
                 *native_page = page_struct;
             }
         }
-        let mut resolved_options = options.clone();
-        resolved_options.ocr_backend = "tesseract".to_string();
         let outputs = compile_extracted_document_outputs_for_request_with_outline(
             native_pages,
             page_images,
             exported_images,
-            &resolved_options,
-            should_compile_sidecar_analysis(&resolved_options),
+            options,
+            should_compile_sidecar_analysis(options),
             pdf_outline.as_slice(),
             struct_tree_used,
         )?;
-        write_outputs(paths, &resolved_options, outputs)
+        write_outputs(paths, options, outputs)
     })();
     let _ = fs::remove_dir_all(&tmpdir);
     result

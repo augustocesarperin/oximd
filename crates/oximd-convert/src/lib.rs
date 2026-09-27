@@ -198,12 +198,19 @@ pub fn build_fingerprint() -> String {
 }
 
 pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
-    let tesseract_backend = inspect_tesseract_backend();
-
     OcrEnvironmentStatus {
         default_strategy: "native Rust extraction first; OCR only for scanned/low-text pages or when forced",
-        auto_backend: "tesseract",
-        backends: vec![tesseract_backend],
+        auto_backend: "built-in",
+        backends: vec![
+            OcrBackendStatus {
+                name: "built-in",
+                available: true,
+                detail: "Latin scripts and Chinese, nothing to install".to_string(),
+                resolved_paths: Vec::new(),
+                languages: oximd_ocr::LANGUAGES.map(str::to_string).to_vec(),
+            },
+            inspect_tesseract_backend(),
+        ],
     }
 }
 
@@ -885,7 +892,13 @@ mod tests {
                     .iter()
                     .all(|language| !language.trim().is_empty()))
         );
-        assert_eq!(status.auto_backend, "tesseract");
+        assert_eq!(status.auto_backend, "built-in");
+        assert!(
+            status
+                .backends
+                .iter()
+                .any(|backend| backend.name == "built-in" && backend.available)
+        );
     }
 
     #[test]

@@ -1,31 +1,208 @@
-use std::collections::HashMap;
+use std::panic::resume_unwind;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
-use oximd_core::{
-    Error, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, run_bounded,
-};
-use oximd_document::{render_pdf_pages_to_png_for_ocr, render_pdf_selected_pages_to_png_for_ocr};
-use rayon::prelude::*;
+use image::RgbImage;
+use oximd_core::{Error, StructuredBlockRecord, run_bounded};
+use oximd_document::PageImages;
+use oximd_ocr::{LineBox, PageReader, ReadLine, ReadWord, find_rules, reads_languages};
+use oximd_pdf::ReadPage;
 
-use crate::pipeline::median_size;
+use super::read_page::{BASELINE_SHARE, BOX_HEIGHT_EM, page_from_reading};
 
 const TESSERACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const PAGE_DPI: f32 = 300.0;
+const PREVIEW_DPI: f32 = 200.0;
+const PREVIEW_PAGES: usize = 3;
+const IMAGES_AT_ONCE: usize = 4;
+const FINDER_SIDE: u32 = 960;
+const TESSERACT_MIN_CONFIDENCE: f64 = 30.0;
+const CAPITAL_HEIGHT_EM: f32 = 0.72;
 
-struct TesseractWord {
-    left: f64,
-    top: f64,
-    height: f64,
-    text: String,
-}
-
-pub(crate) struct TesseractExtractionOptions<'a> {
+pub(crate) struct OcrOptions<'a> {
+    pub(crate) backend: &'a str,
     pub(crate) preview_only: bool,
     pub(crate) language: Option<&'a str>,
     pub(crate) tessdata_dir: Option<&'a str>,
 }
 
-pub(crate) fn build_tesseract_tsv_args(
+impl<'a> OcrOptions<'a> {
+    pub(crate) fn of(options: &'a oximd_core::Options) -> Self {
+        Self {
+            backend: &options.ocr_backend,
+            preview_only: options.preview_only,
+            language: options.ocr_language.as_deref(),
+            tessdata_dir: options.tesseract_data_dir.as_deref(),
+        }
+    }
+
+    fn built_in_reader_will_do(&self) -> bool {
+        self.backend != "tesseract" && self.language.is_none_or(reads_languages)
+    }
+}
+
+pub(crate) fn read_pages(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    page_indexes: Option<&[usize]>,
+    tmpdir: &Path,
+    options: &OcrOptions<'_>,
+) -> Result<Vec<(usize, Vec<StructuredBlockRecord>)>, Error> {
+    let (dpi, limit) = if options.preview_only {
+        (PREVIEW_DPI, PREVIEW_PAGES)
+    } else {
+        (PAGE_DPI, usize::MAX)
+    };
+    let images = PageImages::open(input_pdf, pdf_password, dpi)?;
+    let mut pages: Vec<usize> = match page_indexes {
+        Some(indexes) => indexes.to_vec(),
+        None => (0..images.page_count()).collect(),
+    };
+    pages.sort_unstable();
+    pages.truncate(limit);
+    on_threads(&pages, |&page| {
+        let image = images.image(page)?;
+        let scratch = tmpdir.join(format!("read_{page}.png"));
+        let read = read_image(&image.pixels, image.points_per_pixel, &scratch, options)?;
+        Ok((page, oximd_pdf::lay_out_read_page(&read)))
+    })
+    .into_iter()
+    .collect()
+}
+
+/// Plain threads, not the rayon pool: a pool thread waiting for the reader would start on the next
+/// image meanwhile, and keep them all in memory.
+pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let take = || {
+        std::iter::from_fn(|| {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            items.get(at).map(|item| (at, work(item)))
+        })
+        .collect::<Vec<_>>()
+    };
+    let mut done: Vec<(usize, R)> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..items.len().min(IMAGES_AT_ONCE))
+            .map(|_| scope.spawn(take))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|&(at, _)| at);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+pub(crate) fn read_image(
+    pixels: &RgbImage,
+    points_per_pixel: f64,
+    scratch: &Path,
+    options: &OcrOptions<'_>,
+) -> Result<ReadPage, Error> {
+    let lines = if options.built_in_reader_will_do() {
+        page_reader()?.read(pixels, FINDER_SIDE)?
+    } else {
+        pixels
+            .save_with_format(scratch, image::ImageFormat::Png)
+            .map_err(|err| Error::Ocr(format!("{}: {err}", scratch.display())))?;
+        let tsv = run_tesseract_tsv_cli(
+            &scratch.to_string_lossy(),
+            options.language,
+            options.tessdata_dir,
+        );
+        let _ = std::fs::remove_file(scratch);
+        lines_from_tsv(&tsv?)
+    };
+    Ok(page_from_reading(
+        &lines,
+        &find_rules(pixels),
+        pixels.dimensions(),
+        points_per_pixel,
+    ))
+}
+
+fn page_reader() -> Result<&'static PageReader, Error> {
+    static READER: OnceLock<Result<PageReader, Error>> = OnceLock::new();
+    READER
+        .get_or_init(PageReader::built_in)
+        .as_ref()
+        .map_err(|err| Error::Ocr(err.to_string()))
+}
+
+struct TsvWord<'t> {
+    text: &'t str,
+    confidence: f64,
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    line: (u32, u32, u32),
+}
+
+fn tsv_words(tsv: &str) -> impl Iterator<Item = TsvWord<'_>> {
+    tsv.lines().skip(1).filter_map(|row| {
+        let cols: Vec<&str> = row.split('\t').collect();
+        if cols.len() < 12 || cols[0] != "5" || cols[11].trim().is_empty() {
+            return None;
+        }
+        let number = |index: usize| cols[index].trim().parse::<f64>().ok();
+        let place = |index: usize| cols[index].trim().parse::<u32>().ok();
+        Some(TsvWord {
+            text: cols[11].trim(),
+            confidence: number(10)?,
+            left: number(6)?,
+            top: number(7)?,
+            width: number(8)?,
+            height: number(9)?,
+            line: (place(2)?, place(3)?, place(4)?),
+        })
+    })
+}
+
+fn lines_from_tsv(tsv: &str) -> Vec<ReadLine> {
+    let words: Vec<TsvWord> = tsv_words(tsv)
+        .filter(|word| word.confidence >= TESSERACT_MIN_CONFIDENCE)
+        .collect();
+    words
+        .chunk_by(|a, b| a.line == b.line)
+        .map(|words| {
+            let edge = |value: fn(&TsvWord) -> f64| words.iter().map(value);
+            let left = edge(|word| word.left).fold(f64::MAX, f64::min) as f32;
+            let right = edge(|word| word.left + word.width).fold(0.0, f64::max) as f32;
+            let top = edge(|word| word.top).fold(f64::MAX, f64::min) as f32;
+            let mut bottoms: Vec<f64> = edge(|word| word.top + word.height).collect();
+            bottoms.sort_by(f64::total_cmp);
+            let baseline = bottoms[bottoms.len() / 4] as f32;
+            let height = (baseline - top).max(1.0) / CAPITAL_HEIGHT_EM * BOX_HEIGHT_EM as f32;
+            ReadLine {
+                place: LineBox {
+                    center: (
+                        (left + right) / 2.0,
+                        baseline + height * (0.5 - BASELINE_SHARE as f32),
+                    ),
+                    along: (1.0, 0.0),
+                    length: right - left,
+                    height,
+                },
+                words: words
+                    .iter()
+                    .map(|word| ReadWord {
+                        text: word.text.to_string(),
+                        start: word.left as f32 - left,
+                        end: (word.left + word.width) as f32 - left,
+                    })
+                    .collect(),
+                confidence: 1.0,
+            }
+        })
+        .collect()
+}
+
+fn build_tesseract_tsv_args(
     image_path: &str,
     language: Option<&str>,
     tessdata_dir: Option<&str>,
@@ -46,7 +223,7 @@ pub(crate) fn build_tesseract_tsv_args(
     args
 }
 
-pub(crate) fn run_tesseract_tsv_cli(
+fn run_tesseract_tsv_cli(
     image_path: &str,
     language: Option<&str>,
     tessdata_dir: Option<&str>,
@@ -76,244 +253,68 @@ pub(crate) fn run_tesseract_tsv_cli(
     )))
 }
 
-pub(crate) fn extract_tesseract_document_from_pdf_path(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    tmpdir: &Path,
-    options: TesseractExtractionOptions<'_>,
-) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
-    let limit = if options.preview_only { 3 } else { usize::MAX };
-    let dpi = if options.preview_only { 200 } else { 300 };
-    let image_jobs = render_pdf_pages_to_png_for_ocr(input_pdf, pdf_password, limit, dpi, tmpdir)?;
-
-    let mut page_results = image_jobs
-        .into_par_iter()
-        .map(|(page_index, image_path)| {
-            let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
-            let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
-            Ok::<(usize, Vec<StructuredBlockRecord>), Error>((page_index, page_struct))
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    page_results.sort_by_key(|(page_index, _)| *page_index);
-    Ok(page_results
-        .into_iter()
-        .map(|(_, page_struct)| page_struct)
-        .collect())
-}
-
-pub(crate) fn extract_selected_tesseract_pages_from_pdf_path(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    page_indexes: &[usize],
-    tmpdir: &Path,
-    options: TesseractExtractionOptions<'_>,
-) -> Result<Vec<(usize, Vec<StructuredBlockRecord>)>, Error> {
-    let dpi = if options.preview_only { 200 } else { 300 };
-    let image_jobs = render_pdf_selected_pages_to_png_for_ocr(
-        input_pdf,
-        pdf_password,
-        page_indexes,
-        dpi,
-        tmpdir,
-    )?;
-
-    let mut page_results = image_jobs
-        .into_par_iter()
-        .map(|(page_index, image_path)| {
-            let tsv = run_tesseract_tsv_cli(&image_path, options.language, options.tessdata_dir)?;
-            let (page_struct, _) = parse_tesseract_tsv_page(&tsv);
-            Ok::<(usize, Vec<StructuredBlockRecord>), Error>((page_index, page_struct))
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    page_results.sort_by_key(|(page_index, _)| *page_index);
-    Ok(page_results)
-}
-
-pub(crate) fn parse_tesseract_tsv_page(tsv: &str) -> (Vec<StructuredBlockRecord>, Vec<f64>) {
-    let mut lines = tsv.lines();
-    let Some(header) = lines.next() else {
-        return (Vec::new(), Vec::new());
-    };
-    if !header.contains("text") {
-        return (Vec::new(), Vec::new());
-    }
-    let mut groups: HashMap<(i32, i32, i32), Vec<TesseractWord>> = HashMap::new();
-    for line in lines {
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() < 12 {
-            continue;
-        }
-        let text = cols[11].trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        let block_num = cols[2].parse::<i32>().unwrap_or(0);
-        let paragraph_num = cols[3].parse::<i32>().unwrap_or(0);
-        let line_num = cols[4].parse::<i32>().unwrap_or(0);
-        let left = cols[6].parse::<f64>().unwrap_or(0.0);
-        let top = cols[7].parse::<f64>().unwrap_or(0.0);
-        let height = cols[9].parse::<f64>().unwrap_or(0.0);
-        groups
-            .entry((block_num, paragraph_num, line_num))
-            .or_default()
-            .push(TesseractWord {
-                left,
-                top,
-                height,
-                text,
-            });
-    }
-    if groups.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let mut ordered_keys: Vec<(i32, i32, i32)> = groups.keys().copied().collect();
-    ordered_keys.sort_by(|a, b| {
-        let top_a = groups
-            .get(a)
-            .and_then(|words| words.iter().map(|word| word.top).reduce(f64::min))
-            .unwrap_or(0.0);
-        let top_b = groups
-            .get(b)
-            .and_then(|words| words.iter().map(|word| word.top).reduce(f64::min))
-            .unwrap_or(0.0);
-        a.0.cmp(&b.0).then_with(|| top_a.total_cmp(&top_b))
-    });
-    let mut page = Vec::new();
-    let mut page_sizes = Vec::new();
-    let mut current_block_num: Option<i32> = None;
-    let mut block_index = 0usize;
-    let mut raw_lines = Vec::new();
-    let mut line_sizes = Vec::new();
-    let mut native_lines = Vec::new();
-    for key in ordered_keys {
-        let block_num = key.0;
-        let mut words = groups.remove(&key).unwrap_or_default();
-        if words.is_empty() {
-            continue;
-        }
-        let heights: Vec<f64> = words.iter().map(|word| word.height).collect();
-        let size_est = median_size(heights);
-        words.sort_by(|a, b| a.left.total_cmp(&b.left));
-        let line_text = words
-            .iter()
-            .map(|word| word.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let trimmed = line_text.trim().to_string();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if current_block_num.is_none() {
-            current_block_num = Some(block_num);
-        }
-        if current_block_num != Some(block_num) {
-            if !native_lines.is_empty() {
-                page.push(StructuredBlockRecord {
-                    index: block_index,
-                    text: raw_lines.join("\n").trim().to_string(),
-                    raw_lines: std::mem::take(&mut raw_lines),
-                    line_sizes: std::mem::take(&mut line_sizes),
-                    lines: std::mem::take(&mut native_lines),
-                    ..Default::default()
-                });
-                block_index += 1;
-            }
-            current_block_num = Some(block_num);
-        }
-        raw_lines.push(trimmed.clone());
-        line_sizes.push(size_est);
-        page_sizes.push(size_est);
-        native_lines.push(StructuredLineRecord {
-            text: trimmed.clone(),
-            spans: vec![StructuredSpanRecord {
-                text: trimmed,
-                size: size_est,
-                bold: false,
-                italic: false,
-                is_monospace: false,
-                is_math: false,
-                bbox: None,
-            }],
-            ..Default::default()
-        });
-    }
-    if !native_lines.is_empty() {
-        page.push(StructuredBlockRecord {
-            index: block_index,
-            text: raw_lines.join("\n").trim().to_string(),
-            raw_lines,
-            line_sizes,
-            lines: native_lines,
-            ..Default::default()
-        });
-    }
-    (page, page_sizes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const TSV_HEADER: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext";
 
-    fn tsv(words: &[(u32, u32, u32, u32, u32, &str)]) -> String {
-        let mut out = String::from(TSV_HEADER);
-        out.push_str("\n2\t1\t1\t0\t0\t0\t0\t0\t600\t800\t-1\t");
-        for (index, &(block, paragraph, line, left, top, text)) in words.iter().enumerate() {
-            out.push_str(&format!(
-                "\n5\t1\t{block}\t{paragraph}\t{line}\t{}\t{left}\t{top}\t40\t12\t96\t{text}",
-                index + 1
-            ));
-        }
-        out
+    #[test]
+    fn work_shared_between_threads_comes_back_in_order() {
+        let items: Vec<usize> = (0..50).collect();
+
+        assert_eq!(on_threads(&items, |item| item * 2)[49], 98);
+        assert!(on_threads(&[] as &[usize], |item| *item).is_empty());
     }
 
     #[test]
-    fn tesseract_words_become_lines_in_reading_order_and_blocks() {
-        let page = tsv(&[
-            (1, 1, 1, 120, 50, "world"),
-            (1, 1, 1, 60, 50, "Hello"),
-            (1, 1, 2, 60, 70, "again"),
-            (2, 1, 1, 60, 200, "Second"),
-            (2, 1, 1, 120, 200, "block"),
-        ]);
+    fn tesseract_reads_only_when_asked_or_when_the_model_lacks_the_language() {
+        let will_do = |backend, language| {
+            OcrOptions {
+                backend,
+                preview_only: false,
+                language,
+                tessdata_dir: None,
+            }
+            .built_in_reader_will_do()
+        };
 
-        let (blocks, sizes) = parse_tesseract_tsv_page(&page);
-
-        let texts: Vec<&str> = blocks.iter().map(|block| block.text.as_str()).collect();
-        assert_eq!(texts, ["Hello world\nagain", "Second block"]);
-        assert_eq!(sizes, [12.0, 12.0, 12.0]);
-        assert_eq!(blocks[1].index, 1);
+        assert!(will_do("auto", None));
+        assert!(will_do("auto", Some("por+eng")));
+        assert!(!will_do("auto", Some("rus")));
+        assert!(!will_do("tesseract", Some("por")));
     }
 
     #[test]
-    fn two_paragraphs_of_one_block_keep_their_first_lines_apart() {
-        let page = tsv(&[
-            (1, 1, 1, 60, 50, "First"),
-            (1, 1, 1, 120, 50, "paragraph"),
-            (1, 2, 1, 60, 90, "Second"),
-            (1, 2, 1, 120, 90, "paragraph"),
-        ]);
-
-        let (blocks, _) = parse_tesseract_tsv_page(&page);
-
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].raw_lines, ["First paragraph", "Second paragraph"]);
-    }
-
-    #[test]
-    fn rows_without_words_or_without_a_header_give_no_text() {
-        assert_eq!(parse_tesseract_tsv_page("").0.len(), 0);
-        assert_eq!(
-            parse_tesseract_tsv_page("5\t1\t1\t1\t1\t1\t60\t50\t40\t12\t96\tWord")
-                .0
-                .len(),
-            0
+    fn tesseract_words_become_lines_with_the_place_of_every_word() {
+        let tsv = format!(
+            "{TSV_HEADER}\n2\t1\t1\t0\t0\t0\t0\t0\t600\t800\t-1\t\n\
+             5\t1\t1\t1\t1\t1\t60\t50\t50\t18\t96\tHello\n\
+             5\t1\t1\t1\t1\t2\t120\t50\t60\t18\t96\tworld\n\
+             5\t1\t1\t1\t1\t3\t190\t50\t9\t18\t12\t~\n\
+             5\t1\t1\t1\t2\t1\t60\t80\t50\t18\t96\tagain"
         );
-        let blank_words = tsv(&[(1, 1, 1, 60, 50, " "), (1, 1, 1, 90, 50, "")]);
-        assert_eq!(parse_tesseract_tsv_page(&blank_words).0.len(), 0);
-        let short_row = format!("{TSV_HEADER}\n5\t1\t1\t1\t1");
-        assert_eq!(parse_tesseract_tsv_page(&short_row).0.len(), 0);
+
+        let lines = lines_from_tsv(&tsv);
+
+        let texts: Vec<String> = lines.iter().map(ReadLine::text).collect();
+        assert_eq!(texts, ["Hello world", "again"]);
+        assert_eq!(
+            (lines[0].words[1].start, lines[0].words[1].end),
+            (60.0, 120.0)
+        );
+        let baseline = lines[0]
+            .place
+            .at(0.0, lines[0].place.height * BASELINE_SHARE as f32);
+        assert!((baseline.0 - 60.0).abs() < 0.01 && (baseline.1 - 68.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn rows_that_are_no_words_give_no_lines() {
+        assert!(lines_from_tsv("").is_empty());
+        assert!(lines_from_tsv(&format!("{TSV_HEADER}\n5\t1\t1\t1\t1")).is_empty());
+        let blank = format!("{TSV_HEADER}\n5\t1\t1\t1\t1\t1\t60\t50\t40\t12\t96\t ");
+        assert!(lines_from_tsv(&blank).is_empty());
     }
 
     #[test]

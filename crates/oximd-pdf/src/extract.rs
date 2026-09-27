@@ -16,6 +16,9 @@ use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
 use crate::structure::{TagRole, TaggedContent, TaggedElement, mcid_reading_order};
 use crate::unicode::{FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
 
+mod read_page;
+pub use read_page::{ReadPage, ReadText, TextTurn, lay_out_read_page};
+
 const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
 const SMALL_CAPS_MIN_LETTERS: usize = 4;
 const PARALLEL_EXTRACT_MIN_PAGES: usize = 24;
@@ -218,17 +221,6 @@ fn extract_page(
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
     let bullets = drawn_bullets(&interpreter.spans, &interpreter.paths);
     interpreter.spans.extend(bullets);
-    let blocks = spans_to_blocks(&interpreter.spans, mcid_order, page_top);
-    let pieces: Vec<TextPiece> = interpreter
-        .spans
-        .iter()
-        .map(|span| TextPiece {
-            bbox: screen_down_bbox(span, page_top),
-            text: &span.text,
-            size: span.size,
-            monospace: span.monospace,
-        })
-        .collect();
     let page_area = page_rect.map(|[x0, y0, x1, y1]| {
         (
             x0.min(x1),
@@ -237,17 +229,13 @@ fn extract_page(
             page_top - y0.min(y1),
         )
     });
-    let (tables, table_error) = match panic::catch_unwind(AssertUnwindSafe(|| {
-        ruled_tables::detect(&interpreter.paths, page_top, page_area, &pieces)
-    })) {
-        Ok(tables) => (tables, None),
-        Err(payload) => (Vec::new(), Some(panic_reason(&*payload))),
-    };
-    let blocks = if tables.is_empty() {
-        blocks
-    } else {
-        crate::tables::apply_tables_to_page(&blocks, &tables)
-    };
+    let (blocks, table_error) = blocks_with_tables(
+        &interpreter.spans,
+        mcid_order,
+        &interpreter.paths,
+        page_top,
+        page_area,
+    );
     Ok(ExtractedPage {
         blocks,
         signals: PageSignals {
@@ -255,6 +243,32 @@ fn extract_page(
             ..images
         },
     })
+}
+
+fn blocks_with_tables(
+    spans: &[TextSpanOut],
+    mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
+    paths: &PathCollector,
+    page_top: f64,
+    page_area: Option<Bbox>,
+) -> (Vec<oximd_core::StructuredBlockRecord>, Option<String>) {
+    let blocks = spans_to_blocks(spans, mcid_order, page_top);
+    let pieces: Vec<TextPiece> = spans
+        .iter()
+        .map(|span| TextPiece {
+            bbox: screen_down_bbox(span, page_top),
+            text: &span.text,
+            size: span.size,
+            monospace: span.monospace,
+        })
+        .collect();
+    let detected = panic::catch_unwind(AssertUnwindSafe(|| {
+        ruled_tables::detect(paths, page_top, page_area, &pieces)
+    }));
+    match detected {
+        Ok(tables) => (crate::tables::apply_tables_to_page(&blocks, &tables), None),
+        Err(payload) => (blocks, Some(panic_reason(&*payload))),
+    }
 }
 
 fn image_signals(interpreter: &Interpreter<'_>, doc: &Document, page_id: ObjectId) -> PageSignals {

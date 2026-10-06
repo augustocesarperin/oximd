@@ -11,13 +11,17 @@ pub fn is_bullet_glyph(ch: char) -> bool {
     BULLET_GLYPHS.contains(&ch)
 }
 
+pub fn is_list_marker_glyph(ch: char) -> bool {
+    is_bullet_glyph(ch) || ('\u{E000}'..='\u{F8FF}').contains(&ch)
+}
+
 pub fn starts_with_list_marker(line: &str) -> bool {
     let mut chars = line.chars();
     let Some(first) = chars.next() else {
         return false;
     };
     let rest = chars.as_str();
-    let after_marker = if MARKDOWN_BULLETS.contains(&first) || is_bullet_glyph(first) {
+    let after_marker = if MARKDOWN_BULLETS.contains(&first) || is_list_marker_glyph(first) {
         Some(rest)
     } else if first.is_numeric() {
         rest.trim_start_matches(char::is_numeric)
@@ -75,7 +79,32 @@ pub fn needs_space_between(left: &str, right: &str) -> bool {
     !matches!(
         (left.trim_end().chars().next_back(), right.trim_start().chars().next()),
         (Some(before), Some(after)) if writes_without_spaces(before) && writes_without_spaces(after)
-    )
+    ) && !continues_a_web_address(left, right)
+}
+
+const ADDRESS_MARKS: [char; 9] = ['/', '-', '_', '?', '&', '=', '#', '%', '~'];
+
+fn continues_a_web_address(left: &str, right: &str) -> bool {
+    let (Some(piece), Some(next)) = (
+        left.split_whitespace().next_back(),
+        right.split_whitespace().next(),
+    ) else {
+        return false;
+    };
+    let piece = piece.trim_start_matches(['*', '_', '(', '<', '[', '"']);
+    let opens_an_address = ["http://", "https://", "www."].iter().any(|scheme| {
+        piece
+            .get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    let next = next.trim_start_matches(['*', '_']);
+    let path_goes_on = next
+        .trim_end_matches(['.', ',', ';', ':', ')', '*', '_', '>'])
+        .contains(['/', '.']);
+    opens_an_address
+        && (next.starts_with('.') && path_goes_on
+            || next.starts_with(ADDRESS_MARKS)
+            || piece.ends_with(ADDRESS_MARKS) && path_goes_on)
 }
 
 pub fn is_full_stop(ch: char) -> bool {
@@ -174,6 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn a_web_address_broken_at_the_line_end_goes_on_without_a_space() {
+        for (left, right) in [
+            ("Visit *https://python", ".org/* now"),
+            ("see http://www.sco.com/", "developers/devspecs/.)"),
+            ("at <http://learning", "-log.herokuapp.com/>"),
+            ("read https://doc.rust-", "lang.org/cargo/ first"),
+        ] {
+            assert!(!needs_space_between(left, right), "{left} | {right}");
+        }
+        for (left, right) in [
+            ("at https://example.com/", "for details"),
+            ("at https://example.com.", "Then e.g. this"),
+            ("the prefix www.", "example.org works"),
+            ("a slash /", ".hidden files"),
+        ] {
+            assert!(needs_space_between(left, right), "{left} | {right}");
+        }
+    }
+
+    #[test]
     fn full_stops_of_every_script_end_a_sentence() {
         for ch in [
             '.', '!', '?', '\u{3002}', '\u{ff01}', '\u{ff1f}', '\u{061f}', '\u{06d4}', '\u{0964}',
@@ -183,6 +232,13 @@ mod tests {
         for ch in [',', ';', ':', '\u{ff0c}', '\u{3001}', 'a'] {
             assert!(!is_full_stop(ch), "{ch:?}");
         }
+    }
+
+    #[test]
+    fn a_symbol_font_code_before_the_text_of_a_line_marks_a_list_item() {
+        assert!(starts_with_list_marker("\u{f06c} to Share"));
+        assert!(!starts_with_list_marker("\u{f05a}"));
+        assert!(!starts_with_list_marker("Press \u{f05a} or Enter"));
     }
 
     #[test]

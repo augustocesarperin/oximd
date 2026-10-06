@@ -7,7 +7,7 @@ use super::{
     is_footer_noise, line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::{
-    StructuredLineRecord, is_bullet_glyph, needs_space_between, starts_with_list_marker,
+    StructuredLineRecord, is_list_marker_glyph, needs_space_between, starts_with_list_marker,
 };
 
 use crate::code_fences::escape_block_start;
@@ -121,7 +121,8 @@ fn url_length(candidate: &str) -> usize {
     while let Some(last) = candidate[..end].chars().last() {
         let kept = &candidate[..end];
         let unbalanced_paren = last == ')' && kept.matches('(').count() < kept.matches(')').count();
-        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"') || unbalanced_paren {
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '*') || unbalanced_paren
+        {
             end -= last.len_utf8();
         } else {
             break;
@@ -211,7 +212,7 @@ fn bullet_item_body(line: &str) -> Option<&str> {
     let marker = chars.next()?;
     let rest = chars.as_str();
     let is_marker =
-        is_bullet_glyph(marker) || matches!(marker, '\u{b7}' | '-' | '\u{2013}' | '\u{2014}');
+        is_list_marker_glyph(marker) || matches!(marker, '\u{b7}' | '-' | '\u{2013}' | '\u{2014}');
     (is_marker && rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
 }
 
@@ -532,7 +533,7 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
 const MIN_INDEX_BLOCK_ENTRIES: usize = 3;
 
 fn escape_heading_start(text: String) -> String {
-    if crate::heading_markdown::parse_markdown_heading_line(&text).is_some() {
+    if crate::heading_markdown::would_open_a_heading(&text) {
         format!("\\{text}")
     } else {
         text
@@ -792,7 +793,7 @@ pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -
         normalize_list_line_text(trimmed)
     } else {
         let para = normalize_spaces(&tighten_punctuation_spacing(trimmed));
-        linkify_urls_text(&normalize_punctuation_text(&para))
+        escape_heading_start(linkify_urls_text(&normalize_punctuation_text(&para)))
     };
     escape_fence_marker(para)
 }

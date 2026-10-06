@@ -1,6 +1,7 @@
 mod find;
 mod letters;
 mod read;
+mod regions;
 mod rules;
 
 use image::RgbImage;
@@ -12,6 +13,7 @@ use letters::{Alphabet, Step};
 use read::Glance;
 
 pub use find::LineBox;
+pub use regions::{Region, RegionFinder, RegionKind};
 pub use rules::{Rule, find_rules};
 
 const LETTERS: &str = include_str!("../models/ppocrv6_tiny_dict.txt");

@@ -24,6 +24,12 @@ pub(crate) fn parse_markdown_heading_line(line: &str) -> Option<(usize, &str)> {
     Some((hashes, body))
 }
 
+pub(crate) fn would_open_a_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    parse_markdown_heading_line(trimmed).is_some()
+        || (1..=6).contains(&trimmed.len()) && trimmed.bytes().all(|byte| byte == b'#')
+}
+
 fn looks_like_false_atx_code_directive(body: &str) -> bool {
     let mut tokens = body.split_whitespace();
     let first = tokens.next().unwrap_or_default();

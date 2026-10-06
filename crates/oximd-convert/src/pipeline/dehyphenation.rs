@@ -8,6 +8,7 @@ const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{AD}'];
 const SOFT_HYPHEN: char = '\u{AD}';
 const TIED_PRONOUNS: [&str; 7] = ["se", "lo", "la", "los", "las", "lhe", "lhes"];
 const MIN_TIED_PRONOUNS: usize = 3;
+const COMPOUND_PARTICLES: [&str; 6] = ["of", "in", "on", "up", "to", "by"];
 
 #[derive(Default)]
 pub(super) struct Vocabulary {
@@ -101,7 +102,9 @@ impl Vocabulary {
             return true;
         }
         let acronym = found.head.chars().count() >= 2 && found.head.chars().all(char::is_uppercase);
-        let both_words = self.is_word(&head) && tail.chars().count() >= 3 && self.is_word(&tail);
+        let tail_word = (tail.chars().count() >= 3 && self.is_word(&tail))
+            || COMPOUND_PARTICLES.contains(&tail.as_str());
+        let both_words = self.is_word(&head) && tail_word;
         acronym
             || (both_words && (found.chained || head.chars().count() >= 3))
             || self.ties_a_pronoun(&head, &tail)
@@ -639,6 +642,17 @@ mod tests {
         assert_eq!(
             text[1],
             "A submit-form\naction feeds the cross-encoders\nand the alkyled\nchain, ed. by hand."
+        );
+    }
+
+    #[test]
+    fn a_word_and_a_particle_keep_the_hyphen_between_them() {
+        assert_eq!(
+            joined_text(vec![
+                paragraph(&["Nobody had heard the unheard rhythm."]),
+                paragraph(&["Control or unheard-", "of liberty?"]),
+            ])[1],
+            "Control or unheard-of\nliberty?"
         );
     }
 

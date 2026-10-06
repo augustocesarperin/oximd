@@ -21,8 +21,8 @@ pub use structure_words::{
 };
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, ends_with_page_reference, is_bullet_glyph, is_full_stop,
-    is_page_reference_list, needs_space_between, starts_with_list_marker, trim_closing_marks,
-    writes_without_spaces,
+    is_list_marker_glyph, is_page_reference_list, needs_space_between, starts_with_list_marker,
+    trim_closing_marks, writes_without_spaces,
 };
 
 mod page_router;
@@ -155,6 +155,8 @@ pub struct PageSignals {
     pub extraction_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_error: Option<String>,
+    #[serde(skip)]
+    pub sheet: Option<(f64, f64, f64, f64)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

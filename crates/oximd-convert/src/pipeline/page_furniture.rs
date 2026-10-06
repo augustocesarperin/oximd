@@ -16,7 +16,9 @@ const RUNNING_HEAD_SLOT_PAGE_SHARE: usize = 4;
 const RUNNING_HEAD_GAP_EM: f64 = 0.5;
 const PAGE_NUMBER_MAX_DIGITS: usize = 4;
 const NUMBERED_PAGES_MIN_SHARE: usize = 4;
+const PAGES_PER_FRAME_EXCEPTION: usize = 10;
 const PAGE_NUMBER_STEPS: [u64; 2] = [1, 2];
+const CHAPTER_NUMBER_MIN_SIZE: f64 = 1.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PageBand {
@@ -307,6 +309,34 @@ fn steady_height(seen: &[(usize, f64, f64)], min_pages: usize) -> Option<Furnitu
     (steady >= min_pages).then_some(FurnitureReach::AtHeight { top, tolerance })
 }
 
+pub(super) fn settle_page_edges(pages: &mut [StructuredPageRecord], remove: bool) {
+    let is_edge = |block: &StructuredBlockRecord| {
+        block.semantic_role.as_deref() == Some(oximd_pdf::PAGE_EDGE_ROLE)
+    };
+    let text_reaches: Vec<(f64, f64)> = pages
+        .iter()
+        .map(|page| {
+            page.iter()
+                .filter(|block| block.semantic_role.is_none())
+                .filter_map(|block| block.bbox)
+                .fold((f64::MAX, f64::MIN), |(top, bottom), bbox| {
+                    (top.min(bbox.1), bottom.max(bbox.3))
+                })
+        })
+        .collect();
+    let exceptions = pages.len() / PAGES_PER_FRAME_EXCEPTION;
+    for block in pages.iter_mut().flat_map(|page| page.iter_mut()) {
+        if !is_edge(block) {
+            continue;
+        }
+        let in_margin = block.bbox.is_some_and(|(_, top, _, bottom)| {
+            let reached = |&&(first, last): &&(f64, f64)| first < bottom && last > top;
+            text_reaches.iter().filter(reached).count() <= exceptions
+        });
+        block.semantic_role = (remove && in_margin).then(|| "furniture".to_string());
+    }
+}
+
 pub(super) fn remove_repeated_page_furniture(
     pages: StructuredDocumentRecord,
 ) -> StructuredDocumentRecord {
@@ -335,7 +365,11 @@ pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageReco
                 let in_band = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
                 let lone_letter = block.text.trim().chars().count() == 1
                     && block.text.trim().chars().all(char::is_alphabetic);
-                if !in_band && (block.raw_lines.len() > 1 || lone_letter) {
+                let display_size = block
+                    .line_sizes
+                    .iter()
+                    .any(|size| *size >= geometry.median_size * CHAPTER_NUMBER_MIN_SIZE);
+                if display_size || !in_band && (block.raw_lines.len() > 1 || lone_letter) {
                     continue;
                 }
             }
@@ -694,6 +728,25 @@ mod running_head_tests {
     }
 
     #[test]
+    fn a_line_alone_where_other_pages_have_text_is_not_a_page_edge() {
+        let edge = |text: &str, top: f64| StructuredBlockRecord {
+            semantic_role: Some(oximd_pdf::PAGE_EDGE_ROLE.to_string()),
+            ..line_block(text, top, 9.0, false)
+        };
+        let mut pages = vec![page(edge("We get:", 120.0)), page(edge("42", 40.0))];
+        let mut alone = vec![page(edge("Annual Report", 40.0))];
+        let mut kept = alone.clone();
+
+        settle_page_edges(&mut pages, true);
+        settle_page_edges(&mut alone, true);
+        settle_page_edges(&mut kept, false);
+
+        assert_eq!(roles(&pages), [false, true]);
+        assert_eq!(roles(&alone), [true]);
+        assert_eq!(kept[0][0].semantic_role, None);
+    }
+
+    #[test]
     fn a_numbered_title_on_neighbouring_pages_is_not_a_page_number() {
         let chapter_on = |page: usize| match page {
             8 => Some(6),
@@ -792,6 +845,35 @@ mod running_head_tests {
             .collect();
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages[10..13]).iter().all(|marked| *marked));
+    }
+
+    #[test]
+    fn a_chapter_number_set_large_mid_page_is_not_a_page_number() {
+        let mut page = vec![
+            line_block("II", 144.0, 24.8, false),
+            line_block("Of the book.", 189.0, 17.2, false),
+            line_block(
+                "Now that I have explained the title, I go on.",
+                242.0,
+                12.0,
+                false,
+            ),
+            line_block("A small 14", 300.0, 12.0, false),
+            line_block("14", 400.0, 12.0, false),
+            line_block(
+                "The rest of the page runs on in plain prose.",
+                700.0,
+                12.0,
+                false,
+            ),
+        ];
+        mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
+        let furniture: Vec<&str> = page
+            .iter()
+            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .map(|block| block.text.as_str())
+            .collect();
+        assert_eq!(furniture, vec!["14"]);
     }
 
     #[test]

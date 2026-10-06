@@ -16,7 +16,9 @@ use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
 use crate::structure::{TagRole, TaggedContent, TaggedElement, mcid_reading_order};
 use crate::unicode::{FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
 
+mod page_edges;
 mod read_page;
+pub use page_edges::{PAGE_EDGE_ROLE, mark_page_edges, page_body_size, reads_as_a_sentence};
 pub use read_page::{ReadPage, ReadText, TextTurn, lay_out_read_page};
 
 const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
@@ -229,17 +231,21 @@ fn extract_page(
             page_top - y0.min(y1),
         )
     });
-    let (blocks, table_error) = blocks_with_tables(
+    let (mut blocks, table_error) = blocks_with_tables(
         &interpreter.spans,
         mcid_order,
         &interpreter.paths,
         page_top,
         page_area,
     );
+    if let Some(sheet) = page_area {
+        mark_page_edges(&mut blocks, sheet);
+    }
     Ok(ExtractedPage {
         blocks,
         signals: PageSignals {
             table_error,
+            sheet: page_area,
             ..images
         },
     })
@@ -2763,6 +2769,7 @@ fn ends_sentence(text: &str) -> bool {
 const PARAGRAPH_INDENT_MIN_EM: f64 = 0.8;
 const PARAGRAPH_INDENT_MAX_EM: f64 = 4.0;
 const MARGIN_TOLERANCE_EM: f64 = 0.3;
+const PARAGRAPH_END_SHORT_EM: f64 = 1.0;
 
 fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
     if lines.len() < 2 || lines.iter().any(|line| line.monospace) {
@@ -2772,8 +2779,16 @@ fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
         .iter()
         .map(|line| line.bbox.0)
         .fold(f64::INFINITY, f64::min);
+    let right = lines
+        .iter()
+        .map(|line| line.bbox.2)
+        .fold(f64::NEG_INFINITY, f64::max);
     let indent = |line: &BuiltLine| (line.bbox.0 - left) / line.size.max(1.0);
     let at_margin = |line: &BuiltLine| indent(line) < MARGIN_TOLERANCE_EM;
+    let ends_a_paragraph = |line: &BuiltLine| {
+        right - line.bbox.2 >= line.size * PARAGRAPH_END_SHORT_EM
+            && ends_sentence(&line.record.text)
+    };
     let lines_at_margin = lines.iter().filter(|line| at_margin(line)).count();
     (1..lines.len())
         .filter(|&index| {
@@ -2781,8 +2796,7 @@ fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
             let previous = &lines[index - 1];
             let next_returns = lines.get(index + 1).map_or(lines_at_margin >= 2, at_margin);
             (PARAGRAPH_INDENT_MIN_EM..=PARAGRAPH_INDENT_MAX_EM).contains(&indent(line))
-                && at_margin(previous)
-                && next_returns
+                && (at_margin(previous) && next_returns || ends_a_paragraph(previous))
                 && !starts_with_list_marker(&previous.record.text)
         })
         .collect()

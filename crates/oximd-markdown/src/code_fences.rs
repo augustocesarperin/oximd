@@ -277,7 +277,7 @@ fn unescape_code(line: &str) -> String {
 pub(crate) fn escape_block_start(line: &str) -> String {
     let body = line.trim_start();
     let indent = &line[..line.len() - body.len()];
-    let opens_block = parse_markdown_heading_line(body).is_some()
+    let opens_block = crate::heading_markdown::would_open_a_heading(body)
         || body.starts_with('>')
         || ["- ", "* ", "+ "]
             .iter()

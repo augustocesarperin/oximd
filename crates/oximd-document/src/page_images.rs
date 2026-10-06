@@ -33,15 +33,23 @@ impl PageImages {
     }
 
     pub fn image(&self, page: usize) -> Result<PageImage, Error> {
-        catch_unwind(AssertUnwindSafe(|| self.draw(page)))
+        self.drawn(page, |dimensions| fitting_scale(dimensions, self.dpi))
+    }
+
+    pub fn image_within(&self, page: usize, longest_side: f32) -> Result<PageImage, Error> {
+        self.drawn(page, |(width, height)| longest_side / width.max(height))
+    }
+
+    fn drawn(&self, page: usize, scale: impl Fn((f32, f32)) -> f32) -> Result<PageImage, Error> {
+        catch_unwind(AssertUnwindSafe(|| self.draw(page, scale)))
             .ok()
             .flatten()
             .ok_or_else(|| Error::Ocr(format!("page {} could not be drawn", page + 1)))
     }
 
-    fn draw(&self, page: usize) -> Option<PageImage> {
+    fn draw(&self, page: usize, scale: impl Fn((f32, f32)) -> f32) -> Option<PageImage> {
         let page = self.pdf.pages().get(page)?;
-        let scale = fitting_scale(page.render_dimensions(), self.dpi);
+        let scale = scale(page.render_dimensions());
         let drawn = hayro::render(
             page,
             &RenderCache::new(),
@@ -110,6 +118,19 @@ mod tests {
         assert_eq!(image.pixels.get_pixel(100, 400).0, [0, 0, 0]);
         assert_eq!(image.pixels.get_pixel(300, 400).0, [255, 255, 255]);
         assert!(pages.image(1).is_err());
+    }
+
+    #[test]
+    fn a_page_is_drawn_to_the_size_asked_for() {
+        let pages = PageImages {
+            pdf: Pdf::new(pdf_with_a_black_left_half()).expect("pdf"),
+            dpi: 144.0,
+        };
+
+        let image = pages.image_within(0, 100.0).expect("image");
+
+        assert_eq!(image.pixels.dimensions(), (50, 100));
+        assert_eq!(image.points_per_pixel, 4.0);
     }
 
     #[test]

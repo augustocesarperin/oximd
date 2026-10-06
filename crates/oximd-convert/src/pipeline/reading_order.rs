@@ -38,6 +38,7 @@ fn sort_by_reading_position(blocks: &mut [LayoutBlock]) {
 
 const NESTED_COLUMN_MIN_WIDTH: f64 = 0.6;
 const COLUMN_MIN_PAGE_SHARE: f64 = 0.1;
+const EVEN_COLUMNS_MIN_RATIO: f64 = 0.6;
 
 pub(super) fn build_two_column_plan(
     blocks: &[(usize, f64, f64, f64, f64)],
@@ -98,19 +99,26 @@ fn plan_columns(
         return None;
     }
 
-    let mut largest_gap = 0.0;
-    let mut split_x = None;
-    for pair in x_centers.windows(2) {
-        let gap = pair[1] - pair[0];
-        if gap > largest_gap {
-            largest_gap = gap;
-            split_x = Some((pair[0] + pair[1]) / 2.0);
-        }
-    }
-    let split_x = split_x?;
-    if largest_gap < page_width * 0.12 {
+    let (left_center, right_center) =
+        x_centers
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .reduce(|widest, pair| {
+                if pair.1 - pair.0 > widest.1 - widest.0 {
+                    pair
+                } else {
+                    widest
+                }
+            })?;
+    if right_center - left_center < page_width * 0.12 {
         return None;
     }
+    let split_x = gutter_between(&layout_blocks, left_center, right_center)
+        .filter(|&gutter| {
+            let (left_width, right_width) = (gutter - page_x0, page_x1 - gutter);
+            left_width.min(right_width) >= left_width.max(right_width) * EVEN_COLUMNS_MIN_RATIO
+        })
+        .unwrap_or((left_center + right_center) / 2.0);
 
     let tolerance = page_width * 0.03;
     let mut left = Vec::new();
@@ -233,6 +241,20 @@ fn plan_columns(
         has_columns: true,
         band_count,
     })
+}
+
+fn gutter_between(blocks: &[LayoutBlock], left_center: f64, right_center: f64) -> Option<f64> {
+    let left_edge = blocks
+        .iter()
+        .filter(|block| block.x_center() <= left_center)
+        .map(|block| block.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let right_edge = blocks
+        .iter()
+        .filter(|block| block.x_center() >= right_center)
+        .map(|block| block.x0)
+        .fold(f64::INFINITY, f64::min);
+    (left_edge < right_edge).then_some((left_edge + right_edge) / 2.0)
 }
 
 fn order_column_band(
@@ -576,5 +598,15 @@ pub(super) fn extract_native_document_from_pdf_path(
     } else {
         pages
     };
+    if options.remove_headers_footers && !is_fast_profile(options) {
+        let phase = std::time::Instant::now();
+        seen_edges::mark_edges_seen_on_pages(
+            input_pdf,
+            pdf_password,
+            &mut document.pages,
+            &document.page_signals,
+        );
+        log_phase_timing("extract.seen_edges", phase);
+    }
     Ok(document)
 }

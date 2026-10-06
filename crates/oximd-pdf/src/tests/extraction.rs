@@ -2625,6 +2625,25 @@ fn a_first_line_indent_starts_a_new_paragraph() {
 }
 
 #[test]
+fn indented_lines_of_dialogue_are_paragraphs_of_their_own() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 12 TL 72 700 Td (Then he put all of the verses back into his) Tj \
+          T* (pocket and said nothing more.) Tj 15 -12 Td (\"Go on,\" I said.) Tj \
+          T* (\"I am done,\" he said.) Tj T* (Then he made a gesture to take them) Tj \
+          -15 -12 Td (out again, but he did not do it at all.) Tj ET",
+    );
+    assert_eq!(
+        block_texts(&pages),
+        [
+            "Then he put all of the verses back into his\npocket and said nothing more.",
+            "\"Go on,\" I said.",
+            "\"I am done,\" he said.",
+            "Then he made a gesture to take them\nout again, but he did not do it at all."
+        ]
+    );
+}
+
+#[test]
 fn a_hanging_list_indent_stays_in_its_item() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 72 700 Td (- An item that wraps) Tj 15 -12 Td (onto a second line) Tj \

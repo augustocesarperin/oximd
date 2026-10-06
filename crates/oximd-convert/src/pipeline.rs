@@ -77,6 +77,7 @@ mod page_router;
 mod private_glyphs;
 mod quality_notice;
 mod reading_order;
+mod seen_edges;
 mod structural_toc;
 mod structured_output;
 mod table_processing;
@@ -554,10 +555,11 @@ fn prepare_document_records(
     options: &oximd_core::Options,
 ) -> Result<PreparedDocumentRecords, Error> {
     let phase = Instant::now();
-    let extracted_records: StructuredDocumentRecord = extracted
+    let mut extracted_records: StructuredDocumentRecord = extracted
         .into_iter()
         .map(reorder_structured_page_for_reading)
         .collect();
+    page_furniture::settle_page_edges(&mut extracted_records, options.remove_headers_footers);
     log_phase_timing("prepare.reading_order", phase);
     let large_document = oximd_core::is_large_document(extracted_records.len());
     let source_pages: Vec<Vec<String>> = extracted_records

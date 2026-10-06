@@ -67,7 +67,9 @@ pub(crate) fn read_pages(
         let image = images.image(page)?;
         let scratch = tmpdir.join(format!("read_{page}.png"));
         let read = read_image(&image.pixels, image.points_per_pixel, &scratch, options)?;
-        Ok((page, oximd_pdf::lay_out_read_page(&read)))
+        let mut blocks = oximd_pdf::lay_out_read_page(&read);
+        oximd_pdf::mark_page_edges(&mut blocks, (0.0, 0.0, read.width, read.height));
+        Ok((page, blocks))
     })
     .into_iter()
     .collect()

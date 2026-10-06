@@ -49,6 +49,32 @@ fn two_column_plan_handles_middle_full_width_separator() {
 }
 
 #[test]
+fn two_columns_of_short_lines_of_dialogue_are_read_one_after_the_other() {
+    let layout = vec![
+        (0, 36.0, 63.0, 301.0, 96.0),
+        (1, 311.0, 63.0, 388.0, 73.0),
+        (2, 311.0, 86.0, 562.0, 120.0),
+        (3, 36.0, 110.0, 301.0, 166.0),
+        (4, 319.0, 133.0, 400.0, 143.0),
+        (5, 44.0, 179.0, 214.0, 189.0),
+        (6, 44.0, 202.0, 230.0, 212.0),
+        (7, 311.0, 202.0, 554.0, 224.0),
+        (8, 44.0, 225.0, 153.0, 235.0),
+        (9, 319.0, 237.0, 523.0, 247.0),
+        (10, 36.0, 248.0, 300.0, 270.0),
+        (11, 36.0, 710.0, 300.0, 732.0),
+        (12, 319.0, 722.0, 340.0, 732.0),
+    ];
+
+    let plan = build_two_column_plan(layout.as_slice()).expect("two-column plan");
+
+    assert_eq!(
+        plan.ordered_indices,
+        vec![0, 3, 5, 6, 8, 10, 11, 1, 2, 4, 7, 9, 12]
+    );
+}
+
+#[test]
 fn two_column_plan_reorders_interleaved_fixture_geometry() {
     let layout = vec![
         (0, 54.0, 612.0, 242.099899, 621.0),

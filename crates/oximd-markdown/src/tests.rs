@@ -1188,7 +1188,10 @@ fn render_structured_payload_keeps_hash_headings_out_of_code_fences() {
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
-    assert_eq!(rendered, vec!["# Architecture".to_string(), String::new()]);
+    assert_eq!(
+        rendered,
+        vec!["\\# Architecture".to_string(), String::new()]
+    );
 }
 
 #[test]
@@ -2333,6 +2336,23 @@ fn a_paragraph_that_starts_with_a_hash_is_not_a_heading() {
         normalize_rendered_lines_text(&lines, BlockKind::Paragraph),
         "\\# (hash), 270, 607"
     );
+    let scene_break = vec!["#".to_string()];
+    assert_eq!(
+        normalize_rendered_lines_text(&scene_break, BlockKind::Paragraph),
+        "\\#"
+    );
+    for (line, escaped) in [("#", "\\#"), ("# (hash), 270, 607", "\\# (hash), 270, 607")] {
+        assert_eq!(
+            render_structured_payload_markdown(
+                BlockKind::Paragraph,
+                None,
+                0,
+                &code_lines(&[line], false),
+                None
+            ),
+            [escaped, ""]
+        );
+    }
     let directive = vec!["#define directive, 607".to_string()];
     assert_eq!(
         normalize_rendered_lines_text(&directive, BlockKind::Paragraph),
@@ -3177,6 +3197,10 @@ fn urls_leave_sentence_punctuation_outside_the_link() {
     assert_eq!(
         linkify_urls_text("(see https://x.org/a)"),
         "(see <https://x.org/a>)"
+    );
+    assert_eq!(
+        linkify_urls_text("see *https://x.org/a/fulltext*. Then"),
+        "see *<https://x.org/a/fulltext>*. Then"
     );
 }
 

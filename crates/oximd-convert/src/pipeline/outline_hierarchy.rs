@@ -65,6 +65,7 @@ pub(super) fn join_labels_to_outline_titles(
             continue;
         };
         let Some((label, separator)) = label_of_title(&entry.title) else {
+            joined += usize::from(join_chapter_label(page, &entry.title));
             continue;
         };
         let label_key = heading_key(label);
@@ -81,12 +82,50 @@ pub(super) fn join_labels_to_outline_titles(
         };
         let title = page.remove(at + 1);
         append_title(&mut page[at], title, separator);
-        for (index, block) in page.iter_mut().enumerate() {
-            block.index = index;
-        }
+        renumber(page);
         joined += 1;
     }
     joined
+}
+
+fn join_chapter_label(page: &mut StructuredPageRecord, title: &str) -> bool {
+    let title_key = heading_key(title);
+    if title_key.chars().count() < MIN_TITLE_KEY_CHARS {
+        return false;
+    }
+    let Some(at) = page.windows(2).position(|pair| {
+        pair.iter().all(may_be_part_of_a_title)
+            && is_chapter_label(&pair[0].text)
+            && heading_key(&pair[1].text) == title_key
+    }) else {
+        return false;
+    };
+    let title = page.remove(at + 1);
+    let separator = if page[at].text.trim_end().ends_with(['.', ':']) {
+        ""
+    } else {
+        ":"
+    };
+    append_title(&mut page[at], title, separator);
+    renumber(page);
+    true
+}
+
+fn is_chapter_label(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (2..=MAX_LABEL_WORDS).contains(&words.len())
+        && !text.contains(',')
+        && words[0].starts_with(char::is_uppercase)
+        && words[0].chars().all(char::is_alphabetic)
+        && words
+            .last()
+            .is_some_and(|word| is_ordinal(word.trim_end_matches(['.', ':'])))
+}
+
+fn renumber(page: &mut StructuredPageRecord) {
+    for (index, block) in page.iter_mut().enumerate() {
+        block.index = index;
+    }
 }
 
 fn label_of_title(title: &str) -> Option<(&str, &str)> {
@@ -270,13 +309,7 @@ pub(super) fn apply_pdf_outline_heading_levels(
         if keys.is_empty() {
             continue;
         }
-        let block_keys: Vec<Option<String>> = blocks
-            .iter()
-            .map(|block| {
-                (!block.text.trim_start().starts_with(is_bullet_glyph))
-                    .then(|| heading_key(&block.text))
-            })
-            .collect();
+        let block_keys: Vec<Vec<String>> = blocks.iter().map(block_title_keys).collect();
         let is_furniture =
             |block: &StructuredBlockRecord| block.semantic_role.as_deref() == Some("furniture");
         let find = |furniture_ok: bool| {
@@ -286,7 +319,7 @@ pub(super) fn apply_pdf_outline_heading_levels(
                     .zip(&block_keys)
                     .enumerate()
                     .filter(|(_, (block, block_key))| {
-                        block_key.as_ref() == Some(key) && (furniture_ok || !is_furniture(block))
+                        block_key.contains(key) && (furniture_ok || !is_furniture(block))
                     })
                     .max_by(|(a, (block_a, _)), (b, (block_b, _))| {
                         largest_line(block_a)
@@ -311,6 +344,19 @@ pub(super) fn apply_pdf_outline_heading_levels(
         applied += 1;
     }
     applied
+}
+
+fn block_title_keys(block: &StructuredBlockRecord) -> Vec<String> {
+    if block.text.trim_start().starts_with(is_bullet_glyph) {
+        return Vec::new();
+    }
+    let mut keys = vec![heading_key(&block.text)];
+    if let [label, rest @ ..] = block.raw_lines.as_slice() {
+        if !rest.is_empty() && is_chapter_label(label) {
+            keys.push(heading_key(&rest.join(" ")));
+        }
+    }
+    keys
 }
 
 pub(super) fn late_demote_unanchored_prose_headings(
@@ -499,6 +545,50 @@ mod tests {
             semantics[0][1].heading_text.as_deref(),
             Some("Topic 2. The Cat Ate My Source Code")
         );
+    }
+
+    #[test]
+    fn a_chapter_label_above_a_title_bookmarked_without_it_joins_the_title() {
+        let mut pages = vec![vec![
+            block("Chapter 2"),
+            block("Variables, expressions and\nstatements"),
+            block("One of the most powerful features of a programming language."),
+        ]];
+        let outline = [entry("Variables, expressions and statements", 1)];
+
+        assert_eq!(join_labels_to_outline_titles(&mut pages, &outline), 1);
+
+        assert_eq!(
+            pages[0][0].text,
+            "Chapter 2:\nVariables, expressions and\nstatements"
+        );
+        let mut semantics = vec![vec![paragraph(), paragraph()]];
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("Chapter 2: Variables, expressions and statements")
+        );
+    }
+
+    #[test]
+    fn a_section_number_or_an_index_entry_above_a_bookmarked_title_is_no_chapter_label() {
+        for (label, title) in [
+            ("2.1", "Assignment statements"),
+            ("bulleted methods, 290", "C"),
+            ("Index entries 12", "C"),
+        ] {
+            let blocks = || vec![vec![block(label), block(title)]];
+            let mut pages = blocks();
+
+            assert_eq!(
+                join_labels_to_outline_titles(&mut pages, &[entry(title, 2)]),
+                0
+            );
+            assert_eq!(pages, blocks());
+        }
     }
 
     #[test]

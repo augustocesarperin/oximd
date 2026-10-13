@@ -12,6 +12,7 @@ const SNAP: f64 = 2.0;
 const JOIN_GAP: f64 = 2.0;
 const TOUCH: f64 = 2.5;
 const TEXT_MARGIN: f64 = 2.0;
+const MAX_CLOSING_BLANK: f64 = 6.0;
 const MAX_SEGMENTS: usize = 20_000;
 const MAX_INTERSECTION_TESTS: usize = 4_000_000;
 const MIN_BOUNDARIES: usize = 3;
@@ -970,6 +971,7 @@ fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
                 )
             },
         );
+        let bbox = with_closing_blanks(bbox, pieces);
         tables.extend(
             table_in(
                 bbox,
@@ -987,6 +989,20 @@ fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
         );
     }
     tables
+}
+
+fn with_closing_blanks(bbox: Bbox, pieces: &[TextPiece]) -> Bbox {
+    let right = pieces
+        .iter()
+        .filter(|piece| !is_visible(piece) && overlaps(piece.bbox, bbox))
+        .map(|piece| piece.bbox.2)
+        .fold(bbox.2, f64::max);
+    (
+        bbox.0,
+        bbox.1,
+        right.min(bbox.2 + MAX_CLOSING_BLANK),
+        bbox.3,
+    )
 }
 
 fn shares_a_page_gutter(
@@ -1098,7 +1114,7 @@ fn table_in(
             .then(|| form_gutters(&rows, size))
             .flatten()
     })?;
-    let grid: Vec<Vec<String>> = rows
+    let mut grid: Vec<Vec<String>> = rows
         .iter()
         .map(|row| {
             let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
@@ -1117,13 +1133,14 @@ fn table_in(
             cells.into_iter().map(cell_text).collect()
         })
         .collect();
+    put_titles_over_their_values(&mut grid);
     let filled: Vec<usize> = grid
         .iter()
         .flatten()
         .filter(|cell| !cell.is_empty())
         .map(|cell| cell.split_whitespace().count())
         .collect();
-    let columns = gutters.len() + 1;
+    let columns = grid[0].len();
     let mean_words = filled.iter().sum::<usize>() as f64 / filled.len().max(1) as f64;
     let every_column_used = (0..columns).all(|col| grid.iter().any(|row| !row[col].is_empty()));
     let complete_rows = grid
@@ -1151,6 +1168,27 @@ fn table_in(
         score: 1.0,
         table_type,
     })
+}
+
+fn put_titles_over_their_values(grid: &mut [Vec<String>]) {
+    if grid[0].len() <= 2 || grid[0].iter().any(|cell| is_numeric_cell(cell)) {
+        return;
+    }
+    let mut col = 0;
+    while col + 1 < grid[0].len() {
+        let heads = |title: usize, values: usize| {
+            grid.iter().enumerate().all(|(row, cells)| {
+                cells[title].is_empty() == (row > 0) && cells[values].is_empty() == (row == 0)
+            })
+        };
+        if heads(col, col + 1) || heads(col + 1, col) {
+            for row in grid.iter_mut() {
+                let beside = row.remove(col + 1);
+                row[col].push_str(&beside);
+            }
+        }
+        col += 1;
+    }
 }
 
 fn unbroken_runs<'p>(row: &[&'p TextPiece<'p>], size: f64) -> Vec<Vec<&'p TextPiece<'p>>> {

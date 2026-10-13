@@ -483,27 +483,17 @@ fn finalize_markdown_removes_empty_trailing_fence_after_code() {
 }
 
 #[test]
-fn finalize_markdown_promotes_inline_cover_title_and_subtitle() {
+fn text_after_a_second_bold_run_on_the_first_line_is_kept() {
     let markdown = concat!(
-        "**The Rustonomicon** Warning: This book is incomplete. See the issue tracker to check what's missing, and feel free to open a new issue **The Dark Arts of Unsafe Rust** there.\n\n",
+        "**Executive** firms suffer from a load of rules that is getting in **Summary** the way of ",
+        "doing business, and the laws enacted over the years have created barriers to ideas, money ",
+        "and the creation of jobs.\n\n",
         "Body starts here.\n"
     );
+
     let rendered = finalize_markdown_output(markdown, false, 40);
-    let title = rendered
-        .find("# The Rustonomicon")
-        .unwrap_or_else(|| panic!("missing promoted title:\n{rendered}"));
-    let warning = rendered
-        .find("Warning: This book is incomplete")
-        .unwrap_or_else(|| panic!("missing intro prose:\n{rendered}"));
-    let subtitle = rendered
-        .find("## The Dark Arts of Unsafe Rust")
-        .unwrap_or_else(|| panic!("missing promoted subtitle:\n{rendered}"));
-    assert!(
-        title < warning && warning < subtitle,
-        "cover title, intro, and subtitle should preserve reading order:\n{rendered}"
-    );
-    assert!(rendered.contains("open a new issue"));
-    assert!(!rendered.starts_with("**The Rustonomicon** Warning"));
+
+    assert!(rendered.contains("the creation of jobs"), "{rendered}");
 }
 
 #[test]

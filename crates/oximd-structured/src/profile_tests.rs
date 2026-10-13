@@ -91,3 +91,19 @@ fn page_furniture_ranks_no_heading_level() {
     let profile = build_document_profile_from_structured_records(&pages, &[10.0], 3);
     assert_eq!(profile.heading_sizes, vec![28.0]);
 }
+
+#[test]
+fn a_size_on_two_pages_of_a_long_book_ranks_no_heading_level() {
+    let mut pages: Vec<Vec<StructuredBlockRecord>> = (0..900)
+        .map(|at| match at % 10 {
+            0 => page(("Chapter Title", 18.0)),
+            _ => page(("plain words of the body", 10.0)),
+        })
+        .collect();
+    pages[3].push(sized_block("Figure label", 24.0));
+    pages[7].push(sized_block("Figure label", 24.0));
+
+    let profile = build_document_profile_from_structured_records(&pages, &[10.0], 4);
+
+    assert_eq!(profile.heading_sizes, vec![18.0]);
+}

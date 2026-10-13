@@ -81,6 +81,7 @@ pub fn export_structured_document(
 }
 
 const SAME_STYLE_SIZE_RATIO: f64 = 1.05;
+const PAGES_PER_RECURRENCE: usize = 300;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeProfile {
@@ -138,7 +139,7 @@ pub fn build_document_profile_from_structured_records(
         };
     };
 
-    let recurring = pages.len().min(2);
+    let recurring = (pages.len() / PAGES_PER_RECURRENCE).max(pages.len().min(2));
     let body_size = fallback_body.max(dominant.size);
     let mut heading_sizes: Vec<f64> = clusters
         .iter()

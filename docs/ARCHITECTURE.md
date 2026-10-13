@@ -24,7 +24,7 @@ oximd-pdf                                                     oximd-cache
 | `oximd-core` | Records shared by every stage, options, typography rules, the audit types |
 | `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
 | `oximd-document` | Probing, metadata, page images and OCR input around the native engine |
-| `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules |
+| `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules; a layout model finds running titles and page numbers |
 | `oximd-layout` | XY-cut reading order |
 | `oximd-transform` | Block filtering at the page edges and span merging |
 | `oximd-convert` | The pipeline, document routing, the audit, OCR routing, EPUB and HTML |
@@ -53,7 +53,11 @@ rules, tagged PDFs lend their structure, and bookmarks become the outline.
 
 The service then reorders each page for reading and marks page furniture: running heads and
 footers that repeat at the same height, and page numbers that follow the pages. A series of
-titles numbered one after another is not furniture. `--no-remove-headers-footers` keeps all of it.
+titles numbered one after another is not furniture. A line alone in the top or bottom margin is
+taken for a running title or page number, unless it reads as a sentence, a caption or a heading.
+Short documents, where nothing repeats, also ask a small layout model built into the program
+(`pipeline/seen_edges.rs`) which text sits at the page edge. `--no-remove-headers-footers` keeps all
+of it.
 
 ## 2. Preparation (`prepare_document_records`)
 

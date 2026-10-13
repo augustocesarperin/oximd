@@ -126,7 +126,12 @@ fn may_be_an_edge(block: &StructuredBlockRecord) -> bool {
     is_text(block)
         && block.table_grid.is_none()
         && !runs_as_a_sentence(text)
+        && !is_a_numbered_note(text)
         && !oximd_core::opens_a_caption(text)
+}
+
+fn is_a_numbered_note(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_digit()) && text.ends_with('.')
 }
 
 fn runs_as_a_sentence(text: &str) -> bool {
@@ -135,7 +140,7 @@ fn runs_as_a_sentence(text: &str) -> bool {
         .iter()
         .filter(|word| word.chars().next().is_some_and(char::is_lowercase))
         .count();
-    reads_as_a_sentence(text) && small * 2 > words.len()
+    reads_as_a_sentence(text) && small * 2 >= words.len()
 }
 
 fn title_size(page: &[StructuredBlockRecord]) -> Option<f64> {
@@ -309,6 +314,32 @@ mod tests {
 
         assert_eq!(title, Some(18.0));
         assert_eq!(roles(&page), [false, false, false]);
+    }
+
+    #[test]
+    fn a_numbered_note_at_the_foot_and_a_short_instruction_atop_stay_text_however_seen() {
+        let mut page = vec![
+            block(
+                "Record your observations in Table 13.2.",
+                (84.0, 40.0, 260.0, 51.0),
+            ),
+            block(
+                "A converter reads the words a page draws.",
+                (57.0, 103.0, 540.0, 690.0),
+            ),
+            block(
+                "6. Compared to 38% in July 2020 and 22% in October 2020.",
+                (94.0, 723.0, 400.0, 734.0),
+            ),
+        ];
+        let mut coded_note = vec![block("23 <TwoAFC_rawdata>.", (62.0, 750.0, 300.0, 762.0))];
+        let edges = [(50.0, 30.0, 560.0, 60.0), (50.0, 715.0, 560.0, 780.0)];
+
+        mark_edges_seen(&mut page, &edges, SHEET, None);
+        mark_edges_seen(&mut coded_note, &edges, SHEET, None);
+
+        assert_eq!(roles(&page), [false, false, false]);
+        assert_eq!(roles(&coded_note), [false]);
     }
 
     #[test]

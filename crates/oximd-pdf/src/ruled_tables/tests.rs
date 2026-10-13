@@ -139,6 +139,83 @@ fn rows_aligned_in_columns_without_rules_are_a_table() {
 }
 
 #[test]
+fn a_title_set_beside_the_numbers_it_heads_is_put_over_them() {
+    let mut pieces = vec![
+        piece("Saccharometer", 94.0, 60.0),
+        piece("DI Water", 207.0, 60.0),
+        piece("Glucose", 293.0, 60.0),
+        piece("Yeast", 426.0, 60.0),
+    ];
+    for (row, values) in [
+        ["1", "8 ml", "6 ml", "0 ml"],
+        ["2", "12 ml", "0 ml", "2 ml"],
+        ["3", "6 ml", "6 ml", "2 ml"],
+        ["4", "2 ml", "6 ml", "6 ml"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 74.0 + 14.0 * row as f64;
+        pieces.extend(
+            values
+                .into_iter()
+                .zip([74.0, 194.0, 271.0, 404.0])
+                .map(|(value, x)| piece(value, x, y)),
+        );
+    }
+
+    let tables = aligned_tables(&with_prose_below(pieces));
+
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        tables[0].cells[0],
+        ["Saccharometer", "DI Water", "Glucose", "Yeast"]
+    );
+    assert_eq!(tables[0].cells[2], ["2", "12 ml", "0 ml", "2 ml"]);
+}
+
+#[test]
+fn a_row_of_values_or_a_line_of_text_is_not_a_title_beside_its_values() {
+    let grid = |rows: &[&[&str]]| -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+            .collect()
+    };
+    let values = grid(&[
+        &["PREFETCHT0", "1", "", "1"],
+        &["LFENCE", "", "1", "9"],
+        &["MFENCE", "", "1", "23"],
+    ]);
+    let text_over_output = grid(&[&["This time it ends at 2:", ""], &["", "1"], &["", "2"]]);
+
+    for before in [values, text_over_output] {
+        let mut after = before.clone();
+        put_titles_over_their_values(&mut after);
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn a_blank_closing_a_row_lies_inside_the_aligned_table() {
+    let mut pieces = grid_pieces(
+        &[
+            ["Model", "Alpha", "Beta", "Gamma"],
+            ["first", "0.12", "0.54", "1.30"],
+            ["second", "0.08", "0.61", "1.12"],
+            ["third", "0.15", "0.47", "1.41"],
+            ["fourth", "0.11", "0.58", "1.25"],
+        ],
+        60.0,
+    );
+    let (_, top, right, bottom) = pieces[3].bbox;
+    pieces.push(sized(" ", (right, top, right + 3.0, bottom), 10.0));
+
+    let tables = aligned_tables(&with_prose_below(pieces));
+
+    assert!(tables[0].bbox.is_some_and(|bbox| bbox.2 >= right + 3.0));
+}
+
+#[test]
 fn three_columns_of_running_text_are_not_a_table() {
     let line = "words that keep running on";
     let pieces = with_prose_below(

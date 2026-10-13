@@ -29,11 +29,14 @@ struct Font {
     symbols: Option<SymbolFont>,
 }
 
+const FIRST_PRINTABLE_CODE: u32 = 0x20;
+
 enum FontKind {
     Simple {
         encoding: Box<[Option<char>; 256]>,
         widths: HashMap<u32, f64>,
         default_width: f64,
+        declared_encoding: bool,
     },
     Composite {
         widths: HashMap<u32, f64>,
@@ -168,6 +171,17 @@ impl Font {
         }
         match encoded {
             Some(ch) => expand_ligatures(ch.to_string()),
+            None if code < FIRST_PRINTABLE_CODE
+                && matches!(
+                    self.kind,
+                    FontKind::Simple {
+                        declared_encoding: true,
+                        ..
+                    }
+                ) =>
+            {
+                String::new()
+            }
             None => '\u{FFFD}'.to_string(),
         }
     }
@@ -275,7 +289,8 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
     for (i, slot) in winansi_base().iter().enumerate() {
         encoding[i] = *slot;
     }
-    if !declares_base_encoding(doc, dict) {
+    let declared_encoding = declares_base_encoding(doc, dict);
+    if !declared_encoding {
         if let Some(builtin) = builtin_encoding(doc, dict) {
             for (slot, glyph) in encoding.iter_mut().zip(builtin) {
                 if glyph.is_some() {
@@ -285,6 +300,13 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         }
     }
     apply_encoding(doc, dict, &mut encoding);
+    if is_tex_symbol_font(dict) {
+        for (slot, symbol) in encoding.iter_mut().zip(TEX_SYMBOL_LOW_CODES) {
+            if slot.is_none_or(char::is_whitespace) {
+                *slot = Some(symbol);
+            }
+        }
+    }
 
     let (mut widths, mut default_width) = simple_widths(doc, dict);
     if let Some(scale) = type3_width_scale(doc, dict) {
@@ -317,6 +339,7 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
             encoding,
             widths,
             default_width,
+            declared_encoding,
         },
         to_unicode,
         style,
@@ -682,6 +705,25 @@ fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
     }
 
     style
+}
+
+// TeX math symbols encoding (OMS, as in cmsy10), codes 0-31
+const TEX_SYMBOL_LOW_CODES: [char; 32] = [
+    '\u{2212}', '\u{22C5}', '\u{D7}', '\u{2217}', '\u{F7}', '\u{22C4}', '\u{B1}', '\u{2213}',
+    '\u{2295}', '\u{2296}', '\u{2297}', '\u{2298}', '\u{2299}', '\u{25EF}', '\u{2218}', '\u{2219}',
+    '\u{224D}', '\u{2261}', '\u{2286}', '\u{2287}', '\u{2264}', '\u{2265}', '\u{2AAF}', '\u{2AB0}',
+    '\u{223C}', '\u{2248}', '\u{2282}', '\u{2283}', '\u{226A}', '\u{226B}', '\u{227A}', '\u{227B}',
+];
+
+fn is_tex_symbol_font(dict: &lopdf::Dictionary) -> bool {
+    let Some(name) = dict.get(b"BaseFont").ok().and_then(|o| o.as_name().ok()) else {
+        return false;
+    };
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let bare = name.rsplit('+').next().unwrap_or(&name);
+    ["cmsy", "cmbsy", "txsy", "pxsy", "lmsy"]
+        .iter()
+        .any(|family| bare.starts_with(family))
 }
 
 fn is_math_font_name(bare: &str) -> bool {
@@ -1414,6 +1456,7 @@ mod tests {
                 encoding,
                 widths: HashMap::new(),
                 default_width: 1000.0,
+                declared_encoding: false,
             },
             to_unicode: None,
             style: FontStyle::default(),
@@ -1435,6 +1478,56 @@ mod tests {
     }
 
     #[test]
+    fn a_control_code_a_standard_encoding_leaves_undefined_draws_nothing() {
+        let font = |declared_encoding| Font {
+            kind: FontKind::Simple {
+                encoding: Box::new(winansi_base()),
+                widths: HashMap::new(),
+                default_width: 1000.0,
+                declared_encoding,
+            },
+            to_unicode: None,
+            style: FontStyle::default(),
+            dingbats: false,
+            alphabet: None,
+            symbols: None,
+        };
+        let text = |declared, raw: &[u8]| -> String {
+            font(declared)
+                .glyphs(raw)
+                .into_iter()
+                .map(|(_, g)| g)
+                .collect()
+        };
+
+        assert_eq!(text(true, b"\x00T\x00h\x00i\x00s"), "This");
+        assert_eq!(text(true, b"a\x81b"), "a\u{FFFD}b");
+        assert_eq!(text(false, b"bu\x0Bered"), "bu\u{FFFD}ered");
+    }
+
+    #[test]
+    fn the_low_codes_of_a_tex_symbol_font_are_its_operators() {
+        let doc = Document::with_version("1.5");
+        let text = |base_font: &[u8], raw: &[u8]| -> String {
+            let mut dict = lopdf::Dictionary::new();
+            dict.set("Subtype", Object::Name(b"Type1".to_vec()));
+            dict.set("BaseFont", Object::Name(base_font.to_vec()));
+            build_font(&doc, &dict)
+                .glyphs(raw)
+                .into_iter()
+                .map(|(_, g)| g)
+                .collect()
+        };
+
+        assert_eq!(
+            text(b"QAXFXI+txsy", b"\x00\x02\x0A\x14"),
+            "\u{2212}\u{D7}\u{2297}\u{2264}"
+        );
+        assert_eq!(text(b"ABCDEF+CMSY10", b"\x06"), "\u{B1}");
+        assert_eq!(text(b"ABCDEF+CMR10", b"\x00"), "\u{FFFD}");
+    }
+
+    #[test]
     fn letters_drawn_by_a_math_alphabet_font_are_its_unicode_letters() {
         let mut encoding = Box::new([None; 256]);
         encoding[b'R' as usize] = Some('R');
@@ -1444,6 +1537,7 @@ mod tests {
                 encoding: encoding.clone(),
                 widths: HashMap::new(),
                 default_width: 1000.0,
+                declared_encoding: false,
             },
             to_unicode: None,
             style: FontStyle::default(),

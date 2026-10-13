@@ -1,90 +1,13 @@
 use super::code_fences::remove_empty_code_fence_blocks;
 use super::{
-    collapse_markdown_blank_runs, is_markdown_bullet_list_item, is_markdown_heading_line,
-    is_markdown_table_line, line_has_hard_code_signal_for_reflow,
-    line_looks_like_sparse_prose_spacing, looks_like_heading_line, normalize_heading_markdown,
-    normalize_spaces, normalize_table_cell_spacing, split_leading_bold_heading,
-    strip_markdown_probe_chars, tighten_punctuation_spacing,
+    is_markdown_bullet_list_item, is_markdown_heading_line, is_markdown_table_line,
+    line_has_hard_code_signal_for_reflow, line_looks_like_sparse_prose_spacing, normalize_spaces,
+    normalize_table_cell_spacing, tighten_punctuation_spacing,
 };
 
 pub(crate) fn polish_markdown_for_ai_readability(text: &str) -> String {
     let text = remove_empty_code_fence_blocks(text);
-    let text = promote_inline_bold_title_block(text.as_str());
     repair_non_code_readability_artifacts(text.as_str())
-}
-
-fn promote_inline_bold_title_block(text: &str) -> String {
-    let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
-    let Some(first_index) = lines.iter().position(|line| !line.trim().is_empty()) else {
-        return text.to_string();
-    };
-    if first_index > 2 {
-        return text.to_string();
-    }
-
-    let first = lines[first_index].trim();
-    if first.starts_with('#') {
-        return text.to_string();
-    }
-    let Some((title, rest)) = split_leading_bold_heading(first) else {
-        return text.to_string();
-    };
-    let Some((before, subtitle, after)) = split_first_inline_bold_segment(rest) else {
-        return text.to_string();
-    };
-
-    let title = normalize_heading_markdown(&title);
-    let subtitle = normalize_heading_markdown(&subtitle);
-    let before = before.trim();
-    let after = after.trim();
-    if !looks_like_document_title(title.as_str())
-        || !looks_like_heading_line(subtitle.as_str())
-        || before.split_whitespace().count() < 8
-    {
-        return text.to_string();
-    }
-
-    let mut intro = before.to_string();
-    if !after.is_empty() && after.chars().count() <= 60 {
-        if !intro.ends_with(char::is_whitespace) {
-            intro.push(' ');
-        }
-        intro.push_str(after);
-    }
-    let intro = normalize_spaces(intro.as_str());
-
-    let mut replacement = vec![format!("# {title}"), String::new()];
-    if !intro.is_empty() {
-        replacement.push(intro);
-        replacement.push(String::new());
-    }
-    replacement.push(format!("## {subtitle}"));
-
-    lines.splice(first_index..=first_index, replacement);
-    collapse_markdown_blank_runs(&lines.join("\n"))
-}
-
-fn split_first_inline_bold_segment(line: &str) -> Option<(&str, String, &str)> {
-    let start = line.find("**")?;
-    let after_open = &line[start + 2..];
-    let end = after_open.find("**")?;
-    let title = after_open[..end].trim();
-    if title.is_empty() {
-        return None;
-    }
-    let before = &line[..start];
-    let after = &after_open[end + 2..];
-    Some((before, strip_markdown_probe_chars(title), after))
-}
-
-fn looks_like_document_title(title: &str) -> bool {
-    let words = title.split_whitespace().count();
-    (1..=8).contains(&words)
-        && title.chars().count() <= 80
-        && !matches!(
-            title.chars().last(),
-            Some('.') | Some('!') | Some('?') | Some(';')
-        )
 }
 
 fn repair_non_code_readability_artifacts(text: &str) -> String {

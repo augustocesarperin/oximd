@@ -1331,12 +1331,16 @@ fn lines_beside_drop_cap(spans: &[TextSpanOut], letter: usize, body: f64) -> Vec
     let (first, size) = (&spans[*first], spans[*second].size);
     let top = |span: &TextSpanOut| span.y + span.size * CAP_HEIGHT_EM;
     let level = (top(cap) - top(first)).abs() <= size * DROP_CAP_TOP_TOLERANCE_EM;
+    let raised = top(cap) > top(first)
+        && lines
+            .iter()
+            .any(|&line| (spans[line].y - cap.y).abs() <= size * SAME_BASELINE_EM);
     let goes_on_below = spans.iter().any(|below| {
         (below.size - size).abs() <= size * DROP_CAP_SIZE_TOLERANCE
             && (0.5..=DROP_CAP_MAX_PITCH_EM).contains(&((cap.y - below.y) / size))
             && (cap.x - size..=first.x + size).contains(&below.x)
     });
-    if level && goes_on_below {
+    if (level || raised) && goes_on_below {
         lines
     } else {
         Vec::new()
@@ -1657,6 +1661,7 @@ fn spans_to_blocks(
             a.seq.cmp(&b.seq)
         });
     }
+    let side_titles = take_side_titles(&mut lines, &mut staggered, body);
 
     let mut builder = BlockBuilder {
         page_top,
@@ -1666,6 +1671,12 @@ fn spans_to_blocks(
     };
     push_flow(&mut builder, &lines, &staggered, PAGE_COLUMNS, 0);
     builder.flush();
+    for title in &side_titles {
+        for (y, title_spans) in title {
+            builder.push_line(*y, title_spans);
+        }
+        builder.flush();
+    }
     let flow_blocks = builder.blocks.len();
     for span in spans.iter().filter(|span| in_margin(span)).chain(ornaments) {
         builder.push_line(span.y, &[span]);
@@ -1800,6 +1811,159 @@ const INDEX_ENTRY_INDENT_EM: f64 = 0.5;
 const PARAGRAPH_PITCH_EM: f64 = 1.5;
 const MARGIN_MAX_SHARE: f64 = 0.3;
 const MARGIN_MAX_SIZE_RATIO: f64 = 0.9;
+
+type Row<'s> = (f64, Vec<&'s TextSpanOut>);
+
+fn take_side_titles<'s>(
+    lines: &mut Vec<Row<'s>>,
+    staggered: &mut Vec<Option<f64>>,
+    body: f64,
+) -> Vec<Vec<Row<'s>>> {
+    let mut found: Vec<(usize, Vec<Row<'s>>)> = Vec::new();
+    for at in 0..lines.len() {
+        let Some((split, title_first)) = title_apart(&lines[at].1, body) else {
+            continue;
+        };
+        let (left, right) = lines[at].1.split_at(split);
+        if !clear_beneath(lines, at, if title_first { left } else { right }) {
+            continue;
+        }
+        let (y, line_spans) = &mut lines[at];
+        let right = line_spans.split_off(split);
+        let title = if title_first {
+            std::mem::replace(line_spans, right)
+        } else {
+            right
+        };
+        let on_its_own_baseline = |side_y: f64| {
+            line_spans
+                .iter()
+                .all(|span| (span.y - *y).abs() <= (span.y - side_y).abs())
+        };
+        if staggered[at].is_some_and(on_its_own_baseline) {
+            staggered[at] = None;
+        }
+        found.push((at, vec![(baseline_of(&title, *y), title)]));
+    }
+    for (at, title) in &mut found {
+        let mut above = *at;
+        while above > 0 && continues_title(&lines[above - 1], staggered[above - 1], &title[0]) {
+            above -= 1;
+            title.insert(0, std::mem::take(&mut lines[above]));
+        }
+        let mut below = *at;
+        while below + 1 < lines.len()
+            && continues_title(
+                &lines[below + 1],
+                staggered[below + 1],
+                &title[title.len() - 1],
+            )
+        {
+            below += 1;
+            title.push(std::mem::take(&mut lines[below]));
+        }
+    }
+    let mut titles: Vec<Vec<Row<'s>>> = Vec::new();
+    for (_, title) in found {
+        match titles.last_mut() {
+            Some(last) if continues_title(&title[0], None, &last[last.len() - 1]) => {
+                last.extend(title);
+            }
+            _ => titles.push(title),
+        }
+    }
+    let kept: Vec<bool> = lines.iter().map(|(_, spans)| !spans.is_empty()).collect();
+    let mut keep = kept.iter().copied();
+    lines.retain(|_| keep.next().unwrap_or(true));
+    let mut keep = kept.iter().copied();
+    staggered.retain(|_| keep.next().unwrap_or(true));
+    titles
+}
+
+fn x_extent(spans: &[&TextSpanOut]) -> (f64, f64) {
+    spans
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(left, right), span| {
+            (left.min(span.x), right.max(span_end(span)))
+        })
+}
+
+fn clear_beneath(lines: &[Row], at: usize, title: &[&TextSpanOut]) -> bool {
+    let size = title.iter().map(|span| span.size).fold(0.0, f64::max);
+    let (left, right) = x_extent(title);
+    let base = baseline_of(title, lines[at].0);
+    lines
+        .iter()
+        .filter(|(y, _)| base > *y && base - y <= size * TITLE_CLEAR_BENEATH_EM)
+        .flat_map(|(_, spans)| spans)
+        .all(|span| {
+            span.size >= size * (1.0 - TITLE_SIZE_TOLERANCE)
+                || span_end(span) <= left
+                || span.x >= right
+        })
+}
+
+fn continues_title(row: &Row, staggered: Option<f64>, title: &Row) -> bool {
+    let (y, spans) = row;
+    let size = title.1.iter().map(|span| span.size).fold(0.0, f64::max);
+    let ((left, right), (title_left, title_right)) = (x_extent(spans), x_extent(&title.1));
+    !spans.is_empty()
+        && staggered.is_none()
+        && spans
+            .iter()
+            .all(|span| (span.size - size).abs() <= size * TITLE_SIZE_TOLERANCE)
+        && left < title_right
+        && title_left < right
+        && (y - title.0).abs() <= size * TITLE_LINE_PITCH_EM
+}
+
+const TITLE_SIZE_TOLERANCE: f64 = 0.05;
+const TITLE_LINE_PITCH_EM: f64 = 1.6;
+const TITLE_CLEAR_BENEATH_EM: f64 = 3.0;
+
+fn title_apart(line: &[&TextSpanOut], body: f64) -> Option<(usize, bool)> {
+    if line.iter().any(|span| span.invisible) {
+        return None;
+    }
+    let largest = |part: &[&TextSpanOut]| part.iter().map(|span| span.size).fold(0.0, f64::max);
+    (1..line.len()).find_map(|split| {
+        let (left, right) = line.split_at(split);
+        let reach = left
+            .iter()
+            .map(|span| span_end(span))
+            .fold(f64::MIN, f64::max);
+        let (left_size, right_size) = (largest(left), largest(right));
+        let (large, small) = (left_size.max(right_size), left_size.min(right_size));
+        let (title, text) = if left_size > right_size {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let letters = |part: &[&TextSpanOut]| {
+            part.iter()
+                .flat_map(|span| span.text.chars())
+                .filter(|ch| ch.is_alphabetic())
+                .count()
+        };
+        let unbroken = title
+            .windows(2)
+            .all(|pair| pair[1].x - span_end(pair[0]) < large * TITLE_APART_GAP_EM);
+        (small > 0.0
+            && unbroken
+            && letters(title) >= MIN_TITLE_LETTERS
+            && letters(text) >= MIN_TEXT_LETTERS
+            && large >= body * TITLE_MIN_BODY_RATIO
+            && large >= small * TITLE_APART_SIZE_RATIO
+            && right[0].x - reach >= large * TITLE_APART_GAP_EM)
+            .then_some((split, left_size > right_size))
+    })
+}
+
+const TITLE_APART_SIZE_RATIO: f64 = 2.0;
+const TITLE_MIN_BODY_RATIO: f64 = 1.5;
+const MIN_TITLE_LETTERS: usize = 2;
+const MIN_TEXT_LETTERS: usize = 12;
+const TITLE_APART_GAP_EM: f64 = 1.0;
 
 fn baseline_of(part: &[&TextSpanOut], y: f64) -> f64 {
     part.iter().map(|span| span.y).reduce(f64::max).unwrap_or(y)

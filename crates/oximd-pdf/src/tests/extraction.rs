@@ -442,6 +442,157 @@ fn a_large_opening_letter_belongs_to_the_first_line_beside_it() {
 }
 
 #[test]
+fn a_large_opening_letter_that_rises_above_the_first_line_still_opens_it() {
+    let pages = extract_stream(
+        b"BT /F1 77 Tf 296 670 Td (I) Tj ET \
+          BT /F1 10.5 Tf 339 702 Td (ndia suffers from rules) Tj 0 -16 Td (that keep getting in) Tj 0 -16 Td (the way of business.) Tj -32 -16 Td (The laws and rules have grown since then.) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(text.starts_with("India suffers from rules"), "{text}");
+    assert!(!text.contains("\nI\n"), "{text}");
+}
+
+#[test]
+fn a_large_title_beside_a_column_of_text_is_a_block_of_its_own() {
+    let pages = extract_stream(
+        b"BT /F1 34 Tf 99 700 Td (Executive) Tj 0 -44 Td (Summary) Tj ET \
+          BT /F1 10.5 Tf 307 702 Td (India suffers from rules) Tj 0 -16 Td (that keep getting in) Tj 0 -16 Td (the way of business.) Tj 0 -16 Td (The laws have grown since.) Tj 0 -16 Td (They add uncertainty.) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert!(
+        blocks.iter().any(|block| block == "Executive\nSummary"),
+        "{blocks:?}"
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block.starts_with("India suffers from rules\nthat keep")),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_large_bullet_set_apart_from_its_item_stays_on_its_line() {
+    let pages = extract_stream(
+        b"BT /F1 24 Tf 72 700 Td (\x95) Tj /F1 10 Tf 40 0 Td (Does not this argument imply an elite?) Tj 0 -14 Td (And a horde of implementers below them?) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block.starts_with("\u{2022}") && block.contains("Does not this argument")),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_word_of_an_invisible_ocr_layer_set_large_stays_in_its_line() {
+    let pages = extract_stream(
+        b"BT 3 Tr /F1 26 Tf 72 700 Td (Does) Tj /F1 10 Tf 110 0 Td (not this argument imply an elite?) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+}
+
+#[test]
+fn text_of_body_size_beside_tiny_figure_labels_keeps_its_place() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (Body line one of the paragraph) Tj 0 -12 Td (body line two of the paragraph) Tj 0 -12 Td (body line three ends it here.) Tj ET \
+          BT /F1 4.6 Tf 413 700 Td (LGB GIN) Tj 0 -7 Td (LGB GCN) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert!(
+        blocks[0].starts_with("Body line one of the paragraph"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_large_number_in_the_margin_is_no_title_beside_the_text() {
+    let pages = extract_stream(
+        b"BT /F1 30 Tf 30 700 Td (3) Tj /F1 10 Tf 42 0 Td (Errors are easy to locate when new problems) Tj 0 -12 Td (surface during incremental integration.) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert!(blocks.iter().all(|block| block.trim() != "3"), "{blocks:?}");
+}
+
+#[test]
+fn a_paragraph_beside_a_tiny_margin_number_keeps_its_place_whatever_the_page_holds() {
+    let mut stream = b"BT /F1 1.3 Tf 20 20 Td ".to_vec();
+    stream.extend(
+        std::iter::repeat_n(&b"(tiny hidden print of the page) Tj 0 -1.5 Td "[..], 60).flatten(),
+    );
+    stream.extend_from_slice(b"ET BT /F1 4.3 Tf 134 700 Td (3) Tj /F1 10 Tf 44 0 Td (Errors are easy to locate when new problems) Tj 0 -12 Td (surface during incremental integration.) Tj ET");
+    let pages = extract_stream(&stream);
+    let blocks = block_texts(&pages);
+    let errors = blocks
+        .iter()
+        .position(|block| block.contains("Errors are easy"))
+        .expect("paragraph");
+    assert!(
+        blocks[errors].contains("surface during incremental"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn titles_beside_the_text_keep_their_own_lines_and_stay_apart_from_each_other() {
+    let pages = extract_stream(
+        b"BT /F1 24 Tf 60 700 Td (OUR IMPACT ON) Tj 0 -30 Td (THE GOALS) Tj ET \
+          BT /F1 10 Tf 330 670 Td (Our work in Spain is committed to) Tj 0 -14 Td (an inclusive and global action that) Tj 0 -14 Td (leaves nobody behind at all times.) Tj 0 -14 Td (We fight the causes of hunger here.) Tj 0 -14 Td (We support the women who lead.) Tj 0 -14 Td (We promote work for everybody.) Tj 0 -14 Td (We keep a strict neutrality always.) Tj ET \
+          BT /F1 24 Tf 60 572 Td (WHEREVER WE ACT) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block == "OUR IMPACT ON\nTHE GOALS"),
+        "{blocks:?}"
+    );
+    assert!(
+        blocks.iter().any(|block| block == "WHEREVER WE ACT"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn the_titles_of_two_columns_on_one_row_are_not_taken_for_one_title() {
+    let pages = extract_stream(
+        b"BT /F1 20 Tf 40 700 Td (WHEREVER WE ACT) Tj 290 0 Td (OUR GOALS) Tj /F1 9 Tf 150 0 Td (Page notes for the reader here) Tj ET \
+          BT /F1 9 Tf 40 680 Td (We respect these principles in every country.) Tj 290 0 Td (Our work in Spain is committed to all.) Tj ET \
+          BT /F1 9 Tf 40 668 Td (We keep a strict neutrality at all times.) Tj 290 0 Td (We fight the causes of hunger here.) Tj ET \
+          BT /F1 9 Tf 40 656 Td (We check where every resource goes to.) Tj 290 0 Td (We support the women who lead it.) Tj ET \
+          BT /F1 9 Tf 40 644 Td (We report what we do to everybody.) Tj 290 0 Td (We promote work for everybody else.) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert!(
+        blocks
+            .iter()
+            .all(|block| !(block.contains("WHEREVER WE ACT") && block.contains("OUR GOALS"))),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_title_atop_its_own_column_of_text_stays_with_that_column() {
+    let pages = extract_stream(
+        b"BT /F1 20 Tf 40 700 Td (WHO WE ARE) Tj ET \
+          BT /F1 9 Tf 40 680 Td (We are a humanitarian group that) Tj 0 -12 Td (fights the causes of hunger and) Tj 0 -12 Td (its effects in every country.) Tj 0 -12 Td (Our work does not follow any) Tj 0 -12 Td (political or religious line.) Tj ET \
+          BT /F1 9 Tf 320 702 Td (Our work in Spain is committed to all) Tj 0 -12 Td (the people who need it the most and) Tj 0 -12 Td (leaves nobody behind at any time.) Tj 0 -12 Td (We fight the causes of hunger here) Tj 0 -12 Td (and support the women who lead it.) Tj 0 -12 Td (We promote work for everybody.) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    let title = blocks
+        .iter()
+        .position(|block| block.starts_with("WHO WE ARE"))
+        .expect("title");
+    let text = blocks
+        .iter()
+        .position(|block| block.contains("We are a humanitarian group"))
+        .expect("text");
+    assert!(title < text, "{blocks:?}");
+}
+
+#[test]
 fn a_large_opening_letter_in_one_column_leaves_the_other_column_alone() {
     let pages = extract_stream(
         b"BT /F1 45 Tf 72 652 Td (\x93W) Tj /F1 10 Tf 46 26 Td (E study how programs) Tj 0 -13 Td (read and write files) Tj 0 -13 Td (on every system call) Tj -46 -13 Td (made by a process that runs.) Tj 0 -13 Td (It also explains the buffers.) Tj ET \

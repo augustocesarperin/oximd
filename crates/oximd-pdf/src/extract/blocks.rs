@@ -1,14 +1,17 @@
 use super::*;
+use oximd_core::{Bbox, bbox_union};
 
 pub(super) const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
 pub(super) const SMALL_CAPS_MIN_LETTERS: usize = 4;
 pub(super) const TRACKED_WORD_GAP_EM: f64 = 0.12;
 pub(super) const MIN_LETTER_GAPS: usize = 3;
+pub(super) const WHOLE_WORD_LETTERS: usize = 3;
+pub(super) const MIN_CLOSE_WORD_GAPS: usize = 2;
 #[derive(Clone)]
 pub(super) struct BuiltLine {
     pub(super) record: oximd_core::StructuredLineRecord,
     pub(super) size: f64,
-    pub(super) bbox: (f64, f64, f64, f64),
+    pub(super) bbox: Bbox,
     pub(super) monospace: bool,
     pub(super) element: Option<TaggedElement>,
 }
@@ -46,17 +49,13 @@ fn in_logical_order(
     (text, spans)
 }
 
-pub(super) fn screen_down_bbox(span: &TextSpanOut, page_top: f64) -> (f64, f64, f64, f64) {
+pub(super) fn screen_down_bbox(span: &TextSpanOut, page_top: f64) -> Bbox {
     (
         span.x,
         page_top - (span.y + span.size),
         span.end_x,
         page_top - span.y,
     )
-}
-
-pub(super) fn union_bbox(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
 
 impl BlockBuilder<'_> {
@@ -92,7 +91,9 @@ impl BlockBuilder<'_> {
             return;
         }
         if line_spans.iter().all(|span| span.text.trim().is_empty()) {
-            self.flush();
+            if !self.prev_style.is_some_and(|style| style.monospace) {
+                self.flush();
+            }
             return;
         }
         let style = dominant_line_style(line_spans);
@@ -134,7 +135,17 @@ impl BlockBuilder<'_> {
             .iter()
             .find(|span| !span.text.trim().is_empty())
             .is_some_and(|span| span.text.trim_start().starts_with(is_bullet_glyph));
-        if element_changed || opens_item {
+        let after_epigraph = match self.lines.as_slice() {
+            [.., quote, attribution] => {
+                let next_left = line_spans
+                    .iter()
+                    .map(|span| span.x)
+                    .fold(f64::INFINITY, f64::min);
+                closes_an_epigraph(quote, attribution, next_left)
+            }
+            _ => false,
+        };
+        if element_changed || opens_item || after_epigraph {
             self.flush();
         }
         let Some(prev) = self.prev_y else {
@@ -179,16 +190,17 @@ impl BlockBuilder<'_> {
         &self,
         line_spans: &[&TextSpanOut],
         size: f64,
-    ) -> Option<(oximd_core::StructuredLineRecord, (f64, f64, f64, f64))> {
+    ) -> Option<(oximd_core::StructuredLineRecord, Bbox)> {
         let word_gaps = WordGaps::new(
             size,
+            line_spans.iter().map(|span| span.text.as_str()),
             line_spans
                 .windows(2)
                 .map(|pair| pair[1].x - span_end(pair[0])),
         );
         let mut text = String::new();
         let mut spans: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
-        let mut bbox: Option<(f64, f64, f64, f64)> = None;
+        let mut bbox: Option<Bbox> = None;
         let mut last_end: Option<f64> = None;
         for span in line_spans {
             if let Some(end) = last_end {
@@ -202,7 +214,7 @@ impl BlockBuilder<'_> {
             text.push_str(&span.text);
             last_end = Some(span_end(span));
             let span_bbox = screen_down_bbox(span, self.page_top);
-            bbox = Some(bbox.map_or(span_bbox, |line| union_bbox(line, span_bbox)));
+            bbox = Some(bbox.map_or(span_bbox, |line| bbox_union(line, span_bbox)));
             spans.push(oximd_core::StructuredSpanRecord {
                 text: span.text.clone(),
                 size: span.size,
@@ -281,7 +293,7 @@ impl BlockBuilder<'_> {
     }
 
     pub(super) fn push_block(&mut self, lines: Vec<BuiltLine>) {
-        let Some(bbox) = lines.iter().map(|line| line.bbox).reduce(union_bbox) else {
+        let Some(bbox) = lines.iter().map(|line| line.bbox).reduce(bbox_union) else {
             return;
         };
         let raw_lines: Vec<String> = lines.iter().map(|line| line.record.text.clone()).collect();
@@ -368,6 +380,26 @@ pub(super) fn continues_run_in(
 
 pub(super) const RUN_IN_MIN_WORDS: usize = 4;
 
+fn closes_an_epigraph(quote: &BuiltLine, attribution: &BuiltLine, next_left: f64) -> bool {
+    let opens_with_a_name = attribution
+        .record
+        .text
+        .trim_start()
+        .strip_prefix(['\u{2014}', '\u{2015}'])
+        .is_some_and(|name| name.trim_start().starts_with(char::is_uppercase));
+    let quote_is_italic = quote
+        .record
+        .spans
+        .iter()
+        .filter(|span| !span.text.trim().is_empty())
+        .all(|span| span.italic);
+    opens_with_a_name
+        && quote_is_italic
+        && attribution.bbox.0 - next_left > attribution.size * ATTRIBUTION_INDENT_EM
+}
+
+const ATTRIBUTION_INDENT_EM: f64 = 4.0;
+
 pub(super) fn ends_sentence(text: &str) -> bool {
     trim_closing_marks(text).ends_with(['.', '!', '?', ':'])
 }
@@ -417,19 +449,52 @@ pub(super) fn opens_like_a_list_item(text: &str) -> bool {
     (1..=3).contains(&digits) && text[digits..].starts_with(['.', ')'])
 }
 
+fn draws_word_by_word<'a>(pieces: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut count, mut letters) = (0, 0);
+    for piece in pieces {
+        if piece.contains(char::is_whitespace) {
+            return false;
+        }
+        count += 1;
+        letters += piece.chars().filter(|ch| ch.is_alphabetic()).count();
+    }
+    letters >= count * WHOLE_WORD_LETTERS
+}
+
+fn sets_words_close(size: f64, gaps: &[f64]) -> bool {
+    let mut between_words: Vec<f64> = gaps
+        .iter()
+        .copied()
+        .filter(|&gap| gap >= size * TRACKED_WORD_GAP_EM)
+        .collect();
+    between_words.sort_by(f64::total_cmp);
+    between_words.len() >= MIN_CLOSE_WORD_GAPS
+        && between_words[between_words.len() / 2] < size * WORD_GAP_EM
+}
+
 pub(crate) struct WordGaps {
     pub(super) size: f64,
     pub(super) letter_gap: Option<f64>,
 }
 
 impl WordGaps {
-    pub(crate) fn new(size: f64, gaps: impl IntoIterator<Item = f64>) -> Self {
+    pub(crate) fn new<'a>(
+        size: f64,
+        pieces: impl IntoIterator<Item = &'a str>,
+        gaps: impl IntoIterator<Item = f64>,
+    ) -> Self {
+        let gaps: Vec<f64> = gaps.into_iter().collect();
         let mut tight: Vec<f64> = gaps
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|gap| gap.abs() < size * MIN_WORD_GAP_EM)
             .collect();
         tight.sort_by(f64::total_cmp);
-        let letter_gap = (tight.len() >= MIN_LETTER_GAPS).then(|| tight[tight.len() / 2]);
+        let letter_gap = if tight.len() >= MIN_LETTER_GAPS {
+            Some(tight[tight.len() / 2])
+        } else {
+            (sets_words_close(size, &gaps) && draws_word_by_word(pieces)).then_some(0.0)
+        };
         Self { size, letter_gap }
     }
 

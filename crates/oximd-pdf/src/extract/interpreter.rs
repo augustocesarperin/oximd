@@ -14,6 +14,9 @@ pub(crate) fn clean_glyph_text(glyphs: &mut [(u32, String)]) {
         if !text.is_empty() && text.chars().all(is_stray_control) {
             text.clear();
         }
+        if text.contains(['\n', '\r']) {
+            *text = text.replace(['\n', '\r'], " ");
+        }
         if text.contains('\u{2011}') {
             *text = text.replace('\u{2011}', "-");
         }
@@ -106,6 +109,7 @@ pub(super) fn accented(letter: char, mark: char) -> String {
 
 pub(super) struct Interpreter<'a> {
     pub(super) doc: &'a Document,
+    pub(super) font_cache: &'a FontCache,
     pub(super) resources: Option<&'a lopdf::Dictionary>,
     pub(super) fonts: FontMaps,
     pub(super) font_name: Option<String>,
@@ -157,11 +161,12 @@ pub(super) struct MarkedContent {
 }
 
 impl<'a> Interpreter<'a> {
-    pub(super) fn new(doc: &'a Document, page_id: ObjectId) -> Self {
+    pub(super) fn new(doc: &'a Document, page_id: ObjectId, font_cache: &'a FontCache) -> Self {
         Self {
             doc,
+            font_cache,
             resources: page_resources(doc, page_id),
-            fonts: FontMaps::from_page(doc, page_id),
+            fonts: FontMaps::from_page(doc, page_id, font_cache),
             font_name: None,
             in_text: false,
             text_matrix: IDENTITY,
@@ -440,7 +445,7 @@ impl<'a> Interpreter<'a> {
                         without_textless_marks(&text)
                             .chars()
                             .map(|ch| {
-                                if ch.is_whitespace() && !ch.is_control() {
+                                if ch.is_whitespace() && ch != '\t' {
                                     ' '
                                 } else {
                                     ch
@@ -594,6 +599,7 @@ impl<'a> Interpreter<'a> {
             italic: style.italic || self.text_is_slanted(),
             monospace: self.sets_monospace(font),
             math: style.math,
+            family: style.family,
             invisible: self.draws_invisibly(),
             mcid: self.current_mcid(),
             seq,
@@ -644,7 +650,8 @@ impl<'a> Interpreter<'a> {
             let width = self.fonts.advance_units(font, *code) / 1000.0 * self.font_size;
             let spacing = self.glyph_spacing(font, *code);
             if glyph == " " {
-                if width + spacing > MIN_WORD_GAP_EM * em
+                let narrowest = (MIN_WORD_GAP_EM * em).min(width * MIN_DRAWN_SPACE_SHARE);
+                if width + spacing > narrowest
                     && (spaces_are_columns || !layout.text.ends_with(' '))
                 {
                     layout.text.push(' ');
@@ -732,7 +739,7 @@ impl<'a> Interpreter<'a> {
             .map(|resources| {
                 std::mem::replace(
                     &mut self.fonts,
-                    FontMaps::from_resources(self.doc, resources),
+                    FontMaps::from_resources(self.doc, resources, self.font_cache),
                 )
             });
         self.resources = form_resources.or(page_resources);

@@ -1,3 +1,12 @@
+pub const DEFAULT_BODY_SIZE: f64 = 11.0;
+
+pub fn body_size_at(page_body_sizes: &[f64], page_index: usize) -> f64 {
+    page_body_sizes
+        .get(page_index)
+        .copied()
+        .unwrap_or(DEFAULT_BODY_SIZE)
+}
+
 pub fn median(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     let mut values: Vec<f64> = values.into_iter().collect();
     values.sort_by(f64::total_cmp);

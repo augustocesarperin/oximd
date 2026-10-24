@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use oximd_core::{
-    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, trim_closing_marks,
+    Bbox, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    trim_closing_marks,
 };
 
 const MAX_ORDINAL_DIGITS: usize = 2;
@@ -147,16 +148,19 @@ fn sits_right_below(above: &StructuredLineRecord, line: &StructuredLineRecord, s
         && below.1 - above.3 <= size * MAX_GAP_EM
 }
 
-fn line_box(line: &StructuredLineRecord) -> Option<(f64, f64, f64, f64)> {
-    line.spans.iter().filter_map(|span| span.bbox).reduce(union)
-}
-
-fn union(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+fn line_box(line: &StructuredLineRecord) -> Option<Bbox> {
+    line.spans
+        .iter()
+        .filter_map(|span| span.bbox)
+        .reduce(bbox_union)
 }
 
 fn push_line(block: &mut StructuredBlockRecord, line: StructuredLineRecord, size: f64) {
-    block.bbox = block.bbox.into_iter().chain(line_box(&line)).reduce(union);
+    block.bbox = block
+        .bbox
+        .into_iter()
+        .chain(line_box(&line))
+        .reduce(bbox_union);
     block.raw_lines.push(line.text.clone());
     block.line_sizes.push(size);
     block.lines.push(line);
@@ -177,7 +181,11 @@ fn join_to_last_line(block: &mut StructuredBlockRecord, line: StructuredLineReco
             span.text.push(' ');
         }
     }
-    block.bbox = block.bbox.into_iter().chain(line_box(&line)).reduce(union);
+    block.bbox = block
+        .bbox
+        .into_iter()
+        .chain(line_box(&line))
+        .reduce(bbox_union);
     last.text.push_str(&line.text);
     last.spans.extend(line.spans);
     raw.clone_from(&last.text);

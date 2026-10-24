@@ -1,26 +1,61 @@
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
-use lopdf::{Document, Object, ObjectId};
-
-use crate::standard_fonts::{StandardMetrics, standard_metrics};
-use crate::symbol_fonts::SymbolFont;
-
 mod cmap;
 mod encodings;
 mod metrics;
 
-pub(crate) use encodings::decode_pdf_text_string;
-pub use metrics::is_monospace_font_name;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use lopdf::{Document, Object, ObjectId};
+use rustc_hash::FxHashMap;
+
+use crate::standard_fonts::{StandardMetrics, standard_metrics};
+use crate::symbol_fonts::SymbolFont;
 use cmap::*;
 use encodings::*;
 use metrics::*;
 
+pub(crate) use encodings::decode_pdf_text_string;
+pub use metrics::is_monospace_font_name;
+
 const FALLBACK_WIDTH: f64 = 500.0;
 
 pub struct FontMaps {
-    fonts: HashMap<String, Font>,
+    fonts: FxHashMap<String, Arc<Font>>,
+}
+
+#[derive(Default)]
+pub(crate) struct FontCache {
+    fonts: Mutex<FxHashMap<ObjectId, Arc<Font>>>,
+    code_family: Option<u64>,
+}
+
+impl FontCache {
+    pub(crate) fn with_code_family(family: u64) -> Self {
+        Self {
+            code_family: Some(family),
+            ..Self::default()
+        }
+    }
+
+    fn build(&self, doc: &Document, dict: &lopdf::Dictionary) -> Arc<Font> {
+        let mut font = build_font(doc, dict);
+        font.style.monospace |= self.code_family == Some(font.style.family);
+        Arc::new(font)
+    }
+
+    fn font(&self, doc: &Document, id: ObjectId) -> Option<Arc<Font>> {
+        if let Some(font) = self
+            .fonts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+        {
+            return Some(Arc::clone(font));
+        }
+        let dict = doc.get_object(id).ok().and_then(|o| o.as_dict().ok())?;
+        let font = self.build(doc, dict);
+        let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(Arc::clone(fonts.entry(id).or_insert(font)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -29,6 +64,7 @@ pub struct FontStyle {
     pub italic: bool,
     pub monospace: bool,
     pub math: bool,
+    pub family: u64,
 }
 
 struct Font {
@@ -45,36 +81,47 @@ const FIRST_PRINTABLE_CODE: u32 = 0x20;
 enum FontKind {
     Simple {
         encoding: Box<[Option<char>; 256]>,
-        widths: HashMap<u32, f64>,
+        widths: FxHashMap<u32, f64>,
         default_width: f64,
         declared_encoding: bool,
     },
     Composite {
-        widths: HashMap<u32, f64>,
+        widths: FxHashMap<u32, f64>,
         default_width: f64,
         bytes_per_code: usize,
     },
 }
 
 impl FontMaps {
-    pub fn from_page(doc: &Document, page_id: ObjectId) -> FontMaps {
-        Self::from_font_dict(doc, page_font_dict(doc, page_id))
+    pub(crate) fn from_page(doc: &Document, page_id: ObjectId, cache: &FontCache) -> FontMaps {
+        Self::from_font_dict(doc, page_font_dict(doc, page_id), cache)
     }
 
-    pub(crate) fn from_resources(doc: &Document, resources: &lopdf::Dictionary) -> FontMaps {
+    pub(crate) fn from_resources(
+        doc: &Document,
+        resources: &lopdf::Dictionary,
+        cache: &FontCache,
+    ) -> FontMaps {
         let font_dict = resources
             .get(b"Font")
             .ok()
             .and_then(|o| resolve_dict(doc, o));
-        Self::from_font_dict(doc, font_dict)
+        Self::from_font_dict(doc, font_dict, cache)
     }
 
-    fn from_font_dict(doc: &Document, font_dict: Option<&lopdf::Dictionary>) -> FontMaps {
+    fn from_font_dict(
+        doc: &Document,
+        font_dict: Option<&lopdf::Dictionary>,
+        cache: &FontCache,
+    ) -> FontMaps {
         let fonts = font_dict
             .into_iter()
             .flat_map(|dict| dict.iter())
             .filter_map(|(name, value)| {
-                let font = build_font(doc, resolve_dict(doc, value)?);
+                let font = match value {
+                    Object::Reference(id) => cache.font(doc, *id)?,
+                    _ => cache.build(doc, resolve_dict(doc, value)?),
+                };
                 Some((String::from_utf8_lossy(name).into_owned(), font))
             })
             .collect();
@@ -328,7 +375,7 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         fill_missing_simple_widths(dict, &encoding, &mut widths, &mut default_width);
     }
     let mut style = detect_style(doc, dict);
-    let letter_widths: HashMap<u32, f64> = widths
+    let letter_widths: FxHashMap<u32, f64> = widths
         .iter()
         .filter(|(code, _)| {
             let glyph = match &to_unicode {
@@ -373,7 +420,7 @@ fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<
             let (w, dw) = composite_widths(doc, cid);
             (w, dw, detect_style(doc, cid))
         }
-        None => (HashMap::new(), 1000.0, FontStyle::default()),
+        None => (FxHashMap::default(), 1000.0, FontStyle::default()),
     };
 
     Font {
@@ -572,7 +619,7 @@ mod tests {
     fn unnamed_dingbats_become_bullets_and_unnamed_text_stays_flagged() {
         let font = |dingbats| Font {
             kind: FontKind::Composite {
-                widths: HashMap::new(),
+                widths: FxHashMap::default(),
                 default_width: 1000.0,
                 bytes_per_code: 2,
             },
@@ -605,7 +652,7 @@ mod tests {
     fn symbol_font_codes_mapped_to_private_use_read_as_what_the_font_draws() {
         let font = |symbols, dingbats| Font {
             kind: FontKind::Composite {
-                widths: HashMap::new(),
+                widths: FxHashMap::default(),
                 default_width: 1000.0,
                 bytes_per_code: 2,
             },
@@ -643,7 +690,7 @@ mod tests {
         let font = |symbols, dingbats, encoding: Box<[Option<char>; 256]>| Font {
             kind: FontKind::Simple {
                 encoding,
-                widths: HashMap::new(),
+                widths: FxHashMap::default(),
                 default_width: 1000.0,
                 declared_encoding: false,
             },
@@ -671,7 +718,7 @@ mod tests {
         let font = |declared_encoding| Font {
             kind: FontKind::Simple {
                 encoding: Box::new(winansi_base()),
-                widths: HashMap::new(),
+                widths: FxHashMap::default(),
                 default_width: 1000.0,
                 declared_encoding,
             },
@@ -724,7 +771,7 @@ mod tests {
         let font = |alphabet| Font {
             kind: FontKind::Simple {
                 encoding: encoding.clone(),
-                widths: HashMap::new(),
+                widths: FxHashMap::default(),
                 default_width: 1000.0,
                 declared_encoding: false,
             },

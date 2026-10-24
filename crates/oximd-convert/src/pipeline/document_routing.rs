@@ -1,4 +1,4 @@
-use super::structured_output::{MaterializedRoles, classify_pages};
+use super::structured_output::{HeadingRules, MaterializedRoles, classify_pages};
 use super::*;
 use oximd_core::{
     is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
@@ -74,9 +74,7 @@ pub(super) fn block_looks_like_code_for_routing(block: &StructuredBlockRecord) -
 pub(super) fn classify_document_routing_records(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
+    headings: HeadingRules,
 ) -> DocumentRoutingProfileOut {
     if pages.is_empty() {
         return DocumentRoutingProfileOut {
@@ -90,14 +88,8 @@ pub(super) fn classify_document_routing_records(
         };
     }
 
-    let (all_page_semantics, page_contexts) = classify_pages(
-        pages,
-        page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
-        MaterializedRoles::Skip,
-    );
+    let (all_page_semantics, page_contexts) =
+        classify_pages(pages, page_body_sizes, headings, MaterializedRoles::Skip);
 
     let early_page_limit = pages.len().min(12);
     let late_page_start = pages.len().saturating_sub(8).max(early_page_limit);

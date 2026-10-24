@@ -78,7 +78,7 @@ pub(in crate::pipeline) fn rebuild_plain_block_text(
     block: &StructuredBlockRecord,
     text: String,
 ) -> StructuredBlockRecord {
-    let size = block.line_sizes.first().copied().unwrap_or(10.0);
+    let size = block.line_sizes.first().copied().unwrap_or(TABLE_TEXT_SIZE);
     let lines: Vec<String> = text
         .lines()
         .map(squeeze_spaces)

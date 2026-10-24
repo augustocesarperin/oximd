@@ -16,6 +16,9 @@ fuzz_target!(|data: &[u8]| {
             if let Some(error) = page.signals.extraction_error {
                 assert!(!error.contains("panicked"), "{error}");
             }
+            for block in &page.blocks {
+                assert!(block.lines_in_step(), "{block:?}");
+            }
         }
     }
 });

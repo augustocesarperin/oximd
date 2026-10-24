@@ -1,7 +1,14 @@
+use std::hash::{Hash, Hasher};
+
+use rustc_hash::FxHasher;
+
 use super::*;
 
-pub(super) fn simple_widths(doc: &Document, dict: &lopdf::Dictionary) -> (HashMap<u32, f64>, f64) {
-    let mut widths = HashMap::new();
+pub(super) fn simple_widths(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+) -> (FxHashMap<u32, f64>, f64) {
+    let mut widths = FxHashMap::default();
     let first = dict
         .get(b"FirstChar")
         .ok()
@@ -51,7 +58,7 @@ pub(super) fn standard_font_metrics(dict: &lopdf::Dictionary) -> Option<&'static
 pub(super) fn fill_missing_simple_widths(
     dict: &lopdf::Dictionary,
     encoding: &[Option<char>; 256],
-    widths: &mut HashMap<u32, f64>,
+    widths: &mut FxHashMap<u32, f64>,
     default_width: &mut f64,
 ) {
     let metrics = standard_font_metrics(dict);
@@ -70,8 +77,8 @@ pub(super) fn fill_missing_simple_widths(
 pub(super) fn composite_widths(
     doc: &Document,
     cid: &lopdf::Dictionary,
-) -> (HashMap<u32, f64>, f64) {
-    let mut widths = HashMap::new();
+) -> (FxHashMap<u32, f64>, f64) {
+    let mut widths = FxHashMap::default();
     let default = cid.get(b"DW").ok().and_then(as_f64).unwrap_or(1000.0);
     if let Some(w) = cid.get(b"W").ok().and_then(|o| resolve_array(doc, o)) {
         let mut i = 0;
@@ -151,7 +158,7 @@ pub(super) const MIN_GLYPHS_FOR_PITCH_CHECK: usize = 12;
 pub(super) fn declares_wider_glyphs(
     doc: &Document,
     dict: &lopdf::Dictionary,
-    widths: &HashMap<u32, f64>,
+    widths: &FxHashMap<u32, f64>,
 ) -> bool {
     let Some(pitch) = widths.values().copied().find(|&width| width > 0.0) else {
         return false;
@@ -164,7 +171,7 @@ pub(super) fn declares_wider_glyphs(
 
 pub(super) const WIDE_GLYPH_RATIO: f64 = 1.8;
 
-pub(super) fn has_uniform_widths(widths: &HashMap<u32, f64>) -> bool {
+pub(super) fn has_uniform_widths(widths: &FxHashMap<u32, f64>) -> bool {
     let mut drawn = widths.values().copied().filter(|&width| width > 0.0);
     let Some(first) = drawn.next() else {
         return false;
@@ -198,6 +205,7 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
             style.monospace = true;
         }
         style.math = is_math_font_name(&bare);
+        style.family = family_of(&bare);
     }
 
     if let Some(fd) = font_descriptor(doc, dict) {
@@ -213,6 +221,13 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
     }
 
     style
+}
+
+fn family_of(bare: &str) -> u64 {
+    let family = bare.split(['-', ',']).next().unwrap_or(bare);
+    let mut hasher = FxHasher::default();
+    family.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(super) fn is_math_font_name(bare: &str) -> bool {

@@ -28,6 +28,9 @@ git diff --check
   geometry, typography), not with word lists or patches for one file.
 - **Show the effect.** A change that alters output is checked on a set of real documents: what
   changed, and that nothing got worse. A refactor leaves every output byte for byte the same.
+  The `characterization` test holds what the PDFs in `fixtures/` convert to today, in
+  `fixtures/expected/`; when a change to that output is intended, run it with `OXIMD_BLESS=1`
+  and commit the diff of `fixtures/expected/` with the change.
 - **Inputs come from strangers.** No panics on malformed files, no slicing a `str` at a byte
   offset that may not be a character boundary, and an optional step such as table detection never
   costs a page its text.
@@ -37,8 +40,9 @@ git diff --check
 ## Style
 
 - Idiomatic Rust: names that explain themselves, small functions, no dead code.
-- No comments in code, except a citation of the PDF specification (ISO 32000) or a label in a
-  data table. If code needs a comment, rename or split it.
+- No `//` comments in code, except a citation of the PDF specification (ISO 32000) or a label in
+  a data table; a short `///` line may say what an item is for. If code needs a comment, rename
+  or split it.
 - No Python or other scripting files in the tree.
 
 ## License

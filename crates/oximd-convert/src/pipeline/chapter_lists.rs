@@ -1,5 +1,6 @@
 use oximd_core::{
-    Division, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, opening_division,
+    Division, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    opening_division,
 };
 
 const MIN_CHAPTERS: usize = 3;
@@ -117,10 +118,7 @@ fn list_of(blocks: Vec<StructuredBlockRecord>) -> StructuredBlockRecord {
     let mut list = StructuredBlockRecord::default();
     for block in blocks {
         let starts_an_entry = names_a_chapter(&block);
-        list.bbox = match (list.bbox, block.bbox) {
-            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
-            (a, b) => a.or(b),
-        };
+        list.bbox = list.bbox.into_iter().chain(block.bbox).reduce(bbox_union);
         for (mut line, size) in block.lines.into_iter().zip(block.line_sizes) {
             if starts_an_entry {
                 line.text.insert_str(0, "- ");

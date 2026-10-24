@@ -9,7 +9,7 @@ use image::{ColorType, ImageFormat, write_buffer_with_format};
 use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string};
 use oximd_cache::file_hash_prefix_from_path;
 use oximd_core::{
-    DocumentInfo, Error, PageRoutingKindOut, PageRoutingProfileOut, PageSignals, PdfAnalysis,
+    Bbox, DocumentInfo, Error, PageRoutingKindOut, PageRoutingProfileOut, PageSignals, PdfAnalysis,
     StructuredBlockRecord,
 };
 use oximd_pdf::PageExtractSignals;
@@ -284,13 +284,13 @@ pub fn detect_encoding_issues(text: &str) -> bool {
 }
 
 pub struct ExportedImage {
-    pub bbox: (f64, f64, f64, f64),
+    pub bbox: Bbox,
     pub path: String,
 }
 
 pub struct ImageForOcr {
     pub page: usize,
-    pub bbox: (f64, f64, f64, f64),
+    pub bbox: Bbox,
     pub path: PathBuf,
     pub pixels: (u32, u32),
 }

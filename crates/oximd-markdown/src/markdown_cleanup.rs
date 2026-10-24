@@ -508,6 +508,9 @@ pub fn join_paragraph_continuation(
     if let Some(merged) = merge_split_word_across_markdown_break(previous, current, vocabulary) {
         return Some(merged);
     }
+    if let Some(merged) = merge_hyphenated_word_across_break(previous, current, vocabulary) {
+        return Some(merged);
+    }
 
     let first = current.chars().next();
     let caseless =
@@ -590,6 +593,26 @@ fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
             || line.contains('`')
             || line.starts_with(')')
             || line.starts_with('}'))
+}
+
+fn merge_hyphenated_word_across_break(
+    previous: &str,
+    current: &str,
+    vocabulary: &HashSet<String>,
+) -> Option<String> {
+    let before_hyphen = previous.strip_suffix(['-', '\u{2010}', '\u{AD}'])?;
+    let head = before_hyphen
+        .rsplit(|ch: char| !ch.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default();
+    let tail: String = current
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
+    let joins = head.len() >= 2
+        && tail.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && vocabulary.contains(&format!("{head}{tail}").to_ascii_lowercase());
+    joins.then(|| normalize_spaces(&format!("{before_hyphen}{current}")))
 }
 
 fn merge_split_word_across_markdown_break(

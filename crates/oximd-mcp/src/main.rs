@@ -395,9 +395,6 @@ fn conversion_options(args: &Value) -> Result<Options, RpcError> {
         string_arg(args, "ocr_backend"),
         None,
         None,
-        false,
-        false,
-        false,
     )
     .map_err(|message| RpcError::new(RpcError::INVALID_PARAMS, message))?;
     options.ocr_language = string_arg(args, "ocr_lang")

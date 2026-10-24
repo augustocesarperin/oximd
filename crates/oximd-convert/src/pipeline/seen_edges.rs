@@ -1,13 +1,11 @@
 use std::sync::OnceLock;
 
-use oximd_core::{PageSignals, StructuredBlockRecord};
+use oximd_core::{Bbox, PageSignals, StructuredBlockRecord};
 use oximd_document::PageImages;
 use oximd_ocr::{Region, RegionFinder, RegionKind};
 use oximd_pdf::{PAGE_EDGE_ROLE, page_body_size, reads_as_a_sentence};
 
 use crate::extraction::ocr::on_threads;
-
-type Bbox = (f64, f64, f64, f64);
 
 const IMAGE_SIDE: f32 = 960.0;
 const MIN_EDGE_SCORE: f32 = 0.4;

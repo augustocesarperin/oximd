@@ -1,5 +1,7 @@
 use super::*;
-use oximd_core::{Division, opening_division, opens_a_caption, weighted_median};
+use oximd_core::{
+    Bbox, Division, body_size_at, opening_division, opens_a_caption, weighted_median,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pipeline) struct HeadingStyleSignature {
@@ -684,7 +686,7 @@ pub(in crate::pipeline) fn collect_repeated_heading_style_counts(
         if context.probable_toc || context.probable_front_matter {
             continue;
         }
-        let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
+        let page_body_size = body_size_at(page_body_sizes, page_index);
         for (block, semantics) in page.iter().zip(page_semantics.iter()) {
             if semantics.kind != BlockKind::Heading {
                 continue;
@@ -1284,7 +1286,7 @@ const MAX_PAGES_WITHOUT_REPEATS: usize = 4;
 const EDGE_BAND_SHARE: f64 = 0.08;
 
 fn page_edges(page: &[StructuredBlockRecord]) -> Option<(f64, f64, f64)> {
-    let boxes: Vec<(f64, f64, f64, f64)> = page.iter().filter_map(|block| block.bbox).collect();
+    let boxes: Vec<Bbox> = page.iter().filter_map(|block| block.bbox).collect();
     let top = boxes
         .iter()
         .map(|bbox| bbox.1)

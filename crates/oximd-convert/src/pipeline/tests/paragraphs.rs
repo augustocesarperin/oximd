@@ -409,3 +409,59 @@ fn ai_structure_long_list_items_are_not_demoted_to_paragraphs() {
         assert_eq!(semantics.kind, BlockKind::List, "{text}");
     }
 }
+
+fn generated_texts(alphabet: &[char], count: usize, max_len: u64) -> Vec<String> {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    (0..count)
+        .map(|_| {
+            let len = next() % (max_len + 1);
+            (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect()
+        })
+        .collect()
+}
+
+fn squeeze_char_by_char(text: &str) -> String {
+    let mut squeezed = String::new();
+    let mut last_was_space = false;
+    for ch in text.trim().chars() {
+        let replaced: Vec<char> = match oximd_core::control_char_text(ch) {
+            Some(replacement) => replacement.chars().collect(),
+            None => vec![ch],
+        };
+        for ch in replaced {
+            if ch.is_whitespace() {
+                if !last_was_space {
+                    squeezed.push(' ');
+                }
+                last_was_space = true;
+            } else {
+                squeezed.push(ch);
+                last_was_space = false;
+            }
+        }
+    }
+    squeezed.trim().to_string()
+}
+
+#[test]
+fn squeeze_spaces_agrees_with_a_char_by_char_squeeze() {
+    let alphabet = [
+        ' ', ' ', 'a', 'Z', '7', '.', '\t', '\n', '\r', '\u{0B}', '\u{0C}', '\u{1F}', '\u{7F}',
+        '\u{85}', '\u{96}', '\u{97}', '\u{A0}', 'é', '\u{2003}', '\u{2028}',
+    ];
+    for text in generated_texts(&alphabet, 20_000, 24) {
+        assert_eq!(
+            squeeze_spaces(&text),
+            squeeze_char_by_char(&text),
+            "{text:?}"
+        );
+    }
+}

@@ -15,9 +15,10 @@ use crate::content_stream;
 use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
 use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
 use crate::structure::{TagRole, TaggedContent, TaggedElement, mcid_reading_order};
-use crate::unicode::{FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
+use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
 
 mod blocks;
+mod code_font;
 mod columns;
 mod flow;
 mod interpreter;
@@ -48,6 +49,7 @@ const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
 const MIN_OUTLINED_TEXT_CURVES: usize = 3000;
 const WORD_GAP_EM: f64 = 0.2;
 const MIN_WORD_GAP_EM: f64 = 0.08;
+const MIN_DRAWN_SPACE_SHARE: f64 = 0.3;
 pub struct ExtractedPage {
     pub blocks: Vec<oximd_core::StructuredBlockRecord>,
     pub signals: PageSignals,
@@ -109,20 +111,44 @@ pub fn extract_document(
     let doc = crate::open_document(input_pdf, pdf_password)?;
     let page_ids: Vec<ObjectId> = doc.get_pages().into_values().take(limit).collect();
     let mcid_order = mcid_reading_order(&doc);
-    let extract = |page_id: &ObjectId| {
-        let order = mcid_order.as_ref().and_then(|order| order.get(page_id));
-        isolated(|| extract_page(&doc, *page_id, order)).unwrap_or_else(ExtractedPage::failed)
+    let read_pages = |font_cache: &FontCache| -> Vec<ExtractedPage> {
+        let extract = |page_id: &ObjectId| {
+            let order = mcid_order.as_ref().and_then(|order| order.get(page_id));
+            isolated(|| extract_page(&doc, *page_id, order, font_cache))
+                .unwrap_or_else(ExtractedPage::failed)
+        };
+        if page_ids.len() < PARALLEL_EXTRACT_MIN_PAGES {
+            page_ids.iter().map(extract).collect()
+        } else {
+            page_ids.par_iter().map(extract).collect()
+        }
     };
-    let pages = if page_ids.len() < PARALLEL_EXTRACT_MIN_PAGES {
-        page_ids.iter().map(extract).collect()
-    } else {
-        page_ids.par_iter().map(extract).collect()
-    };
+    let mut pages = read_pages(&FontCache::default());
+    if code_font::shows_code_in_no_code_font(&pages) {
+        if let Some(family) = learn_code_family(&doc, &page_ids) {
+            pages = read_pages(&FontCache::with_code_family(family));
+        }
+    }
     Ok(ExtractedDocument {
         pages,
         outline: isolated(|| Ok(extract_outline_from_document(&doc))).unwrap_or_default(),
         struct_tree_used: mcid_order.is_some(),
     })
+}
+
+fn learn_code_family(doc: &Document, page_ids: &[ObjectId]) -> Option<u64> {
+    let font_cache = FontCache::default();
+    let families = page_ids
+        .par_iter()
+        .filter_map(|page_id| {
+            isolated(|| {
+                let (interpreter, _) = interpret_page(doc, *page_id, IDENTITY, &font_cache)?;
+                Ok(code_font::font_use(&interpreter.spans))
+            })
+            .ok()
+        })
+        .reduce(code_font::FontUse::default, code_font::add_font_use);
+    code_font::code_family(&families)
 }
 
 pub fn probe_page_signals(
@@ -197,14 +223,15 @@ fn extract_page(
     doc: &Document,
     page_id: ObjectId,
     mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
+    font_cache: &FontCache,
 ) -> Result<ExtractedPage, String> {
-    let (mut interpreter, _) = interpret_page(doc, page_id, IDENTITY)?;
+    let (mut interpreter, _) = interpret_page(doc, page_id, IDENTITY, font_cache)?;
     let mut page_rect = page_box(doc, page_id);
     if let Some((turn, turned_rect)) = page_rect
         .zip(sideways_direction(&interpreter.spans))
         .map(|(rect, direction)| level_page(rect, direction))
     {
-        (interpreter, _) = interpret_page(doc, page_id, turn)?;
+        (interpreter, _) = interpret_page(doc, page_id, turn, font_cache)?;
         page_rect = Some(turned_rect);
     }
     if let Some([x0, y0, x1, y1]) = page_rect {
@@ -384,7 +411,8 @@ pub(crate) fn measure_page_signals(
     doc: &Document,
     page_id: ObjectId,
 ) -> Result<PageExtractSignals, String> {
-    let (interpreter, inline_images) = interpret_page(doc, page_id, IDENTITY)?;
+    let font_cache = FontCache::default();
+    let (interpreter, inline_images) = interpret_page(doc, page_id, IDENTITY, &font_cache)?;
     let images = image_signals(&interpreter, doc, page_id);
     let (text_chars, replacement_chars) = interpreter
         .spans
@@ -407,14 +435,15 @@ pub(crate) fn measure_page_signals(
     })
 }
 
-fn interpret_page(
-    doc: &Document,
+fn interpret_page<'a>(
+    doc: &'a Document,
     page_id: ObjectId,
     ctm: [f64; 6],
-) -> Result<(Interpreter<'_>, usize), String> {
+    font_cache: &'a FontCache,
+) -> Result<(Interpreter<'a>, usize), String> {
     let content_data = crate::stream::page_content(doc, page_id);
     let page = content_stream::decode(&content_data)?;
-    let mut interpreter = Interpreter::new(doc, page_id);
+    let mut interpreter = Interpreter::new(doc, page_id, font_cache);
     interpreter.ctm = ctm;
     for op in &page.operations {
         let _ = interpreter.handle(op);
@@ -443,6 +472,7 @@ struct TextSpanOut {
     italic: bool,
     monospace: bool,
     math: bool,
+    family: u64,
     invisible: bool,
     mcid: Option<u32>,
     seq: usize,
@@ -460,7 +490,17 @@ fn span_end(span: &TextSpanOut) -> f64 {
 }
 
 fn visible_chars(span: &TextSpanOut) -> usize {
-    span.text.chars().filter(|ch| !ch.is_whitespace()).count()
+    count_visible(&span.text)
+}
+
+fn count_visible(text: &str) -> usize {
+    if text.is_ascii() {
+        return text
+            .bytes()
+            .filter(|byte| !matches!(byte, b'\t'..=b'\r' | b' '))
+            .count();
+    }
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
 
 fn compare_f64_asc(a: f64, b: f64) -> std::cmp::Ordering {
@@ -476,5 +516,40 @@ fn as_f64(obj: &Object) -> Result<f64, String> {
         Object::Integer(v) => Ok(*v as f64),
         Object::Real(v) => Ok(*v),
         _ => Err("not a number".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_visible;
+
+    fn generated_texts(alphabet: &[char], count: usize, max_len: u64) -> Vec<String> {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..count)
+            .map(|_| {
+                let len = next() % (max_len + 1);
+                (0..len)
+                    .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn counting_ascii_by_bytes_agrees_with_counting_chars() {
+        let alphabet = [
+            ' ', 'a', '.', '\t', '\n', '\r', '\u{0B}', '\u{0C}', '\u{1C}', '\u{1F}', '\u{7F}',
+            '\u{85}', '\u{A0}', 'é', '\u{2003}',
+        ];
+        for text in generated_texts(&alphabet, 20_000, 16) {
+            let by_chars = text.chars().filter(|ch| !ch.is_whitespace()).count();
+            assert_eq!(count_visible(&text), by_chars, "{text:?}");
+        }
     }
 }

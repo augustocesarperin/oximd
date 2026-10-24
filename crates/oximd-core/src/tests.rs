@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn mode_aliases_choose_the_same_defaults() {
-    let options = |mode| build_options(Some(mode), None, None, None, None, false, false, false);
+    let options = |mode| build_options(Some(mode), None, None, None, None);
     assert_eq!(options(" AI "), options("clean"));
     assert_eq!(options("default"), options("standard"));
     assert_eq!(options(""), options("standard"));
@@ -14,8 +14,7 @@ fn mode_aliases_choose_the_same_defaults() {
 
 #[test]
 fn build_options_uses_mode_defaults() {
-    let options =
-        build_options(Some("fast"), None, None, None, None, false, false, false).expect("options");
+    let options = build_options(Some("fast"), None, None, None, None).expect("options");
     assert_eq!(options.profile, "fast");
     assert_eq!(options.content_mode, "preserve");
     assert_eq!(options.ocr_mode, "off");
@@ -26,55 +25,37 @@ fn build_options_uses_mode_defaults() {
 
 #[test]
 fn build_options_normalizes_ocr_inputs() {
-    let options = build_options(
-        None,
-        Some(" Force "),
-        Some(" TESSERACT "),
-        None,
-        None,
-        false,
-        false,
-        false,
-    )
-    .expect("options");
+    let options =
+        build_options(None, Some(" Force "), Some(" TESSERACT "), None, None).expect("options");
     assert_eq!(options.ocr_mode, "force");
     assert_eq!(options.ocr_backend, "tesseract");
 }
 
 #[test]
 fn build_options_rejects_unavailable_ocr_backend() {
-    let err = build_options(None, None, Some("rust"), None, None, false, false, false)
+    let err = build_options(None, None, Some("rust"), None, None)
         .expect_err("unavailable backend should fail");
     assert!(err.contains("invalid ocr_backend 'rust'"));
 }
 
 #[test]
 fn build_options_rejects_invalid_ocr_mode() {
-    let err = build_options(None, Some("weird"), None, None, None, false, false, false)
+    let err = build_options(None, Some("weird"), None, None, None)
         .expect_err("invalid ocr_mode should fail");
     assert!(err.contains("invalid ocr_mode 'weird'"));
 }
 
 #[test]
 fn build_options_rejects_invalid_ocr_backend() {
-    let err = build_options(None, None, Some("custom"), None, None, false, false, false)
+    let err = build_options(None, None, Some("custom"), None, None)
         .expect_err("invalid ocr_backend should fail");
     assert!(err.contains("invalid ocr_backend 'custom'"));
 }
 
 #[test]
 fn build_options_rejects_removed_legacy_ocr_backend() {
-    let err = build_options(
-        None,
-        None,
-        Some("legacy_ocr"),
-        None,
-        None,
-        false,
-        false,
-        false,
-    )
-    .expect_err("removed backend should fail");
+    let err = build_options(None, None, Some("legacy_ocr"), None, None)
+        .expect_err("removed backend should fail");
     assert!(err.contains("invalid ocr_backend 'legacy_ocr'"));
 }
 

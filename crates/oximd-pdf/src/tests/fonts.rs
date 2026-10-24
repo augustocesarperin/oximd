@@ -16,7 +16,7 @@ fn font_page(encoding: Object) -> (Document, ObjectId) {
 
 fn decode(encoding: Object, bytes: &[u8]) -> String {
     let (doc, page) = font_page(encoding);
-    let fonts = unicode::FontMaps::from_page(&doc, page);
+    let fonts = unicode::FontMaps::from_page(&doc, page, &unicode::FontCache::default());
     unicode::resolve_show_string(&fonts, "F1", bytes)
 }
 
@@ -50,11 +50,21 @@ fn audit_base_encoding_must_apply_before_differences() {
 
 const MATH_FONT_PROGRAM: &[u8] = b"%!PS-AdobeFont-1.0: SYNSY10\n/Encoding 256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 0 /minus put\ndup 33 /arrowright put\ndup 49 /infinity put\ndup 50/element put\nreadonly def\ncurrentfile eexec\n";
 
+const COMPACT_FONT_PROGRAM: &[u8] = &[
+    1, 0, 4, 1, 0, 1, 1, 1, 2, b'A', 0, 1, 1, 1, 13, 28, 0, 35, 15, 28, 0, 31, 16, 28, 0, 40, 17,
+    0, 0, 0, 0, 0, 2, 59, 61, 0, 0, 13, 0, 16, 0, 3, 1, 1, 2, 3, 4, 14, 14, 14,
+];
+
 fn decode_with_program(program: &[u8], encoding: Option<Object>, bytes: &[u8]) -> String {
     let mut doc = Document::with_version("1.7");
-    let file = doc.add_object(lopdf::Stream::new(dictionary! {}, program.to_vec()));
+    let (key, kind) = if program == COMPACT_FONT_PROGRAM {
+        ("FontFile3", dictionary! { "Subtype" => "Type1C" })
+    } else {
+        ("FontFile", dictionary! {})
+    };
+    let file = doc.add_object(lopdf::Stream::new(kind, program.to_vec()));
     let descriptor = doc.add_object(dictionary! {
-        "Type" => "FontDescriptor", "FontName" => "SYNSY10", "Flags" => 4, "FontFile" => file,
+        "Type" => "FontDescriptor", "FontName" => "SYNSY10", "Flags" => 4, key => file,
     });
     let mut font = dictionary! {
         "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "SYNSY10",
@@ -68,7 +78,7 @@ fn decode_with_program(program: &[u8], encoding: Option<Object>, bytes: &[u8]) -
         "Type" => "Page",
         "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
     });
-    let fonts = unicode::FontMaps::from_page(&doc, page);
+    let fonts = unicode::FontMaps::from_page(&doc, page, &unicode::FontCache::default());
     unicode::resolve_show_string(&fonts, "F1", bytes)
 }
 
@@ -77,6 +87,14 @@ fn a_font_without_an_encoding_uses_the_encoding_of_its_program() {
     assert_eq!(
         decode_with_program(MATH_FONT_PROGRAM, None, b"N!+1\x002"),
         "N\u{2192}+\u{221e}\u{2212}\u{2208}"
+    );
+}
+
+#[test]
+fn a_compact_font_without_an_encoding_uses_the_encoding_of_its_program() {
+    assert_eq!(
+        decode_with_program(COMPACT_FONT_PROGRAM, None, b"x;y=z"),
+        "x,y/z"
     );
 }
 

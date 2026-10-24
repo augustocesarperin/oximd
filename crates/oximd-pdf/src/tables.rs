@@ -1,7 +1,5 @@
-use oximd_core::{StructuredBlockRecord, StructuredLineRecord};
+use oximd_core::{Bbox, StructuredBlockRecord, StructuredLineRecord, bbox_union};
 use rayon::prelude::*;
-
-type Bbox = (f64, f64, f64, f64);
 
 #[derive(Debug, Clone)]
 pub struct NativeTable {
@@ -91,7 +89,7 @@ pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable>
                 bbox: rows[first..end]
                     .iter()
                     .map(|row| row.bbox)
-                    .reduce(union_bbox),
+                    .reduce(bbox_union),
                 cells,
                 score: numeric_rows as f64 / run.len() as f64,
                 table_type: "spatial",
@@ -128,7 +126,7 @@ fn positioned_row(line: &StructuredLineRecord) -> Option<Row> {
         if let Some(cell) = cells.last_mut() {
             if bbox.0 - cell.bbox.2 <= size * 1.25 {
                 cell.text.push_str(&span.text);
-                cell.bbox = union_bbox(cell.bbox, bbox);
+                cell.bbox = bbox_union(cell.bbox, bbox);
                 continue;
             }
         }
@@ -137,7 +135,7 @@ fn positioned_row(line: &StructuredLineRecord) -> Option<Row> {
             text: span.text.clone(),
         });
     }
-    let bbox = cells.iter().map(|cell| cell.bbox).reduce(union_bbox)?;
+    let bbox = cells.iter().map(|cell| cell.bbox).reduce(bbox_union)?;
     Some(Row { cells, bbox, size })
 }
 
@@ -243,15 +241,11 @@ fn value_cell(text: &str) -> bool {
         && text.chars().count() <= MAX_VALUE_CELL_CHARS
 }
 
-fn union_bbox(a: Bbox, b: Bbox) -> Bbox {
-    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
-}
-
 fn line_bbox(line: &StructuredLineRecord) -> Option<Bbox> {
     line.spans
         .iter()
         .filter_map(|span| span.bbox)
-        .reduce(union_bbox)
+        .reduce(bbox_union)
 }
 
 fn contains(outer: Bbox, inner: Bbox) -> bool {
@@ -338,6 +332,6 @@ fn append_text_run(
         .iter()
         .map(|line| line.spans.first().map_or(12.0, |span| span.size))
         .collect();
-    block.bbox = block.lines.iter().filter_map(line_bbox).reduce(union_bbox);
+    block.bbox = block.lines.iter().filter_map(line_bbox).reduce(bbox_union);
     out.push(block);
 }

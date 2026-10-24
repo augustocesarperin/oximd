@@ -1,4 +1,5 @@
 use super::*;
+use oximd_core::bbox_union;
 
 pub(super) const THIN_FILL: f64 = 3.0;
 pub(super) const MAX_SEGMENTS: usize = 20_000;
@@ -83,7 +84,7 @@ impl PathCollector {
             .iter()
             .flat_map(|subpath| &subpath.points)
             .map(|&(x, y)| (x, y, x, y))
-            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+            .reduce(bbox_union)
         else {
             return;
         };
@@ -151,20 +152,36 @@ impl PathCollector {
     }
 
     pub(super) fn shading_edges(&self) -> impl Iterator<Item = &Segment> {
-        let checked = self.fills.len().pow(2) <= MAX_INTERSECTION_TESTS;
+        self.fills
+            .iter()
+            .zip(self.covered_fills())
+            .filter(|(_, covered)| !covered)
+            .flat_map(|((_, outline), _)| outline)
+    }
+
+    fn covered_fills(&self) -> Vec<bool> {
+        if self.fills.len().pow(2) > MAX_INTERSECTION_TESTS {
+            return vec![false; self.fills.len()];
+        }
+        let left = |index: usize| self.fills[index].0.0;
+        let mut by_left: Vec<usize> = (0..self.fills.len())
+            .filter(|&index| !left(index).is_nan())
+            .collect();
+        by_left.sort_by(|&a, &b| left(a).total_cmp(&left(b)));
         self.fills
             .iter()
             .enumerate()
-            .filter(move |&(index, (bbox, _))| {
-                !checked
-                    || !self.fills.iter().enumerate().any(|(other, (outer, _))| {
-                        other != index
-                            && pads(*bbox, *outer)
-                            && (area(*outer) > area(*bbox)
-                                || (area(*outer) == area(*bbox) && other < index))
-                    })
+            .map(|(index, (bbox, _))| {
+                let reach = by_left.partition_point(|&other| left(other) <= bbox.0 + 2.0 * SNAP);
+                by_left[..reach].iter().any(|&other| {
+                    let outer = self.fills[other].0;
+                    other != index
+                        && pads(*bbox, outer)
+                        && (area(outer) > area(*bbox)
+                            || (area(outer) == area(*bbox) && other < index))
+                })
             })
-            .flat_map(|(_, (_, outline))| outline)
+            .collect()
     }
 
     pub(super) fn push_edges(&mut self, subpath: &Subpath) {

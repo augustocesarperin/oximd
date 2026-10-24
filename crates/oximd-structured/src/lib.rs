@@ -10,7 +10,7 @@ use self::chunk_text::*;
 use self::chunks::*;
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
-    AiRagDocumentOut, AiRagSourceOut, BlockKind, ChunkKind, ChunkQualityOut,
+    AiRagDocumentOut, AiRagSourceOut, BlockKind, ChunkKind, ChunkQualityOut, DEFAULT_BODY_SIZE,
     DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, DocumentAstNode, EMBED_READY_THRESHOLD,
     EMBED_REFUSE_THRESHOLD, EmbedGateOut, PageAudit, STRUCTURED_DOCUMENT_SCHEMA_VERSION,
     StructuredBlockOut, StructuredDocumentOut, StructuredMetadataOut, StructuredPageOut,
@@ -127,7 +127,7 @@ pub fn build_document_profile_from_structured_records(
         .collect();
 
     let fallback_body =
-        median(body_sizes.iter().copied().filter(|size| *size > 0.0)).unwrap_or(11.0);
+        median(body_sizes.iter().copied().filter(|size| *size > 0.0)).unwrap_or(DEFAULT_BODY_SIZE);
     let clusters = size_clusters(lines);
     let Some(dominant) = clusters
         .iter()

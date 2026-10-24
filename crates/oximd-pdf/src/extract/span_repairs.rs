@@ -2,8 +2,8 @@ use super::*;
 
 pub(super) fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {
     let keep: Vec<bool> = {
-        let mut cells: std::collections::HashMap<(&str, i64, i64), Vec<usize>> =
-            std::collections::HashMap::new();
+        let mut cells: rustc_hash::FxHashMap<(&str, i64, i64), Vec<usize>> =
+            rustc_hash::FxHashMap::default();
         spans
             .iter()
             .enumerate()

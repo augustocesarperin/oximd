@@ -9,7 +9,7 @@ use oximd_core::{
     AuditSeverity, AuditWarning, DocumentAudit, Error, PageAudit, PageClassifierSignals,
     PdfAnalysis, StructuredBlockRecord, StructuredPageRecord, audit_average_page_confidence,
     audit_confidence_adjustment_reason, audit_low_confidence_pages, audit_reliable_page_confidence,
-    classify_pages_from_audits, compute_readiness_score,
+    body_size_at, classify_pages_from_audits, compute_readiness_score,
 };
 use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
@@ -241,7 +241,6 @@ pub(super) fn calculate_page_confidence(
 
 const ATTENTION_CONFIDENCE: f64 = 0.75;
 const SUSPICIOUS_SPACING_CONFIDENCE: f64 = 0.70;
-const DEFAULT_BODY_SIZE: f64 = 11.0;
 
 #[derive(Clone, Copy, Default)]
 struct DocumentFlags {
@@ -318,11 +317,7 @@ pub(super) fn build_document_audit_records_with_images(
         .iter()
         .enumerate()
         .map(|(index, page)| {
-            let body_size = page_body_sizes
-                .get(index)
-                .copied()
-                .unwrap_or(DEFAULT_BODY_SIZE)
-                .max(1.0);
+            let body_size = body_size_at(page_body_sizes, index).max(1.0);
             audit_page(index + 1, page, body_size, page_images.get(index))
         })
         .collect::<Vec<_>>();

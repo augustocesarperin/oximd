@@ -5,6 +5,7 @@ mod block_kind;
 mod chunk_kind;
 mod code_fences;
 mod error;
+mod geometry;
 mod math_alphabet;
 mod process;
 mod sizes;
@@ -14,9 +15,10 @@ pub use block_kind::BlockKind;
 pub use chunk_kind::ChunkKind;
 pub use code_fences::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
 pub use error::Error;
+pub use geometry::{Bbox, bbox_union};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{path_operand, run_bounded};
-pub use sizes::{median, weighted_median};
+pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
     Division, is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
     opens_a_caption,
@@ -144,7 +146,7 @@ pub struct PageClassifierSignals {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct PlacedImage {
     pub object: (u32, u16),
-    pub bbox: (f64, f64, f64, f64),
+    pub bbox: Bbox,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -158,7 +160,7 @@ pub struct PageSignals {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_error: Option<String>,
     #[serde(skip)]
-    pub sheet: Option<(f64, f64, f64, f64)>,
+    pub sheet: Option<Bbox>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -423,7 +425,7 @@ pub struct StructuredSpanRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bbox: Option<(f64, f64, f64, f64)>,
+    pub bbox: Option<Bbox>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -455,11 +457,27 @@ pub struct StructuredBlockRecord {
     pub raw_lines: Vec<String>,
     pub line_sizes: Vec<f64>,
     pub lines: Vec<StructuredLineRecord>,
-    pub bbox: Option<(f64, f64, f64, f64)>,
+    pub bbox: Option<Bbox>,
     pub table_grid: Option<Vec<Vec<String>>>,
     pub table_type: Option<String>,
     pub table_score: f64,
     pub semantic_role: Option<String>,
+}
+
+impl StructuredBlockRecord {
+    pub fn lines_in_step(&self) -> bool {
+        if self.table_grid.is_some() {
+            return true;
+        }
+        !self.lines.iter().any(|line| line.text.contains('\n'))
+            && (self.lines.len() != self.raw_lines.len()
+                || (self.text == self.raw_lines.join("\n")
+                    && self
+                        .raw_lines
+                        .iter()
+                        .zip(&self.lines)
+                        .all(|(raw, line)| raw.trim() == line.text.trim())))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -913,16 +931,12 @@ fn choice(value: Option<&str>, default: &str, allowed: &[&str]) -> Option<String
     allowed.contains(&value.as_str()).then_some(value)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build_options(
     mode: Option<&str>,
     ocr_mode: Option<&str>,
     ocr_backend: Option<&str>,
     profile: Option<&str>,
     content_mode: Option<&str>,
-    export_images: bool,
-    export_json: bool,
-    export_chunks: bool,
 ) -> Result<Options, String> {
     let invalid = |name: &str, value: Option<&str>, choices: &str| {
         format!(
@@ -941,9 +955,6 @@ pub fn build_options(
         ocr_backend,
         profile: profile.unwrap_or(default_profile).to_string(),
         content_mode: content_mode.unwrap_or(default_content_mode).to_string(),
-        export_images,
-        export_json,
-        export_chunks,
         ..Options::default()
     })
 }

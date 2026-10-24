@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord, is_bullet_glyph};
+use oximd_core::{
+    Bbox, BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
+};
 use oximd_pdf::PdfOutlineEntry;
 
 use super::block_semantics::{BlockSemantics, compact_heading_signal_text};
@@ -171,10 +173,7 @@ fn append_title(label: &mut StructuredBlockRecord, title: StructuredBlockRecord,
     label.line_sizes.extend(title.line_sizes);
     label.lines.extend(title.lines);
     label.text = label.raw_lines.join("\n");
-    label.bbox = match (label.bbox, title.bbox) {
-        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
-        (a, b) => a.or(b),
-    };
+    label.bbox = label.bbox.into_iter().chain(title.bbox).reduce(bbox_union);
 }
 
 pub(super) fn split_blocks_at_outline_titles(
@@ -277,12 +276,12 @@ fn split_block_lines(
     (title, body)
 }
 
-fn lines_bbox(block: &StructuredBlockRecord) -> Option<(f64, f64, f64, f64)> {
+fn lines_bbox(block: &StructuredBlockRecord) -> Option<Bbox> {
     block
         .lines
         .iter()
         .flat_map(|line| line.spans.iter().filter_map(|span| span.bbox))
-        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .reduce(bbox_union)
 }
 
 fn demote(semantics: &mut BlockSemantics) {

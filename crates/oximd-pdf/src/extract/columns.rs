@@ -420,6 +420,7 @@ pub(super) fn reads_as_running_text(
 pub(super) fn side_text(spans: &[&TextSpanOut]) -> String {
     let word_gaps = WordGaps::new(
         dominant_line_style(spans).size,
+        spans.iter().map(|span| span.text.as_str()),
         spans.windows(2).map(|pair| pair[1].x - span_end(pair[0])),
     );
     let mut text = String::new();

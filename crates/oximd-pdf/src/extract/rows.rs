@@ -119,6 +119,14 @@ pub(super) fn title_apart(line: &[&TextSpanOut], body: f64) -> Option<(usize, bo
         return None;
     }
     let largest = |part: &[&TextSpanOut]| part.iter().map(|span| span.size).fold(0.0, f64::max);
+    let tallest = largest(line);
+    if tallest < body * TITLE_MIN_BODY_RATIO
+        || !line
+            .iter()
+            .any(|span| tallest >= span.size * TITLE_APART_SIZE_RATIO)
+    {
+        return None;
+    }
     (1..line.len()).find_map(|split| {
         let (left, right) = line.split_at(split);
         let reach = left

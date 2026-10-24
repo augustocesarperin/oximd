@@ -39,9 +39,12 @@ Programs call `oximd-convert` only; they never reach into the native engine.
 Pages travel between stages as `StructuredPageRecord`, a list of `StructuredBlockRecord`
 (`oximd-core`). A block holds its `text`, its `raw_lines`, one `StructuredLineRecord` per line
 with styled `StructuredSpanRecord`s (font size, bold, italic, monospace, math, box), its box, an
-optional table grid and an optional semantic role. When the lines and raw lines are aligned,
-`text == raw_lines.join("\n")` and each raw line equals its line's text; every repair that edits
-text keeps these three views in step.
+optional table grid and an optional semantic role. No line holds a line break, and when the
+lines and raw lines are aligned, `text == raw_lines.join("\n")` and each raw line equals its
+line's text without the spaces around it, which a line keeps for indentation. Every repair that
+edits text keeps these three views in step (`StructuredBlockRecord::lines_in_step`), and debug
+builds check it after each stage of the pipeline. A table is the exception: its text and raw
+lines hold the rows of its grid.
 
 ## 1. Extraction (`oximd-pdf`)
 

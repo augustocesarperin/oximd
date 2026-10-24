@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use oximd_core::is_bullet_glyph;
+use oximd_core::{Bbox, is_bullet_glyph};
 use oximd_core::{
     StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
     StructuredSpanRecord, median,
@@ -303,7 +303,7 @@ fn vertical_span(page: &[StructuredBlockRecord]) -> Option<(f64, f64)> {
 }
 
 fn in_edge_band(
-    bbox: Option<(f64, f64, f64, f64)>,
+    bbox: Option<Bbox>,
     page_span: Option<(f64, f64)>,
     top_ratio: f64,
     bottom_ratio: f64,
@@ -474,10 +474,7 @@ mod tests {
         }
     }
 
-    fn block(
-        lines: Vec<StructuredLineRecord>,
-        bbox: Option<(f64, f64, f64, f64)>,
-    ) -> StructuredBlockRecord {
+    fn block(lines: Vec<StructuredLineRecord>, bbox: Option<Bbox>) -> StructuredBlockRecord {
         StructuredBlockRecord {
             index: 0,
             text: lines

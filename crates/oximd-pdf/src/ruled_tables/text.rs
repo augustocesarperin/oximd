@@ -124,7 +124,7 @@ pub(super) fn table_in(
     if code_chars as f64 > all_chars as f64 * MAX_BAND_CODE_SHARE {
         return None;
     }
-    let rows: Vec<Vec<&TextPiece>> = text_rows(inside)
+    let mut rows: Vec<Vec<&TextPiece>> = text_rows(inside)
         .into_iter()
         .filter(|row| row.iter().any(|piece| is_visible(piece)))
         .collect();
@@ -132,6 +132,11 @@ pub(super) fn table_in(
         return None;
     }
     let size = text_size(rows.iter().flatten().copied())?;
+    let mut bbox = bbox;
+    if let Some(note) = closing_note(&rows, size) {
+        bbox.3 = (row_extent(&rows[note - 1]).1 + row_extent(&rows[note]).0) / 2.0;
+        rows.truncate(note);
+    }
     if rows[1..].iter().any(|row| is_numbered_caption(row, size)) {
         return None;
     }
@@ -233,6 +238,18 @@ pub(super) fn unbroken_runs<'p>(
         reach = reach.max(piece.bbox.2);
     }
     runs
+}
+
+fn closing_note(rows: &[Vec<&TextPiece>], size: f64) -> Option<usize> {
+    let note = rows.iter().position(|row| {
+        let text = cell_text(row.clone());
+        let label = text.split_once(':').map_or("", |(label, _)| label);
+        ["note", "notes", "source", "sources"]
+            .iter()
+            .any(|word| label.eq_ignore_ascii_case(word))
+    })?;
+    let runs_across = |row: &Vec<&TextPiece>| unbroken_runs(row, size).len() == 1;
+    (note >= MIN_ALIGNED_ROWS && rows[note..].iter().all(runs_across)).then_some(note)
 }
 
 pub(super) fn is_numbered_caption(row: &[&TextPiece], size: f64) -> bool {
@@ -526,6 +543,7 @@ pub(super) fn cell_text(mut pieces: Vec<&TextPiece>) -> String {
         line.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
         let word_gaps = WordGaps::new(
             line[0].size,
+            line.iter().map(|piece| piece.text),
             line.windows(2).map(|pair| pair[1].bbox.0 - pair[0].bbox.2),
         );
         let mut previous: Option<&TextPiece> = None;

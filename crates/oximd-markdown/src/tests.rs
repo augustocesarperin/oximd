@@ -621,6 +621,205 @@ fn a_word_split_across_a_blank_line_is_rejoined() {
 }
 
 #[test]
+fn a_word_hyphenated_across_a_page_break_is_rejoined_when_the_book_uses_it_whole() {
+    let vocabulary = document_vocabulary("Consequently, the figure shows it.");
+    assert_eq!(
+        join_paragraph_continuation(
+            "Few experts share what they have learned. Conse-",
+            "quently, programmers have little to go on.",
+            &vocabulary,
+        )
+        .as_deref(),
+        Some(
+            "Few experts share what they have learned. Consequently, programmers have little to go on."
+        )
+    );
+    assert_eq!(
+        join_paragraph_continuation("as shown in Fig-", "ure 5-3, the parts", &vocabulary)
+            .as_deref(),
+        Some("as shown in Figure 5-3, the parts")
+    );
+}
+
+#[test]
+fn a_hyphen_across_a_page_break_stays_when_the_joined_word_is_not_in_the_book() {
+    let vocabulary =
+        document_vocabulary("Good architecture is largely independent of the machine.");
+    assert_eq!(
+        join_paragraph_continuation(
+            "Good architecture is largely machine-",
+            "and language-independent.",
+            &vocabulary,
+        )
+        .as_deref(),
+        Some("Good architecture is largely machine- and language-independent.")
+    );
+}
+
+fn line_of_fonts(parts: &[(&str, bool)]) -> StructuredLineRecord {
+    StructuredLineRecord {
+        text: parts.iter().map(|(text, _)| *text).collect(),
+        spans: parts
+            .iter()
+            .map(|(text, monospace)| StructuredSpanRecord {
+                text: text.to_string(),
+                size: 10.0,
+                is_monospace: *monospace,
+                ..StructuredSpanRecord::default()
+            })
+            .collect(),
+        ..StructuredLineRecord::default()
+    }
+}
+
+#[test]
+fn prose_that_quotes_code_inline_stays_one_paragraph() {
+    let lines = vec![
+        line_of_fonts(&[("Rust will infer the types of its arguments, along", false)]),
+        line_of_fonts(&[
+            ("with its return type. In this case, ", false),
+            ("crossbeam::scope", true),
+            (" calls the", false),
+        ]),
+        line_of_fonts(&[
+            ("closure, passing as the ", false),
+            ("spawner", true),
+            (" argument a value the", false),
+        ]),
+        line_of_fonts(&[
+            ("The argument ", false),
+            ("|spawner| { ... }", true),
+            (" is a closure that", false),
+        ]),
+        line_of_fonts(&[("waits for all such threads to finish.", false)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    let written: Vec<&String> = rendered
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(written.len(), 1, "{rendered:?}");
+    assert!(!written[0].starts_with("```"), "{rendered:?}");
+}
+
+#[test]
+fn a_paragraph_whose_every_line_quotes_code_is_not_fenced() {
+    let lines = vec![
+        line_of_fonts(&[
+            ("renamed our looping variable. The expression ", false),
+            ("Complex { re:", true),
+        ]),
+        line_of_fonts(&[
+            ("0.0, im: 0.0 }", true),
+            (" is the way we write complex zero using the", false),
+        ]),
+        line_of_fonts(&[
+            ("num", true),
+            (" crate's ", false),
+            ("Complex", true),
+            (" type. ", false),
+            ("Complex", true),
+            (" is a Rust structure type (or", false),
+        ]),
+        line_of_fonts(&[("struct), defined like this:", false)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    assert!(
+        !rendered.iter().any(|line| line.starts_with("```")),
+        "{rendered:?}"
+    );
+}
+
+#[test]
+fn a_listing_with_a_note_beside_its_lines_stays_fenced() {
+    let lines = vec![
+        line_of_fonts(&[("class EmployeeList {", true)]),
+        line_of_fonts(&[
+            ("The abstraction of these    ", false),
+            ("    Employee FirstItem();", true),
+        ]),
+        line_of_fonts(&[
+            ("routines is at the list level.    ", false),
+            ("    Employee LastItem();", true),
+        ]),
+        line_of_fonts(&[("}", true)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    let item = rendered
+        .iter()
+        .position(|line| line.contains("Employee FirstItem();"))
+        .expect("the listing line is kept");
+    let fences_before = rendered[..item]
+        .iter()
+        .filter(|line| line.starts_with("```"))
+        .count();
+    assert_eq!(fences_before % 2, 1, "{rendered:?}");
+}
+
+#[test]
+fn an_indented_paragraph_that_quotes_code_is_not_fenced() {
+    let lines = vec![
+        line_of_fonts(&[("        names are separated by spaces.", false)]),
+        line_of_fonts(&[(
+            "        names may be quoted with '...'; the quotes are dropped;",
+            false,
+        )]),
+        line_of_fonts(&[(
+            "                inside '...', '' stands for ' and a space is kept.",
+            false,
+        )]),
+        line_of_fonts(&[(
+            "        there can be any number of names of any length;",
+            false,
+        )]),
+        line_of_fonts(&[
+            ("                returns ", false),
+            ("EMPTY", true),
+            (" if no name was read at all.", false),
+        ]),
+        line_of_fonts(&[("        a name must be copied to be kept;", false)]),
+        line_of_fonts(&[
+            ("        undefined if called before ", false),
+            ("readnames", true),
+            (" is called.", false),
+        ]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    assert!(
+        !rendered.iter().any(|line| line.starts_with("```")),
+        "{rendered:?}"
+    );
+}
+
+#[test]
+fn a_sentence_that_quotes_code_is_not_fenced_at_the_end() {
+    let text = "Some words before.\n\nenum variant that holds a `Shape::Square` variant; then the pattern binds its two inner `u32` values. The second arm also matches a `Message::Resize` enum variant, but the inner enum matches `Shape::Circle` instead. We can state both conditions in one `match` expression.\n\nSome words after.";
+    assert_eq!(crate::code_fences::fence_code_blocks(text), text);
+}
+
+#[test]
+fn a_listing_inside_prose_is_still_fenced() {
+    let lines = vec![
+        line_of_fonts(&[("Here is the loop that renders each band in turn:", false)]),
+        line_of_fonts(&[("for (i, band) in bands.into_iter().enumerate() {", true)]),
+        line_of_fonts(&[("    let top = rows_per_band * i;", true)]),
+        line_of_fonts(&[("}", true)]),
+        line_of_fonts(&[("Each thread gets its own band of pixels.", false)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    assert!(
+        rendered.iter().any(|line| line.starts_with("```")),
+        "{rendered:?}"
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.contains("let top = rows_per_band * i;")),
+        "{rendered:?}"
+    );
+}
+
+#[test]
 fn finalize_markdown_strips_roman_page_running_headers() {
     let markdown = concat!(
         "xxix PREFACE **Scope** This guide covers PDF files.\n\n",

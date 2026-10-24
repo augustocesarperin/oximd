@@ -112,12 +112,31 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
 }
 
 fn guessed_code_flags(line: &str) -> (bool, bool) {
-    if line.trim_start().starts_with('>') || starts_display_formula(line) || reads_as_prose(line) {
+    if line.trim_start().starts_with('>')
+        || starts_display_formula(line)
+        || reads_as_prose(line)
+        || quotes_inline_code(line)
+    {
         (false, false)
     } else {
         code_line_flags(line, 0.0)
     }
 }
+
+fn quotes_inline_code(line: &str) -> bool {
+    let parts: Vec<&str> = line.split('`').collect();
+    parts.len() >= 3
+        && parts.len() % 2 == 1
+        && parts
+            .iter()
+            .step_by(2)
+            .flat_map(|part| part.split_whitespace())
+            .filter(|word| word.chars().filter(char::is_ascii_alphabetic).count() >= 2)
+            .count()
+            >= PROSE_WORDS_AROUND_INLINE_CODE
+}
+
+const PROSE_WORDS_AROUND_INLINE_CODE: usize = 6;
 
 fn next_non_blank_is_code(lines: &[&str], flags: &[(bool, bool)], start: usize) -> bool {
     lines

@@ -453,6 +453,36 @@ fn a_table_between_rules_takes_its_columns_from_the_gutters() {
 }
 
 #[test]
+fn a_note_across_the_foot_of_a_table_does_not_close_its_columns() {
+    let rules = [
+        ruling(100.0, 50.0, 350.0),
+        ruling(115.0, 50.0, 350.0),
+        ruling(176.0, 50.0, 350.0),
+    ];
+    let mut pieces = Vec::new();
+    for (y, cells) in [
+        (103.0, ["Language", "Straight", "Tuned"]),
+        (118.0, ["Java", "3.69", "2.97"]),
+        (132.0, ["Python", "2.27", "1.97"]),
+        (146.0, ["Ruby", "4.13", "2.35"]),
+    ] {
+        for (cell, x) in cells.into_iter().zip([52.0, 150.0, 250.0]) {
+            pieces.push(piece(cell, x, y));
+        }
+    }
+    pieces.push(piece(
+        "Note: Measured with a count of one hundred, on one core.",
+        52.0,
+        160.0,
+    ));
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 4);
+    assert_eq!(tables[0].cells[3], ["Ruby", "4.13", "2.35"]);
+    assert!(tables[0].bbox.unwrap().3 < 160.0);
+}
+
+#[test]
 fn a_table_between_rules_ends_before_the_caption_of_the_next_one() {
     let rules: Vec<Ruling> = [100.0, 115.0, 162.0, 200.0, 215.0, 248.0]
         .iter()
@@ -1767,4 +1797,91 @@ fn a_cell_that_wraps_alone_stays_one_row() {
     assert_eq!(table.cells.len(), 2);
     assert_eq!(table.cells[1][0], "1");
     assert_eq!(table.cells[1][2], "410");
+}
+
+fn covered_by_trying_every_pair(fills: &[(Bbox, Vec<Segment>)]) -> Vec<bool> {
+    use super::paths::{area, pads};
+    fills
+        .iter()
+        .enumerate()
+        .map(|(index, (bbox, _))| {
+            fills.iter().enumerate().any(|(other, (outer, _))| {
+                other != index
+                    && pads(*bbox, *outer)
+                    && (area(*outer) > area(*bbox)
+                        || (area(*outer) == area(*bbox) && other < index))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn covering_fills_tried_from_the_left_agree_with_trying_every_pair() {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move |range: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % range
+    };
+    for _ in 0..5_000 {
+        let mut boxes: Vec<Bbox> = Vec::new();
+        for _ in 0..(1 + next(12)) {
+            let bbox = match (boxes.last().copied(), next(4)) {
+                (Some((x0, y0, x1, y1)), 0 | 1) => {
+                    let inset = |extent: f64, step: u64| -2.5 + extent * step as f64 / 40.0;
+                    let (w, h) = (x1 - x0, y1 - y0);
+                    (
+                        x0 + inset(w, next(14)),
+                        y0 + inset(h, next(14)),
+                        x1 - inset(w, next(14)),
+                        y1 - inset(h, next(14)),
+                    )
+                }
+                (Some(bbox), 2) => bbox,
+                _ => {
+                    let (x0, y0) = (next(40) as f64 * 2.5, next(40) as f64 * 2.5);
+                    (
+                        x0,
+                        y0,
+                        x0 + 8.0 + next(30) as f64 * 2.5,
+                        y0 + 8.0 + next(30) as f64 * 2.5,
+                    )
+                }
+            };
+            boxes.push(if next(50) == 0 {
+                (f64::NAN, bbox.1, bbox.2, bbox.3)
+            } else {
+                bbox
+            });
+        }
+        let paths = PathCollector {
+            fills: boxes
+                .iter()
+                .enumerate()
+                .map(|(index, &bbox)| {
+                    let mark = index as f64;
+                    (
+                        bbox,
+                        vec![Segment {
+                            from: (mark, 0.0),
+                            to: (mark, 1.0),
+                        }],
+                    )
+                })
+                .collect(),
+            ..PathCollector::default()
+        };
+        let kept: Vec<f64> = paths
+            .shading_edges()
+            .map(|segment| segment.from.0)
+            .collect();
+        let expected: Vec<f64> = covered_by_trying_every_pair(&paths.fills)
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, covered)| !covered)
+            .map(|(index, _)| index as f64)
+            .collect();
+        assert_eq!(kept, expected, "{boxes:?}");
+    }
 }

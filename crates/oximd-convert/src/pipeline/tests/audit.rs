@@ -777,7 +777,12 @@ fn classify_document_routing_detects_book_front_matter() {
             ),
         ],
     ];
-    let routing = classify_document_routing_records(&pages, &[11.0, 11.0, 11.0], 4, 1.15, true);
+    let headings = HeadingRules {
+        max_levels: 4,
+        size_ratio: 1.15,
+        caps_to_headings: true,
+    };
+    let routing = classify_document_routing_records(&pages, &[11.0, 11.0, 11.0], headings);
     assert_eq!(routing.document_kind, "book");
     assert!(routing.front_matter_likely);
     assert!(routing.aggressive_cleanup);

@@ -30,9 +30,11 @@ fn render_document_markdown_records(
     render_document_markdown_records_with_flags(
         pages,
         page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
+        HeadingRules {
+            max_levels: max_heading_levels,
+            size_ratio: heading_size_ratio,
+            caps_to_headings,
+        },
         pdf_outline,
         PageAssembly {
             page_breaks: insert_page_breaks,
@@ -74,9 +76,11 @@ fn structured_plan_from_records(
     structured_plan_from_records_with_flags(
         pages,
         page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
+        HeadingRules {
+            max_levels: max_heading_levels,
+            size_ratio: heading_size_ratio,
+            caps_to_headings,
+        },
         pdf_outline,
     )
     .0

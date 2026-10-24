@@ -3,6 +3,9 @@ pub(crate) fn squeeze_spaces(text: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    if is_plain_spaced_ascii(trimmed) {
+        return trimmed.to_string();
+    }
     let mut normalized = String::with_capacity(trimmed.len());
     let mut last_was_space = false;
     for ch in trimmed.chars() {
@@ -163,6 +166,12 @@ fn split_around_alphanumerics(token: &str) -> (&str, &str, &str) {
     }
 
     (&token[..start], &token[start..end], &token[end..])
+}
+
+fn is_plain_spaced_ascii(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii() && !(0x09..=0x0D).contains(&byte))
+        && !text.contains("  ")
 }
 
 fn push_normalized_text_char(normalized: &mut String, last_was_space: &mut bool, ch: char) {

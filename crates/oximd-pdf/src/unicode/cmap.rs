@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct CMap {
-    pub(super) single: HashMap<u32, (usize, String)>,
+    pub(super) single: FxHashMap<u32, (usize, String)>,
     pub(super) ranges: Vec<CmapRange>,
 }
 
@@ -144,7 +144,7 @@ pub(super) fn is_delim_or_ws(b: u8) -> bool {
 
 pub(super) fn parse_cmap(bytes: &[u8]) -> CMap {
     let toks = tokenize_cmap(bytes);
-    let mut single = HashMap::new();
+    let mut single = FxHashMap::default();
     let mut ranges = Vec::new();
     let mut order = 0usize;
     let mut i = 0;

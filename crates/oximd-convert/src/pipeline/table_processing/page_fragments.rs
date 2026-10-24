@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use oximd_core::{Bbox, bbox_union};
 use oximd_markdown::{CodeMarks, code_score};
 
 use super::*;
@@ -804,17 +805,8 @@ pub(in crate::pipeline) fn synthetic_line_record(
     }
 }
 
-pub(in crate::pipeline) fn merged_bbox(
-    left: Option<(f64, f64, f64, f64)>,
-    right: Option<(f64, f64, f64, f64)>,
-) -> Option<(f64, f64, f64, f64)> {
-    match (left, right) {
-        (Some((lx0, ly0, lx1, ly1)), Some((rx0, ry0, rx1, ry1))) => {
-            Some((lx0.min(rx0), ly0.min(ry0), lx1.max(rx1), ly1.max(ry1)))
-        }
-        (Some(bbox), None) | (None, Some(bbox)) => Some(bbox),
-        (None, None) => None,
-    }
+pub(in crate::pipeline) fn merged_bbox(left: Option<Bbox>, right: Option<Bbox>) -> Option<Bbox> {
+    left.into_iter().chain(right).reduce(bbox_union)
 }
 
 pub(in crate::pipeline) fn block_line_sizes_for_merge(

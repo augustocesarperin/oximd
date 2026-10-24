@@ -1,0 +1,121 @@
+{
+  "average_page_confidence": 0.66,
+  "confidence": 0.72,
+  "confidence_is_adjusted": false,
+  "confidence_is_capped": false,
+  "furniture_blocks": 0,
+  "low_confidence_pages": [
+    1
+  ],
+  "ocr_recommended": false,
+  "outline_applied": false,
+  "page_router": {
+    "force_page_count": 0,
+    "pages": [
+      {
+        "class": "tabley",
+        "decision": "skip",
+        "page": 1,
+        "reasons": [
+          "tabley_skip_ocr"
+        ],
+        "signals": {
+          "confidence": 0.66,
+          "image_coverage": 0.0,
+          "image_op_count": 0,
+          "invisible_text_ratio": 0.0,
+          "needs_ocr_hint": false,
+          "replacement_char_ratio": 0.0,
+          "suspicious_encoding": false,
+          "suspicious_tables": true,
+          "text_chars": 220,
+          "text_density": 22.0
+        }
+      }
+    ],
+    "redo_like_count": 0,
+    "schema_version": "oximd.page_router.v1",
+    "skip_count": 1
+  },
+  "pages": [
+    {
+      "alpha_ratio": 0.8983957219251337,
+      "classifier": {
+        "image_coverage": 0.0,
+        "image_op_count": 0,
+        "invisible_text_ratio": 0.0,
+        "replacement_char_ratio": 0.0,
+        "text_op_density": 0.82
+      },
+      "confidence": 0.66,
+      "needs_ocr": false,
+      "page": 1,
+      "recommendations": [
+        "Inspect the structured JSON/table output for this page.",
+        "Table extraction remains low-confidence on this page; compare Markdown cell-by-cell against the structured JSON."
+      ],
+      "spacing": {
+        "boundary_count": 2,
+        "confidence": 1.0,
+        "inserted_space_count": 2,
+        "line_count": 1,
+        "suspicious_fused_count": 0,
+        "suspicious_split_count": 0,
+        "tight_join_count": 0
+      },
+      "suspicious_columns": false,
+      "suspicious_encoding": false,
+      "suspicious_math": false,
+      "suspicious_reading_order": false,
+      "suspicious_tables": true,
+      "text_chars": 220,
+      "text_density": 22.0,
+      "warnings": [
+        {
+          "code": "table_signal",
+          "message": "This page shows strong tabular structure. Validate the rendered Markdown against structured output.",
+          "page": 1,
+          "severity": "info"
+        },
+        {
+          "code": "whitespace_sanity",
+          "message": "Whitespace distribution is unusual for prose and may indicate layout fragmentation.",
+          "page": 1,
+          "severity": "info"
+        }
+      ],
+      "whitespace_ratio": 0.15
+    }
+  ],
+  "pages_requiring_attention": [
+    1
+  ],
+  "readiness_score": 0.37,
+  "recommendations": [],
+  "struct_tree_used": false,
+  "suspicious_encoding": false,
+  "suspicious_math": false,
+  "suspicious_reading_order": false,
+  "suspicious_tables": true,
+  "table_honesty": {
+    "grid_blocks": 1,
+    "grid_rows": 5,
+    "large_document_scale": false,
+    "md_pipe_rows": 6,
+    "prose_column_demotions": 0,
+    "schema_version": "oximd.table_honesty.v2"
+  },
+  "text_coverage": {
+    "pages_with_loss": [],
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "warnings": [
+    {
+      "code": "document_tables",
+      "message": "The document contains strong table signals; verify table pages against structured output.",
+      "page": null,
+      "severity": "info"
+    }
+  ]
+}

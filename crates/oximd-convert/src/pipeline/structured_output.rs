@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    BlockKind, CompiledStructuredArtifacts, DocumentAudit, Error, StructuredBlockOut,
-    StructuredBlockRecord, StructuredDocumentOut, StructuredLineOut, StructuredLineRecord,
-    StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord,
-    StructuredSpanOut, StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
-    weighted_median,
+    Bbox, BlockKind, CompiledStructuredArtifacts, DEFAULT_BODY_SIZE, DocumentAudit, Error,
+    StructuredBlockOut, StructuredBlockRecord, StructuredDocumentOut, StructuredLineOut,
+    StructuredLineRecord, StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut,
+    StructuredPageRecord, StructuredSpanOut, StructuredSpanRecord, StructuredTableOut,
+    body_size_at, compute_readiness_score, weighted_median,
 };
 use oximd_document::ExportedImage;
 use oximd_markdown::render_structured_payload_markdown;
@@ -24,6 +24,7 @@ use super::block_semantics::{
     title_a_document_without_headings,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
+use super::listings::{ListingTurn, listings_over_page_breaks};
 use super::markdown_finalization::{
     compact_non_whitespace, rebuild_structured_line_text_from_spans,
     should_insert_space_between_structured_span_text,
@@ -32,10 +33,9 @@ use super::page_router::{
     append_force_page_unresolved_reasons, ensure_page_router_audit, page_router_force_unresolved,
 };
 use super::structural_toc::structured_block_is_toc_heading;
+use super::text_frame::TextFrame;
 use super::text_normalization::squeeze_spaces;
 use super::{image_ocr, outline_hierarchy, tagged_roles};
-
-const DEFAULT_BODY_SIZE: f64 = 11.0;
 
 pub(super) fn estimate_body_sizes_from_structured_document_records(
     pages: &[StructuredPageRecord],
@@ -79,6 +79,27 @@ pub(super) struct PlannedBlock {
 
 pub(super) type DocumentPlan = Vec<Vec<PlannedBlock>>;
 
+const TITLE_LINE_SIZE: f64 = 12.0;
+
+#[derive(Clone, Copy)]
+pub(super) struct HeadingRules {
+    pub(super) max_levels: usize,
+    pub(super) size_ratio: f64,
+    pub(super) caps_to_headings: bool,
+}
+
+const MAX_HEADING_LEVELS: usize = 4;
+
+impl HeadingRules {
+    pub(super) fn of(options: &oximd_core::Options) -> Self {
+        HeadingRules {
+            max_levels: MAX_HEADING_LEVELS,
+            size_ratio: options.heading_size_ratio,
+            caps_to_headings: options.caps_to_headings,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MaterializedRoles {
     Apply,
@@ -88,26 +109,24 @@ pub(super) enum MaterializedRoles {
 pub(super) fn classify_pages(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
+    headings: HeadingRules,
     roles: MaterializedRoles,
 ) -> (Vec<Vec<BlockSemantics>>, Vec<PageDocumentContext>) {
     let oximd_structured::SizeProfile {
         body_size: profile_body_size,
         heading_sizes: profile_heading_sizes,
-    } = build_document_profile_from_structured_records(pages, page_body_sizes, max_heading_levels);
+    } = build_document_profile_from_structured_records(pages, page_body_sizes, headings.max_levels);
 
     let mut all_page_semantics: Vec<Vec<BlockSemantics>> = pages
         .par_iter()
         .enumerate()
         .map(|(page_index, page)| {
             let scale = PageHeadingScale {
-                page_body_size: page_body_sizes.get(page_index).copied().unwrap_or(11.0),
+                page_body_size: body_size_at(page_body_sizes, page_index),
                 profile_body_size,
                 profile_heading_sizes: &profile_heading_sizes,
-                heading_size_ratio,
-                caps_to_headings,
+                heading_size_ratio: headings.size_ratio,
+                caps_to_headings: headings.caps_to_headings,
                 page_index,
             };
             classify_page_blocks(page, scale, roles)
@@ -206,7 +225,7 @@ fn promote_repeated_heading_styles(
         if context.probable_toc || context.probable_front_matter {
             continue;
         }
-        let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
+        let page_body_size = body_size_at(page_body_sizes, page_index);
         for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
             if let Some(promoted) = promote_repeated_heading_style(
                 block,
@@ -224,19 +243,11 @@ fn promote_repeated_heading_styles(
 pub(super) fn structured_plan_from_records_with_flags(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
+    headings: HeadingRules,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
 ) -> (DocumentPlan, bool) {
-    let (mut all_page_semantics, page_contexts) = classify_pages(
-        pages,
-        page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
-        MaterializedRoles::Apply,
-    );
+    let (mut all_page_semantics, page_contexts) =
+        classify_pages(pages, page_body_sizes, headings, MaterializedRoles::Apply);
 
     let outline_applied = settle_document_semantics(
         pages,
@@ -457,7 +468,7 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
     output
 }
 
-fn bbox_out(bbox: Option<(f64, f64, f64, f64)>) -> Option<Vec<f64>> {
+fn bbox_out(bbox: Option<Bbox>) -> Option<Vec<f64>> {
     bbox.map(|(x0, y0, x1, y1)| vec![x0, y0, x1, y1])
 }
 
@@ -467,7 +478,7 @@ fn retitled_heading_lines(
     heading_line_count: usize,
     mut line_outputs: Vec<StructuredLineOut>,
 ) -> (String, Vec<StructuredLineOut>) {
-    let size = block.line_sizes.first().copied().unwrap_or(12.0);
+    let size = block.line_sizes.first().copied().unwrap_or(TITLE_LINE_SIZE);
     let heading_lines = match heading_line_count {
         0 => line_outputs.len(),
         count => count.min(line_outputs.len()),
@@ -618,20 +629,12 @@ pub(super) fn compile_structured_document_records(
         preview_only,
         routing_profile,
         page_routing,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
+        headings,
         audit,
         pdf_outline,
     } = request;
-    let (plan, outline_applied) = structured_plan_from_records_with_flags(
-        pages,
-        page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
-        pdf_outline,
-    );
+    let (plan, outline_applied) =
+        structured_plan_from_records_with_flags(pages, page_body_sizes, headings, pdf_outline);
 
     let page_outputs = structured_page_outputs(pages, page_body_sizes, &plan)?;
     let furniture_blocks = page_outputs
@@ -677,7 +680,7 @@ fn structured_page_outputs(
 ) -> Result<Vec<StructuredPageOut>, Error> {
     let mut page_outputs: Vec<StructuredPageOut> = Vec::new();
     for (page_index, page) in pages.iter().enumerate() {
-        let body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
+        let body_size = body_size_at(page_body_sizes, page_index);
         let page_plan = plan.get(page_index);
         let mut blocks: Vec<StructuredBlockOut> = Vec::new();
 
@@ -787,20 +790,12 @@ fn append_joined_line(out: &mut String, first: &mut bool, line: &str) {
 pub(super) fn render_document_markdown_records_with_flags(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
+    headings: HeadingRules,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
     assembly: PageAssembly<'_>,
 ) -> (String, bool) {
-    let (plan, outline_applied) = structured_plan_from_records_with_flags(
-        pages,
-        page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
-        pdf_outline,
-    );
+    let (plan, outline_applied) =
+        structured_plan_from_records_with_flags(pages, page_body_sizes, headings, pdf_outline);
 
     let kinds: Vec<Vec<BlockKind>> = (0..pages.len())
         .map(|page_index| {
@@ -810,11 +805,17 @@ pub(super) fn render_document_markdown_records_with_flags(
         })
         .collect();
     let note_links = find_note_links(pages, &kinds);
+    let turns = if assembly.page_breaks {
+        pages.iter().map(|_| ListingTurn::default()).collect()
+    } else {
+        listings_over_page_breaks(pages, &kinds)
+    };
 
     let mut rendered_pages: Vec<Vec<RenderedBlock>> = pages
         .par_iter()
+        .zip(&turns)
         .enumerate()
-        .map(|(page_index, page)| render_page_blocks(page, plan.get(page_index)))
+        .map(|(page_index, (page, turn))| render_page_blocks(page, plan.get(page_index), turn))
         .collect();
     for (page_blocks, links) in rendered_pages.iter_mut().zip(&note_links) {
         link_page_notes(page_blocks, links);
@@ -833,13 +834,16 @@ pub(super) fn render_document_markdown_records_with_flags(
 fn render_page_blocks(
     page: &StructuredPageRecord,
     page_plan: Option<&Vec<PlannedBlock>>,
+    turn: &ListingTurn,
 ) -> Vec<RenderedBlock> {
     let mut rendered = Vec::new();
     for (item_index, block) in page.iter().enumerate() {
         let Some(plan_item) = page_plan.and_then(|items| items.get(item_index)) else {
             continue;
         };
-        if block.table_grid.is_none() && !has_readable_text(&block.text) {
+        if turn.taken == Some(item_index)
+            || block.table_grid.is_none() && !has_readable_text(&block.text)
+        {
             continue;
         }
         let heading_override = if plan_item.kind == BlockKind::Heading {
@@ -850,8 +854,14 @@ fn render_page_blocks(
         } else {
             None
         };
+        let whole_listing = turn
+            .continued
+            .as_ref()
+            .filter(|(listing, _)| *listing == item_index)
+            .map(|(_, rest)| [block.lines.as_slice(), rest].concat());
         let render_lines = heading_override
             .as_deref()
+            .or(whole_listing.as_deref())
             .unwrap_or(block.lines.as_slice());
         let reconciled_lines = if heading_override.is_none() {
             reconcile_structured_lines_for_render(render_lines, plan_item.kind)
@@ -885,7 +895,7 @@ fn lines_led_by_title(
     title: &str,
     heading_line_count: usize,
 ) -> Vec<StructuredLineRecord> {
-    let size = block.line_sizes.first().copied().unwrap_or(12.0);
+    let size = block.line_sizes.first().copied().unwrap_or(TITLE_LINE_SIZE);
     let tail_start = match heading_line_count {
         0 => block.lines.len(),
         count => count.min(block.lines.len()),
@@ -988,7 +998,7 @@ struct RenderedBlock {
     kind: BlockKind,
     figure_text: bool,
     source: Option<usize>,
-    bbox: Option<(f64, f64, f64, f64)>,
+    bbox: Option<Bbox>,
     lines: Vec<String>,
 }
 
@@ -1003,7 +1013,7 @@ impl RenderedBlock {
         }
     }
 
-    fn follows_image(&self, (left, top, right, _): (f64, f64, f64, f64)) -> bool {
+    fn follows_image(&self, (left, top, right, _): Bbox) -> bool {
         self.bbox
             .is_some_and(|(x0, y0, x1, y1)| (y0 + y1) / 2.0 > top && x0 < right && x1 > left)
     }
@@ -1112,6 +1122,20 @@ fn split_step_number(line: &str) -> (&str, &str) {
 }
 
 fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
+    let placed: Vec<Vec<(Bbox, usize)>> = pages
+        .iter()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| block.kind == BlockKind::Paragraph)
+                .filter_map(|block| {
+                    let chars = block.lines.iter().map(|line| line.chars().count()).sum();
+                    Some((block.bbox?, chars))
+                })
+                .collect()
+        })
+        .collect();
+    let frames = TextFrame::of_spread(&placed);
     let text: String = pages
         .iter()
         .flatten()
@@ -1152,10 +1176,15 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
             && positions
                 .get(slot + 1)
                 .is_none_or(|&(page, index)| block.sits_beside(&pages[page][index]));
+        let in_the_margin = matches!(
+            (&frames[page % 2], block.bbox),
+            (Some(frame), Some(bbox)) if frame.leaves_out(bbox)
+        );
         if block.is_closed_caption()
             || block.kind == BlockKind::Footnote
             || block.figure_text
             || label_beside_text
+            || in_the_margin
         {
             continue;
         }
@@ -1240,14 +1269,14 @@ mod tests {
         }
     }
 
-    fn placed(kind: BlockKind, text: &str, bbox: (f64, f64, f64, f64)) -> RenderedBlock {
+    fn placed(kind: BlockKind, text: &str, bbox: Bbox) -> RenderedBlock {
         RenderedBlock {
             bbox: Some(bbox),
             ..block(kind, &[text, ""])
         }
     }
 
-    fn image(path: &str, bbox: (f64, f64, f64, f64)) -> ExportedImage {
+    fn image(path: &str, bbox: Bbox) -> ExportedImage {
         ExportedImage {
             bbox,
             path: path.to_owned(),
@@ -1427,6 +1456,30 @@ mod tests {
                 "> unless a writer renews them"
             ]
         );
+    }
+
+    #[test]
+    fn a_note_of_several_lines_in_the_margin_does_not_split_the_paragraph() {
+        let note = "**Cross-Reference** For details on testing,\nsee Chapter 22.";
+        let mut pages = vec![vec![
+            placed(
+                BlockKind::Paragraph,
+                "A routine that hides a decision keeps the rest of the program from knowing it, and a change to that decision stays in one place. The ideal project goes through careful testing and",
+                (138.0, 400.0, 536.0, 440.0),
+            ),
+            placed(BlockKind::Paragraph, note, (36.0, 430.0, 120.0, 460.0)),
+            placed(
+                BlockKind::Paragraph,
+                "review before anyone writes code.",
+                (138.0, 446.0, 536.0, 470.0),
+            ),
+        ]];
+
+        join_paragraph_continuations(&mut pages);
+
+        let text = markdown(&pages);
+        assert!(text[0].ends_with("careful testing and review before anyone writes code."));
+        assert_eq!(text[1..].join("\n"), note);
     }
 
     #[test]

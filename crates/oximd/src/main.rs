@@ -265,10 +265,10 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
         Some(&args.ocr_backend),
         args.profile.as_deref(),
         args.content_mode.as_deref(),
-        args.export_images,
-        args.export_json || args.ai_rag,
-        args.export_chunks || args.ai_rag,
     )?;
+    options.export_images = args.export_images;
+    options.export_json = args.export_json || args.ai_rag;
+    options.export_chunks = args.export_chunks || args.ai_rag;
     options.ocr_language = non_empty(args.ocr_language.as_deref());
     options.tesseract_data_dir = non_empty(args.tesseract_data_dir.as_deref());
     options.preview_only = args.preview_only;

@@ -1,6 +1,8 @@
 use super::*;
 use oximd_core::median;
 
+const TABLE_TEXT_SIZE: f64 = 10.0;
+
 mod page_fragments;
 pub(super) use page_fragments::*;
 
@@ -1013,7 +1015,7 @@ pub(super) fn demote_mirrored_diagram_table_blocks(pages: &mut [StructuredPageRe
 }
 
 fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec<String>) {
-    let default_size = block.line_sizes.first().copied().unwrap_or(10.0);
+    let default_size = block.line_sizes.first().copied().unwrap_or(TABLE_TEXT_SIZE);
     block.lines = lines
         .iter()
         .map(|line| StructuredLineRecord {

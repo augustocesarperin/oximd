@@ -1,4 +1,5 @@
 use super::*;
+use oximd_core::bbox_union;
 
 pub(super) const MAX_STACKED_GAP_ROWS: usize = 2;
 pub(super) const MAX_TRAILING_ROWS: usize = 2;
@@ -21,7 +22,7 @@ pub(super) fn join_stacked_tables(
                 cells.extend(table.cells.iter().cloned());
                 if !lists_page_numbers(&cells) {
                     upper.cells = cells;
-                    upper.bbox = upper.bbox.zip(table.bbox).map(|(a, b)| union(a, b));
+                    upper.bbox = upper.bbox.zip(table.bbox).map(|(a, b)| bbox_union(a, b));
                     continue;
                 }
             }
@@ -131,10 +132,6 @@ pub(super) fn words(cells: &[String]) -> impl Iterator<Item = &str> {
 
 pub(super) fn table_top(table: &NativeTable) -> f64 {
     table.bbox.map_or(f64::INFINITY, |bbox| bbox.1)
-}
-
-pub(super) fn union(a: Bbox, b: Bbox) -> Bbox {
-    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
 
 pub(super) fn columns(table: &NativeTable) -> usize {

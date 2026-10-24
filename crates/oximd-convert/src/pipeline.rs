@@ -43,7 +43,7 @@ use self::quality_notice::{
 use self::reading_order::*;
 use self::structural_toc::*;
 use self::structured_output::{
-    PageAssembly, compile_structured_document_records,
+    HeadingRules, PageAssembly, compile_structured_document_records,
     estimate_body_sizes_from_structured_document_records,
     render_document_markdown_records_with_flags,
 };
@@ -67,6 +67,8 @@ mod document_routing;
 mod footnote_links;
 mod image_ocr;
 mod letter_spacing;
+mod listings;
+mod margin_notes;
 mod markdown_finalization;
 mod markup_structure;
 mod math;
@@ -84,6 +86,7 @@ mod structured_output;
 mod table_processing;
 mod tagged_roles;
 mod text_coverage;
+mod text_frame;
 mod text_normalization;
 mod text_spacing_audit;
 pub(crate) use self::audit::normalize_document_audit_confidence;
@@ -242,9 +245,7 @@ struct StructuredCompileRequest<'a> {
     preview_only: bool,
     routing_profile: DocumentRoutingProfileOut,
     page_routing: Vec<PageRoutingProfileOut>,
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
+    headings: HeadingRules,
     audit: Option<DocumentAudit>,
     pdf_outline: &'a [oximd_pdf::PdfOutlineEntry],
 }
@@ -535,17 +536,55 @@ fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockRe
         .collect()
 }
 
+fn check_lines_in_step(pages: &[StructuredPageRecord], stage: &str) {
+    if cfg!(debug_assertions) {
+        if let Some(block) = pages.iter().flatten().find(|block| !block.lines_in_step()) {
+            let joined = block.raw_lines.join("\n");
+            let at = block
+                .text
+                .char_indices()
+                .zip(joined.chars())
+                .find(|((_, a), b)| a != b)
+                .map_or(block.text.len().min(joined.len()), |((at, _), _)| at);
+            let around = |text: &str| -> String {
+                text.chars()
+                    .skip(
+                        text[..at.min(text.len())]
+                            .chars()
+                            .count()
+                            .saturating_sub(20),
+                    )
+                    .take(60)
+                    .collect()
+            };
+            let line = block
+                .raw_lines
+                .iter()
+                .zip(&block.lines)
+                .find(|(raw, line)| raw.trim() != line.text.trim() || line.text.contains('\n'));
+            panic!(
+                "{stage} left a block's text out of step with its lines: text {:?} vs joined raw lines {:?}; first raw line unlike its line {:?}",
+                around(&block.text),
+                around(&joined),
+                line.map(|(raw, line)| (raw, &line.text))
+            );
+        }
+    }
+}
+
 fn prepare_document_records(
-    extracted: Vec<Vec<StructuredBlockRecord>>,
+    mut extracted: Vec<Vec<StructuredBlockRecord>>,
     options: &oximd_core::Options,
 ) -> Result<PreparedDocumentRecords, Error> {
     let phase = Instant::now();
+    margin_notes::set_margin_notes_apart(extracted.as_mut_slice());
     let mut extracted_records: StructuredDocumentRecord = extracted
         .into_iter()
         .map(reorder_structured_page_for_reading)
         .collect();
     page_furniture::settle_page_edges(&mut extracted_records, options.remove_headers_footers);
     log_phase_timing("prepare.reading_order", phase);
+    check_lines_in_step(&extracted_records, "reading order and page edges");
     let large_document = oximd_core::is_large_document(extracted_records.len());
     let source_pages: Vec<Vec<String>> = extracted_records
         .iter()
@@ -564,29 +603,34 @@ fn prepare_document_records(
         },
     );
     log_phase_timing("prepare.transform", phase);
+    check_lines_in_step(&transformed, "transform");
     let phase = Instant::now();
     transformed = reorder_structured_document_for_reading(transformed);
     broken_items::rejoin_items_drawn_in_pieces(transformed.as_mut_slice());
     chapter_lists::list_chapters_named_in_a_row(transformed.as_mut_slice());
     transformed = apply_basic_table_heuristics(transformed.as_slice());
     log_phase_timing("prepare.tables", phase);
+    check_lines_in_step(&transformed, "table heuristics");
     let phase = Instant::now();
     transformed = annotate_math_document_records(transformed.as_slice());
     transformed = reorder_structured_document_for_reading(transformed);
     transformed = assemble_document_page_fragments(transformed.as_slice());
     transformed = reorder_structured_document_for_reading(transformed);
     transformed = annotate_pre_repair_semantic_roles(transformed.as_slice());
+    listings::rejoin_listings_split_at_blank_lines(transformed.as_mut_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
     dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
     dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());
     letter_spacing::close_up_letter_spaced_words(transformed.as_mut_slice());
     log_phase_timing("prepare.math_fragments_roles", phase);
+    check_lines_in_step(&transformed, "math, fragments and line repairs");
     let mut prose_column_demotions = 0;
     prose_column_demotions += demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
     if options.remove_headers_footers {
         page_furniture::mark_standalone_page_number_blocks(transformed.as_mut_slice());
     }
     normalize_structural_table_metadata_in_place(transformed.as_mut_slice());
+    check_lines_in_step(&transformed, "page numbers and table metadata");
     let body_sizes = estimate_body_sizes_from_structured_document_records(transformed.as_slice());
     Ok(PreparedDocumentRecords {
         transformed,
@@ -637,9 +681,7 @@ fn compile_prepared_document_outputs(
     let routing_profile = classify_document_routing_records(
         prepared.transformed.as_slice(),
         prepared.body_sizes.as_slice(),
-        4usize,
-        options.heading_size_ratio,
-        options.caps_to_headings,
+        HeadingRules::of(options),
     );
     log_phase_timing("compile.routing", phase);
     let phase = Instant::now();
@@ -654,6 +696,7 @@ fn compile_prepared_document_outputs(
     let mut processed = reorder_structured_document_for_reading(processed);
     outline_hierarchy::join_labels_to_outline_titles(&mut processed, pdf_outline);
     outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
+    check_lines_in_step(&processed, "pre-render and outline titles");
 
     let phase = Instant::now();
     if !large_document_scale {
@@ -662,13 +705,12 @@ fn compile_prepared_document_outputs(
         normalize_structural_table_metadata_in_place(processed.as_mut_slice());
     }
     log_phase_timing("compile.table_cleanup", phase);
+    check_lines_in_step(&processed, "table cleanup");
     let phase = Instant::now();
     let (markdown, outline_applied) = render_document_markdown_records_with_flags(
         processed.as_slice(),
         prepared.body_sizes.as_slice(),
-        4usize,
-        options.heading_size_ratio,
-        options.caps_to_headings,
+        HeadingRules::of(options),
         pdf_outline,
         PageAssembly {
             page_breaks: options.insert_page_breaks,
@@ -750,9 +792,7 @@ fn compile_prepared_document_outputs(
         preview_only: options.preview_only,
         routing_profile,
         page_routing,
-        max_heading_levels: 4,
-        heading_size_ratio: options.heading_size_ratio,
-        caps_to_headings: options.caps_to_headings,
+        headings: HeadingRules::of(options),
         audit: Some(audit.clone()),
         pdf_outline,
     })?;
@@ -864,9 +904,7 @@ pub fn inspect_layout_path(
     let routing_profile = classify_document_routing_records(
         prepared.transformed.as_slice(),
         prepared.body_sizes.as_slice(),
-        4usize,
-        options.heading_size_ratio,
-        options.caps_to_headings,
+        HeadingRules::of(options),
     );
     let page_routing = classify_page_routing_records(prepared.transformed.as_slice(), Some(&audit));
     let pdf_outline = document.outline;
@@ -881,9 +919,7 @@ pub fn inspect_layout_path(
         preview_only: options.preview_only,
         routing_profile,
         page_routing: page_routing.clone(),
-        max_heading_levels: 4,
-        heading_size_ratio: options.heading_size_ratio,
-        caps_to_headings: options.caps_to_headings,
+        headings: HeadingRules::of(options),
         audit: Some(audit.clone()),
         pdf_outline: pdf_outline.as_slice(),
     })?;

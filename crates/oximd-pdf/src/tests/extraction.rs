@@ -50,6 +50,11 @@ fn extract_stream_with_page_boxes(
         "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(600); 256],
     });
+    let italic_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica-Oblique",
+        "Encoding" => "WinAnsiEncoding", "FirstChar" => 0, "LastChar" => 255,
+        "Widths" => vec![Object::Integer(500); 256],
+    });
     let no_widths_font = doc.add_object(dictionary! {
         "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
         "Encoding" => "WinAnsiEncoding",
@@ -111,6 +116,7 @@ fn extract_stream_with_page_boxes(
                 "F4" => no_widths_font, "F5" => no_widths_times_bold,
                 "F6" => bold_code_font, "F7" => math_font, "F8" => hebrew_font,
                 "F9" => cjk_text_font, "F10" => wingdings_font, "F11" => symbol_font,
+                "F12" => italic_font,
             }
         },
         "Contents" => contents,
@@ -2138,6 +2144,31 @@ fn tightly_tracked_words_keep_their_spaces() {
 }
 
 #[test]
+fn whole_words_set_close_by_justification_keep_their_spaces() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td \
+          [(The)-170 (discipline)-170 (of)-170 (data)-170 (abstraction)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "The discipline of data abstraction");
+}
+
+#[test]
+fn a_close_gap_inside_a_word_of_a_wider_set_line_is_not_a_space() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td \
+          [(Provi)-150 (de)-300 (simple)-300 (classes)-300 (here)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "Provide simple classes here");
+}
+
+#[test]
+fn letters_drawn_one_by_one_with_even_gaps_stay_one_word() {
+    let pages =
+        extract_stream(b"BT /F1 10 Tf 40 700 Td [(w)-150 (o)-150 (r)-150 (d)-150 (s)] TJ ET");
+    assert_eq!(text_of(pages), "words");
+}
+
+#[test]
 fn single_wide_gap_line_is_not_split_into_columns() {
     let pages = extract_stream(
         b"BT /F1 12 Tf 40 700 Td (Some words on the left.) Tj 280 0 Td (Some words on the right.) Tj ET",
@@ -2411,6 +2442,62 @@ fn helvetica() -> lopdf::Dictionary {
 }
 
 #[test]
+fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
+    let font = |name: &str| {
+        let widths: Vec<Object> = (0..95).map(|code| (300 + code * 37 % 400).into()).collect();
+        dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => name,
+            "Encoding" => "WinAnsiEncoding", "FirstChar" => 32, "LastChar" => 126,
+            "Widths" => widths,
+        }
+    };
+    let line = |font: &str, y: i32, text: &str| {
+        format!("BT /{font} 3 Tf 1 0 0 1 40 {y} Tm ({text}) Tj ET\n")
+    };
+    let prose = (0..60).map(|row| {
+        line(
+            "F1",
+            780 - row * 4,
+            "Each routine keeps one decision to itself, and the rest of the program never learns it.",
+        )
+    });
+    let code = (0..110).map(|row| {
+        let text = if row % 2 == 0 {
+            "if slices.size > 0 {"
+        } else {
+            "update_sales_data()"
+        };
+        line("F2", 530 - row * 4, text)
+    });
+    let content: String = prose.chain(code).collect();
+
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! { "F1" => font("Georgia"), "F2" => font("LiberationSerif-Bold") },
+            }
+        },
+        content.as_bytes(),
+    );
+
+    let spans = || {
+        pages[0]
+            .iter()
+            .flat_map(|block| &block.lines)
+            .flat_map(|line| &line.spans)
+    };
+    assert!(spans().any(|span| span.text.contains("sales")));
+    for span in spans().filter(|span| !span.text.trim().is_empty()) {
+        assert_eq!(
+            span.is_monospace,
+            !span.text.contains("routine"),
+            "{}",
+            span.text
+        );
+    }
+}
+
+#[test]
 fn form_xobject_uses_its_own_fonts_and_matrix() {
     let form = Stream::new(
         dictionary! {
@@ -2493,6 +2580,30 @@ fn word_gaps_follow_glyph_geometry_not_space_characters() {
         b"BT /F1 10 Tf 72 700 Td (b) Tj 3 Tc (y) Tj 0 Tc -5 Tw (cal ling) Tj 0 Tw ( the) Tj ET",
     );
     assert_eq!(text_of(pages), "by calling the");
+}
+
+#[test]
+fn a_drawn_space_is_judged_by_the_space_of_its_own_font() {
+    let mut widths: Vec<lopdf::Object> = vec![400.into(); 91];
+    widths[0] = 157.into();
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F7" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "Condensed",
+                        "FirstChar" => 32,
+                        "LastChar" => 122,
+                        "Widths" => widths,
+                    },
+                },
+            }
+        },
+        b"BT /F7 10 Tf 72 700 Td -0.83 Tw (see a warning) Tj ET",
+    );
+    assert_eq!(text_of(pages), "see a warning");
 }
 
 #[test]
@@ -2870,6 +2981,19 @@ fn a_listing_keeps_its_blank_lines_in_one_block() {
 }
 
 #[test]
+fn a_blank_line_drawn_as_a_space_stays_in_its_listing() {
+    let pages = extract_stream(
+        b"BT /F3 10 Tf 72 700 Td (int total;) Tj 0 -12 Td (int count;) Tj 0 -12 Td ( ) Tj \
+          0 -12 Td (total = 0;) Tj 0 -12 Td (count = 0;) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+    assert_eq!(
+        pages[0][0].raw_lines,
+        vec!["int total;", "int count;", "", "total = 0;", "count = 0;"]
+    );
+}
+
+#[test]
 fn a_wide_break_still_ends_a_listing() {
     let pages = extract_stream(
         b"BT /F3 10 Tf 72 700 Td (int total;) Tj 0 -12 Td (int count;) Tj \
@@ -3147,6 +3271,50 @@ fn leader_dots_and_control_marks_without_text_are_dropped() {
         crate::extract::without_textless_marks(" \u{8}\u{FFFD}\u{FFFD}\u{FFFD}ok\u{FFFD}"),
         " ok\u{FFFD}"
     );
+}
+
+#[test]
+fn an_epigraph_ends_at_its_attribution() {
+    let pages = extract_stream(
+        b"BT /F12 15 Tf 84 700 Td (Patterns for communication are patterns for parallelism.) Tj ET\n\
+          BT /F1 15 Tf 346 678 Td (\\227Whit Morriss) Tj ET\n\
+          BT /F1 15 Tf 76 652 Td (If your attitude toward concurrency has changed over the) Tj ET\n\
+          BT /F1 15 Tf 76 634 Td (course of your career, you are not alone.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Patterns for communication are patterns for parallelism.\n\u{2014}Whit Morriss",
+            "If your attitude toward concurrency has changed over the\ncourse of your career, you are not alone.",
+        ]
+    );
+}
+
+#[test]
+fn a_line_break_in_actual_text_reads_as_a_space() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td /Span <</ActualText <FEFF004900530042004E000A>>> BDC (ISBN) Tj EMC ET",
+    );
+    let block = &pages[0][0];
+    assert!(
+        block.lines.iter().all(|line| !line.text.contains('\n')),
+        "{block:?}"
+    );
+    assert_eq!(block.text.trim(), "ISBN");
+}
+
+#[test]
+fn a_line_break_drawn_as_a_glyph_reads_as_a_space() {
+    let mut glyphs = vec![
+        (65, "end".to_string()),
+        (10, "\n".to_string()),
+        (13, "\r\n".to_string()),
+        (66, "next".to_string()),
+    ];
+    crate::extract::clean_glyph_text(&mut glyphs);
+    let text: String = glyphs.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(text, "end   next");
 }
 
 #[test]

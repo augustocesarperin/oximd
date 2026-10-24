@@ -17,7 +17,7 @@ use grids::*;
 use joining::*;
 use text::*;
 
-pub(crate) type Bbox = (f64, f64, f64, f64);
+pub(crate) use oximd_core::Bbox;
 type Point = (f64, f64);
 
 const MIN_RULING_LENGTH: f64 = 3.0;

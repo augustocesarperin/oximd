@@ -38,14 +38,34 @@ pub(super) fn builtin_encoding(
     doc: &Document,
     dict: &lopdf::Dictionary,
 ) -> Option<[Option<char>; 256]> {
-    let program = font_descriptor(doc, dict)?.get(b"FontFile").ok()?;
-    let program = match resolve(doc, program) {
-        Object::Stream(stream) => {
-            crate::stream::decoded_stream_bytes_up_to(stream, MAX_TYPE1_CLEARTEXT_BYTES)
-        }
-        _ => return None,
+    let descriptor = font_descriptor(doc, dict)?;
+    let program = |key: &[u8]| match resolve(doc, descriptor.get(key).ok()?) {
+        Object::Stream(stream) => Some(stream),
+        _ => None,
     };
-    type1_builtin_encoding(&program)
+    if let Some(program) = program(b"FontFile") {
+        return type1_builtin_encoding(&crate::stream::decoded_stream_bytes_up_to(
+            program,
+            MAX_TYPE1_CLEARTEXT_BYTES,
+        ));
+    }
+    let program = program(b"FontFile3")?;
+    let compact =
+        matches!(program.dict.get(b"Subtype"), Ok(Object::Name(kind)) if kind == b"Type1C");
+    compact
+        .then(|| compact_builtin_encoding(&crate::stream::decoded_stream_bytes(program)))
+        .flatten()
+}
+
+fn compact_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 256]> {
+    let font = ttf_parser::cff::Table::parse(program)?;
+    let encoding = std::array::from_fn(|code| {
+        let glyph = font
+            .glyph_index(u8::try_from(code).ok()?)
+            .filter(|glyph| glyph.0 != 0)?;
+        glyph_name_to_char(font.glyph_name(glyph)?)
+    });
+    encoding.iter().any(Option::is_some).then_some(encoding)
 }
 
 pub(crate) fn type1_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 256]> {
@@ -289,8 +309,8 @@ pub(super) fn standard_glyph(name: &str) -> Option<char> {
     adobe_glyph_list().get(name).copied()
 }
 
-pub(super) fn adobe_glyph_list() -> &'static HashMap<&'static str, char> {
-    static LIST: OnceLock<HashMap<&'static str, char>> = OnceLock::new();
+pub(super) fn adobe_glyph_list() -> &'static FxHashMap<&'static str, char> {
+    static LIST: OnceLock<FxHashMap<&'static str, char>> = OnceLock::new();
     LIST.get_or_init(|| {
         include_str!("../../data/glyphlist.txt")
             .lines()

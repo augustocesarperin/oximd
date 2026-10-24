@@ -6,7 +6,7 @@ use crate::extraction::ocr::{OcrOptions, on_threads, read_image};
 use oximd_core::{BlockKind, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord};
 use oximd_pdf::{ReadPage, ReadText, lay_out_read_page};
 
-type Bbox = (f64, f64, f64, f64);
+use oximd_core::Bbox;
 
 const MIN_OCR_IMAGE_AREA: f64 = 7200.0;
 const MIN_IMAGE_WORDS: usize = 6;

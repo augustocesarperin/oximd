@@ -502,13 +502,7 @@ mod tests {
     }
 
     fn paragraph() -> BlockSemantics {
-        BlockSemantics {
-            kind: BlockKind::Paragraph,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        }
+        BlockSemantics::of_kind(BlockKind::Paragraph)
     }
 
     #[test]
@@ -518,10 +512,10 @@ mod tests {
         let mut pages = vec![vec![
             block("The first topic ends here."),
             label,
-            block("The Cat Ate My Source Code"),
-            block("One of the cornerstones of the philosophy is responsibility."),
+            block("The Page That Lost Its Header"),
+            block("One of the habits of a careful reader is checking each page."),
         ]];
-        let outline = [entry("Topic 2. The Cat Ate My Source Code", 2)];
+        let outline = [entry("Topic 2. The Page That Lost Its Header", 2)];
 
         assert_eq!(join_labels_to_outline_titles(&mut pages, &outline), 1);
 
@@ -530,8 +524,8 @@ mod tests {
             texts,
             [
                 "The first topic ends here.",
-                "Topic 2.\nThe Cat Ate My Source Code",
-                "One of the cornerstones of the philosophy is responsibility.",
+                "Topic 2.\nThe Page That Lost Its Header",
+                "One of the habits of a careful reader is checking each page.",
             ]
         );
         assert_eq!(pages[0][1].raw_lines.len(), 2);
@@ -543,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             semantics[0][1].heading_text.as_deref(),
-            Some("Topic 2. The Cat Ate My Source Code")
+            Some("Topic 2. The Page That Lost Its Header")
         );
     }
 
@@ -551,17 +545,14 @@ mod tests {
     fn a_chapter_label_above_a_title_bookmarked_without_it_joins_the_title() {
         let mut pages = vec![vec![
             block("Chapter 2"),
-            block("Variables, expressions and\nstatements"),
-            block("One of the most powerful features of a programming language."),
+            block("Pages, blocks and\nlines"),
+            block("One of the first things a converter does is read the page."),
         ]];
-        let outline = [entry("Variables, expressions and statements", 1)];
+        let outline = [entry("Pages, blocks and lines", 1)];
 
         assert_eq!(join_labels_to_outline_titles(&mut pages, &outline), 1);
 
-        assert_eq!(
-            pages[0][0].text,
-            "Chapter 2:\nVariables, expressions and\nstatements"
-        );
+        assert_eq!(pages[0][0].text, "Chapter 2:\nPages, blocks and\nlines");
         let mut semantics = vec![vec![paragraph(), paragraph()]];
         assert_eq!(
             apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
@@ -569,15 +560,15 @@ mod tests {
         );
         assert_eq!(
             semantics[0][0].heading_text.as_deref(),
-            Some("Chapter 2: Variables, expressions and statements")
+            Some("Chapter 2: Pages, blocks and lines")
         );
     }
 
     #[test]
     fn a_section_number_or_an_index_entry_above_a_bookmarked_title_is_no_chapter_label() {
         for (label, title) in [
-            ("2.1", "Assignment statements"),
-            ("bulleted methods, 290", "C"),
+            ("2.1", "Reading the page"),
+            ("listed methods, 290", "C"),
             ("Index entries 12", "C"),
         ] {
             let blocks = || vec![vec![block(label), block(title)]];
@@ -596,12 +587,12 @@ mod tests {
         let blocks = || {
             vec![vec![
                 block("Case Study"),
-                block("Working with Feedback"),
+                block("Reading with Care"),
                 block("Chapter 3"),
-                block("Sensing and Separation"),
+                block("Pages and Columns"),
             ]]
         };
-        for title in ["Working with Feedback", "Chapter 2: Sensing and Separation"] {
+        for title in ["Reading with Care", "Chapter 2: Pages and Columns"] {
             let mut pages = blocks();
 
             assert_eq!(
@@ -617,13 +608,13 @@ mod tests {
         let pages = vec![vec![
             block("Some body text."),
             block(
-                "6.8 Performing a Nonlocal Goto:
-setjmp() and longjmp()",
+                "6.8 Reading a Nested Table:
+rows() and cells()",
             ),
         ]];
         let mut semantics = vec![vec![paragraph(), paragraph()]];
         let outline = [PdfOutlineEntry {
-            title: "6.8 Performing a Nonlocal Goto: setjmp() and long jmp()".to_string(),
+            title: "6.8 Reading a Nested Table: rows() and ce lls()".to_string(),
             level: 2,
             page: Some(1),
         }];
@@ -637,7 +628,7 @@ setjmp() and longjmp()",
         assert_eq!(heading.heading_level, Some(2));
         assert_eq!(
             heading.heading_text.as_deref(),
-            Some("6.8 Performing a Nonlocal Goto: setjmp() and longjmp()")
+            Some("6.8 Reading a Nested Table: rows() and cells()")
         );
         assert_eq!(semantics[0][0].kind, BlockKind::Paragraph);
     }
@@ -684,7 +675,7 @@ setjmp() and longjmp()",
         running_head.semantic_role = Some("furniture".to_string());
         let pages = vec![vec![
             running_head,
-            block("The goal of software architecture."),
+            block("The aim of a page layout."),
             block("Case Study"),
         ]];
         let mut furniture = paragraph();
@@ -704,11 +695,11 @@ setjmp() and longjmp()",
     #[test]
     fn a_bookmark_with_a_chapter_label_names_the_title_without_the_label() {
         let pages = vec![vec![
-            block("What Is Design and Architecture?"),
-            block("There has been a lot of confusion about design."),
+            block("What Is Layout and Structure?"),
+            block("There is a lot of doubt about what layout means."),
         ]];
         let mut semantics = vec![vec![paragraph(), paragraph()]];
-        let outline = [entry("Chapter 1 What Is Design and Architecture?", 2)];
+        let outline = [entry("Chapter 1 What Is Layout and Structure?", 2)];
 
         assert_eq!(
             apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
@@ -733,13 +724,13 @@ setjmp() and longjmp()",
 
     #[test]
     fn a_bookmark_names_the_largest_block_that_carries_its_title() {
-        let mut tab = block("Working with Feedback");
+        let mut tab = block("Reading with Care");
         tab.line_sizes = vec![8.0];
-        let mut title = block("Working with Feedback");
+        let mut title = block("Reading with Care");
         title.line_sizes = vec![26.0];
-        let pages = vec![vec![tab, title, block("Changes in a system can be made.")]];
+        let pages = vec![vec![tab, title, block("A page can be read in two ways.")]];
         let mut semantics = vec![vec![paragraph(), paragraph(), paragraph()]];
-        let outline = [entry("Chapter 2 Working with Feedback", 2)];
+        let outline = [entry("Chapter 2 Reading with Care", 2)];
 
         assert_eq!(
             apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
@@ -753,10 +744,7 @@ setjmp() and longjmp()",
     fn a_bookmarked_heading_taken_for_a_running_head_is_still_the_heading() {
         let mut heading = block("Conclusion");
         heading.semantic_role = Some("furniture".to_string());
-        let pages = vec![vec![
-            heading,
-            block("Good architecture keeps options open."),
-        ]];
+        let pages = vec![vec![heading, block("A good layout leaves room to grow.")]];
         let mut furniture = paragraph();
         furniture.kind = BlockKind::Furniture;
         let mut semantics = vec![vec![furniture, paragraph()]];
@@ -840,16 +828,13 @@ Two Stores"
     #[test]
     fn a_title_with_letters_of_a_math_alphabet_matches_its_plain_bookmark() {
         let mut pages = vec![vec![block(
-            "3. Hilbert modules over ℂ[z1, . . . , zm]
+            "3. Graded modules over ℂ[z1, . . . , zm]
 Let θ ∈ ℳ(ℰ, ℰ∗) be a multiplier for Hilbert spaces.",
         )]];
-        let outline = [entry("3. Hilbert modules over C[z1, …, zm]", 1)];
+        let outline = [entry("3. Graded modules over C[z1, …, zm]", 1)];
 
         assert_eq!(split_blocks_at_outline_titles(&mut pages, &outline), 1);
-        assert_eq!(
-            pages[0][0].text,
-            "3. Hilbert modules over ℂ[z1, . . . , zm]"
-        );
+        assert_eq!(pages[0][0].text, "3. Graded modules over ℂ[z1, . . . , zm]");
     }
 
     #[test]
@@ -880,11 +865,8 @@ in detail.";
             ["appendixasupportscripts", "supportscripts"]
         );
         assert_eq!(
-            title_keys("6.8 Performing a Nonlocal Goto: setjmp()"),
-            [
-                "68performinganonlocalgotosetjmp",
-                "performinganonlocalgotosetjmp"
-            ]
+            title_keys("6.8 Reading a Nested Table: rows()"),
+            ["68readinganestedtablerows", "readinganestedtablerows"]
         );
     }
 }

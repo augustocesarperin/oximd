@@ -1,0 +1,227 @@
+use super::*;
+
+pub(super) const THIN_FILL: f64 = 3.0;
+pub(super) const MAX_SEGMENTS: usize = 20_000;
+pub(super) const MAX_PADDING_SHARE: f64 = 0.25;
+pub(super) const MAX_DOT_SIZE: f64 = 8.0;
+pub(super) const MAX_DOT_ASPECT: f64 = 1.3;
+pub(super) const MAX_DOTS: usize = 512;
+pub(super) const CROSSING_SLACK: f64 = 0.5;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Segment {
+    pub(super) from: Point,
+    pub(super) to: Point,
+}
+
+pub(super) struct Subpath {
+    pub(super) points: Vec<Point>,
+    pub(super) closed: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct PathCollector {
+    pub(super) subpaths: Vec<Subpath>,
+    pub(super) segments: Vec<Segment>,
+    pub(super) fills: Vec<(Bbox, Vec<Segment>)>,
+    pub(super) fill_edges: usize,
+    pub(super) curved: bool,
+    pub(super) dots: Vec<Bbox>,
+    pub(super) dots_overflowed: bool,
+}
+
+impl PathCollector {
+    pub(crate) fn move_to(&mut self, point: Point) {
+        self.subpaths.push(Subpath {
+            points: vec![point],
+            closed: false,
+        });
+    }
+
+    pub(crate) fn line_to(&mut self, point: Point) {
+        match self.subpaths.last_mut() {
+            Some(subpath) if !subpath.closed => subpath.points.push(point),
+            Some(subpath) => {
+                let start = subpath.points[0];
+                self.subpaths.push(Subpath {
+                    points: vec![start, point],
+                    closed: false,
+                });
+            }
+            None => self.move_to(point),
+        }
+    }
+
+    pub(crate) fn curve_to(&mut self, end: Point) {
+        self.curved = true;
+        self.move_to(end);
+    }
+
+    pub(crate) fn bullet_candidates(&self) -> &[Bbox] {
+        &self.dots
+    }
+
+    pub(crate) fn crosses(&self, (x0, y0, x1, y1): Bbox) -> bool {
+        let center = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let reach = (x1 - x0).max(y1 - y0) / 2.0 + CROSSING_SLACK;
+        let inside = |(x, y): Point| {
+            (x0 - CROSSING_SLACK..=x1 + CROSSING_SLACK).contains(&x)
+                && (y0 - CROSSING_SLACK..=y1 + CROSSING_SLACK).contains(&y)
+        };
+        self.segments.iter().any(|segment| {
+            !(inside(segment.from) && inside(segment.to))
+                && distance_to_segment(center, segment) <= reach
+        })
+    }
+
+    pub(crate) fn take_dot(&mut self) {
+        if !std::mem::take(&mut self.curved) || self.dots_overflowed {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = self
+            .subpaths
+            .iter()
+            .flat_map(|subpath| &subpath.points)
+            .map(|&(x, y)| (x, y, x, y))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        else {
+            return;
+        };
+        let (width, height) = (x1 - x0, y1 - y0);
+        let round =
+            width.min(height) > 0.0 && width.max(height) <= width.min(height) * MAX_DOT_ASPECT;
+        if !round || width.max(height) > MAX_DOT_SIZE {
+            return;
+        }
+        if self.dots.len() == MAX_DOTS {
+            self.dots_overflowed = true;
+            self.dots = Vec::new();
+        } else {
+            self.dots.push((x0, y0, x1, y1));
+        }
+    }
+
+    pub(crate) fn rectangle(&mut self, corners: [Point; 4]) {
+        self.subpaths.push(Subpath {
+            points: corners.to_vec(),
+            closed: true,
+        });
+    }
+
+    pub(crate) fn close(&mut self) {
+        if let Some(subpath) = self.subpaths.last_mut() {
+            subpath.closed = true;
+        }
+    }
+
+    pub(crate) fn stroke(&mut self) {
+        self.curved = false;
+        for subpath in std::mem::take(&mut self.subpaths) {
+            self.push_edges(&subpath);
+        }
+    }
+
+    pub(crate) fn fill(&mut self) {
+        self.take_dot();
+        for mut subpath in std::mem::take(&mut self.subpaths) {
+            let (x0, y0, x1, y1) = subpath.points.iter().fold(
+                (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+                |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            );
+            let (width, height) = (x1 - x0, y1 - y0);
+            if height <= THIN_FILL && width >= MIN_RULING_LENGTH {
+                let y = (y0 + y1) / 2.0;
+                self.push(Segment {
+                    from: (x0, y),
+                    to: (x1, y),
+                });
+            } else if width <= THIN_FILL && height >= MIN_RULING_LENGTH {
+                let x = (x0 + x1) / 2.0;
+                self.push(Segment {
+                    from: (x, y0),
+                    to: (x, y1),
+                });
+            } else if self.fill_edges < MAX_SEGMENTS {
+                subpath.closed = true;
+                let outline: Vec<Segment> = edges(&subpath).collect();
+                self.fill_edges += outline.len();
+                self.fills.push(((x0, y0, x1, y1), outline));
+            }
+        }
+    }
+
+    pub(super) fn shading_edges(&self) -> impl Iterator<Item = &Segment> {
+        let checked = self.fills.len().pow(2) <= MAX_INTERSECTION_TESTS;
+        self.fills
+            .iter()
+            .enumerate()
+            .filter(move |&(index, (bbox, _))| {
+                !checked
+                    || !self.fills.iter().enumerate().any(|(other, (outer, _))| {
+                        other != index
+                            && pads(*bbox, *outer)
+                            && (area(*outer) > area(*bbox)
+                                || (area(*outer) == area(*bbox) && other < index))
+                    })
+            })
+            .flat_map(|(_, (_, outline))| outline)
+    }
+
+    pub(super) fn push_edges(&mut self, subpath: &Subpath) {
+        for segment in edges(subpath) {
+            self.push(segment);
+        }
+    }
+
+    pub(crate) fn discard(&mut self) {
+        self.curved = false;
+        self.subpaths.clear();
+    }
+
+    pub(super) fn push(&mut self, segment: Segment) {
+        if self.segments.len() < MAX_SEGMENTS {
+            self.segments.push(segment);
+        }
+    }
+}
+
+pub(super) fn distance_to_segment((px, py): Point, segment: &Segment) -> f64 {
+    let ((ax, ay), (bx, by)) = (segment.from, segment.to);
+    let (dx, dy) = (bx - ax, by - ay);
+    let length = dx * dx + dy * dy;
+    let t = if length > 0.0 {
+        (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - (ax + t * dx)).hypot(py - (ay + t * dy))
+}
+
+pub(super) fn area(bbox: Bbox) -> f64 {
+    (bbox.2 - bbox.0) * (bbox.3 - bbox.1)
+}
+
+pub(super) fn pads(inner: Bbox, outer: Bbox) -> bool {
+    let (width, height) = (outer.2 - outer.0, outer.3 - outer.1);
+    let insets = [
+        (inner.0 - outer.0, width),
+        (outer.2 - inner.2, width),
+        (inner.1 - outer.1, height),
+        (outer.3 - inner.3, height),
+    ];
+    insets
+        .iter()
+        .all(|&(inset, extent)| inset >= -SNAP && inset <= extent * MAX_PADDING_SHARE)
+}
+
+pub(super) fn edges(subpath: &Subpath) -> impl Iterator<Item = Segment> + '_ {
+    let points = &subpath.points;
+    let closing = subpath
+        .closed
+        .then(|| (points[points.len() - 1], points[0]));
+    points
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .chain(closing)
+        .map(|(from, to)| Segment { from, to })
+}

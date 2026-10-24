@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use oximd_markdown::{CodeMarks, code_score};
+
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -200,52 +202,6 @@ pub(in crate::pipeline) fn block_monospace_ratio(block: &StructuredBlockRecord) 
     }
 }
 
-struct CodeMarks {
-    keyword: bool,
-    prompt: bool,
-    operator: bool,
-    preprocessor: bool,
-    shebang: bool,
-    c_family: bool,
-    shell: bool,
-    braces: bool,
-    call_shape: bool,
-    assignment: bool,
-    comment: bool,
-}
-
-impl CodeMarks {
-    fn of(stripped: &str) -> Self {
-        Self {
-            keyword: oximd_markdown::starts_with_code_keyword(stripped),
-            prompt: CODE_PROMPT_RE.is_match(stripped),
-            operator: CODE_OPERATOR_RE.is_match(stripped),
-            preprocessor: oximd_markdown::looks_like_c_preprocessor_line(stripped),
-            shebang: oximd_markdown::looks_like_shebang_line(stripped),
-            c_family: oximd_markdown::looks_like_c_family_code_line(stripped),
-            shell: oximd_markdown::looks_like_shell_command_signal(stripped),
-            braces: stripped.contains('{') || stripped.contains('}'),
-            call_shape: stripped.contains('(') && stripped.contains(')'),
-            assignment: stripped.contains('='),
-            comment: stripped.starts_with("//") || stripped.starts_with("/*"),
-        }
-    }
-
-    fn structural(&self) -> bool {
-        self.keyword
-            || self.prompt
-            || self.operator
-            || self.preprocessor
-            || self.shebang
-            || self.c_family
-            || self.shell
-            || self.braces
-            || self.assignment
-            || self.call_shape
-            || self.comment
-    }
-}
-
 pub(in crate::pipeline) struct CodeLineSignals {
     pub(in crate::pipeline) is_code: bool,
     pub(in crate::pipeline) is_strong: bool,
@@ -254,7 +210,10 @@ pub(in crate::pipeline) struct CodeLineSignals {
 
 pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
     let stripped = line.trim();
-    let marks = CodeMarks::of(stripped);
+    let marks = CodeMarks {
+        prompt: CODE_PROMPT_RE.is_match(stripped),
+        ..CodeMarks::of(stripped)
+    };
     let structural = marks.structural();
     let prose = CodeLineSignals {
         is_code: false,
@@ -283,90 +242,14 @@ pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> Cod
         return prose;
     }
 
-    let mut score = 0i32;
-    let mut strong = false;
-    if marks.preprocessor || marks.shebang || has_rust_attribute {
-        score += 3;
-        strong = true;
-    }
-    if marks.c_family {
-        score += 3;
-        strong = true;
-    }
-    if leading_ws >= 4 {
-        score += 2;
-        strong = true;
-    }
-    if mono_ratio >= 0.6 {
-        score += 1;
-        if structural || leading_ws >= 4 {
-            score += 2;
-            strong = true;
-        }
-    } else if mono_ratio >= 0.35 {
-        score += 1;
-    }
-    if marks.keyword {
-        score += 3;
-        strong = true;
-    }
-    if marks.prompt {
-        score += 2;
-        strong = true;
-    }
-    if marks.operator {
-        score += 2;
-    }
-    if marks.braces {
-        score += 2;
-    }
-    if marks.call_shape {
-        score += 1;
-    }
-    if marks.assignment {
-        score += 1;
-    }
-    if marks.comment {
-        score += 2;
-        strong = true;
-    }
-    if marks.shell {
-        score += 3;
-        strong = true;
-    }
-
-    let mut alpha = 0usize;
-    let mut other = 0usize;
-    for ch in stripped.chars() {
-        if ch.is_alphanumeric() {
-            alpha += 1;
-        } else if !ch.is_whitespace() {
-            other += 1;
-        }
-    }
-    let denom = alpha + other;
-    if denom > 0 {
-        let ratio = other as f64 / denom as f64;
-        if ratio >= 0.35 && stripped.chars().count() <= 120 {
-            score += 1;
-        }
-    }
-
-    let total_token_len = stripped.split_whitespace().map(str::len).sum::<usize>();
-    let avg_token_len = if token_count == 0 {
-        0.0
-    } else {
-        total_token_len as f64 / token_count as f64
-    };
-    let looks_like_spaced_prose = mono_ratio >= 0.6
-        && !structural
-        && leading_ws == 0
-        && token_count >= 4
-        && avg_token_len <= 2.4;
-    if looks_like_spaced_prose {
-        return prose;
-    }
-
+    let (score, strong) = code_score(
+        stripped,
+        &marks,
+        structural,
+        has_rust_attribute,
+        leading_ws,
+        mono_ratio,
+    );
     CodeLineSignals {
         is_code: score >= 2 && (structural || leading_ws >= 4 || mono_ratio >= 0.6),
         is_strong: strong || score >= 4,
@@ -466,11 +349,11 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
 }
 
 pub(in crate::pipeline) fn normalized_block_joined_text(lines: &[String]) -> String {
-    normalize_spaces(&lines.join(" "))
+    squeeze_spaces(&lines.join(" "))
 }
 
 pub(in crate::pipeline) fn looks_short_heading_fragment(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 64 || normalized.contains('.') {
         return false;
     }
@@ -494,7 +377,7 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
 
     let left_joined = normalized_block_joined_text(left_lines);
     let right_joined = normalized_block_joined_text(right_lines);
-    let merged = normalize_spaces(&format!("{left_joined} {right_joined}"));
+    let merged = squeeze_spaces(&format!("{left_joined} {right_joined}"));
     if merged.is_empty() || merged.chars().count() > 120 {
         return false;
     }
@@ -576,7 +459,7 @@ pub(in crate::pipeline) fn collapse_spaced_letter_tokens(text: &str) -> String {
 }
 
 pub(in crate::pipeline) fn starts_sentence_continuation(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
         return false;
     }
@@ -645,7 +528,7 @@ pub(in crate::pipeline) fn text_has_unclosed_delimiters(text: &str) -> bool {
 }
 
 pub(in crate::pipeline) fn ends_with_open_clause(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let trimmed = normalized.trim_end();
     let Some(last) = trimmed.chars().last() else {
         return false;
@@ -654,7 +537,7 @@ pub(in crate::pipeline) fn ends_with_open_clause(text: &str) -> bool {
 }
 
 pub(in crate::pipeline) fn starts_word_continuation_fragment(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let stripped = strip_leading_continuation_wrappers(normalized.as_str());
     stripped
         .chars()
@@ -685,8 +568,8 @@ pub(in crate::pipeline) fn starts_hyphen_boundary_fragment(text: &str) -> bool {
 }
 
 pub(in crate::pipeline) fn join_adjacent_fragment_lines(left: &str, right: &str) -> String {
-    let left_norm = normalize_spaces(left);
-    let right_norm = normalize_spaces(right);
+    let left_norm = squeeze_spaces(left);
+    let right_norm = squeeze_spaces(right);
     if left_norm.is_empty() {
         return right_norm;
     }
@@ -699,7 +582,7 @@ pub(in crate::pipeline) fn join_adjacent_fragment_lines(left: &str, right: &str)
         let mut merged = left_norm.trim_end().to_string();
         merged.pop();
         merged.push_str(stripped_right);
-        return normalize_spaces(merged.as_str());
+        return squeeze_spaces(merged.as_str());
     }
 
     let left_last = left_norm.trim_end().chars().last();
@@ -708,9 +591,9 @@ pub(in crate::pipeline) fn join_adjacent_fragment_lines(left: &str, right: &str)
         || right_first.is_some_and(is_adjacent_continuation_punctuation);
 
     if join_without_space {
-        normalize_spaces(format!("{left_norm}{right_norm}").as_str())
+        squeeze_spaces(format!("{left_norm}{right_norm}").as_str())
     } else {
-        normalize_spaces(format!("{left_norm} {right_norm}").as_str())
+        squeeze_spaces(format!("{left_norm} {right_norm}").as_str())
     }
 }
 
@@ -776,7 +659,7 @@ fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
         return false;
     }
 
-    let merged = normalize_spaces(&format!(
+    let merged = squeeze_spaces(&format!(
         "{} {}",
         normalized_block_joined_text(left_lines),
         normalized_block_joined_text(right_lines)
@@ -811,7 +694,7 @@ pub(in crate::pipeline) fn should_merge_prose_fragments(
         return false;
     }
 
-    let merged = normalize_spaces(&format!("{left_joined} {right_joined}"));
+    let merged = squeeze_spaces(&format!("{left_joined} {right_joined}"));
     looks_like_sentence(&merged)
         && !reads_as_heading(&merged)
         && !looks_numbered_heading_normalized(&merged)
@@ -959,7 +842,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         && left_lines.len() <= 1
         && right_lines.len() <= 1
     {
-        let merged_text = normalize_spaces(&format!(
+        let merged_text = squeeze_spaces(&format!(
             "{} {}",
             left_lines.first().map(String::as_str).unwrap_or_default(),
             right_lines.first().map(String::as_str).unwrap_or_default()

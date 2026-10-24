@@ -152,7 +152,7 @@ fn finalize_markdown_repairs_common_c1_book_punctuation() {
 #[test]
 fn hard_code_signal_ignores_plain_prose_parentheses() {
     assert!(!line_has_hard_code_signal_for_reflow(
-        "Rust for Rustaceans picks up where The Rust Programming Language (\"the Rust book\") leaves off."
+        "This guide picks up where The Converter Handbook (\"the handbook\") leaves off."
     ));
     assert!(line_has_hard_code_signal_for_reflow(
         "value.push_str(foo.bar())"
@@ -428,7 +428,7 @@ fn code_font_blocks_keep_their_fence_even_with_wordy_comments() {
             "x = 1 // named variable",
             "*p = true // indirect variable",
             "person.name = \"bob\" // struct field",
-            "count[x] = count[x] * scale // array or slice or map element",
+            "total[i] = total[i] * factor // element of a list or a map",
         ],
         true,
     );
@@ -461,16 +461,19 @@ fn prose_guessed_as_code_without_a_code_font_renders_as_a_paragraph() {
 fn finalize_markdown_unwraps_unclosed_prose_fence_at_eof() {
     let markdown = concat!(
         "```bash\n",
-        "Ru st A ppLi c atioNs\n",
-        "In the next page, scroll below to function code and upload a zip file.\n",
-        "We have been successful in creating a serverless application in Rust.\n",
+        "Co nv Er tE r N otEs\n",
+        "On the next screen, go down to the code panel and send the archive.\n",
+        "We have now built a small converter service in Rust.\n",
         "# Index A\n",
-        "Amazon S3, 172 Application creation, 7, 8 AWS Lambda, 339, 340.\n"
+        "Archive files, 172 Batch mode, 7, 8 Cache folder, 339, 340.\n"
     );
     let rendered = finalize_markdown_output(markdown, false, 40);
     assert!(!rendered.contains("```bash"));
-    assert!(rendered.contains("serverless application in Rust"));
-    assert!(rendered.contains("Amazon S3, 172"), "rendered={rendered}");
+    assert!(rendered.contains("small converter service in Rust"));
+    assert!(
+        rendered.contains("Archive files, 172"),
+        "rendered={rendered}"
+    );
 }
 
 #[test]
@@ -610,61 +613,57 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
 
 #[test]
 fn a_word_split_across_a_blank_line_is_rejoined() {
-    let previous = "Signals allow a process to react. Every program uses them. They al";
-    let current = "low applications to perform tasks such as file I/O and process control.";
+    let previous = "Pages hold many kinds of text. Every reader meets them. They al";
+    let current = "low converters to keep the tables, lists and code of a book in order.";
     let vocabulary = document_vocabulary(&format!("{previous}\n{current}\nallow"));
     let joined = join_paragraph_continuation(previous, current, &vocabulary).unwrap_or_default();
-    assert!(joined.contains("They allow applications"), "{joined}");
+    assert!(joined.contains("They allow converters"), "{joined}");
 }
 
 #[test]
 fn finalize_markdown_strips_roman_page_running_headers() {
     let markdown = concat!(
-        "xxix PREFACE **Subject** In this book, I describe Linux.\n\n",
+        "xxix PREFACE **Scope** This guide covers PDF files.\n\n",
         "This paragraph stays.\n\n",
         "**xxxii**\n",
         "Preface\n\n",
-        "extended attributes; i-node flags; and Linux-specific details.\n\n",
+        "embedded fonts; tagged pages; and other format details.\n\n",
         "Preface **xxxiii**\n\n",
-        "7. Sockets and network programming: IPC and network programming with sockets\n",
+        "7. Tables and figures: rules, grids and the figures drawn as images\n",
         "(Chapter 56 to Chapter 61).\n\n",
-        "material. You'll find solutions in Appendix F. xxxiv Preface\n",
+        "material. You'll find answers in Appendix F. xxxiv Preface\n",
     );
     let rendered = finalize_markdown_output(markdown, false, 40);
-    assert!(rendered.starts_with("**Subject**"), "rendered={rendered}");
+    assert!(rendered.starts_with("**Scope**"), "rendered={rendered}");
     assert!(!rendered.contains("xxix PREFACE"));
     assert!(!rendered.contains("**xxxii**"));
     assert!(!rendered.contains("Preface **xxxiii**"));
     assert!(!rendered.contains("xxxiv Preface"));
-    assert!(rendered.contains("extended attributes; i-node flags"));
-    assert!(rendered.contains("material. You'll find solutions in Appendix F."));
+    assert!(rendered.contains("embedded fonts; tagged pages"));
+    assert!(rendered.contains("material. You'll find answers in Appendix F."));
 }
 
 #[test]
 fn finalize_markdown_normalizes_spaced_numbered_prose_lines() {
     let markdown = concat!(
-        "7.       Sockets        and             network                      programming:   IPC              and          network      programming   with           sockets\n",
+        "7.       Tables         and             figures:                     rules,         grids            and          the          figures       drawn          as      images\n",
         "(Chapter 56 to Chapter 61).\n\n",
-        "8.       Advanced       I/O             topics:           terminals                 (Chapter         62);         alternative  I/O           models         (Chapter 63);\n",
-        "for      programs       you             might             write      in order       to               consolidate               your          understanding  of the\n",
+        "8.       Advanced       PDF             topics:           fonts                     (Chapter         62);         tagged       PDF           pages          (Chapter 63);\n",
+        "for      readers        who             want              to         check what     each             chapter                   has           taught them    so that\n",
         "material.\n",
     );
     let rendered = finalize_markdown_output(markdown, false, 40);
     assert!(
-        rendered.contains(
-            "7. Sockets and network programming: IPC and network programming with sockets"
-        ),
-        "rendered={rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "8. Advanced I/O topics: terminals (Chapter 62); alternative I/O models (Chapter 63);"
-        ),
+        rendered.contains("7. Tables and figures: rules, grids and the figures drawn as images"),
         "rendered={rendered}"
     );
     assert!(
         rendered
-            .contains("for programs you might write in order to consolidate your understanding"),
+            .contains("8. Advanced PDF topics: fonts (Chapter 62); tagged PDF pages (Chapter 63);"),
+        "rendered={rendered}"
+    );
+    assert!(
+        rendered.contains("for readers who want to check what each chapter has taught them"),
         "rendered={rendered}"
     );
     assert!(!rendered.contains("       "));
@@ -1229,7 +1228,7 @@ fn render_structured_payload_splits_explicit_mixed_code_and_prose() {
         "int main(void) {",
         "printf(\"0x48\\n\");",
         "}",
-        "When this program is compiled and executed on x86-64 Linux, it",
+        "Once this program is built and started on a 64-bit machine, it",
         "prints the string 0x48\\n and terminates normally.",
     ]
     .into_iter()
@@ -1252,7 +1251,7 @@ fn render_structured_payload_splits_explicit_mixed_code_and_prose() {
         render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
     assert!(rendered.contains("```c\nint main(void) {"), "{rendered}");
     assert!(
-        rendered.contains("\n```\n\nWhen this program is compiled"),
+        rendered.contains("\n```\n\nOnce this program is built"),
         "{rendered}"
     );
     assert!(rendered.contains("prints the string 0x48"), "{rendered}");
@@ -1960,19 +1959,19 @@ fn a_lone_angle_bracket_from_a_math_font_stays_text() {
 #[test]
 fn brackets_with_only_punctuation_between_them_stay_text() {
     let line = math_line(&[
-        ("looks up the ", 10.0, false, 100.0),
+        ("then finds the ", 10.0, false, 100.0),
         ("\u{27E8}", 10.0, true, 100.0),
-        ("op", 10.0, false, 100.0),
+        ("key", 10.0, false, 100.0),
         ("\u{27E9}", 10.0, true, 100.0),
         (", ", 10.0, false, 100.0),
         ("\u{27E8}", 10.0, true, 100.0),
-        ("type", 10.0, false, 100.0),
+        ("kind", 10.0, false, 100.0),
         ("\u{27E9}", 10.0, true, 100.0),
-        (" entry", 10.0, false, 100.0),
+        (" pair", 10.0, false, 100.0),
     ]);
     assert_eq!(
         render_structured_line_record(&line),
-        "looks up the \u{27E8}op\u{27E9}, \u{27E8}type\u{27E9} entry"
+        "then finds the \u{27E8}key\u{27E9}, \u{27E8}kind\u{27E9} pair"
     );
 }
 
@@ -2158,12 +2157,12 @@ fn a_paragraph_continued_with_inline_code_is_joined() {
     let vocabulary = std::collections::HashSet::new();
     assert_eq!(
         join_paragraph_continuation(
-            "Reads the HTTP response",
-            "body into an allocated `String` using `read_to_string`.",
+            "Loads the whole page",
+            "text into a new `String` with `read_to_string`.",
             &vocabulary
         )
         .as_deref(),
-        Some("Reads the HTTP response body into an allocated `String` using `read_to_string`.")
+        Some("Loads the whole page text into a new `String` with `read_to_string`.")
     );
     assert_eq!(
         join_paragraph_continuation(
@@ -2202,9 +2201,9 @@ fn every_bullet_glyph_becomes_a_markdown_item() {
 #[test]
 fn a_long_continuation_on_the_next_page_is_still_joined() {
     let vocabulary = std::collections::HashSet::new();
-    let previous = "It makes her clap her hands over her mouth and laugh loudly. She then";
+    let previous = "It makes the old printer rattle and hum for a while. The clerk then";
     let current = format!(
-        "gets up, walks over to the door and gestures both of us to follow her.{}",
+        "gets up, walks over to the shelf and asks the two of us to wait there.{}",
         " We walk in and sit down at the long table by the window.".repeat(30)
     );
     assert_eq!(
@@ -2225,14 +2224,14 @@ fn the_lines_of_an_index_block_stay_one_entry_each() {
         normalize_rendered_lines_text(
             &lines(&[
                 "Brooks, Fred, 701",
-                "percent of total activity, by size of",
+                "share of pages read, by kind of",
                 "project, 653",
                 "browsers, 709",
                 "brute-force attacks, 629"
             ]),
             BlockKind::Paragraph
         ),
-        "Brooks, Fred, 701\n\npercent of total activity, by size of project, 653\n\nbrowsers, 709\n\nbrute-force attacks, 629"
+        "Brooks, Fred, 701\n\nshare of pages read, by kind of project, 653\n\nbrowsers, 709\n\nbrute-force attacks, 629"
     );
     assert_eq!(
         normalize_rendered_lines_text(
@@ -2491,16 +2490,16 @@ fn a_paragraph_that_mentions_code_is_joined() {
     let vocabulary = std::collections::HashSet::new();
     for (previous, current) in [
         (
-            "purpose, as in the case of mpsc::Receiver, where it",
-            "guarantees that the receiving end of a channel is closed.",
+            "reason, as with a reader::Page, where the type",
+            "makes sure that the last block of a page is written.",
         ),
         (
-            "sequence of values, like finding the min and max at the",
-            "same time (Itertools::minmax), or where you use a common",
+            "list of blocks, like finding the first and last on the",
+            "same page (Blocks::bounds), or where you need a shared",
         ),
         (
-            "Yacht Supply\", and its .source() might be an io::Error",
-            "with details about the specific network outage that caused it.",
+            "Main Library\", and its .source() can hold an io::Error",
+            "with details about the exact disk fault that caused it.",
         ),
     ] {
         assert_eq!(
@@ -2513,10 +2512,10 @@ fn a_paragraph_that_mentions_code_is_joined() {
 
 #[test]
 fn a_text_line_that_starts_with_tildes_does_not_open_a_code_block() {
-    let document = "Some text first.\n\n~~~ session $ ruby taint.rb Enter a file name to count: test.dat\n\nThe rest of the chapter stays prose.\n\n```\ncode();\n~~~ inside code stays as written\n```\n";
+    let document = "Some text first.\n\n~~~ session $ ruby pages.rb Type a file name to read: book.pdf\n\nThe rest of the chapter stays prose.\n\n```\ncode();\n~~~ inside code stays as written\n```\n";
     let finalized = finalize_markdown_output(document, true, 40);
     assert!(
-        finalized.contains("\\~~~ session $ ruby taint.rb"),
+        finalized.contains("\\~~~ session $ ruby pages.rb"),
         "{finalized}"
     );
     assert!(
@@ -2527,7 +2526,7 @@ fn a_text_line_that_starts_with_tildes_does_not_open_a_code_block() {
 
 #[test]
 fn a_long_paragraph_that_mentions_code_is_not_fenced() {
-    let document = "The second workaround is to make each of your fields *takeable*. You can\n\n\"take\" an Option by replacing it with None (which is what Option::take does), but you can do this with many other types as well. For example, you can take a `Vec` or `HashMap` by simply replacing them with their cheap-to-construct default values\u{2014}std::mem::take is your friend here. This approach works great if your types have sane \"empty\" values but gets tedious if you must wrap nearly every field in an `Option` and then modify every access of those fields with a matching `unwrap`. The third option is to hold the data inside the `ManuallyDrop` type, which dereferences to the inner type, so there's no need for unwraps. You can also\n\nuse ManuallyDrop::take in drop to take ownership at destruction time. The\nprimary downside of this approach is that ManuallyDrop::take is unsafe. There are no safety mechanisms in place to ensure that you don't try to use the value inside the `ManuallyDrop` after you've called `take` or that you don't call `take` multiple times. If you do, your program will silently exhibit undefined behavior, and bad things will happen.\n\nUltimately, you should choose whichever of these approaches fits your application best. I would err on the side of going with the second option, and switching to the others only if you find yourself in a sea of `Option`s. The `ManuallyDrop` solution is excellent if the code is simple enough that you can easily check the safety of your code, and you are confident in your ability to do so.\n";
+    let document = "The second way is to make each field of the reader *replaceable*. You can\n\n\"swap\" a page out by putting an empty one in its place (which is what Page::take does), and you can do the same with many other kinds of value. For instance, a `Vec` or `HashMap` is taken by putting their cheap empty values in their place\u{2014}std::mem::take does this for you. It works well when your types have a sensible \"empty\" value but grows tiresome if every field must be wrapped in an `Option` and every use of those fields followed by a matching `unwrap`. A third way is to keep the data inside a `ManuallyDrop`, which hands out the inner value, so no unwrap is needed. You can also\n\nuse ManuallyDrop::take in drop to own the value at the end. The\nmain cost of this way is that ManuallyDrop::take is unsafe. Nothing stops you from using the value inside the `ManuallyDrop` once you have called `take`, or from calling `take` twice. If you do, the program quietly does something undefined, and the result is wrong.\n\nIn the end, pick the way that suits the reader best. The second way is the safe default, and the others are worth it only when the code fills up with `Option`s. The `ManuallyDrop` way is a good fit when the code is short enough to check its safety by eye, and you are sure you can do so.\n";
     let finalized = finalize_markdown_output(document, true, 40);
     assert!(!finalized.contains("```"), "{finalized}");
 }
@@ -2570,8 +2569,8 @@ fn a_line_of_dialogue_is_not_joined_to_the_one_before_it() {
     let vocabulary = std::collections::HashSet::new();
     assert_eq!(
         join_paragraph_continuation(
-            "She's just a \"nice nurse.\"",
-            "\"Any pilsner you have on tap, please,\" I say to the waitress.",
+            "He's just a \"kind clerk.\"",
+            "\"Any of the green tea you have, thanks,\" I say to the clerk.",
             &vocabulary
         ),
         None
@@ -2606,13 +2605,13 @@ fn text_shaped_like_a_link_stays_text() {
 #[test]
 fn an_emphasis_run_that_wraps_joins_into_one_run() {
     let parts = [
-        "***With a focus on construction, productivity can improve***".to_string(),
-        "***enormously*** A classic study showed it.".to_string(),
+        "***With a focus on structure, the output can improve***".to_string(),
+        "***markedly*** A small trial showed it.".to_string(),
     ];
 
     assert_eq!(
         normalize_joined_parts(&parts),
-        "***With a focus on construction, productivity can improve enormously*** A classic study showed it."
+        "***With a focus on structure, the output can improve markedly*** A small trial showed it."
     );
 }
 
@@ -2913,7 +2912,7 @@ fn aligned_comments_in_a_code_font_stay_inside_one_fence() {
     let lines = code_lines(
         &[
             "lseek(fd, 0, SEEK_SET);         /* Start of file */",
-            "lseek(fd, 0, SEEK_END);         /* Next byte after the end of the file */",
+            "lseek(fd, 0, SEEK_END);         /* One past the final byte */",
             "lseek(fd, -1, SEEK_END);        /* Last byte of file */",
         ],
         true,
@@ -2953,7 +2952,7 @@ fn short_labels_are_unfenced_even_in_a_typewriter_face() {
 #[test]
 fn sentence_fragments_guessed_as_code_are_unfenced() {
     for fragment in [
-        "for translating business processes into a clear, robust",
+        "for turning the parts of a book into a clean, steady",
         "while events are processed without interrupting the flow of",
         "type.",
         "for software performance?",
@@ -2971,8 +2970,8 @@ fn guessed_code_sheds_a_prose_tail() {
         &[
             "let test_size: f64 = 0.5;",
             "// remaining code...",
-            "Now we will need to convert the vectors to torch tensors so that we are",
-            "able to perform computations on those tensors.",
+            "Now we have to turn the lists into arrays of numbers so that we are",
+            "able to run the sums on those arrays.",
         ],
         false,
     );
@@ -2981,10 +2980,7 @@ fn guessed_code_sheds_a_prose_tail() {
         "{rendered}"
     );
     assert!(!rendered.contains("code...\nNow we"), "{rendered}");
-    assert!(
-        rendered.contains("Now we will need to convert"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("Now we have to turn"), "{rendered}");
 }
 
 #[test]
@@ -3156,11 +3152,10 @@ fn unfenced_labels_cannot_turn_into_headings() {
 
 #[test]
 fn paragraphs_split_at_a_blank_keep_their_word_boundary() {
-    let vocabulary = document_vocabulary("We can use this approach to parse it.");
-    let merged =
-        join_paragraph_continuation("We can", "use this approach to parse it.", &vocabulary)
-            .unwrap_or_default();
-    assert!(!merged.contains("canuse"), "{merged}");
+    let vocabulary = document_vocabulary("We can read this table to check it.");
+    let merged = join_paragraph_continuation("We can", "read this table to check it.", &vocabulary)
+        .unwrap_or_default();
+    assert!(!merged.contains("canread"), "{merged}");
 }
 
 #[test]

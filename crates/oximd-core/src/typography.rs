@@ -122,6 +122,22 @@ pub fn is_full_stop(ch: char) -> bool {
     )
 }
 
+pub fn control_char_text(ch: char) -> Option<&'static str> {
+    match ch as u32 {
+        0x81 => Some(" "),
+        0x83 | 0x85 => Some("..."),
+        0x84 | 0x97 => Some("\u{2014}"),
+        0x96 => Some("\u{2013}"),
+        0x8B => Some("<"),
+        0x8D | 0x8E | 0x93 | 0x94 => Some("\""),
+        0x90..=0x92 => Some("'"),
+        0x95 => Some("-"),
+        0x9B => Some(">"),
+        0x80..=0x9F => Some(" "),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

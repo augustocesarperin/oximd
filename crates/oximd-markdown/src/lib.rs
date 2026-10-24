@@ -35,9 +35,9 @@ pub use self::finalize::{
     repair_plain_text_for_structured_output,
 };
 pub use code_detection::{
-    line_monospace_ratio, looks_like_c_family_code_line, looks_like_c_preprocessor_line,
-    looks_like_code_continuation_line, looks_like_shebang_line, looks_like_shell_command_signal,
-    set_in_code_font,
+    CodeMarks, code_score, line_monospace_ratio, looks_like_c_family_code_line,
+    looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
+    looks_like_shell_command_signal, set_in_code_font,
 };
 pub use code_language::label_code_fences;
 pub use document::{Block, render_blocks};
@@ -51,14 +51,14 @@ pub(crate) use text_repair::*;
 
 static SENTENCE_END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]+$").unwrap());
 
-static STRUCT_ISBN_RE: LazyLock<Regex> = LazyLock::new(|| {
+pub static STRUCT_ISBN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bisbn(?:-1[03])?:?\s*(?:97[89][\s-]?)?[\dXx][\dXx\s-]*").unwrap()
 });
 
-static STRUCT_URLISH_RE: LazyLock<Regex> =
+pub static STRUCT_URLISH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:https?://|www\.|[\w.+-]+@[\w.-]+\.\w+)").unwrap());
 
-static STRUCT_PRICE_RE: LazyLock<Regex> =
+pub static STRUCT_PRICE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:US|CAN|EUR|GBP|R\$)?\s*[$€£]\s*\d").unwrap());
 
 static URL_RE: LazyLock<Regex> =
@@ -100,7 +100,7 @@ static INLINE_HYPHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
 static DECORATIVE_RULE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[─-](?:\s*[─-]){5,}").unwrap());
 
-static NUMBERED_PREFIX_RE: LazyLock<Regex> =
+pub static NUMBERED_PREFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+)[\.\)]\s+").unwrap());
 
 static LOOSE_NUMBERED_PREFIX_RE: LazyLock<Regex> =
@@ -134,7 +134,7 @@ pub fn starts_with_code_keyword(line: &str) -> bool {
         || (calls_something && tokens <= 6)
 }
 
-static CODE_OPERATOR_RE: LazyLock<Regex> =
+pub static CODE_OPERATOR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:==|!=|<=|>=|->|=>|::|:=|\+=|-=|\*=|/=|&&|\|\|)").unwrap());
 
 static CODE_PROMPT_RE: LazyLock<Regex> =

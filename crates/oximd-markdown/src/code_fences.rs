@@ -68,80 +68,127 @@ pub(crate) fn remove_empty_code_fence_blocks(text: &str) -> String {
 
 pub(crate) fn fence_code_blocks(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let flags: Vec<(bool, bool)> = lines
-        .iter()
-        .map(|line| {
-            if line.trim_start().starts_with('>')
-                || starts_display_formula(line)
-                || reads_as_prose(line)
-            {
-                (false, false)
-            } else {
-                code_line_flags(line, 0.0)
-            }
-        })
-        .collect();
+    let flags: Vec<(bool, bool)> = lines.iter().map(|line| guessed_code_flags(line)).collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len() + 8);
-    let mut buf: Vec<String> = Vec::new();
-    let mut code_lines = 0usize;
-    let mut strong_lines = 0usize;
-    let mut structural_lines = 0usize;
+    let mut run = GuessedRun::default();
     let mut fences = CodeFences::default();
+    for (at, &line) in lines.iter().enumerate() {
+        let trimmed = line.trim_end();
+        let kind = fences.classify(line);
+        if kind.is_delimiter() {
+            if kind == FenceLine::Opening && run.can_open_the_next_fence() {
+                let code = run.take_code();
+                out.push(if trimmed.trim() == "```" {
+                    code_fence_open(&code)
+                } else {
+                    line.to_string()
+                });
+                out.extend(code);
+            } else {
+                run.flush_into(&mut out);
+                out.push(line.to_string());
+            }
+            continue;
+        }
+        if kind == FenceLine::Code {
+            out.push(line.to_string());
+            continue;
+        }
+        let (is_code, is_strong) = flags[at];
+        let is_continuation =
+            !run.is_empty() && !is_code && looks_like_code_continuation_line(trimmed);
+        let blank_inside = !run.is_empty()
+            && trimmed.trim().is_empty()
+            && next_non_blank_is_code(&lines, &flags, at + 1);
+        if is_code || is_continuation || blank_inside {
+            run.push(line, is_code || is_continuation, is_strong);
+        } else {
+            run.flush_into(&mut out);
+            out.push(line.to_string());
+        }
+    }
+    run.flush_into(&mut out);
+    out.join("\n")
+}
 
-    let flush = |out: &mut Vec<String>,
-                 buf: &mut Vec<String>,
-                 code_lines: &mut usize,
-                 strong_lines: &mut usize,
-                 structural_lines: &mut usize| {
-        if buf.is_empty() {
+fn guessed_code_flags(line: &str) -> (bool, bool) {
+    if line.trim_start().starts_with('>') || starts_display_formula(line) || reads_as_prose(line) {
+        (false, false)
+    } else {
+        code_line_flags(line, 0.0)
+    }
+}
+
+fn next_non_blank_is_code(lines: &[&str], flags: &[(bool, bool)], start: usize) -> bool {
+    lines
+        .iter()
+        .zip(flags)
+        .skip(start)
+        .find(|(line, _)| !line.trim().is_empty())
+        .is_some_and(|(_, &(is_code, _))| is_code)
+}
+
+#[derive(Default)]
+struct GuessedRun {
+    lines: Vec<String>,
+    code_lines: usize,
+    strong_lines: usize,
+    structural_lines: usize,
+}
+
+impl GuessedRun {
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    fn push(&mut self, line: &str, counts_as_code: bool, strong: bool) {
+        self.lines.push(line.to_string());
+        self.code_lines += usize::from(counts_as_code);
+        self.strong_lines += usize::from(strong);
+        self.structural_lines += usize::from(has_structural_code_signal(line.trim()));
+    }
+
+    fn flush_into(&mut self, out: &mut Vec<String>) {
+        if self.lines.is_empty() {
             return;
         }
-        let non_empty = buf.iter().filter(|line| !line.trim().is_empty()).count();
-        let prose_like = buffer_looks_like_wrapped_prose(buf.as_slice());
-        let has_hard_code_anchor = buf.iter().any(|line| {
+        let non_empty = self
+            .lines
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let prose_like = buffer_looks_like_wrapped_prose(&self.lines);
+        let has_hard_code_anchor = self.lines.iter().any(|line| {
             let stripped = line.trim_start();
             looks_like_c_preprocessor_line(stripped)
                 || looks_like_shebang_line(stripped)
                 || looks_like_c_family_code_line(stripped)
         });
-        let is_code_block = *code_lines >= 2 && non_empty >= 2 && *structural_lines > 0;
+        let structured = self.structural_lines > 0;
+        let is_code_block = self.code_lines >= 2 && non_empty >= 2 && structured;
         let is_short_hard_code_block =
-            *code_lines >= 1 && non_empty >= 1 && *structural_lines > 0 && has_hard_code_anchor;
-        if !prose_like
-            && (is_code_block
-                || is_short_hard_code_block
-                || (*strong_lines >= 2 && non_empty >= 2 && *structural_lines > 0))
-        {
-            push_guessed_fence(out, buf);
+            self.code_lines >= 1 && non_empty >= 1 && structured && has_hard_code_anchor;
+        let is_strong_block = self.strong_lines >= 2 && non_empty >= 2 && structured;
+        if !prose_like && (is_code_block || is_short_hard_code_block || is_strong_block) {
+            push_guessed_fence(out, &mut self.lines);
         } else {
-            out.append(buf);
+            out.append(&mut self.lines);
         }
-        *code_lines = 0;
-        *strong_lines = 0;
-        *structural_lines = 0;
-    };
+        self.reset_counts();
+    }
 
-    let next_code_candidate = |lines: &[&str], flags: &[(bool, bool)], start: usize| -> bool {
-        let mut idx = start;
-        while idx < lines.len() {
-            if !lines[idx].trim().is_empty() {
-                return flags[idx].0;
-            }
-            idx += 1;
-        }
-        false
-    };
-
-    let buffer_can_prefix_following_fence = |buf: &[String],
-                                             code_lines: usize,
-                                             structural_lines: usize|
-     -> bool {
-        let non_empty: Vec<&str> = buf
+    fn can_open_the_next_fence(&self) -> bool {
+        let non_empty: Vec<&str> = self
+            .lines
             .iter()
             .map(|line| line.trim())
             .filter(|line| !line.is_empty())
             .collect();
-        if non_empty.is_empty() || non_empty.len() > 2 || code_lines == 0 || structural_lines == 0 {
+        if non_empty.is_empty()
+            || non_empty.len() > 2
+            || self.code_lines == 0
+            || self.structural_lines == 0
+        {
             return false;
         }
         non_empty.iter().all(|line| {
@@ -150,90 +197,21 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
                 || looks_like_c_family_code_line(line)
                 || looks_like_code_continuation_line(line)
         })
-    };
-
-    let mut i = 0usize;
-    while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim_end();
-
-        let kind = fences.classify(line);
-        if kind.is_delimiter() {
-            if kind == FenceLine::Opening
-                && buffer_can_prefix_following_fence(&buf, code_lines, structural_lines)
-            {
-                let code: Vec<String> = buf.drain(..).map(|line| unescape_code(&line)).collect();
-                let open = if trimmed.trim() == "```" {
-                    code_fence_open(&code)
-                } else {
-                    line.to_string()
-                };
-                out.push(open);
-                out.extend(code);
-                code_lines = 0;
-                strong_lines = 0;
-                structural_lines = 0;
-                i += 1;
-                continue;
-            }
-            flush(
-                &mut out,
-                &mut buf,
-                &mut code_lines,
-                &mut strong_lines,
-                &mut structural_lines,
-            );
-            out.push(line.to_string());
-            i += 1;
-            continue;
-        }
-        if kind == FenceLine::Code {
-            out.push(line.to_string());
-            i += 1;
-            continue;
-        }
-
-        let (is_code, is_strong) = flags[i];
-        let is_code_continuation =
-            !buf.is_empty() && !is_code && looks_like_code_continuation_line(trimmed);
-        let is_blank = trimmed.trim().is_empty();
-        if is_code
-            || is_code_continuation
-            || (!buf.is_empty() && is_blank && next_code_candidate(&lines, &flags, i + 1))
-        {
-            buf.push(line.to_string());
-            if is_code || is_code_continuation {
-                code_lines += 1;
-            }
-            if is_strong {
-                strong_lines += 1;
-            }
-            if has_structural_code_signal(trimmed.trim_start()) {
-                structural_lines += 1;
-            }
-            i += 1;
-            continue;
-        }
-
-        flush(
-            &mut out,
-            &mut buf,
-            &mut code_lines,
-            &mut strong_lines,
-            &mut structural_lines,
-        );
-        out.push(line.to_string());
-        i += 1;
     }
 
-    flush(
-        &mut out,
-        &mut buf,
-        &mut code_lines,
-        &mut strong_lines,
-        &mut structural_lines,
-    );
-    out.join("\n")
+    fn take_code(&mut self) -> Vec<String> {
+        self.reset_counts();
+        self.lines
+            .drain(..)
+            .map(|line| unescape_code(&line))
+            .collect()
+    }
+
+    fn reset_counts(&mut self) {
+        self.code_lines = 0;
+        self.strong_lines = 0;
+        self.structural_lines = 0;
+    }
 }
 
 fn push_guessed_fence(out: &mut Vec<String>, buf: &mut Vec<String>) {

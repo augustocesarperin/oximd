@@ -798,29 +798,13 @@ pub(super) fn sanitize_c1_control_text(text: &str) -> String {
 
     let mut sanitized = String::with_capacity(text.len());
     for ch in text.chars() {
-        if let Some(replacement) = c1_control_text_replacement(ch) {
+        if let Some(replacement) = oximd_core::control_char_text(ch) {
             sanitized.push_str(replacement);
         } else {
             sanitized.push(ch);
         }
     }
     sanitized
-}
-
-fn c1_control_text_replacement(ch: char) -> Option<&'static str> {
-    match ch as u32 {
-        0x81 => Some(" "),
-        0x83 | 0x85 => Some("..."),
-        0x84 | 0x97 => Some("\u{2014}"),
-        0x96 => Some("\u{2013}"),
-        0x8B => Some("<"),
-        0x8D | 0x8E | 0x93 | 0x94 => Some("\""),
-        0x90..=0x92 => Some("'"),
-        0x95 => Some("-"),
-        0x9B => Some(">"),
-        0x80..=0x9F => Some(" "),
-        _ => None,
-    }
 }
 
 pub(super) fn unwrap_plain_hard_break_runs(text: &str) -> String {

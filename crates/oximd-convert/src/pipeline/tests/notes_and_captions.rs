@@ -186,7 +186,7 @@ fn a_note_mark_after_an_italic_title_and_its_full_stop_links() {
     let mut body = multiline_block(
         0,
         vec![
-            ("all the way back to the Month.5", 10.0, false),
+            ("all the way back to the Guide.5", 10.0, false),
             ("The next line goes on.", 10.0, false),
         ],
         Some((80.0, 174.0, 400.0, 200.0)),
@@ -198,18 +198,18 @@ fn a_note_mark_after_an_italic_title_and_its_full_stop_links() {
             false,
             (80.0, 174.5, 250.0, 184.5),
         ),
-        span("Month", 10.0, true, (250.0, 174.5, 288.2, 184.5)),
+        span("Guide", 10.0, true, (250.0, 174.5, 288.2, 184.5)),
         span(".", 10.0, false, (288.2, 174.5, 290.6, 184.5)),
         span("5", 6.0, false, (290.6, 175.5, 293.4, 181.5)),
     ];
     let note = multiline_block(
         1,
-        vec![("5 Frederick Brooks, The Mythical Man-Month.", 8.0, false)],
+        vec![("5 Ada Example, The Reader's Guide.", 8.0, false)],
         Some((73.0, 559.0, 430.0, 567.0)),
     );
     let markdown =
         render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
-    assert!(markdown.contains("*Month*.[^5]"), "{markdown}");
+    assert!(markdown.contains("*Guide*.[^5]"), "{markdown}");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_note_mark_after_a_closing_curly_quote_links() {
         0,
         vec![
             (
-                "the development of multiversion programs.\u{201D}4",
+                "the design of the first page readers.\u{201D}4",
                 10.0,
                 false,
             ),
@@ -234,7 +234,7 @@ fn a_note_mark_after_a_closing_curly_quote_links() {
     );
     body.lines[0].spans = vec![
         span(
-            "the development of multiversion programs.",
+            "the design of the first page readers.",
             10.0,
             (72.0, 379.2, 300.0, 389.7),
         ),
@@ -244,7 +244,7 @@ fn a_note_mark_after_a_closing_curly_quote_links() {
     let note = multiline_block(
         1,
         vec![(
-            "4 There is some question as to the original attribution.",
+            "4 The first source of this remark is not certain.",
             8.0,
             false,
         )],
@@ -252,23 +252,20 @@ fn a_note_mark_after_a_closing_curly_quote_links() {
     );
     let markdown =
         render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
-    assert!(
-        markdown.contains("[^4]: There is some question"),
-        "{markdown}"
-    );
+    assert!(markdown.contains("[^4]: The first source"), "{markdown}");
 }
 
 #[test]
 fn a_sentence_that_cites_an_example_is_not_its_caption() {
     let cites = multiline_block(
         0,
-        vec![("Example 4-18 shows asciize in use.", 10.0, false)],
+        vec![("Example 4-18 shows tidy_text in use.", 10.0, false)],
         Some((72.0, 100.0, 500.0, 112.0)),
     );
     let caption = multiline_block(
         1,
         vec![(
-            "Example 4-18. Two examples using asciize from Example 4-17",
+            "Example 4-18. Two examples using tidy_text from Example 4-17",
             10.0,
             false,
         )],
@@ -284,12 +281,12 @@ fn a_sentence_that_cites_an_example_is_not_its_caption() {
         &[],
     );
     assert!(
-        markdown.contains("\nExample 4-18 shows asciize in use.")
-            || markdown.starts_with("Example 4-18 shows asciize in use."),
+        markdown.contains("\nExample 4-18 shows tidy_text in use.")
+            || markdown.starts_with("Example 4-18 shows tidy_text in use."),
         "{markdown}"
     );
     assert!(
-        markdown.contains("*Example 4-18. Two examples using asciize from Example 4-17*"),
+        markdown.contains("*Example 4-18. Two examples using tidy_text from Example 4-17*"),
         "{markdown}"
     );
 }

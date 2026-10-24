@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    BlockKind, CompiledStructuredArtifacts, Error, StructuredBlockOut, StructuredBlockRecord,
-    StructuredDocumentOut, StructuredLineOut, StructuredLineRecord, StructuredMetadataOut,
-    StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord, StructuredSpanOut,
-    StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
+    BlockKind, CompiledStructuredArtifacts, DocumentAudit, Error, StructuredBlockOut,
+    StructuredBlockRecord, StructuredDocumentOut, StructuredLineOut, StructuredLineRecord,
+    StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord,
+    StructuredSpanOut, StructuredSpanRecord, StructuredTableOut, compute_readiness_score,
+    weighted_median,
 };
 use oximd_document::ExportedImage;
 use oximd_markdown::render_structured_payload_markdown;
@@ -13,8 +14,8 @@ use rayon::prelude::*;
 
 use super::StructuredCompileRequest;
 use super::block_semantics::{
-    BlockClassificationInput, BlockSemantics, PageDocumentContext, PageHeadingScale,
-    annotate_code_related_semantics, annotate_table_related_semantics,
+    BlockClassificationInput, BlockSemantics, HeadingStyleSignature, PageDocumentContext,
+    PageHeadingScale, annotate_code_related_semantics, annotate_table_related_semantics,
     apply_materialized_semantic_role, classify_block, collect_repeated_heading_style_counts,
     demote_callout_labels, demote_chart_label_headings, document_sets_code_in_monospace,
     is_compact_toc_list_block, looks_like_false_heading_payload, normalize_document_heading_levels,
@@ -31,7 +32,7 @@ use super::page_router::{
     append_force_page_unresolved_reasons, ensure_page_router_audit, page_router_force_unresolved,
 };
 use super::structural_toc::structured_block_is_toc_heading;
-use super::text_normalization::normalize_spaces;
+use super::text_normalization::squeeze_spaces;
 use super::{image_ocr, outline_hierarchy, tagged_roles};
 
 const DEFAULT_BODY_SIZE: f64 = 11.0;
@@ -54,27 +55,14 @@ pub(super) fn estimate_body_sizes_from_structured_document_records(
             .collect()
     };
     let per_page: Vec<Vec<(f64, usize)>> = pages.iter().map(sized).collect();
-    let document = weighted_median_size(per_page.iter().flatten().copied().collect());
+    let document = weighted_median(per_page.iter().flatten().copied());
     per_page
         .into_iter()
-        .map(|sizes| match (weighted_median_size(sizes), document) {
+        .map(|sizes| match (weighted_median(sizes), document) {
             (Some(page), Some(document)) => page.max(document),
             (page, document) => page.or(document).unwrap_or(DEFAULT_BODY_SIZE),
         })
         .collect()
-}
-
-fn weighted_median_size(mut sized: Vec<(f64, usize)>) -> Option<f64> {
-    sized.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let half = sized.iter().map(|&(_, chars)| chars).sum::<usize>() / 2;
-    let mut seen = 0;
-    sized
-        .into_iter()
-        .find(|&(_, chars)| {
-            seen += chars;
-            seen > half
-        })
-        .map(|(size, _)| size)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,102 +102,123 @@ pub(super) fn classify_pages(
         .par_iter()
         .enumerate()
         .map(|(page_index, page)| {
-            let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
-            let mut page_semantics: Vec<BlockSemantics> = page
-                .iter()
-                .map(|block| {
-                    let mut semantics = classify_block(BlockClassificationInput {
-                        text: block.text.as_str(),
-                        raw_lines: block.raw_lines.as_slice(),
-                        line_sizes: block.line_sizes.as_slice(),
-                        is_structural_table: block
-                            .table_grid
-                            .as_ref()
-                            .map(|grid| !grid.is_empty())
-                            .unwrap_or(false),
-                        page_body_size,
-                        profile_body_size,
-                        profile_heading_sizes: &profile_heading_sizes,
-                        heading_size_ratio,
-                        caps_to_headings,
-                        page_index,
-                    });
-                    if roles == MaterializedRoles::Apply {
-                        apply_materialized_semantic_role(block, &mut semantics);
-                    }
-                    semantics
-                })
-                .collect();
-            for (at, semantics) in page_semantics.iter_mut().enumerate() {
-                if semantics.kind == BlockKind::Furniture
-                    && page[at].semantic_role.as_deref() != Some("furniture")
-                    && super::page_furniture::is_part_of_an_index_entry(page, at)
-                {
-                    semantics.kind = BlockKind::Paragraph;
-                }
-            }
-            normalize_page_semantics_for_document_context(
-                page,
-                page_semantics.as_mut_slice(),
-                PageHeadingScale {
-                    page_body_size,
-                    profile_body_size,
-                    profile_heading_sizes: &profile_heading_sizes,
-                    heading_size_ratio,
-                    caps_to_headings,
-                    page_index,
-                },
-            );
-            page_semantics
+            let scale = PageHeadingScale {
+                page_body_size: page_body_sizes.get(page_index).copied().unwrap_or(11.0),
+                profile_body_size,
+                profile_heading_sizes: &profile_heading_sizes,
+                heading_size_ratio,
+                caps_to_headings,
+                page_index,
+            };
+            classify_page_blocks(page, scale, roles)
         })
         .collect();
 
-    let mut page_contexts: Vec<PageDocumentContext> = pages
-        .iter()
-        .enumerate()
-        .map(|(page_index, page)| {
-            page_document_context(page_index, page, all_page_semantics[page_index].as_slice())
-        })
-        .collect();
-
+    let mut page_contexts = page_contexts_of(pages, &all_page_semantics);
     let repeated_heading_styles = collect_repeated_heading_style_counts(
         pages,
         page_body_sizes,
         all_page_semantics.as_slice(),
         page_contexts.as_slice(),
     );
-
     if !repeated_heading_styles.is_empty() {
-        for (page_index, (page, page_semantics)) in
-            pages.iter().zip(all_page_semantics.iter_mut()).enumerate()
-        {
-            let context = page_contexts.get(page_index).copied().unwrap_or_default();
-            if context.probable_toc || context.probable_front_matter {
-                continue;
-            }
-            let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
-            for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
-                if let Some(promoted) = promote_repeated_heading_style(
-                    block,
-                    semantics,
-                    page_body_size,
-                    &profile_heading_sizes,
-                    &repeated_heading_styles,
-                ) {
-                    *semantics = promoted;
-                }
-            }
-        }
-        page_contexts = pages
-            .iter()
-            .enumerate()
-            .map(|(page_index, page)| {
-                page_document_context(page_index, page, all_page_semantics[page_index].as_slice())
-            })
-            .collect();
+        promote_repeated_heading_styles(
+            pages,
+            page_body_sizes,
+            &mut all_page_semantics,
+            &page_contexts,
+            &profile_heading_sizes,
+            &repeated_heading_styles,
+        );
+        page_contexts = page_contexts_of(pages, &all_page_semantics);
     }
 
     (all_page_semantics, page_contexts)
+}
+
+fn classify_page_blocks(
+    page: &StructuredPageRecord,
+    scale: PageHeadingScale,
+    roles: MaterializedRoles,
+) -> Vec<BlockSemantics> {
+    let mut page_semantics: Vec<BlockSemantics> = page
+        .iter()
+        .map(|block| {
+            let mut semantics = classify_block(BlockClassificationInput {
+                text: block.text.as_str(),
+                raw_lines: block.raw_lines.as_slice(),
+                line_sizes: block.line_sizes.as_slice(),
+                is_structural_table: block
+                    .table_grid
+                    .as_ref()
+                    .map(|grid| !grid.is_empty())
+                    .unwrap_or(false),
+                page_body_size: scale.page_body_size,
+                profile_body_size: scale.profile_body_size,
+                profile_heading_sizes: scale.profile_heading_sizes,
+                heading_size_ratio: scale.heading_size_ratio,
+                caps_to_headings: scale.caps_to_headings,
+                page_index: scale.page_index,
+            });
+            if roles == MaterializedRoles::Apply {
+                apply_materialized_semantic_role(block, &mut semantics);
+            }
+            semantics
+        })
+        .collect();
+    for (at, semantics) in page_semantics.iter_mut().enumerate() {
+        if semantics.kind == BlockKind::Furniture
+            && page[at].semantic_role.as_deref() != Some("furniture")
+            && super::page_furniture::is_part_of_an_index_entry(page, at)
+        {
+            semantics.kind = BlockKind::Paragraph;
+        }
+    }
+    normalize_page_semantics_for_document_context(page, page_semantics.as_mut_slice(), scale);
+    page_semantics
+}
+
+fn page_contexts_of(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &[Vec<BlockSemantics>],
+) -> Vec<PageDocumentContext> {
+    pages
+        .iter()
+        .enumerate()
+        .map(|(page_index, page)| {
+            page_document_context(page_index, page, all_page_semantics[page_index].as_slice())
+        })
+        .collect()
+}
+
+fn promote_repeated_heading_styles(
+    pages: &[StructuredPageRecord],
+    page_body_sizes: &[f64],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
+    profile_heading_sizes: &[f64],
+    repeated_heading_styles: &HashMap<HeadingStyleSignature, usize>,
+) {
+    for (page_index, (page, page_semantics)) in
+        pages.iter().zip(all_page_semantics.iter_mut()).enumerate()
+    {
+        let context = page_contexts.get(page_index).copied().unwrap_or_default();
+        if context.probable_toc || context.probable_front_matter {
+            continue;
+        }
+        let page_body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
+        for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
+            if let Some(promoted) = promote_repeated_heading_style(
+                block,
+                semantics,
+                page_body_size,
+                profile_heading_sizes,
+                repeated_heading_styles,
+            ) {
+                *semantics = promoted;
+            }
+        }
+    }
 }
 
 pub(super) fn structured_plan_from_records_with_flags(
@@ -229,37 +238,56 @@ pub(super) fn structured_plan_from_records_with_flags(
         MaterializedRoles::Apply,
     );
 
-    promote_standalone_bold_titles(
-        pages,
-        all_page_semantics.as_mut_slice(),
-        page_contexts.as_slice(),
-    );
-    demote_chart_label_headings(pages, all_page_semantics.as_mut_slice());
-    demote_callout_labels(pages, all_page_semantics.as_mut_slice());
-    title_a_document_without_headings(pages, all_page_semantics.as_mut_slice());
-    normalize_document_heading_levels(all_page_semantics.as_mut_slice(), page_contexts.as_slice());
-    let outline_applied_count = outline_hierarchy::apply_pdf_outline_heading_levels(
+    let outline_applied = settle_document_semantics(
         pages,
         &mut all_page_semantics,
+        &page_contexts,
+        page_body_sizes,
         pdf_outline,
     );
-    tagged_roles::apply_tagged_heading_roles(pages, &mut all_page_semantics);
-    let outline_applied = outline_applied_count > 0;
+    (
+        plan_pages(pages, &all_page_semantics, &page_contexts),
+        outline_applied,
+    )
+}
+
+fn settle_document_semantics(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
+    page_body_sizes: &[f64],
+    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+) -> bool {
+    promote_standalone_bold_titles(pages, all_page_semantics, page_contexts);
+    demote_chart_label_headings(pages, all_page_semantics);
+    demote_callout_labels(pages, all_page_semantics);
+    title_a_document_without_headings(pages, all_page_semantics);
+    normalize_document_heading_levels(all_page_semantics, page_contexts);
+    let outline_applied_count =
+        outline_hierarchy::apply_pdf_outline_heading_levels(pages, all_page_semantics, pdf_outline);
+    tagged_roles::apply_tagged_heading_roles(pages, all_page_semantics);
     outline_hierarchy::late_demote_unanchored_prose_headings(
         pages,
-        &mut all_page_semantics,
+        all_page_semantics,
         page_body_sizes,
     );
-    outline_hierarchy::late_demote_numbering_covered_by_bookmarks(pages, &mut all_page_semantics);
-    outline_hierarchy::late_demote_furniture_style_headings(pages, &mut all_page_semantics);
-    image_ocr::keep_figure_text_out_of_headings(pages, &mut all_page_semantics);
+    outline_hierarchy::late_demote_numbering_covered_by_bookmarks(pages, all_page_semantics);
+    outline_hierarchy::late_demote_furniture_style_headings(pages, all_page_semantics);
+    image_ocr::keep_figure_text_out_of_headings(pages, all_page_semantics);
 
     let code_font_known = document_sets_code_in_monospace(pages);
     for (page, page_semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         annotate_table_related_semantics(page, page_semantics.as_mut_slice());
         annotate_code_related_semantics(page, page_semantics.as_mut_slice(), code_font_known);
     }
+    outline_applied_count > 0
+}
 
+fn plan_pages(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &[Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
+) -> DocumentPlan {
     let mut section_stack: Vec<(usize, String)> = Vec::new();
     let mut planned_pages = Vec::with_capacity(pages.len());
 
@@ -271,22 +299,7 @@ pub(super) fn structured_plan_from_records_with_flags(
             .unwrap_or_default();
         let page_context = page_contexts.get(page_index).copied().unwrap_or_default();
         for (block, mut semantics) in page.iter().zip(page_semantics) {
-            if structured_block_is_toc_heading(block) {
-                let toc_text = normalize_spaces(block.text.as_str());
-                if !looks_like_false_heading_payload(toc_text.as_str()) {
-                    semantics.kind = BlockKind::Heading;
-                    semantics.heading_level = Some(2);
-                    semantics.heading_text = Some(toc_text);
-                    semantics.heading_line_count = 1;
-                    semantics.heading_source = Some("style");
-                }
-            } else if is_compact_toc_list_block(block, &semantics) {
-                semantics.kind = BlockKind::List;
-                semantics.heading_level = None;
-                semantics.heading_text = None;
-                semantics.heading_line_count = 0;
-                semantics.heading_source = None;
-            }
+            settle_contents_block(block, &mut semantics);
 
             let contents_entry = page_context.probable_toc
                 && oximd_markdown::ends_with_page_number(block.text.as_str());
@@ -325,7 +338,26 @@ pub(super) fn structured_plan_from_records_with_flags(
         planned_pages.push(planned_page);
     }
 
-    (planned_pages, outline_applied)
+    planned_pages
+}
+
+fn settle_contents_block(block: &StructuredBlockRecord, semantics: &mut BlockSemantics) {
+    if structured_block_is_toc_heading(block) {
+        let toc_text = squeeze_spaces(block.text.as_str());
+        if !looks_like_false_heading_payload(toc_text.as_str()) {
+            semantics.kind = BlockKind::Heading;
+            semantics.heading_level = Some(2);
+            semantics.heading_text = Some(toc_text);
+            semantics.heading_line_count = 1;
+            semantics.heading_source = Some("style");
+        }
+    } else if is_compact_toc_list_block(block, semantics) {
+        semantics.kind = BlockKind::List;
+        semantics.heading_level = None;
+        semantics.heading_text = None;
+        semantics.heading_line_count = 0;
+        semantics.heading_source = None;
+    }
 }
 
 pub(super) fn build_structured_block_output_records(
@@ -347,29 +379,7 @@ pub(super) fn build_structured_block_output_records(
     let mut line_outputs: Vec<StructuredLineOut> = block
         .lines
         .iter()
-        .map(|line| {
-            let mut output = StructuredLineOut {
-                text: line.text.clone(),
-                spans: line
-                    .spans
-                    .iter()
-                    .map(|span| StructuredSpanOut {
-                        text: span.text.clone(),
-                        size: span.size,
-                        bold: span.bold,
-                        italic: span.italic,
-                        bbox: span.bbox.map(|(x0, y0, x1, y1)| vec![x0, y0, x1, y1]),
-                    })
-                    .collect(),
-                math_kind: line.math_kind.clone(),
-                math_tex: line.math_tex.clone(),
-            };
-            if let Some(rebuilt) = rebuild_structured_output_line_text(&output, *kind) {
-                output.text = rebuilt;
-            }
-            output.spans = style_runs(std::mem::take(&mut output.spans).into_iter());
-            output
-        })
+        .map(|line| line_output(line, *kind))
         .collect();
 
     let mut export_text = if line_outputs.is_empty() {
@@ -383,34 +393,13 @@ pub(super) fn build_structured_block_output_records(
     };
     let mut export_heading_line_count = *heading_line_count;
     if *kind == BlockKind::Heading {
-        if let Some(title) = heading_text.as_ref() {
-            if !title.is_empty() && *title != export_text {
-                let size = block.line_sizes.first().copied().unwrap_or(12.0);
-                let heading_lines = match *heading_line_count {
-                    0 => line_outputs.len(),
-                    count => count.min(line_outputs.len()),
-                };
-                let tail = line_outputs.split_off(heading_lines);
-                export_text = std::iter::once(title.as_str())
-                    .chain(tail.iter().map(|line| line.text.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                export_heading_line_count = 1;
-                line_outputs = std::iter::once(StructuredLineOut {
-                    text: title.clone(),
-                    spans: vec![StructuredSpanOut {
-                        text: title.clone(),
-                        size,
-                        bold: false,
-                        italic: false,
-                        bbox: block.bbox.map(|(x0, y0, x1, y1)| vec![x0, y0, x1, y1]),
-                    }],
-                    math_kind: None,
-                    math_tex: None,
-                })
-                .chain(tail)
-                .collect();
-            }
+        if let Some(title) = heading_text
+            .as_ref()
+            .filter(|title| !title.is_empty() && **title != export_text)
+        {
+            (export_text, line_outputs) =
+                retitled_heading_lines(block, title, *heading_line_count, line_outputs);
+            export_heading_line_count = 1;
         }
     }
 
@@ -425,7 +414,7 @@ pub(super) fn build_structured_block_output_records(
         lines: line_outputs,
         heading_level: *heading_level,
         heading_line_count: export_heading_line_count,
-        bbox: block.bbox.map(|(x0, y0, x1, y1)| vec![x0, y0, x1, y1]),
+        bbox: bbox_out(block.bbox),
         table: block.table_grid.as_ref().map(|grid| StructuredTableOut {
             grid: grid.clone(),
             table_type: block.table_type.clone(),
@@ -442,6 +431,67 @@ pub(super) fn build_structured_block_output_records(
         heading_source: heading_source.map(str::to_string),
         region: Some(region),
     })
+}
+
+fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOut {
+    let mut output = StructuredLineOut {
+        text: line.text.clone(),
+        spans: line
+            .spans
+            .iter()
+            .map(|span| StructuredSpanOut {
+                text: span.text.clone(),
+                size: span.size,
+                bold: span.bold,
+                italic: span.italic,
+                bbox: bbox_out(span.bbox),
+            })
+            .collect(),
+        math_kind: line.math_kind.clone(),
+        math_tex: line.math_tex.clone(),
+    };
+    if let Some(rebuilt) = rebuild_structured_output_line_text(&output, kind) {
+        output.text = rebuilt;
+    }
+    output.spans = style_runs(std::mem::take(&mut output.spans).into_iter());
+    output
+}
+
+fn bbox_out(bbox: Option<(f64, f64, f64, f64)>) -> Option<Vec<f64>> {
+    bbox.map(|(x0, y0, x1, y1)| vec![x0, y0, x1, y1])
+}
+
+fn retitled_heading_lines(
+    block: &StructuredBlockRecord,
+    title: &str,
+    heading_line_count: usize,
+    mut line_outputs: Vec<StructuredLineOut>,
+) -> (String, Vec<StructuredLineOut>) {
+    let size = block.line_sizes.first().copied().unwrap_or(12.0);
+    let heading_lines = match heading_line_count {
+        0 => line_outputs.len(),
+        count => count.min(line_outputs.len()),
+    };
+    let tail = line_outputs.split_off(heading_lines);
+    let export_text = std::iter::once(title)
+        .chain(tail.iter().map(|line| line.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let lines = std::iter::once(StructuredLineOut {
+        text: title.to_string(),
+        spans: vec![StructuredSpanOut {
+            text: title.to_string(),
+            size,
+            bold: false,
+            italic: false,
+            bbox: bbox_out(block.bbox),
+        }],
+        math_kind: None,
+        math_tex: None,
+    })
+    .chain(tail)
+    .collect();
+    (export_text, lines)
 }
 
 fn rebuild_structured_output_line_text(
@@ -475,8 +525,8 @@ fn rebuild_structured_output_line_text(
         }
         rebuilt.push_str(text);
     }
-    let rebuilt = normalize_spaces(rebuilt.as_str());
-    let current = normalize_spaces(line.text.as_str());
+    let rebuilt = squeeze_spaces(rebuilt.as_str());
+    let current = squeeze_spaces(line.text.as_str());
     if rebuilt.is_empty()
         || rebuilt == current
         || compact_non_whitespace(rebuilt.as_str()) != compact_non_whitespace(current.as_str())
@@ -532,7 +582,7 @@ pub(super) fn build_document_outline_from_structured_pages(
 
 fn structured_heading_title_from_block(block: &StructuredBlockOut) -> String {
     let preferred_lines = block.heading_line_count.max(1);
-    let mut title = normalize_spaces(
+    let mut title = squeeze_spaces(
         &block
             .lines
             .iter()
@@ -545,11 +595,11 @@ fn structured_heading_title_from_block(block: &StructuredBlockOut) -> String {
         title = block
             .section_title
             .as_deref()
-            .map(normalize_spaces)
+            .map(squeeze_spaces)
             .unwrap_or_default();
     }
     if title.is_empty() {
-        title = normalize_spaces(block.text.as_str());
+        title = squeeze_spaces(block.text.as_str());
     }
     title
 }
@@ -583,6 +633,48 @@ pub(super) fn compile_structured_document_records(
         pdf_outline,
     );
 
+    let page_outputs = structured_page_outputs(pages, page_body_sizes, &plan)?;
+    let furniture_blocks = page_outputs
+        .iter()
+        .flat_map(|page| page.blocks.iter())
+        .filter(|block| {
+            block.region.as_deref() == Some("furniture") || block.kind == BlockKind::Furniture
+        })
+        .count();
+    let mut audit = audit;
+    if let Some(audit) = audit.as_mut() {
+        finish_document_audit(audit, furniture_blocks, outline_applied, ocr_mode);
+    }
+    let page_router = audit.as_ref().and_then(|a| a.page_router.clone());
+
+    Ok(CompiledStructuredArtifacts {
+        document: StructuredDocumentOut {
+            metadata: StructuredMetadataOut {
+                page_count: page_outputs.len(),
+                header: header.map(str::to_string),
+                footer: footer.map(str::to_string),
+                profile: profile.to_string(),
+                ocr_mode: ocr_mode.to_string(),
+                ocr_backend: ocr_backend.to_string(),
+                preview_only,
+                audit,
+                document_routing: Some(routing_profile),
+                table_of_contents: build_document_outline_from_structured_pages(
+                    page_outputs.as_slice(),
+                ),
+                page_routing,
+                page_router,
+            },
+            pages: page_outputs,
+        },
+    })
+}
+
+fn structured_page_outputs(
+    pages: &[StructuredPageRecord],
+    page_body_sizes: &[f64],
+    plan: &DocumentPlan,
+) -> Result<Vec<StructuredPageOut>, Error> {
     let mut page_outputs: Vec<StructuredPageOut> = Vec::new();
     for (page_index, page) in pages.iter().enumerate() {
         let body_size = page_body_sizes.get(page_index).copied().unwrap_or(11.0);
@@ -614,48 +706,23 @@ pub(super) fn compile_structured_document_records(
             .collect::<Vec<_>>()
             .join("\n\n");
     }
+    Ok(page_outputs)
+}
 
-    let furniture_blocks = page_outputs
-        .iter()
-        .flat_map(|page| page.blocks.iter())
-        .filter(|block| {
-            block.region.as_deref() == Some("furniture") || block.kind == BlockKind::Furniture
-        })
-        .count();
-    let mut audit = audit;
-    if let Some(audit) = audit.as_mut() {
-        audit.furniture_blocks = furniture_blocks;
-        audit.outline_applied = outline_applied || audit.outline_applied;
-        ensure_page_router_audit(audit);
-        let mode = ocr_mode.to_ascii_lowercase();
-        if (mode == "off" || mode == "skip") && page_router_force_unresolved(audit, false) {
-            append_force_page_unresolved_reasons(audit);
-            audit.readiness_score = compute_readiness_score(audit);
-        }
+fn finish_document_audit(
+    audit: &mut DocumentAudit,
+    furniture_blocks: usize,
+    outline_applied: bool,
+    ocr_mode: &str,
+) {
+    audit.furniture_blocks = furniture_blocks;
+    audit.outline_applied = outline_applied || audit.outline_applied;
+    ensure_page_router_audit(audit);
+    let mode = ocr_mode.to_ascii_lowercase();
+    if (mode == "off" || mode == "skip") && page_router_force_unresolved(audit, false) {
+        append_force_page_unresolved_reasons(audit);
+        audit.readiness_score = compute_readiness_score(audit);
     }
-    let page_router = audit.as_ref().and_then(|a| a.page_router.clone());
-
-    Ok(CompiledStructuredArtifacts {
-        document: StructuredDocumentOut {
-            metadata: StructuredMetadataOut {
-                page_count: page_outputs.len(),
-                header: header.map(str::to_string),
-                footer: footer.map(str::to_string),
-                profile: profile.to_string(),
-                ocr_mode: ocr_mode.to_string(),
-                ocr_backend: ocr_backend.to_string(),
-                preview_only,
-                audit,
-                document_routing: Some(routing_profile),
-                table_of_contents: build_document_outline_from_structured_pages(
-                    page_outputs.as_slice(),
-                ),
-                page_routing,
-                page_router,
-            },
-            pages: page_outputs,
-        },
-    })
 }
 
 fn join_structured_continuations(pages: &mut [StructuredPageOut]) {
@@ -744,75 +811,10 @@ pub(super) fn render_document_markdown_records_with_flags(
         .collect();
     let note_links = find_note_links(pages, &kinds);
 
-    let total_pages = pages.len();
     let mut rendered_pages: Vec<Vec<RenderedBlock>> = pages
         .par_iter()
         .enumerate()
-        .map(|(page_index, page)| {
-            let page_plan = plan.get(page_index);
-            let mut rendered = Vec::new();
-            for (item_index, block) in page.iter().enumerate() {
-                let Some(plan_item) = page_plan.and_then(|items| items.get(item_index)) else {
-                    continue;
-                };
-                if block.table_grid.is_none() && !has_readable_text(&block.text) {
-                    continue;
-                }
-                let heading_override = if plan_item.kind == BlockKind::Heading {
-                    plan_item.heading_text.as_ref().map(|title| {
-                        let size = block.line_sizes.first().copied().unwrap_or(12.0);
-                        let tail_start = match plan_item.heading_line_count {
-                            0 => block.lines.len(),
-                            count => count.min(block.lines.len()),
-                        };
-                        std::iter::once(StructuredLineRecord {
-                            text: title.clone(),
-                            spans: vec![StructuredSpanRecord {
-                                text: title.clone(),
-                                size,
-                                bold: false,
-                                italic: false,
-                                is_monospace: false,
-                                is_math: false,
-                                bbox: None,
-                            }],
-                            ..Default::default()
-                        })
-                        .chain(block.lines[tail_start..].iter().cloned())
-                        .collect::<Vec<_>>()
-                    })
-                } else {
-                    None
-                };
-                let render_lines = heading_override
-                    .as_deref()
-                    .unwrap_or(block.lines.as_slice());
-                let reconciled_lines = if heading_override.is_none() {
-                    reconcile_structured_lines_for_render(render_lines, plan_item.kind)
-                } else {
-                    None
-                };
-                let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
-                rendered.push(RenderedBlock {
-                    kind: plan_item.kind,
-                    figure_text: image_ocr::is_figure_text(block),
-                    source: Some(item_index),
-                    bbox: block.bbox,
-                    lines: render_structured_payload_markdown(
-                        plan_item.kind,
-                        plan_item.heading_level,
-                        if heading_override.is_some() {
-                            1
-                        } else {
-                            plan_item.heading_line_count
-                        },
-                        render_lines,
-                        block.table_grid.as_ref(),
-                    ),
-                });
-            }
-            rendered
-        })
+        .map(|(page_index, page)| render_page_blocks(page, plan.get(page_index)))
         .collect();
     for (page_blocks, links) in rendered_pages.iter_mut().zip(&note_links) {
         link_page_notes(page_blocks, links);
@@ -822,19 +824,103 @@ pub(super) fn render_document_markdown_records_with_flags(
         place_images(page_blocks, page_images);
     }
 
+    (
+        join_rendered_pages(rendered_pages, assembly.page_breaks),
+        outline_applied,
+    )
+}
+
+fn render_page_blocks(
+    page: &StructuredPageRecord,
+    page_plan: Option<&Vec<PlannedBlock>>,
+) -> Vec<RenderedBlock> {
+    let mut rendered = Vec::new();
+    for (item_index, block) in page.iter().enumerate() {
+        let Some(plan_item) = page_plan.and_then(|items| items.get(item_index)) else {
+            continue;
+        };
+        if block.table_grid.is_none() && !has_readable_text(&block.text) {
+            continue;
+        }
+        let heading_override = if plan_item.kind == BlockKind::Heading {
+            plan_item
+                .heading_text
+                .as_ref()
+                .map(|title| lines_led_by_title(block, title, plan_item.heading_line_count))
+        } else {
+            None
+        };
+        let render_lines = heading_override
+            .as_deref()
+            .unwrap_or(block.lines.as_slice());
+        let reconciled_lines = if heading_override.is_none() {
+            reconcile_structured_lines_for_render(render_lines, plan_item.kind)
+        } else {
+            None
+        };
+        let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
+        rendered.push(RenderedBlock {
+            kind: plan_item.kind,
+            figure_text: image_ocr::is_figure_text(block),
+            source: Some(item_index),
+            bbox: block.bbox,
+            lines: render_structured_payload_markdown(
+                plan_item.kind,
+                plan_item.heading_level,
+                if heading_override.is_some() {
+                    1
+                } else {
+                    plan_item.heading_line_count
+                },
+                render_lines,
+                block.table_grid.as_ref(),
+            ),
+        });
+    }
+    rendered
+}
+
+fn lines_led_by_title(
+    block: &StructuredBlockRecord,
+    title: &str,
+    heading_line_count: usize,
+) -> Vec<StructuredLineRecord> {
+    let size = block.line_sizes.first().copied().unwrap_or(12.0);
+    let tail_start = match heading_line_count {
+        0 => block.lines.len(),
+        count => count.min(block.lines.len()),
+    };
+    std::iter::once(StructuredLineRecord {
+        text: title.to_string(),
+        spans: vec![StructuredSpanRecord {
+            text: title.to_string(),
+            size,
+            bold: false,
+            italic: false,
+            is_monospace: false,
+            is_math: false,
+            bbox: None,
+        }],
+        ..Default::default()
+    })
+    .chain(block.lines[tail_start..].iter().cloned())
+    .collect()
+}
+
+fn join_rendered_pages(rendered_pages: Vec<Vec<RenderedBlock>>, page_breaks: bool) -> String {
+    let total_pages = rendered_pages.len();
     let mut markdown = String::new();
     let mut markdown_first = true;
     for (page_index, page_blocks) in rendered_pages.into_iter().enumerate() {
         for line in page_blocks.iter().flat_map(|block| &block.lines) {
             append_joined_line(&mut markdown, &mut markdown_first, line);
         }
-        if assembly.page_breaks && page_index + 1 < total_pages {
+        if page_breaks && page_index + 1 < total_pages {
             append_joined_line(&mut markdown, &mut markdown_first, "---");
             append_joined_line(&mut markdown, &mut markdown_first, "");
         }
     }
-
-    (markdown, outline_applied)
+    markdown
 }
 
 const MARGIN_LINE_MAX_CHARS: usize = 80;

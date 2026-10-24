@@ -569,26 +569,8 @@ fn finish_heading(text: &str) -> String {
 }
 
 pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> String {
-    let math_spans = line.spans.iter().any(|span| span.is_math);
-    if let Some(kind) = line
-        .math_kind
-        .as_deref()
-        .filter(|kind| *kind == "display" || !math_spans)
-    {
-        let tex = line
-            .math_tex
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if kind == "display" {
-            if tex.starts_with("$$") && tex.ends_with("$$") {
-                return tex;
-            }
-            return format!("$${tex}$$");
-        }
-        return tex;
+    if let Some(math) = math_line(line) {
+        return math;
     }
 
     let exact_spacing = line
@@ -605,44 +587,15 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         .iter()
         .any(|span| !span.is_monospace && span.text.chars().any(char::is_alphabetic));
     let mut parts: Vec<StyledText> = Vec::new();
-    let mut pending_text: Vec<String> = Vec::new();
-    let mut pending_style: Option<(bool, bool, bool)> = None;
-
-    let flush_pending = |parts: &mut Vec<StyledText>,
-                         pending_text: &mut Vec<String>,
-                         pending_style: &mut Option<(bool, bool, bool)>| {
-        let Some((bold, italic, code)) = *pending_style else {
-            return;
-        };
-        let merged = if exact_spacing {
-            pending_text.concat()
-        } else {
-            safe_join_texts(pending_text)
-        };
-        if !merged.is_empty() {
-            let body = merged.trim();
-            parts.push(if code && !body.is_empty() {
-                let (before, after) = outer_spaces(&merged);
-                StyledText::plain(if exact_spacing {
-                    format!("{before}{}{after}", wrap_inline_code(body))
-                } else {
-                    wrap_inline_code(body)
-                })
-            } else {
-                StyledText {
-                    bold: bold && !body.is_empty(),
-                    italic: italic && !body.is_empty(),
-                    text: merged,
-                }
-            });
-        }
-        pending_text.clear();
-        *pending_style = None;
+    let mut run = StyleRun {
+        texts: Vec::new(),
+        style: None,
+        exact_spacing,
     };
 
     for span in &line.spans {
         if with_math.is_some() && span.is_math {
-            flush_pending(&mut parts, &mut pending_text, &mut pending_style);
+            run.flush_into(&mut parts);
             parts.push(StyledText::plain(span.text.clone()));
             continue;
         }
@@ -657,20 +610,9 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         } else {
             (span.bold, span.italic, false)
         };
-        match pending_style {
-            Some(active_style) if active_style == style => pending_text.push(escaped),
-            Some(_) => {
-                flush_pending(&mut parts, &mut pending_text, &mut pending_style);
-                pending_style = Some(style);
-                pending_text.push(escaped);
-            }
-            None => {
-                pending_style = Some(style);
-                pending_text.push(escaped);
-            }
-        }
+        run.push(style, escaped, &mut parts);
     }
-    flush_pending(&mut parts, &mut pending_text, &mut pending_style);
+    run.flush_into(&mut parts);
     if exact_spacing {
         unstyle_attached_punctuation(&mut parts);
     }
@@ -683,6 +625,73 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         let parts: Vec<String> = parts.chunks(1).map(nested_emphasis).collect();
         safe_join_texts(&parts)
     })
+}
+
+fn math_line(line: &StructuredLineRecord) -> Option<String> {
+    let math_spans = line.spans.iter().any(|span| span.is_math);
+    let kind = line
+        .math_kind
+        .as_deref()
+        .filter(|kind| *kind == "display" || !math_spans)?;
+    let tex = line
+        .math_tex
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if kind == "display" {
+        if tex.starts_with("$$") && tex.ends_with("$$") {
+            return Some(tex);
+        }
+        return Some(format!("$${tex}$$"));
+    }
+    Some(tex)
+}
+
+struct StyleRun {
+    texts: Vec<String>,
+    style: Option<(bool, bool, bool)>,
+    exact_spacing: bool,
+}
+
+impl StyleRun {
+    fn push(&mut self, style: (bool, bool, bool), text: String, parts: &mut Vec<StyledText>) {
+        if self.style.is_some_and(|active| active != style) {
+            self.flush_into(parts);
+        }
+        self.style = Some(style);
+        self.texts.push(text);
+    }
+
+    fn flush_into(&mut self, parts: &mut Vec<StyledText>) {
+        let Some((bold, italic, code)) = self.style.take() else {
+            return;
+        };
+        let merged = if self.exact_spacing {
+            self.texts.concat()
+        } else {
+            safe_join_texts(&self.texts)
+        };
+        if !merged.is_empty() {
+            let body = merged.trim();
+            parts.push(if code && !body.is_empty() {
+                let (before, after) = outer_spaces(&merged);
+                StyledText::plain(if self.exact_spacing {
+                    format!("{before}{}{after}", wrap_inline_code(body))
+                } else {
+                    wrap_inline_code(body)
+                })
+            } else {
+                StyledText {
+                    bold: bold && !body.is_empty(),
+                    italic: italic && !body.is_empty(),
+                    text: merged,
+                }
+            });
+        }
+        self.texts.clear();
+    }
 }
 
 struct StyledText {

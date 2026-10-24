@@ -1,9 +1,9 @@
 use super::TABLE_SPLIT_RE;
 use super::block_semantics::looks_like_sentence;
 use super::math::is_explicit_math_line;
-use super::reading_order::build_two_column_plan;
+use super::reading_order::{TwoColumnPlan, build_two_column_plan};
 use super::table_processing::{block_lines, looks_sticky_numeric_cell};
-use super::text_normalization::normalize_spaces;
+use super::text_normalization::squeeze_spaces;
 use super::text_spacing_audit::build_page_text_spacing_audit;
 use oximd_core::{
     AuditSeverity, AuditWarning, DocumentAudit, Error, PageAudit, PageClassifierSignals,
@@ -132,7 +132,7 @@ fn block_has_ambiguous_line_table_signal(block: &StructuredBlockRecord) -> bool 
     }
     let lines: Vec<String> = block_lines(block)
         .into_iter()
-        .map(|line| normalize_spaces(line.as_str()))
+        .map(|line| squeeze_spaces(line.as_str()))
         .filter(|line| !line.is_empty())
         .collect();
     if lines.len() < 4 {
@@ -189,7 +189,7 @@ fn is_trivial_decorative_page_text(text: &str) -> bool {
         return false;
     }
 
-    let normalized = normalize_spaces(trimmed);
+    let normalized = squeeze_spaces(trimmed);
     let char_count = normalized.chars().count();
     if char_count > 32 {
         return false;
@@ -341,59 +341,11 @@ pub(super) fn build_document_audit_records_with_images(
         .map(|page| page.text_chars)
         .sum::<usize>();
     let total_pages = page_audits.len();
-    let mut flags = DocumentFlags {
-        reading_order: counts.reading_order > 0,
-        ..DocumentFlags::default()
-    };
-
-    let mut confidence = if page_audits.is_empty() {
-        coarse_analysis
-            .map(|analysis| analysis.confidence)
-            .unwrap_or(0.25)
-    } else {
-        page_audits.iter().map(|page| page.confidence).sum::<f64>() / total_pages as f64
-    };
-    if counts.encoding > 0
-        && counts.encoding as f64 >= DOCUMENT_ENCODING_PAGE_SHARE * total_pages as f64
-    {
-        flags.encoding = true;
-    }
-    if let Some(analysis) = coarse_analysis {
-        let math_notation = analysis
-            .risk_signals
-            .iter()
-            .any(|signal| signal == "math_notation");
-        flags.ocr |= analysis.is_scanned;
-        flags.encoding |= analysis.has_encoding_issues;
-        flags.tables |= analysis.has_tables && page_audits.is_empty();
-        flags.math |= math_notation;
-        confidence = (confidence + analysis.confidence) * 0.5;
-    }
-    if !page_audits.is_empty() {
-        flags.tables = counts.high_risk_tables.saturating_mul(16) > total_pages
-            || counts.tables.saturating_mul(8) > total_pages;
-        flags.math = counts.math.saturating_mul(8) > total_pages;
-        flags.ocr |= counts.ocr * 4 > total_pages;
-    }
-    if front_matter_only_ocr_pages(page_audits.as_slice(), document_text_chars) {
-        flags.ocr = false;
-        let reliable_pages = page_audits
-            .iter()
-            .filter(|page| !page.needs_ocr && page.confidence >= ATTENTION_CONFIDENCE)
-            .collect::<Vec<_>>();
-        if !reliable_pages.is_empty() {
-            confidence = reliable_pages
-                .iter()
-                .map(|page| page.confidence)
-                .sum::<f64>()
-                / reliable_pages.len() as f64;
-        }
-    }
-    let text_layer_untrusted = text_layer_is_untrusted(page_audits.as_slice());
-    flags.ocr |= text_layer_untrusted;
-    if total_pages >= 20 && flags.tables && counts.reading_order * 10 <= total_pages {
-        flags.reading_order = false;
-    }
+    let DocumentRisk {
+        flags,
+        confidence,
+        text_layer_untrusted,
+    } = document_risk(&page_audits, &counts, coarse_analysis, document_text_chars);
     let native_text_unusable = !page_audits.is_empty() && document_text_chars < 800;
     let ocr_page_majority = !page_audits.is_empty() && counts.ocr * 2 >= total_pages;
     let needs_ocr =
@@ -438,6 +390,79 @@ pub(super) fn build_document_audit_records_with_images(
     audit
 }
 
+struct DocumentRisk {
+    flags: DocumentFlags,
+    confidence: f64,
+    text_layer_untrusted: bool,
+}
+
+fn document_risk(
+    page_audits: &[PageAudit],
+    counts: &PageCounts,
+    coarse_analysis: Option<&PdfAnalysis>,
+    document_text_chars: usize,
+) -> DocumentRisk {
+    let total_pages = page_audits.len();
+    let mut flags = DocumentFlags {
+        reading_order: counts.reading_order > 0,
+        ..DocumentFlags::default()
+    };
+
+    let mut confidence = if page_audits.is_empty() {
+        coarse_analysis
+            .map(|analysis| analysis.confidence)
+            .unwrap_or(0.25)
+    } else {
+        page_audits.iter().map(|page| page.confidence).sum::<f64>() / total_pages as f64
+    };
+    if counts.encoding > 0
+        && counts.encoding as f64 >= DOCUMENT_ENCODING_PAGE_SHARE * total_pages as f64
+    {
+        flags.encoding = true;
+    }
+    if let Some(analysis) = coarse_analysis {
+        let math_notation = analysis
+            .risk_signals
+            .iter()
+            .any(|signal| signal == "math_notation");
+        flags.ocr |= analysis.is_scanned;
+        flags.encoding |= analysis.has_encoding_issues;
+        flags.tables |= analysis.has_tables && page_audits.is_empty();
+        flags.math |= math_notation;
+        confidence = (confidence + analysis.confidence) * 0.5;
+    }
+    if !page_audits.is_empty() {
+        flags.tables = counts.high_risk_tables.saturating_mul(16) > total_pages
+            || counts.tables.saturating_mul(8) > total_pages;
+        flags.math = counts.math.saturating_mul(8) > total_pages;
+        flags.ocr |= counts.ocr * 4 > total_pages;
+    }
+    if front_matter_only_ocr_pages(page_audits, document_text_chars) {
+        flags.ocr = false;
+        let reliable_pages = page_audits
+            .iter()
+            .filter(|page| !page.needs_ocr && page.confidence >= ATTENTION_CONFIDENCE)
+            .collect::<Vec<_>>();
+        if !reliable_pages.is_empty() {
+            confidence = reliable_pages
+                .iter()
+                .map(|page| page.confidence)
+                .sum::<f64>()
+                / reliable_pages.len() as f64;
+        }
+    }
+    let text_layer_untrusted = text_layer_is_untrusted(page_audits);
+    flags.ocr |= text_layer_untrusted;
+    if total_pages >= 20 && flags.tables && counts.reading_order * 10 <= total_pages {
+        flags.reading_order = false;
+    }
+    DocumentRisk {
+        flags,
+        confidence,
+        text_layer_untrusted,
+    }
+}
+
 fn audit_page(
     page_number: usize,
     page: &StructuredPageRecord,
@@ -450,74 +475,44 @@ fn audit_page(
         .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    let normalized = normalize_spaces(page_text.as_str());
+    let normalized = squeeze_spaces(page_text.as_str());
     let text = normalized.as_str();
-    let text_chars = text.chars().count();
-    let alpha_chars = text.chars().filter(|ch| ch.is_alphabetic()).count();
-    let whitespace_chars = text.chars().filter(|ch| ch.is_whitespace()).count();
-    let non_space_chars = text_chars - whitespace_chars;
-    let alpha_ratio = if non_space_chars == 0 {
-        0.0
-    } else {
-        alpha_chars as f64 / non_space_chars as f64
-    };
-    let whitespace_ratio = if text_chars == 0 {
-        1.0
-    } else {
-        whitespace_chars as f64 / text_chars as f64
-    };
-    let replacement_char_ratio = if text_chars == 0 {
-        0.0
-    } else {
-        text.chars().filter(|ch| *ch == '\u{FFFD}').count() as f64 / text_chars as f64
-    };
+    let TextShares {
+        chars: text_chars,
+        alpha: alpha_ratio,
+        whitespace: whitespace_ratio,
+        replacement: replacement_char_ratio,
+    } = TextShares::of(text);
     let trivial_decorative_text = text_chars > 0 && is_trivial_decorative_page_text(text);
     let suspicious_encoding = detect_encoding_issues(text);
     let table_error = signals.and_then(|signals| signals.table_error.as_deref());
     let (suspicious_tables, high_risk_table) = table_risk_profile(page.as_slice());
     let suspicious_math = page_is_math_dense(page, text, suspicious_tables);
 
-    let block_layout = page
-        .iter()
-        .filter_map(|block| {
-            block
-                .bbox
-                .map(|(x0, y0, x1, y1)| (block.index, x0, y0, x1, y1))
-        })
-        .collect::<Vec<_>>();
-    let layout_plan = build_two_column_plan(block_layout.as_slice());
-    let columns_reordered = layout_plan
-        .as_ref()
-        .is_some_and(|plan| plan.reordered || plan.band_count > 1);
-    let reordered_columns = layout_plan.as_ref().is_some_and(|plan| plan.reordered);
-    let suspicious_columns = layout_plan.as_ref().is_some_and(|plan| plan.has_columns);
-    let suspicious_reading_order =
-        suspicious_columns && !suspicious_tables && !reordered_columns && text_chars >= 900;
-    let columns_explained = suspicious_columns && !suspicious_reading_order && !high_risk_table;
+    let columns = ColumnFindings::of(page, text_chars, suspicious_tables, high_risk_table);
+    let suspicious_columns = columns.has_columns;
+    let suspicious_reading_order = columns.suspicious_reading_order;
+    let columns_explained = columns.explained;
 
-    let whitespace_outlier = !(0.03..=0.40).contains(&whitespace_ratio) && text_chars > 40;
-    let whitespace_fragmentation = (whitespace_outlier && (!suspicious_tables || high_risk_table))
-        || (high_risk_table && text_chars > 120 && whitespace_ratio > 0.12);
-    let whitespace_fragmented = whitespace_fragmentation && !columns_explained;
+    let whitespace_fragmented = whitespace_fragmentation(
+        whitespace_ratio,
+        text_chars,
+        suspicious_tables,
+        high_risk_table,
+    ) && !columns_explained;
     let spacing = build_page_text_spacing_audit(page.as_slice());
     let spacing_fragmented =
         spacing.confidence < SUSPICIOUS_SPACING_CONFIDENCE && !columns_explained;
 
     let low_text = text_chars < 20;
-    let needs_ocr = match signals {
-        Some(image) => {
-            let garbled_scrap =
-                text_chars > 0 && low_text && alpha_ratio < 0.15 && !suspicious_tables;
-            garbled_scrap
-                || (text_chars < SCANNED_PAGE_MAX_TEXT_CHARS
-                    && image.image_coverage >= SCANNED_IMAGE_COVERAGE)
-        }
-        None => {
-            text_chars == 0
-                || (low_text && alpha_ratio < 0.15 && !suspicious_tables)
-                || (page.is_empty() && !trivial_decorative_text)
-        }
-    } && !trivial_decorative_text;
+    let needs_ocr = !trivial_decorative_text
+        && page_needs_ocr(
+            signals,
+            text_chars,
+            alpha_ratio,
+            suspicious_tables,
+            page.is_empty(),
+        );
 
     let extraction_error = signals.and_then(|signals| signals.extraction_error.as_deref());
     let confidence = if extraction_error.is_some() {
@@ -548,15 +543,7 @@ fn audit_page(
         suspicious_columns,
         needs_ocr,
         spacing,
-        classifier: PageClassifierSignals {
-            text_op_density: if needs_ocr { 0.12 } else { 0.82 },
-            image_op_count: signals.map_or(usize::from(needs_ocr && text_chars <= 80), |image| {
-                image.image_count
-            }),
-            invisible_text_ratio: 0.0,
-            replacement_char_ratio,
-            image_coverage: signals.map(|image| image.image_coverage),
-        },
+        classifier: classifier_signals(needs_ocr, text_chars, replacement_char_ratio, signals),
         warnings: Vec::new(),
         recommendations: Vec::new(),
     };
@@ -565,13 +552,145 @@ fn audit_page(
         extraction_error,
         table_error,
         high_risk_table,
-        columns_reordered,
+        columns.reordered,
         whitespace_fragmented,
     );
     PageFindings {
         audit,
         high_risk_table,
         table_search_failed: table_error.is_some(),
+    }
+}
+
+fn whitespace_fragmentation(
+    whitespace_ratio: f64,
+    text_chars: usize,
+    suspicious_tables: bool,
+    high_risk_table: bool,
+) -> bool {
+    let whitespace_outlier = !(0.03..=0.40).contains(&whitespace_ratio) && text_chars > 40;
+    (whitespace_outlier && (!suspicious_tables || high_risk_table))
+        || (high_risk_table && text_chars > 120 && whitespace_ratio > 0.12)
+}
+
+fn classifier_signals(
+    needs_ocr: bool,
+    text_chars: usize,
+    replacement_char_ratio: f64,
+    signals: Option<&oximd_core::PageSignals>,
+) -> PageClassifierSignals {
+    PageClassifierSignals {
+        text_op_density: if needs_ocr { 0.12 } else { 0.82 },
+        image_op_count: signals.map_or(usize::from(needs_ocr && text_chars <= 80), |image| {
+            image.image_count
+        }),
+        invisible_text_ratio: 0.0,
+        replacement_char_ratio,
+        image_coverage: signals.map(|image| image.image_coverage),
+    }
+}
+
+struct ColumnFindings {
+    has_columns: bool,
+    reordered: bool,
+    suspicious_reading_order: bool,
+    explained: bool,
+}
+
+impl ColumnFindings {
+    fn of(
+        page: &StructuredPageRecord,
+        text_chars: usize,
+        suspicious_tables: bool,
+        high_risk_table: bool,
+    ) -> Self {
+        let layout_plan = column_plan(page);
+        let reordered = layout_plan
+            .as_ref()
+            .is_some_and(|plan| plan.reordered || plan.band_count > 1);
+        let reordered_columns = layout_plan.as_ref().is_some_and(|plan| plan.reordered);
+        let has_columns = layout_plan.as_ref().is_some_and(|plan| plan.has_columns);
+        let suspicious_reading_order =
+            has_columns && !suspicious_tables && !reordered_columns && text_chars >= 900;
+        ColumnFindings {
+            has_columns,
+            reordered,
+            suspicious_reading_order,
+            explained: has_columns && !suspicious_reading_order && !high_risk_table,
+        }
+    }
+}
+
+struct TextShares {
+    chars: usize,
+    alpha: f64,
+    whitespace: f64,
+    replacement: f64,
+}
+
+impl TextShares {
+    fn of(text: &str) -> Self {
+        let chars = text.chars().count();
+        let alpha_chars = text.chars().filter(|ch| ch.is_alphabetic()).count();
+        let whitespace_chars = text.chars().filter(|ch| ch.is_whitespace()).count();
+        let non_space_chars = chars - whitespace_chars;
+        let alpha = if non_space_chars == 0 {
+            0.0
+        } else {
+            alpha_chars as f64 / non_space_chars as f64
+        };
+        let whitespace = if chars == 0 {
+            1.0
+        } else {
+            whitespace_chars as f64 / chars as f64
+        };
+        let replacement = if chars == 0 {
+            0.0
+        } else {
+            text.chars().filter(|ch| *ch == '\u{FFFD}').count() as f64 / chars as f64
+        };
+        Self {
+            chars,
+            alpha,
+            whitespace,
+            replacement,
+        }
+    }
+}
+
+fn column_plan(page: &StructuredPageRecord) -> Option<TwoColumnPlan> {
+    let block_layout = page
+        .iter()
+        .filter_map(|block| {
+            block
+                .bbox
+                .map(|(x0, y0, x1, y1)| (block.index, x0, y0, x1, y1))
+        })
+        .collect::<Vec<_>>();
+    build_two_column_plan(block_layout.as_slice())
+}
+
+fn page_needs_ocr(
+    signals: Option<&oximd_core::PageSignals>,
+    text_chars: usize,
+    alpha_ratio: f64,
+    suspicious_tables: bool,
+    page_is_empty: bool,
+) -> bool {
+    let low_text = text_chars < 20;
+    match signals {
+        Some(image) => {
+            let garbled_scrap =
+                text_chars > 0 && low_text && alpha_ratio < 0.15 && !suspicious_tables;
+            garbled_scrap
+                || (text_chars < SCANNED_PAGE_MAX_TEXT_CHARS
+                    && image.image_coverage >= SCANNED_IMAGE_COVERAGE)
+        }
+        None => {
+            text_chars == 0
+                || (low_text && alpha_ratio < 0.15 && !suspicious_tables)
+                || page_is_empty
+        }
     }
 }
 

@@ -431,12 +431,12 @@ fn a_letter_of_sideways_margin_text_is_not_a_script_mark() {
 #[test]
 fn a_large_opening_letter_belongs_to_the_first_line_beside_it() {
     let pages = extract_stream(
-        b"BT /F1 30 Tf 72 680 Td (T) Tj /F1 10 Tf 16 14 Td (HE MATERIAL in this book has been the basis) Tj 0 -14 Td (of the first computer science subject since 1980.) Tj -16 -14 Td (The next line goes back to the margin.) Tj ET",
+        b"BT /F1 30 Tf 72 680 Td (T) Tj /F1 10 Tf 16 14 Td (HE PAGES of this guide have been the start) Tj 0 -14 Td (of the first course on documents since 1990.) Tj -16 -14 Td (The next line goes back to the margin.) Tj ET",
     );
     assert_eq!(
         block_texts(&pages),
         [
-            "THE MATERIAL in this book has been the basis\nof the first computer science subject since 1980.\nThe next line goes back to the margin."
+            "THE PAGES of this guide have been the start\nof the first course on documents since 1990.\nThe next line goes back to the margin."
         ]
     );
 }
@@ -474,13 +474,13 @@ fn a_large_title_beside_a_column_of_text_is_a_block_of_its_own() {
 #[test]
 fn a_large_bullet_set_apart_from_its_item_stays_on_its_line() {
     let pages = extract_stream(
-        b"BT /F1 24 Tf 72 700 Td (\x95) Tj /F1 10 Tf 40 0 Td (Does not this argument imply an elite?) Tj 0 -14 Td (And a horde of implementers below them?) Tj ET",
+        b"BT /F1 24 Tf 72 700 Td (\x95) Tj /F1 10 Tf 40 0 Td (Does this plan leave room for everyone?) Tj 0 -14 Td (And who writes the parts that remain?) Tj ET",
     );
     let blocks = block_texts(&pages);
     assert!(
         blocks
             .iter()
-            .any(|block| block.starts_with("\u{2022}") && block.contains("Does not this argument")),
+            .any(|block| block.starts_with("\u{2022}") && block.contains("Does this plan leave")),
         "{blocks:?}"
     );
 }
@@ -488,7 +488,7 @@ fn a_large_bullet_set_apart_from_its_item_stays_on_its_line() {
 #[test]
 fn a_word_of_an_invisible_ocr_layer_set_large_stays_in_its_line() {
     let pages = extract_stream(
-        b"BT 3 Tr /F1 26 Tf 72 700 Td (Does) Tj /F1 10 Tf 110 0 Td (not this argument imply an elite?) Tj ET",
+        b"BT 3 Tr /F1 26 Tf 72 700 Td (Does) Tj /F1 10 Tf 110 0 Td (this plan leave room for everyone?) Tj ET",
     );
     let blocks = block_texts(&pages);
     assert_eq!(blocks.len(), 1, "{blocks:?}");
@@ -510,7 +510,7 @@ fn text_of_body_size_beside_tiny_figure_labels_keeps_its_place() {
 #[test]
 fn a_large_number_in_the_margin_is_no_title_beside_the_text() {
     let pages = extract_stream(
-        b"BT /F1 30 Tf 30 700 Td (3) Tj /F1 10 Tf 42 0 Td (Errors are easy to locate when new problems) Tj 0 -12 Td (surface during incremental integration.) Tj ET",
+        b"BT /F1 30 Tf 30 700 Td (3) Tj /F1 10 Tf 42 0 Td (Faults are simple to find when new trouble) Tj 0 -12 Td (appears after each small step is added.) Tj ET",
     );
     let blocks = block_texts(&pages);
     assert!(blocks.iter().all(|block| block.trim() != "3"), "{blocks:?}");
@@ -522,15 +522,15 @@ fn a_paragraph_beside_a_tiny_margin_number_keeps_its_place_whatever_the_page_hol
     stream.extend(
         std::iter::repeat_n(&b"(tiny hidden print of the page) Tj 0 -1.5 Td "[..], 60).flatten(),
     );
-    stream.extend_from_slice(b"ET BT /F1 4.3 Tf 134 700 Td (3) Tj /F1 10 Tf 44 0 Td (Errors are easy to locate when new problems) Tj 0 -12 Td (surface during incremental integration.) Tj ET");
+    stream.extend_from_slice(b"ET BT /F1 4.3 Tf 134 700 Td (3) Tj /F1 10 Tf 44 0 Td (Faults are simple to find when new trouble) Tj 0 -12 Td (appears after each small step is added.) Tj ET");
     let pages = extract_stream(&stream);
     let blocks = block_texts(&pages);
     let errors = blocks
         .iter()
-        .position(|block| block.contains("Errors are easy"))
+        .position(|block| block.contains("Faults are simple"))
         .expect("paragraph");
     assert!(
-        blocks[errors].contains("surface during incremental"),
+        blocks[errors].contains("appears after each small"),
         "{blocks:?}"
     );
 }
@@ -610,12 +610,12 @@ fn a_large_opening_letter_in_one_column_leaves_the_other_column_alone() {
 #[test]
 fn a_one_letter_word_set_large_keeps_the_space_after_it() {
     let pages = extract_stream(
-        b"BT /F1 30 Tf 72 680 Td (A) Tj /F1 10 Tf 20 14 Td (proposal by Harlan Mills offers) Tj -4 -14 Td (a fresh and creative solution.) Tj -16 -14 Td (Mills proposes a team for each part.) Tj ET",
+        b"BT /F1 30 Tf 72 680 Td (A) Tj /F1 10 Tf 20 14 Td (plan by the two editors offers) Tj -4 -14 Td (a short and simple answer.) Tj -16 -14 Td (The editors want a team for each part.) Tj ET",
     );
     assert_eq!(
         block_texts(&pages),
         [
-            "A proposal by Harlan Mills offers\na fresh and creative solution.\nMills proposes a team for each part."
+            "A plan by the two editors offers\na short and simple answer.\nThe editors want a team for each part."
         ]
     );
 }
@@ -632,17 +632,17 @@ fn a_large_appendix_letter_beside_a_two_line_title_is_not_an_opening_letter() {
 #[test]
 fn a_giant_chapter_number_behind_a_title_stays_out_of_its_lines() {
     let pages = extract_stream(
-        b"BT /F2 36 Tf 112 516 Td (What Is Design) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Archi) Tj (tecture?) Tj ET",
+        b"BT /F2 36 Tf 112 516 Td (What Is Layout) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Struc) Tj (ture?) Tj ET",
     );
     let text = text_of(pages);
-    assert!(text.contains("What Is Design"), "{text}");
-    assert!(text.contains("and Architecture?"), "{text}");
+    assert!(text.contains("What Is Layout"), "{text}");
+    assert!(text.contains("and Structure?"), "{text}");
 }
 
 #[test]
 fn a_giant_glyph_drawn_behind_a_title_is_page_furniture() {
     let pages = extract_stream(
-        b"BT /F2 36 Tf 112 516 Td (What Is Design) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Archi) Tj (tecture?) Tj ET",
+        b"BT /F2 36 Tf 112 516 Td (What Is Layout) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Struc) Tj (ture?) Tj ET",
     );
     let blocks: Vec<String> = pages
         .into_iter()
@@ -713,7 +713,7 @@ fn an_invisible_ocr_word_of_an_odd_size_keeps_its_place_in_the_text() {
 #[test]
 fn a_big_chapter_numeral_beside_its_label_reads_with_the_label() {
     let pages = extract_stream(
-        b"BT /F1 16 Tf 67.2 659.9 Td (Chapter) Tj ET BT /F1 72 Tf 158 653.6 Td (1) Tj ET BT /F2 36 Tf 158 593.2 Td (Computer Networks) Tj ET BT /F1 10 Tf 63 472.6 Td (Today the Internet is arguably the largest engineered system ever created.) Tj ET",
+        b"BT /F1 16 Tf 67.2 659.9 Td (Chapter) Tj ET BT /F1 72 Tf 158 653.6 Td (1) Tj ET BT /F2 36 Tf 158 593.2 Td (Computer Networks) Tj ET BT /F1 10 Tf 63 472.6 Td (Today the converter reads every page that a document draws.) Tj ET",
     );
     let text = text_of(pages);
     assert!(text.lines().any(|line| line == "Chapter 1"), "{text}");

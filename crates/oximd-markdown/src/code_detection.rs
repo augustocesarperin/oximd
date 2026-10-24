@@ -41,13 +41,14 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
     if stripped.is_empty() {
         return (false, false);
     }
-    let has_preprocessor = looks_like_c_preprocessor_line(stripped);
-    let has_shebang = looks_like_shebang_line(stripped);
+    let marks = CodeMarks::of(stripped);
     let has_rust_attribute = looks_like_rust_attribute_line(stripped);
-    let has_c_family_line = looks_like_c_family_code_line(stripped);
     if stripped.starts_with("```")
         || stripped.starts_with('|')
-        || (stripped.starts_with('#') && !has_preprocessor && !has_shebang && !has_rust_attribute)
+        || (stripped.starts_with('#')
+            && !marks.preprocessor
+            && !marks.shebang
+            && !has_rust_attribute)
         || MARKDOWN_LIST_RE.is_match(stripped)
     {
         return (false, false);
@@ -58,23 +59,86 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
         .take_while(|ch| ch.is_whitespace())
         .map(|ch| if ch == '\t' { 4 } else { 1 })
         .sum();
+    let structural_signal = marks.structural();
+    let token_count = stripped.split_whitespace().count();
+    if !structural_signal && leading_ws == 0 && token_count >= 4 {
+        return (false, false);
+    }
+
+    let (score, strong) = code_score(
+        stripped,
+        &marks,
+        structural_signal,
+        has_rust_attribute,
+        leading_ws,
+        mono_ratio,
+    );
+    let is_code = score >= 2 && (structural_signal || leading_ws >= 4 || mono_ratio >= 0.6);
+    let is_strong = strong || score >= 4;
+    (is_code, is_strong)
+}
+
+pub struct CodeMarks {
+    pub keyword: bool,
+    pub prompt: bool,
+    pub operator: bool,
+    pub preprocessor: bool,
+    pub shebang: bool,
+    pub c_family: bool,
+    pub shell: bool,
+    pub braces: bool,
+    pub call_shape: bool,
+    pub assignment: bool,
+    pub comment: bool,
+}
+
+impl CodeMarks {
+    pub fn of(stripped: &str) -> Self {
+        Self {
+            keyword: starts_with_code_keyword(stripped),
+            prompt: CODE_PROMPT_RE.is_match(stripped),
+            operator: CODE_OPERATOR_RE.is_match(stripped),
+            preprocessor: looks_like_c_preprocessor_line(stripped),
+            shebang: looks_like_shebang_line(stripped),
+            c_family: looks_like_c_family_code_line(stripped),
+            shell: looks_like_shell_command_signal(stripped),
+            braces: stripped.contains('{') || stripped.contains('}'),
+            call_shape: stripped.contains('(') && stripped.contains(')'),
+            assignment: stripped.contains('='),
+            comment: stripped.starts_with("//") || stripped.starts_with("/*"),
+        }
+    }
+
+    pub fn structural(&self) -> bool {
+        self.keyword
+            || self.prompt
+            || self.operator
+            || self.preprocessor
+            || self.shebang
+            || self.c_family
+            || self.shell
+            || self.braces
+            || self.assignment
+            || self.call_shape
+            || self.comment
+    }
+}
+
+pub fn code_score(
+    stripped: &str,
+    marks: &CodeMarks,
+    structural: bool,
+    rust_attribute: bool,
+    leading_ws: usize,
+    mono_ratio: f64,
+) -> (i32, bool) {
     let mut score = 0i32;
     let mut strong = false;
-    let structural_signal = has_structural_code_signal(stripped);
-    let has_keyword = starts_with_code_keyword(stripped);
-    let has_prompt = CODE_PROMPT_RE.is_match(stripped);
-    let has_operator = CODE_OPERATOR_RE.is_match(stripped);
-    let has_braces = stripped.contains('{') || stripped.contains('}');
-    let has_call_shape = stripped.contains('(') && stripped.contains(')');
-    let has_assignment = stripped.contains('=');
-    let has_comment = stripped.starts_with("//") || stripped.starts_with("/*");
-    let has_shell_command = looks_like_shell_command_signal(stripped);
-
-    if has_preprocessor || has_shebang || has_rust_attribute {
+    if marks.preprocessor || marks.shebang || rust_attribute {
         score += 3;
         strong = true;
     }
-    if has_c_family_line {
+    if marks.c_family {
         score += 3;
         strong = true;
     }
@@ -84,42 +148,48 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
     }
     if mono_ratio >= 0.6 {
         score += 1;
-        if structural_signal || leading_ws >= 4 {
+        if structural || leading_ws >= 4 {
             score += 2;
             strong = true;
         }
     } else if mono_ratio >= 0.35 {
         score += 1;
     }
-    if has_keyword {
+    if marks.keyword {
         score += 3;
         strong = true;
     }
-    if has_prompt {
+    if marks.prompt {
         score += 2;
         strong = true;
     }
-    if has_operator {
+    if marks.operator {
         score += 2;
     }
-    if has_braces {
+    if marks.braces {
         score += 2;
     }
-    if has_call_shape {
+    if marks.call_shape {
         score += 1;
     }
-    if has_assignment {
+    if marks.assignment {
         score += 1;
     }
-    if has_comment {
+    if marks.comment {
         score += 2;
         strong = true;
     }
-    if has_shell_command {
+    if marks.shell {
         score += 3;
         strong = true;
     }
+    if symbol_heavy(stripped) {
+        score += 1;
+    }
+    (score, strong)
+}
 
+fn symbol_heavy(stripped: &str) -> bool {
     let mut alpha = 0usize;
     let mut other = 0usize;
     for ch in stripped.chars() {
@@ -130,21 +200,7 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
         }
     }
     let denom = alpha + other;
-    if denom > 0 {
-        let ratio = other as f64 / denom as f64;
-        if ratio >= 0.35 && stripped.chars().count() <= 120 {
-            score += 1;
-        }
-    }
-
-    let token_count = stripped.split_whitespace().count();
-    if !structural_signal && leading_ws == 0 && token_count >= 4 {
-        return (false, false);
-    }
-
-    let is_code = score >= 2 && (structural_signal || leading_ws >= 4 || mono_ratio >= 0.6);
-    let is_strong = strong || score >= 4;
-    (is_code, is_strong)
+    denom > 0 && other as f64 / denom as f64 >= 0.35 && stripped.chars().count() <= 120
 }
 
 pub(crate) fn has_structural_code_signal(stripped: &str) -> bool {

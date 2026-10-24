@@ -1,4 +1,4 @@
-use oximd_core::{StructuredBlockRecord, StructuredSpanRecord};
+use oximd_core::{StructuredBlockRecord, StructuredSpanRecord, weighted_median};
 
 use crate::ruled_tables::Bbox;
 
@@ -106,19 +106,13 @@ pub fn reads_as_a_sentence(text: &str) -> bool {
 }
 
 pub fn page_body_size(blocks: &[StructuredBlockRecord]) -> Option<f64> {
-    let mut sizes: Vec<(f64, usize)> = blocks
-        .iter()
-        .flat_map(|block| block.line_sizes.iter().copied().zip(&block.raw_lines))
-        .filter(|(size, _)| size.is_finite() && *size > 0.0)
-        .map(|(size, line)| (size, line.chars().count()))
-        .collect();
-    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let half = sizes.iter().map(|(_, chars)| chars).sum::<usize>() / 2;
-    let mut seen = 0;
-    sizes.into_iter().find_map(|(size, chars)| {
-        seen += chars;
-        (seen > half).then_some(size)
-    })
+    weighted_median(
+        blocks
+            .iter()
+            .flat_map(|block| block.line_sizes.iter().copied().zip(&block.raw_lines))
+            .filter(|(size, _)| size.is_finite() && *size > 0.0)
+            .map(|(size, line)| (size, line.chars().count())),
+    )
 }
 
 #[cfg(test)]

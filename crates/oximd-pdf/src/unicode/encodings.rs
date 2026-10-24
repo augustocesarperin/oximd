@@ -1,0 +1,307 @@
+use super::*;
+
+pub(super) fn apply_encoding(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+    encoding: &mut [Option<char>; 256],
+) {
+    let enc = match dict.get(b"Encoding").ok() {
+        Some(e) => e,
+        None => return,
+    };
+    let enc = resolve(doc, enc);
+    match enc {
+        Object::Name(name) => *encoding = named_encoding(doc, name),
+        Object::Dictionary(ed) => {
+            if let Ok(base) = ed.get(b"BaseEncoding") {
+                if let Object::Name(name) = resolve(doc, base) {
+                    *encoding = named_encoding(doc, name);
+                }
+            }
+            apply_differences(ed, encoding);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn declares_base_encoding(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    match dict.get(b"Encoding").map(|encoding| resolve(doc, encoding)) {
+        Ok(Object::Name(_)) => true,
+        Ok(Object::Dictionary(encoding)) => encoding.has(b"BaseEncoding"),
+        _ => false,
+    }
+}
+
+// ISO 32000-1 9.6.6.1: without a base encoding, a Type 1 font starts from the built-in
+// encoding of its font program.
+pub(super) fn builtin_encoding(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+) -> Option<[Option<char>; 256]> {
+    let program = font_descriptor(doc, dict)?.get(b"FontFile").ok()?;
+    let program = match resolve(doc, program) {
+        Object::Stream(stream) => {
+            crate::stream::decoded_stream_bytes_up_to(stream, MAX_TYPE1_CLEARTEXT_BYTES)
+        }
+        _ => return None,
+    };
+    type1_builtin_encoding(&program)
+}
+
+pub(crate) fn type1_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 256]> {
+    let cleartext = program
+        .windows(b"eexec".len())
+        .position(|window| window == b"eexec")
+        .map_or(program, |end| &program[..end]);
+    let text = String::from_utf8_lossy(cleartext).replace('/', " /");
+    let (_, declaration) = text.split_once(" /Encoding")?;
+    let tokens: Vec<&str> = declaration
+        .split_ascii_whitespace()
+        .take_while(|token| *token != "def")
+        .collect();
+    let mut encoding = [None; 256];
+    for entry in tokens.windows(4) {
+        if let ["dup", code, name, "put"] = entry {
+            let code = code.parse::<usize>().ok().filter(|&code| code < 256);
+            if let (Some(code), Some(name)) = (code, name.strip_prefix('/')) {
+                encoding[code] = glyph_name_to_char(name);
+            }
+        }
+    }
+    encoding.iter().any(Option::is_some).then_some(encoding)
+}
+
+pub(super) fn named_encoding(doc: &Document, name: &[u8]) -> [Option<char>; 256] {
+    let mut font = lopdf::Dictionary::new();
+    font.set("Type", "Font");
+    font.set("Encoding", Object::Name(name.to_vec()));
+    match font.get_font_encoding(doc) {
+        Ok(lopdf::Encoding::OneByteEncoding(table)) => std::array::from_fn(|i| {
+            table[i]
+                .and_then(|glyph| char::from_u32(u32::from(glyph.utf16_code_unit())))
+                .or_else(|| control_whitespace(i))
+        }),
+        _ => [None; 256],
+    }
+}
+
+pub(crate) fn decode_pdf_text_string(doc: &Document, bytes: &[u8]) -> String {
+    if let Some(bytes) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        return utf16be_string(bytes);
+    }
+    if let Some(bytes) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let encoding = named_encoding(doc, b"PDFDocEncoding");
+    bytes
+        .iter()
+        .map(|&b| encoding[b as usize].unwrap_or('\u{fffd}'))
+        .collect()
+}
+
+pub(super) fn apply_differences(enc_dict: &lopdf::Dictionary, encoding: &mut [Option<char>; 256]) {
+    let diffs = match enc_dict
+        .get(b"Differences")
+        .ok()
+        .and_then(|o| o.as_array().ok())
+    {
+        Some(a) => a,
+        None => return,
+    };
+    let mut code = 0usize;
+    for item in diffs {
+        match item {
+            Object::Integer(n) => code = (*n).max(0) as usize,
+            Object::Name(name) => {
+                if code < 256 {
+                    encoding[code] = glyph_name_to_char(&String::from_utf8_lossy(name));
+                }
+                code += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+// TeX math symbols encoding (OMS, as in cmsy10), codes 0-31
+pub(super) const TEX_SYMBOL_LOW_CODES: [char; 32] = [
+    '\u{2212}', '\u{22C5}', '\u{D7}', '\u{2217}', '\u{F7}', '\u{22C4}', '\u{B1}', '\u{2213}',
+    '\u{2295}', '\u{2296}', '\u{2297}', '\u{2298}', '\u{2299}', '\u{25EF}', '\u{2218}', '\u{2219}',
+    '\u{224D}', '\u{2261}', '\u{2286}', '\u{2287}', '\u{2264}', '\u{2265}', '\u{2AAF}', '\u{2AB0}',
+    '\u{223C}', '\u{2248}', '\u{2282}', '\u{2283}', '\u{226A}', '\u{226B}', '\u{227A}', '\u{227B}',
+];
+
+pub(super) fn is_tex_symbol_font(dict: &lopdf::Dictionary) -> bool {
+    let Some(name) = dict.get(b"BaseFont").ok().and_then(|o| o.as_name().ok()) else {
+        return false;
+    };
+    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+    let bare = name.rsplit('+').next().unwrap_or(&name);
+    ["cmsy", "cmbsy", "txsy", "pxsy", "lmsy"]
+        .iter()
+        .any(|family| bare.starts_with(family))
+}
+
+pub(super) fn resolve<'a>(doc: &'a Document, obj: &'a Object) -> &'a Object {
+    match obj {
+        Object::Reference(id) => doc.get_object(*id).unwrap_or(obj),
+        _ => obj,
+    }
+}
+
+pub(super) const MAX_TYPE1_CLEARTEXT_BYTES: usize = 256 << 10;
+
+pub(super) fn control_whitespace(code: usize) -> Option<char> {
+    matches!(code, 0x09 | 0x0A | 0x0D).then_some(' ')
+}
+
+pub(super) fn winansi_char(code: usize) -> Option<char> {
+    static TABLE: OnceLock<[Option<char>; 256]> = OnceLock::new();
+    TABLE.get_or_init(winansi_base).get(code).copied().flatten()
+}
+
+pub(super) fn winansi_base() -> [Option<char>; 256] {
+    let mut t: [Option<char>; 256] = std::array::from_fn(control_whitespace);
+    for b in 0x20u32..=0x7E {
+        t[b as usize] = char::from_u32(b);
+    }
+    for b in 0xA0u32..=0xFF {
+        t[b as usize] = char::from_u32(b);
+    }
+    const SPECIALS: &[(usize, u32)] = &[
+        (0x80, 0x20AC),
+        (0x82, 0x201A),
+        (0x83, 0x0192),
+        (0x84, 0x201E),
+        (0x85, 0x2026),
+        (0x86, 0x2020),
+        (0x87, 0x2021),
+        (0x88, 0x02C6),
+        (0x89, 0x2030),
+        (0x8A, 0x0160),
+        (0x8B, 0x2039),
+        (0x8C, 0x0152),
+        (0x8E, 0x017D),
+        (0x91, 0x2018),
+        (0x92, 0x2019),
+        (0x93, 0x201C),
+        (0x94, 0x201D),
+        (0x95, 0x2022),
+        (0x96, 0x2013),
+        (0x97, 0x2014),
+        (0x98, 0x02DC),
+        (0x99, 0x2122),
+        (0x9A, 0x0161),
+        (0x9B, 0x203A),
+        (0x9C, 0x0153),
+        (0x9E, 0x017E),
+        (0x9F, 0x0178),
+    ];
+    for &(b, cp) in SPECIALS {
+        t[b] = char::from_u32(cp);
+    }
+    t
+}
+
+pub(super) fn glyph_name_to_char(name: &str) -> Option<char> {
+    if name == ".notdef" || name.is_empty() {
+        return None;
+    }
+    if let Some(digits) = name.strip_prefix("uni").and_then(|rest| rest.get(..4)) {
+        if let Ok(cp) = u32::from_str_radix(digits, 16) {
+            return char::from_u32(cp);
+        }
+    }
+    if let Some(rest) = name.strip_prefix('u') {
+        if (4..=6).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if let Ok(cp) = u32::from_str_radix(rest, 16) {
+                return char::from_u32(cp);
+            }
+        }
+    }
+    if let Some(dot) = name.find('.') {
+        if dot > 0 {
+            return glyph_name_to_char(&name[..dot]);
+        }
+    }
+    if let Some(ch) = tex_extension_glyph(name).or_else(|| standard_glyph(name)) {
+        return Some(ch);
+    }
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return Some(c);
+    }
+    None
+}
+
+pub(super) const TEX_EXTENSION_SIZES: [&str; 9] = [
+    "display", "text", "Bigg", "bigg", "Big", "big", "widest", "wider", "wide",
+];
+
+pub(super) const TEX_EXTENSION_SYMBOLS: [(&str, char); 31] = [
+    ("parenleft", '('),
+    ("parenright", ')'),
+    ("bracketleft", '['),
+    ("bracketright", ']'),
+    ("braceleft", '{'),
+    ("braceright", '}'),
+    ("angbracketleft", '⟨'),
+    ("angbracketright", '⟩'),
+    ("floorleft", '⌊'),
+    ("floorright", '⌋'),
+    ("ceilingleft", '⌈'),
+    ("ceilingright", '⌉'),
+    ("slash", '/'),
+    ("backslash", '\\'),
+    ("radical", '√'),
+    ("summation", '∑'),
+    ("product", '∏'),
+    ("coproduct", '∐'),
+    ("integral", '∫'),
+    ("contintegral", '∮'),
+    ("union", '⋃'),
+    ("intersection", '⋂'),
+    ("unionmulti", '⨄'),
+    ("unionsq", '⨆'),
+    ("logicaland", '⋀'),
+    ("logicalor", '⋁'),
+    ("circledot", '⨀'),
+    ("circleplus", '⨁'),
+    ("circlemultiply", '⨂'),
+    ("hat", '^'),
+    ("tilde", '~'),
+];
+
+pub(super) fn tex_extension_glyph(name: &str) -> Option<char> {
+    let symbol = TEX_EXTENSION_SIZES
+        .iter()
+        .find_map(|size| name.strip_suffix(size))?;
+    TEX_EXTENSION_SYMBOLS
+        .iter()
+        .find(|(base, _)| *base == symbol)
+        .map(|&(_, ch)| ch)
+}
+
+pub(super) fn standard_glyph(name: &str) -> Option<char> {
+    if name == "sfthyphen" {
+        return Some('-');
+    }
+    adobe_glyph_list().get(name).copied()
+}
+
+pub(super) fn adobe_glyph_list() -> &'static HashMap<&'static str, char> {
+    static LIST: OnceLock<HashMap<&'static str, char>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        include_str!("../../data/glyphlist.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let (name, code) = line.split_once(';')?;
+                let ch = u32::from_str_radix(code, 16)
+                    .ok()
+                    .and_then(char::from_u32)?;
+                Some((name, ch))
+            })
+            .collect()
+    })
+}

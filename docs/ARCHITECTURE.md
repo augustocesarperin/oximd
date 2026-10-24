@@ -91,9 +91,9 @@ In order:
 
 ## EPUB and HTML
 
-`oximd-convert/src/extraction` parses the document into a DOM (`html.rs`, `dom.rs`, `css.rs`,
-`epub.rs`), reads headings from the book's contents or from section nesting, and hands blocks to
-the same rendering, chunks and audit.
+`oximd-convert/src/extraction` parses the document into a DOM (`html.rs` and `html/`,
+`dom.rs`, `css.rs`, `epub.rs`), reads headings from the book's contents or from section nesting,
+and hands blocks to the same rendering, chunks and audit.
 
 ## OCR
 
@@ -110,11 +110,12 @@ place of `oximd-ocr` for languages its models have no letters for.
 
 | Symptom | Look in |
 |---|---|
-| Wrong or missing characters | `oximd-pdf/src/unicode.rs`, `symbol_fonts.rs`, `standard_fonts.rs` |
-| Words run together or split | `oximd-pdf/src/extract.rs` (glyph spacing) |
+| Wrong or missing characters | `oximd-pdf/src/unicode/` (`cmap.rs`, `encodings.rs`, `metrics.rs`), `symbol_fonts.rs`, `standard_fonts.rs` |
+| Words run together or split | `oximd-pdf/src/extract/interpreter.rs` (glyph spacing), `extract/blocks.rs` (gaps between words) |
+| Lines, columns and blocks of a page | `oximd-pdf/src/extract/` (`rows.rs`, `columns.rs`, `blocks.rs`, `flow.rs`) |
 | Lines or columns in the wrong order | `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
 | Running heads in the text, or text taken for one | `oximd-convert/src/pipeline/page_furniture.rs` |
-| Tables | `oximd-pdf/src/ruled_tables.rs`, `oximd-convert/src/pipeline/table_processing/` |
+| Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `bands.rs`, `aligned.rs`), `oximd-convert/src/pipeline/table_processing/` |
 | Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |
 | Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |

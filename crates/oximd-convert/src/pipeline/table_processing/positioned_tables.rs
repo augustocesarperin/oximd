@@ -13,7 +13,7 @@ pub(in crate::pipeline) fn page_may_contain_semantic_two_column_table(
         if block.table_grid.is_some() || x1 <= x0 || y1 < y0 || block.raw_lines.len() > 5 {
             continue;
         }
-        let text = normalize_spaces(block.text.as_str());
+        let text = squeeze_spaces(block.text.as_str());
         if text.is_empty() || text.chars().count() > 220 {
             continue;
         }
@@ -33,7 +33,7 @@ pub(in crate::pipeline) fn page_may_contain_semantic_two_column_table(
 }
 
 fn semantic_two_column_label_cell(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let words = normalized.split_whitespace().count();
     !normalized.is_empty()
         && words <= 9
@@ -43,7 +43,7 @@ fn semantic_two_column_label_cell(text: &str) -> bool {
 }
 
 fn semantic_two_column_description_cell(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty()
         || STRUCT_URLISH_RE.is_match(normalized.as_str())
         || starts_with_list_marker(normalized.as_str())
@@ -81,7 +81,7 @@ pub(in crate::pipeline) fn rebuild_plain_block_text(
     let size = block.line_sizes.first().copied().unwrap_or(10.0);
     let lines: Vec<String> = text
         .lines()
-        .map(normalize_spaces)
+        .map(squeeze_spaces)
         .filter(|line| !line.is_empty())
         .collect();
     StructuredBlockRecord {
@@ -165,7 +165,7 @@ pub(in crate::pipeline) fn looks_like_split_titlecase_table_token(left: &str, ri
 }
 
 pub(in crate::pipeline) fn normalize_positioned_table_row_label(label: &str) -> String {
-    let normalized = normalize_spaces(label);
+    let normalized = squeeze_spaces(label);
     if normalized.is_empty() {
         return normalized;
     }
@@ -181,7 +181,7 @@ pub(in crate::pipeline) fn normalize_positioned_table_row_label(label: &str) -> 
     let normalized = LABEL_DASH_JOIN_RE
         .replace_all(normalized.as_str(), " - $1")
         .to_string();
-    normalize_spaces(normalized.as_str())
+    squeeze_spaces(normalized.as_str())
 }
 
 pub(in crate::pipeline) fn looks_sticky_numeric_cell(text: &str) -> bool {

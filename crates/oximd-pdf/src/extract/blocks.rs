@@ -1,0 +1,483 @@
+use super::*;
+
+pub(super) const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
+pub(super) const SMALL_CAPS_MIN_LETTERS: usize = 4;
+pub(super) const TRACKED_WORD_GAP_EM: f64 = 0.12;
+pub(super) const MIN_LETTER_GAPS: usize = 3;
+#[derive(Clone)]
+pub(super) struct BuiltLine {
+    pub(super) record: oximd_core::StructuredLineRecord,
+    pub(super) size: f64,
+    pub(super) bbox: (f64, f64, f64, f64),
+    pub(super) monospace: bool,
+    pub(super) element: Option<TaggedElement>,
+}
+
+#[derive(Default)]
+pub(super) struct BlockBuilder<'a> {
+    pub(super) tags: Option<&'a std::collections::BTreeMap<u32, TaggedContent>>,
+    pub(super) blocks: Vec<oximd_core::StructuredBlockRecord>,
+    pub(super) lines: Vec<BuiltLine>,
+    pub(super) prev_y: Option<f64>,
+    pub(super) prev_style: Option<LineStyle>,
+    pub(super) page_top: f64,
+    pub(super) prose_pitch_em: Option<f64>,
+    pub(super) code_pitch: Option<f64>,
+    pub(super) index_entries: bool,
+}
+
+fn in_logical_order(
+    spans: &[oximd_core::StructuredSpanRecord],
+) -> (String, Vec<oximd_core::StructuredSpanRecord>) {
+    let visual: Vec<(char, usize)> = spans
+        .iter()
+        .enumerate()
+        .flat_map(|(index, span)| span.text.chars().map(move |ch| (ch, index)))
+        .collect();
+    let logical = in_reading_order(&visual);
+    let text = logical.iter().map(|&(ch, _)| ch).collect();
+    let spans = logical
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|run| oximd_core::StructuredSpanRecord {
+            text: run.iter().map(|&(ch, _)| ch).collect(),
+            ..spans[run[0].1].clone()
+        })
+        .collect();
+    (text, spans)
+}
+
+pub(super) fn screen_down_bbox(span: &TextSpanOut, page_top: f64) -> (f64, f64, f64, f64) {
+    (
+        span.x,
+        page_top - (span.y + span.size),
+        span.end_x,
+        page_top - span.y,
+    )
+}
+
+pub(super) fn union_bbox(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+}
+
+impl BlockBuilder<'_> {
+    pub(super) fn line_element(&self, line_spans: &[&TextSpanOut]) -> Option<TaggedElement> {
+        let tags = self.tags?;
+        let mut weights: Vec<(TaggedElement, usize)> = Vec::new();
+        for span in line_spans {
+            let Some(element) = span.mcid.and_then(|m| tags.get(&m)).and_then(|t| t.element) else {
+                continue;
+            };
+            let chars = span.text.chars().filter(|c| !c.is_whitespace()).count();
+            match weights.iter_mut().find(|(e, _)| *e == element) {
+                Some((_, weight)) => *weight += chars,
+                None => weights.push((element, chars)),
+            }
+        }
+        weights
+            .into_iter()
+            .max_by_key(|(_, weight)| *weight)
+            .map(|(element, _)| element)
+    }
+
+    pub(super) fn awaits_page_numbers(&self) -> bool {
+        self.index_entries
+            && self
+                .lines
+                .last()
+                .is_some_and(|line| line.record.text.trim_end().ends_with(','))
+    }
+
+    pub(super) fn push_line(&mut self, y: f64, line_spans: &[&TextSpanOut]) {
+        if line_spans.is_empty() {
+            return;
+        }
+        if line_spans.iter().all(|span| span.text.trim().is_empty()) {
+            self.flush();
+            return;
+        }
+        let style = dominant_line_style(line_spans);
+        let element = self.line_element(line_spans);
+        self.break_before(y, line_spans, style, element);
+        self.prev_y = Some(y);
+        self.prev_style = Some(style);
+        let Some((record, bbox)) = self.line_record(line_spans, style.size) else {
+            return;
+        };
+        self.lines.push(BuiltLine {
+            record,
+            size: style.size,
+            bbox,
+            monospace: style.monospace,
+            element,
+        });
+    }
+
+    fn break_before(
+        &mut self,
+        y: f64,
+        line_spans: &[&TextSpanOut],
+        style: LineStyle,
+        element: Option<TaggedElement>,
+    ) {
+        let element_changed = self
+            .lines
+            .last()
+            .is_some_and(|line| match (line.element, element) {
+                (Some(previous), Some(current)) => {
+                    previous != current
+                        && !(previous.role == TagRole::TableCell
+                            && current.role == TagRole::TableCell)
+                }
+                _ => false,
+            });
+        let opens_item = line_spans
+            .iter()
+            .find(|span| !span.text.trim().is_empty())
+            .is_some_and(|span| span.text.trim_start().starts_with(is_bullet_glyph));
+        if element_changed || opens_item {
+            self.flush();
+        }
+        let Some(prev) = self.prev_y else {
+            return;
+        };
+        let gap = (prev - y).abs();
+        let run_in_continues = self
+            .lines
+            .last()
+            .is_some_and(|line| continues_run_in(&line.record, line_spans));
+        let style_changed = self.prev_style.is_some_and(|previous| {
+            let both_code = previous.monospace && style.monospace;
+            (previous.size - style.size).abs() > previous.size.min(style.size) * 0.15
+                || (previous.bold != style.bold && !both_code && !run_in_continues)
+                || previous.monospace != style.monospace
+                || previous.small_caps != style.small_caps
+        });
+        let paragraph_gap = !style.monospace
+            && self
+                .prose_pitch_em
+                .is_some_and(|pitch| gap / style.size > pitch * PARAGRAPH_GAP_RATIO)
+            && self
+                .lines
+                .last()
+                .is_some_and(|line| ends_sentence(&line.record.text));
+        let same_listing = style.monospace && !style_changed;
+        if same_listing && gap <= style.size * 1.8 {
+            self.code_pitch = Some(gap);
+        }
+        match self.blank_lines_within_listing(gap, style.size) {
+            Some(blank) if same_listing => self.push_blank_lines(blank, style.size),
+            _ if gap > style.size * 1.8
+                || ((style_changed || paragraph_gap) && !self.awaits_page_numbers()) =>
+            {
+                self.flush()
+            }
+            _ => {}
+        }
+    }
+
+    fn line_record(
+        &self,
+        line_spans: &[&TextSpanOut],
+        size: f64,
+    ) -> Option<(oximd_core::StructuredLineRecord, (f64, f64, f64, f64))> {
+        let word_gaps = WordGaps::new(
+            size,
+            line_spans
+                .windows(2)
+                .map(|pair| pair[1].x - span_end(pair[0])),
+        );
+        let mut text = String::new();
+        let mut spans: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
+        let mut bbox: Option<(f64, f64, f64, f64)> = None;
+        let mut last_end: Option<f64> = None;
+        for span in line_spans {
+            if let Some(end) = last_end {
+                if word_gaps.separates(span.x - end, &text, &span.text) {
+                    text.push(' ');
+                    if let Some(previous) = spans.last_mut() {
+                        previous.text.push(' ');
+                    }
+                }
+            }
+            text.push_str(&span.text);
+            last_end = Some(span_end(span));
+            let span_bbox = screen_down_bbox(span, self.page_top);
+            bbox = Some(bbox.map_or(span_bbox, |line| union_bbox(line, span_bbox)));
+            spans.push(oximd_core::StructuredSpanRecord {
+                text: span.text.clone(),
+                size: span.size,
+                bold: span.bold,
+                italic: span.italic,
+                is_monospace: span.monospace,
+                is_math: span.math,
+                bbox: Some(span_bbox),
+            });
+        }
+        let bbox = bbox?;
+        if reads_right_to_left(&text) {
+            (text, spans) = in_logical_order(&spans);
+        }
+        if text.contains(KASHIDA) {
+            text.retain(|ch| ch != KASHIDA);
+            for span in &mut spans {
+                span.text.retain(|ch| ch != KASHIDA);
+            }
+            spans.retain(|span| !span.text.is_empty());
+        }
+        let record = oximd_core::StructuredLineRecord {
+            text,
+            spans,
+            ..Default::default()
+        };
+        Some((record, bbox))
+    }
+
+    pub(super) fn blank_lines_within_listing(&self, gap: f64, size: f64) -> Option<usize> {
+        if gap <= size * 1.8 {
+            return None;
+        }
+        let pitch = self.code_pitch.unwrap_or(size * DEFAULT_CODE_PITCH_EM);
+        let steps = (gap / pitch).round();
+        let whole = (gap - steps * pitch).abs() <= pitch * LISTING_PITCH_TOLERANCE;
+        let blank = (steps as usize).checked_sub(1)?;
+        (whole && (1..=MAX_LISTING_BLANK_LINES).contains(&blank)).then_some(blank)
+    }
+
+    pub(super) fn push_blank_lines(&mut self, count: usize, size: f64) {
+        let Some(last) = self.lines.last() else {
+            return;
+        };
+        let (x, _, _, bottom) = last.bbox;
+        let element = last.element;
+        let blank = BuiltLine {
+            record: oximd_core::StructuredLineRecord {
+                ..Default::default()
+            },
+            size,
+            bbox: (x, bottom, x, bottom),
+            monospace: true,
+            element,
+        };
+        self.lines.extend(std::iter::repeat_n(blank, count));
+    }
+
+    pub(super) fn flush(&mut self) {
+        let starts = if self.index_entries {
+            Vec::new()
+        } else {
+            paragraph_starts(&self.lines)
+        };
+        let line_count = self.lines.len();
+        let mut lines = std::mem::take(&mut self.lines).into_iter();
+        let mut taken = 0;
+        for end in starts.into_iter().chain(std::iter::once(line_count)) {
+            let paragraph: Vec<BuiltLine> = lines.by_ref().take(end - taken).collect();
+            taken = end;
+            self.push_block(paragraph);
+        }
+        self.prev_y = None;
+        self.prev_style = None;
+        self.code_pitch = None;
+    }
+
+    pub(super) fn push_block(&mut self, lines: Vec<BuiltLine>) {
+        let Some(bbox) = lines.iter().map(|line| line.bbox).reduce(union_bbox) else {
+            return;
+        };
+        let raw_lines: Vec<String> = lines.iter().map(|line| line.record.text.clone()).collect();
+        let semantic_role = lines
+            .first()
+            .and_then(|line| line.element)
+            .filter(|element| lines.iter().all(|line| line.element == Some(*element)))
+            .map(|element| element.role.semantic_role());
+        let block = oximd_core::StructuredBlockRecord {
+            text: raw_lines.join("\n"),
+            line_sizes: lines.iter().map(|line| line.size).collect(),
+            raw_lines,
+            lines: lines.into_iter().map(|line| line.record).collect(),
+            bbox: Some(bbox),
+            semantic_role,
+            ..Default::default()
+        };
+        self.blocks.push(block);
+    }
+
+    pub(super) fn finish(mut self) -> Vec<oximd_core::StructuredBlockRecord> {
+        self.flush();
+        for (index, block) in self.blocks.iter_mut().enumerate() {
+            block.index = index;
+        }
+        self.blocks
+    }
+}
+
+pub(super) const KASHIDA: char = '\u{0640}';
+pub(super) const PARAGRAPH_GAP_RATIO: f64 = 1.25;
+pub(super) const DEFAULT_CODE_PITCH_EM: f64 = 1.2;
+pub(super) const LISTING_PITCH_TOLERANCE: f64 = 0.3;
+pub(super) const MAX_LISTING_BLANK_LINES: usize = 2;
+pub(super) const MIN_PITCH_SAMPLES: usize = 4;
+
+pub(super) fn typical_prose_pitch_em(lines: &[(f64, Vec<&TextSpanOut>)]) -> Option<f64> {
+    let mut pitches: Vec<f64> = lines
+        .windows(2)
+        .filter_map(|pair| {
+            let (above_y, above) = &pair[0];
+            let (y, spans) = &pair[1];
+            let above = dominant_line_style(above);
+            let line = dominant_line_style(spans);
+            let same_size = (above.size - line.size).abs() <= line.size * 0.15;
+            let pitch = (above_y - y).abs() / line.size.max(1.0);
+            let prose = !above.monospace && !line.monospace;
+            (prose && same_size && (0.8..=3.0).contains(&pitch)).then_some(pitch)
+        })
+        .collect();
+    if pitches.len() < MIN_PITCH_SAMPLES {
+        return None;
+    }
+    let middle = pitches.len() / 2;
+    let (_, median, _) = pitches.select_nth_unstable_by(middle, |a, b| compare_f64_asc(*a, *b));
+    Some(*median)
+}
+
+pub(super) fn continues_run_in(
+    previous: &oximd_core::StructuredLineRecord,
+    line: &[&TextSpanOut],
+) -> bool {
+    let visible = |text: &str| !text.trim().is_empty();
+    let tail = previous.spans.iter().rev().find(|span| visible(&span.text));
+    let head = line.iter().find(|span| visible(&span.text));
+    let opens_with_a_word = |text: &str| {
+        text.split_whitespace().next().is_some_and(|word| {
+            word.starts_with(char::is_lowercase)
+                && word.chars().filter(|ch| ch.is_alphabetic()).count() >= 2
+                && !word.ends_with(['.', ')', ':'])
+        })
+    };
+    match (tail, head) {
+        (Some(tail), Some(head)) => {
+            tail.bold
+                && head.bold
+                && !ends_sentence(&previous.text)
+                && previous.text.split_whitespace().count() >= RUN_IN_MIN_WORDS
+                && opens_with_a_word(&head.text)
+        }
+        _ => false,
+    }
+}
+
+pub(super) const RUN_IN_MIN_WORDS: usize = 4;
+
+pub(super) fn ends_sentence(text: &str) -> bool {
+    trim_closing_marks(text).ends_with(['.', '!', '?', ':'])
+}
+
+pub(super) const PARAGRAPH_INDENT_MIN_EM: f64 = 0.8;
+pub(super) const PARAGRAPH_INDENT_MAX_EM: f64 = 4.0;
+pub(super) const MARGIN_TOLERANCE_EM: f64 = 0.3;
+pub(super) const PARAGRAPH_END_SHORT_EM: f64 = 1.0;
+
+pub(super) fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
+    if lines.len() < 2 || lines.iter().any(|line| line.monospace) {
+        return Vec::new();
+    }
+    let left = lines
+        .iter()
+        .map(|line| line.bbox.0)
+        .fold(f64::INFINITY, f64::min);
+    let right = lines
+        .iter()
+        .map(|line| line.bbox.2)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let indent = |line: &BuiltLine| (line.bbox.0 - left) / line.size.max(1.0);
+    let at_margin = |line: &BuiltLine| indent(line) < MARGIN_TOLERANCE_EM;
+    let ends_a_paragraph = |line: &BuiltLine| {
+        right - line.bbox.2 >= line.size * PARAGRAPH_END_SHORT_EM
+            && ends_sentence(&line.record.text)
+    };
+    let lines_at_margin = lines.iter().filter(|line| at_margin(line)).count();
+    (1..lines.len())
+        .filter(|&index| {
+            let line = &lines[index];
+            let previous = &lines[index - 1];
+            let next_returns = lines.get(index + 1).map_or(lines_at_margin >= 2, at_margin);
+            (PARAGRAPH_INDENT_MIN_EM..=PARAGRAPH_INDENT_MAX_EM).contains(&indent(line))
+                && (at_margin(previous) && next_returns || ends_a_paragraph(previous))
+                && !opens_like_a_list_item(&previous.record.text)
+        })
+        .collect()
+}
+
+pub(super) fn opens_like_a_list_item(text: &str) -> bool {
+    let text = text.trim_start();
+    if text.starts_with(|ch| is_bullet_glyph(ch) || matches!(ch, '\u{2013}' | '-' | '*')) {
+        return true;
+    }
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    (1..=3).contains(&digits) && text[digits..].starts_with(['.', ')'])
+}
+
+pub(crate) struct WordGaps {
+    pub(super) size: f64,
+    pub(super) letter_gap: Option<f64>,
+}
+
+impl WordGaps {
+    pub(crate) fn new(size: f64, gaps: impl IntoIterator<Item = f64>) -> Self {
+        let mut tight: Vec<f64> = gaps
+            .into_iter()
+            .filter(|gap| gap.abs() < size * MIN_WORD_GAP_EM)
+            .collect();
+        tight.sort_by(f64::total_cmp);
+        let letter_gap = (tight.len() >= MIN_LETTER_GAPS).then(|| tight[tight.len() / 2]);
+        Self { size, letter_gap }
+    }
+
+    pub(crate) fn separates(&self, gap: f64, left: &str, right: &str) -> bool {
+        if left.ends_with([' ', '-']) || right.starts_with([' ', '-']) {
+            return false;
+        }
+        gap > self.size * MIN_WORD_GAP_EM
+            && (gap >= self.size * WORD_GAP_EM
+                || self
+                    .letter_gap
+                    .is_some_and(|letters| gap - letters >= self.size * TRACKED_WORD_GAP_EM))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LineStyle {
+    pub(super) size: f64,
+    pub(super) bold: bool,
+    pub(super) monospace: bool,
+    pub(super) small_caps: bool,
+}
+
+pub(super) fn dominant_line_style(spans: &[&TextSpanOut]) -> LineStyle {
+    let Some(main) = spans.iter().copied().max_by_key(|span| visible_chars(span)) else {
+        return LineStyle {
+            size: 12.0,
+            bold: false,
+            monospace: false,
+            small_caps: false,
+        };
+    };
+    let full = spans
+        .iter()
+        .filter(|span| visible_chars(span) > 0)
+        .map(|span| span.size)
+        .fold(main.size, f64::max);
+    let letters: Vec<char> = spans
+        .iter()
+        .flat_map(|span| span.text.chars())
+        .filter(|ch| ch.is_alphabetic())
+        .collect();
+    LineStyle {
+        size: main.size,
+        bold: main.bold,
+        monospace: main.monospace,
+        small_caps: full > main.size * SMALL_CAPS_MIN_RATIO
+            && letters.len() >= SMALL_CAPS_MIN_LETTERS
+            && letters.iter().all(|ch| ch.is_uppercase()),
+    }
+}

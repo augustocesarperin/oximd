@@ -204,19 +204,19 @@ mod tests {
             listed(&[
                 ("Summary Content List", true),
                 (
-                    "Chapter 1 : I. Building an Architecture to Support Domain",
+                    "Chapter 1 : I. Building a Reader to Support Document",
                     false
                 ),
-                ("Modeling", false),
-                ("Chapter 2 : 1. Domain Modeling", false),
-                ("Chapter 3 : 2. Repository Pattern", false),
+                ("Layout", false),
+                ("Chapter 2 : 1. Document Layout", false),
+                ("Chapter 3 : 2. Table Detection", false),
                 ("This guide follows the book.", false),
             ]),
             [
                 "Summary Content List",
-                "- Chapter 1 : I. Building an Architecture to Support Domain Modeling\n\
-                 - Chapter 2 : 1. Domain Modeling\n\
-                 - Chapter 3 : 2. Repository Pattern",
+                "- Chapter 1 : I. Building a Reader to Support Document Layout\n\
+                 - Chapter 2 : 1. Document Layout\n\
+                 - Chapter 3 : 2. Table Detection",
                 "This guide follows the book.",
             ]
         );
@@ -225,9 +225,9 @@ mod tests {
     #[test]
     fn contents_entries_with_page_numbers_are_left_to_the_contents_rules() {
         let entries = [
-            ("Chapter 1: How Web Applications Work . . . . 15", false),
-            ("Chapter 2: The Anatomy of Web APIs . . . . 27", false),
-            ("Chapter 3: API Insecurities . . . . 53", false),
+            ("Chapter 1: How Page Readers Work . . . . 15", false),
+            ("Chapter 2: The Parts of a PDF File . . . . 27", false),
+            ("Chapter 3: Broken Encodings . . . . 53", false),
         ];
         assert_eq!(listed(&entries), entries.map(|(text, _)| text));
     }

@@ -1,8 +1,10 @@
-use super::*;
-
 mod code;
 mod headings;
 mod page_context;
+
+use std::cell::OnceCell;
+
+use super::*;
 
 pub(super) use code::*;
 pub(super) use headings::*;
@@ -17,8 +19,20 @@ pub(in crate::pipeline) struct BlockSemantics {
     pub(in crate::pipeline) heading_source: Option<&'static str>,
 }
 
+impl BlockSemantics {
+    pub(in crate::pipeline) fn of_kind(kind: BlockKind) -> Self {
+        Self {
+            kind,
+            heading_level: None,
+            heading_text: None,
+            heading_line_count: 0,
+            heading_source: None,
+        }
+    }
+}
+
 fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 320 || raw_lines.len() > 4 {
         return false;
     }
@@ -38,7 +52,7 @@ fn looks_footnote_block(
     avg_line_size: f64,
     page_body_size: f64,
 ) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 320 || raw_lines.len() > 4 {
         return false;
     }
@@ -48,7 +62,7 @@ fn looks_footnote_block(
 
 pub(in crate::pipeline) fn is_list_block(raw_lines: &[String]) -> bool {
     let mut items: Vec<String> = Vec::new();
-    for line in raw_lines.iter().map(|line| normalize_spaces(line)) {
+    for line in raw_lines.iter().map(|line| squeeze_spaces(line)) {
         match items.last_mut() {
             Some(item) if !starts_with_list_marker(&line) => {
                 item.push(' ');
@@ -119,7 +133,7 @@ pub(in crate::pipeline) fn block_bold_ratio(block: &StructuredBlockRecord) -> f6
 }
 
 pub(in crate::pipeline) fn block_is_mostly_numeric(block: &StructuredBlockRecord) -> bool {
-    let text = normalize_spaces(block.text.as_str());
+    let text = squeeze_spaces(block.text.as_str());
     if text.is_empty() || text.chars().count() > 16 {
         return false;
     }
@@ -159,130 +173,88 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
         page_index,
     } = input;
     if is_structural_table {
-        return BlockSemantics {
-            kind: BlockKind::Table,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        };
+        return BlockSemantics::of_kind(BlockKind::Table);
     }
     if raw_lines.is_empty() {
         return BlockSemantics::default();
     }
     if looks_caption_block(text, raw_lines) {
-        return BlockSemantics {
-            kind: BlockKind::Caption,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        };
+        return BlockSemantics::of_kind(BlockKind::Caption);
     }
-
     let avg_line_size = average_positive_line_size(line_sizes, page_body_size);
     if looks_footnote_block(text, raw_lines, avg_line_size, page_body_size) {
-        return BlockSemantics {
-            kind: BlockKind::Footnote,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        };
+        return BlockSemantics::of_kind(BlockKind::Footnote);
     }
-
-    let mut caps_counts_cache: Option<(usize, usize)> = None;
-    let likely_body_paragraph = page_index > 0
-        && raw_lines.len() == 1
-        && text.len() > 48
-        && !is_list_block(raw_lines)
-        && avg_line_size <= page_body_size.max(profile_body_size) * 1.08;
-
-    if likely_body_paragraph {
-        let text_trimmed = text.trim();
-        let sentence_like = text_trimmed.len() > 48 && looks_like_sentence(text_trimmed);
-
-        if sentence_like {
-            let (caps_letters, caps_upper) = if caps_to_headings {
-                *caps_counts_cache.get_or_insert_with(|| caps_counts_lines(raw_lines))
-            } else {
-                (0usize, 0usize)
-            };
-
-            let heading_like_caps =
-                caps_to_headings && capitals_look_like_a_heading(caps_letters, caps_upper);
-            if !heading_like_caps {
-                return BlockSemantics::default();
-            }
+    let caps_counts = OnceCell::new();
+    let set_in_heading_capitals = || {
+        caps_to_headings && {
+            let &(letters, upper) = caps_counts.get_or_init(|| caps_counts_lines(raw_lines));
+            capitals_look_like_a_heading(letters, upper)
         }
+    };
+    let body_size = page_body_size.max(profile_body_size);
+    if reads_as_a_body_sentence(text, raw_lines, page_index, avg_line_size, body_size)
+        && !set_in_heading_capitals()
+    {
+        return BlockSemantics::default();
     }
-
     if is_furniture_like(text) {
-        return BlockSemantics {
-            kind: BlockKind::Furniture,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        };
+        return BlockSemantics::of_kind(BlockKind::Furniture);
     }
-
     let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
         || avg_line_size >= profile_body_size * heading_size_ratio;
-
-    let heading_by_caps = if caps_to_headings {
-        let (caps_letters, caps_upper) =
-            *caps_counts_cache.get_or_insert_with(|| caps_counts_lines(raw_lines));
-        capitals_look_like_a_heading(caps_letters, caps_upper)
-    } else {
-        false
-    };
+    let heading_by_caps = set_in_heading_capitals();
     let heading_candidate = heading_line_group(raw_lines);
     let explicit_heading_level = heading_candidate
         .as_ref()
         .and_then(|candidate| explicit_heading_level_hint(candidate.joined_text.as_str()));
-    let heading_candidate =
-        if heading_by_size || heading_by_caps || explicit_heading_level.is_some() {
-            heading_candidate
-        } else {
-            None
-        };
-    let heading_candidate = heading_candidate.and_then(|candidate| {
-        (!should_suppress_heading_candidate(
-            candidate.joined_text.as_str(),
-            avg_line_size,
-            page_body_size,
-            explicit_heading_level,
-            Some(page_index),
-        ))
-        .then_some(candidate)
-    });
-    if is_list_block(raw_lines) {
-        return BlockSemantics {
-            kind: BlockKind::List,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        };
-    }
-    if let Some(candidate) = heading_candidate {
-        let heading_level = explicit_heading_level.unwrap_or_else(|| {
-            resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
+    let heading_candidate = heading_candidate
+        .filter(|_| heading_by_size || heading_by_caps || explicit_heading_level.is_some())
+        .filter(|candidate| {
+            !should_suppress_heading_candidate(
+                candidate.joined_text.as_str(),
+                avg_line_size,
+                page_body_size,
+                explicit_heading_level,
+                Some(page_index),
+            )
         });
-        let source =
-            heading_source_for_explicit(explicit_heading_level, candidate.joined_text.as_str())
-                .or(Some("style"));
-        return BlockSemantics {
-            kind: BlockKind::Heading,
-            heading_level: Some(heading_level),
-            heading_text: Some(candidate.joined_text),
-            heading_line_count: candidate.lines.len(),
-            heading_source: source,
-        };
+    if is_list_block(raw_lines) {
+        return BlockSemantics::of_kind(BlockKind::List);
     }
+    let Some(candidate) = heading_candidate else {
+        return BlockSemantics::default();
+    };
+    let heading_level = explicit_heading_level.unwrap_or_else(|| {
+        resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
+    });
+    let source =
+        heading_source_for_explicit(explicit_heading_level, candidate.joined_text.as_str())
+            .or(Some("style"));
+    BlockSemantics {
+        kind: BlockKind::Heading,
+        heading_level: Some(heading_level),
+        heading_text: Some(candidate.joined_text),
+        heading_line_count: candidate.lines.len(),
+        heading_source: source,
+    }
+}
 
-    BlockSemantics::default()
+fn reads_as_a_body_sentence(
+    text: &str,
+    raw_lines: &[String],
+    page_index: usize,
+    avg_line_size: f64,
+    body_size: f64,
+) -> bool {
+    let trimmed = text.trim();
+    page_index > 0
+        && raw_lines.len() == 1
+        && text.len() > 48
+        && !is_list_block(raw_lines)
+        && avg_line_size <= body_size * 1.08
+        && trimmed.len() > 48
+        && looks_like_sentence(trimmed)
 }
 
 pub(in crate::pipeline) fn average_positive_line_size(line_sizes: &[f64], fallback: f64) -> f64 {
@@ -414,7 +386,7 @@ fn set_auxiliary_table_semantics(semantics: &mut BlockSemantics, kind: BlockKind
 }
 
 fn is_table_caption_candidate(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let lower = normalized.to_ascii_lowercase();
     let trimmed = lower.trim();
     if !(4..=220).contains(&trimmed.len()) {
@@ -444,7 +416,7 @@ fn is_table_caption_candidate(text: &str) -> bool {
 }
 
 fn is_table_footnote_candidate(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let lower = normalized.to_ascii_lowercase();
     let trimmed = lower.trim();
     if trimmed.is_empty() || trimmed.len() > 260 {
@@ -582,13 +554,7 @@ mod tests {
     }
 
     fn paragraph() -> BlockSemantics {
-        BlockSemantics {
-            kind: BlockKind::Paragraph,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
-        }
+        BlockSemantics::of_kind(BlockKind::Paragraph)
     }
 
     const BODY: &str =

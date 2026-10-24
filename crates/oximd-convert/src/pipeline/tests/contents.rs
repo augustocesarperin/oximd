@@ -259,10 +259,10 @@ fn pre_render_processor_removes_toc_from_structured_pages() {
 fn an_introduction_that_walks_through_the_chapters_is_not_contents() {
     let paragraphs = [
         "How to Use This Book",
-        "Chapter 1 explains how to install the tools, how to write a first program and how to run it.",
-        "In Chapter 16, we walk through models of concurrent programming and see how they differ.",
-        "Chapter 18 is a reference on patterns, which are powerful ways of expressing ideas.",
-        "In Chapter 20, we complete a project and build a small multithreaded web server.",
+        "Chapter 1 explains how to set up the tools, how to convert a first file and how to check it.",
+        "In Chapter 16, we look at the ways a page can hold columns and see how they differ.",
+        "Chapter 18 is a reference on tables, which are compact ways of setting out figures.",
+        "In Chapter 20, we finish a project and build a small converter for a whole library.",
     ];
     let page = paragraphs
         .iter()

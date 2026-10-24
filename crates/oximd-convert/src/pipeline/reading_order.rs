@@ -39,6 +39,11 @@ fn sort_by_reading_position(blocks: &mut [LayoutBlock]) {
 const NESTED_COLUMN_MIN_WIDTH: f64 = 0.6;
 const COLUMN_MIN_PAGE_SHARE: f64 = 0.1;
 const EVEN_COLUMNS_MIN_RATIO: f64 = 0.6;
+const FULL_WIDTH_SHARE: f64 = 0.52;
+const MIN_LEFT_EDGE_JUMP_SHARE: f64 = 0.16;
+const MIN_CENTER_GAP_SHARE: f64 = 0.12;
+const SIDE_TOLERANCE_SHARE: f64 = 0.03;
+const MIN_SIDE_OVERLAP: f64 = 0.25;
 
 pub(super) fn build_two_column_plan(
     blocks: &[(usize, f64, f64, f64, f64)],
@@ -58,7 +63,7 @@ pub(super) fn build_two_column_plan(
 }
 
 fn plan_columns(
-    mut layout_blocks: Vec<LayoutBlock>,
+    layout_blocks: Vec<LayoutBlock>,
     page_column_width: Option<f64>,
 ) -> Option<TwoColumnPlan> {
     let min_side_blocks = if page_column_width.is_some() { 1 } else { 2 };
@@ -66,78 +71,14 @@ fn plan_columns(
     if block_count < 2 * min_side_blocks {
         return None;
     }
-
     let current_order: Vec<usize> = layout_blocks.iter().map(|block| block.index).collect();
-
-    let page_x0 = layout_blocks
-        .iter()
-        .map(|block| block.x0)
-        .fold(f64::INFINITY, f64::min);
-    let page_x1 = layout_blocks
-        .iter()
-        .map(|block| block.x1)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let (page_x0, page_x1) = horizontal_extent(&layout_blocks);
     let page_width = page_x1 - page_x0;
     if page_width <= 1e-6 {
         return None;
     }
-
-    let mut x_centers: Vec<f64> = layout_blocks
-        .iter()
-        .filter(|block| block.x1 - block.x0 < page_width * 0.52)
-        .map(LayoutBlock::x_center)
-        .collect();
-    x_centers.sort_by(|a, b| a.total_cmp(b));
-
-    let mut left_edges: Vec<f64> = layout_blocks.iter().map(|block| block.x0).collect();
-    left_edges.sort_by(|a, b| a.total_cmp(b));
-    let largest_left_edge_gap = left_edges
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .fold(0.0, f64::max);
-    if largest_left_edge_gap < page_width * 0.16 {
-        return None;
-    }
-
-    let (left_center, right_center) =
-        x_centers
-            .windows(2)
-            .map(|pair| (pair[0], pair[1]))
-            .reduce(|widest, pair| {
-                if pair.1 - pair.0 > widest.1 - widest.0 {
-                    pair
-                } else {
-                    widest
-                }
-            })?;
-    if right_center - left_center < page_width * 0.12 {
-        return None;
-    }
-    let split_x = gutter_between(&layout_blocks, left_center, right_center)
-        .filter(|&gutter| {
-            let (left_width, right_width) = (gutter - page_x0, page_x1 - gutter);
-            left_width.min(right_width) >= left_width.max(right_width) * EVEN_COLUMNS_MIN_RATIO
-        })
-        .unwrap_or((left_center + right_center) / 2.0);
-
-    let tolerance = page_width * 0.03;
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    let mut full_width = Vec::new();
-    for block in layout_blocks.drain(..) {
-        let block_width = block.x1 - block.x0;
-        let is_wide_full_width = block_width >= page_width * 0.52 && block.x0 < split_x - tolerance;
-        if is_wide_full_width {
-            full_width.push(block);
-        } else if block.x1 <= split_x + tolerance {
-            left.push(block);
-        } else if block.x0 >= split_x - tolerance {
-            right.push(block);
-        } else {
-            full_width.push(block);
-        }
-    }
-
+    let split_x = column_split(&layout_blocks, page_x0, page_x1)?;
+    let (mut left, mut right, mut full_width) = sides_of(layout_blocks, split_x, page_width);
     if left.len() < min_side_blocks || right.len() < min_side_blocks {
         return None;
     }
@@ -151,96 +92,154 @@ fn plan_columns(
     let column_width = page_column_width.unwrap_or_else(|| {
         typical_width(left.iter().chain(right.iter())).max(page_width * COLUMN_MIN_PAGE_SHARE)
     });
-
     sort_by_reading_position(&mut left);
     sort_by_reading_position(&mut right);
     sort_by_reading_position(&mut full_width);
-
-    let left_top = left.first()?.y0;
-    let left_bottom = left.last()?.y1;
-    let right_top = right.first()?.y0;
-    let right_bottom = right.last()?.y1;
-    let overlap = left_bottom.min(right_bottom) - left_top.max(right_top);
-    let min_span = (left_bottom - left_top).min(right_bottom - right_top);
-    if min_span <= 1e-6 || overlap < min_span * 0.25 {
+    if !sides_run_together(&left, &right) {
         return None;
     }
-
-    let mut ordered = Vec::with_capacity(block_count);
-    let mut left_pos = 0usize;
-    let mut right_pos = 0usize;
-    let mut previous_separator_bottom = f64::NEG_INFINITY;
-    let mut band_count = 0usize;
-
-    for separator in full_width {
-        let band_top = previous_separator_bottom;
-        let band_bottom = separator.y0;
-        let mut left_band = Vec::new();
-        while let Some(block) = left.get(left_pos) {
-            let center = block.y_center();
-            if center < band_top {
-                return None;
-            }
-            if center < band_bottom {
-                left_band.push((*block).clone());
-                left_pos += 1;
-            } else {
-                break;
-            }
-        }
-        let mut right_band = Vec::new();
-        while let Some(block) = right.get(right_pos) {
-            let center = block.y_center();
-            if center < band_top {
-                return None;
-            }
-            if center < band_bottom {
-                right_band.push((*block).clone());
-                right_pos += 1;
-            } else {
-                break;
-            }
-        }
-
-        if !left_band.is_empty() || !right_band.is_empty() {
-            band_count += 1;
-            ordered.extend(order_column_band(left_band, right_band, column_width));
-        }
-        ordered.push(separator.index);
-        previous_separator_bottom = separator.y1;
-    }
-
-    let mut left_band = Vec::new();
-    while let Some(block) = left.get(left_pos) {
-        if block.y_center() < previous_separator_bottom {
-            return None;
-        }
-        left_band.push((*block).clone());
-        left_pos += 1;
-    }
-    let mut right_band = Vec::new();
-    while let Some(block) = right.get(right_pos) {
-        if block.y_center() < previous_separator_bottom {
-            return None;
-        }
-        right_band.push((*block).clone());
-        right_pos += 1;
-    }
-    if !left_band.is_empty() || !right_band.is_empty() {
-        band_count += 1;
-        ordered.extend(order_column_band(left_band, right_band, column_width));
-    }
-
+    let (ordered, band_count) = order_bands(&left, &right, &full_width, column_width)?;
     if ordered.len() != block_count {
         return None;
     }
-
     Some(TwoColumnPlan {
         reordered: ordered != current_order,
         ordered_indices: ordered,
         has_columns: true,
         band_count,
     })
+}
+
+fn horizontal_extent(blocks: &[LayoutBlock]) -> (f64, f64) {
+    blocks.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(left, right), block| (left.min(block.x0), right.max(block.x1)),
+    )
+}
+
+fn column_split(blocks: &[LayoutBlock], page_x0: f64, page_x1: f64) -> Option<f64> {
+    let page_width = page_x1 - page_x0;
+    let mut x_centers: Vec<f64> = blocks
+        .iter()
+        .filter(|block| block.x1 - block.x0 < page_width * FULL_WIDTH_SHARE)
+        .map(LayoutBlock::x_center)
+        .collect();
+    x_centers.sort_by(|a, b| a.total_cmp(b));
+    let mut left_edges: Vec<f64> = blocks.iter().map(|block| block.x0).collect();
+    left_edges.sort_by(|a, b| a.total_cmp(b));
+    let largest_left_edge_gap = left_edges
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(0.0, f64::max);
+    if largest_left_edge_gap < page_width * MIN_LEFT_EDGE_JUMP_SHARE {
+        return None;
+    }
+    let (left_center, right_center) =
+        x_centers
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .reduce(|widest, pair| {
+                if pair.1 - pair.0 > widest.1 - widest.0 {
+                    pair
+                } else {
+                    widest
+                }
+            })?;
+    if right_center - left_center < page_width * MIN_CENTER_GAP_SHARE {
+        return None;
+    }
+    Some(
+        gutter_between(blocks, left_center, right_center)
+            .filter(|&gutter| {
+                let (left_width, right_width) = (gutter - page_x0, page_x1 - gutter);
+                left_width.min(right_width) >= left_width.max(right_width) * EVEN_COLUMNS_MIN_RATIO
+            })
+            .unwrap_or((left_center + right_center) / 2.0),
+    )
+}
+
+fn sides_of(
+    blocks: Vec<LayoutBlock>,
+    split_x: f64,
+    page_width: f64,
+) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, Vec<LayoutBlock>) {
+    let tolerance = page_width * SIDE_TOLERANCE_SHARE;
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut full_width = Vec::new();
+    for block in blocks {
+        let block_width = block.x1 - block.x0;
+        let is_wide_full_width =
+            block_width >= page_width * FULL_WIDTH_SHARE && block.x0 < split_x - tolerance;
+        if is_wide_full_width {
+            full_width.push(block);
+        } else if block.x1 <= split_x + tolerance {
+            left.push(block);
+        } else if block.x0 >= split_x - tolerance {
+            right.push(block);
+        } else {
+            full_width.push(block);
+        }
+    }
+    (left, right, full_width)
+}
+
+fn sides_run_together(left: &[LayoutBlock], right: &[LayoutBlock]) -> bool {
+    let (Some(left_first), Some(left_last), Some(right_first), Some(right_last)) =
+        (left.first(), left.last(), right.first(), right.last())
+    else {
+        return false;
+    };
+    let overlap = left_last.y1.min(right_last.y1) - left_first.y0.max(right_first.y0);
+    let min_span = (left_last.y1 - left_first.y0).min(right_last.y1 - right_first.y0);
+    min_span > 1e-6 && overlap >= min_span * MIN_SIDE_OVERLAP
+}
+
+fn order_bands(
+    left: &[LayoutBlock],
+    right: &[LayoutBlock],
+    full_width: &[LayoutBlock],
+    column_width: f64,
+) -> Option<(Vec<usize>, usize)> {
+    let mut ordered = Vec::with_capacity(left.len() + right.len() + full_width.len());
+    let (mut left_next, mut right_next) = (0, 0);
+    let mut band_top = f64::NEG_INFINITY;
+    let mut band_count = 0;
+    for separator in full_width.iter().map(Some).chain(std::iter::once(None)) {
+        let band_bottom = separator.map_or(f64::INFINITY, |separator| separator.y0);
+        let left_band = take_band(left, &mut left_next, band_top, band_bottom)?;
+        let right_band = take_band(right, &mut right_next, band_top, band_bottom)?;
+        if !left_band.is_empty() || !right_band.is_empty() {
+            band_count += 1;
+            ordered.extend(order_column_band(left_band, right_band, column_width));
+        }
+        if let Some(separator) = separator {
+            ordered.push(separator.index);
+            band_top = separator.y1;
+        }
+    }
+    Some((ordered, band_count))
+}
+
+fn take_band(
+    side: &[LayoutBlock],
+    next: &mut usize,
+    top: f64,
+    bottom: f64,
+) -> Option<Vec<LayoutBlock>> {
+    let mut band = Vec::new();
+    while let Some(block) = side.get(*next) {
+        let center = block.y_center();
+        if center < top {
+            return None;
+        }
+        if center >= bottom {
+            break;
+        }
+        band.push(block.clone());
+        *next += 1;
+    }
+    Some(band)
 }
 
 fn gutter_between(blocks: &[LayoutBlock], left_center: f64, right_center: f64) -> Option<f64> {

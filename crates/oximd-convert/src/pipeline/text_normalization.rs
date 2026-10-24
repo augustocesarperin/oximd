@@ -1,4 +1,4 @@
-pub(crate) fn normalize_spaces(text: &str) -> String {
+pub(crate) fn squeeze_spaces(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -39,8 +39,9 @@ pub(super) fn repair_bare_apostrophe_suffixes(text: &str) -> String {
     let mut index = 0usize;
     while index < tokens.len() {
         if index + 1 < tokens.len() {
-            let (prefix, core, suffix) = split_token_affixes(tokens[index]);
-            let (next_prefix, next_core, next_suffix) = split_token_affixes(tokens[index + 1]);
+            let (prefix, core, suffix) = split_around_alphanumerics(tokens[index]);
+            let (next_prefix, next_core, next_suffix) =
+                split_around_alphanumerics(tokens[index + 1]);
             if suffix.is_empty()
                 && next_prefix.is_empty()
                 && !core.is_empty()
@@ -139,7 +140,7 @@ fn looks_like_possessive_proper_token(text: &str) -> bool {
         && !text.chars().all(|ch| ch.is_ascii_uppercase())
 }
 
-fn split_token_affixes(token: &str) -> (&str, &str, &str) {
+fn split_around_alphanumerics(token: &str) -> (&str, &str, &str) {
     let mut start = 0usize;
     let mut end = token.len();
 
@@ -165,7 +166,7 @@ fn split_token_affixes(token: &str) -> (&str, &str, &str) {
 }
 
 fn push_normalized_text_char(normalized: &mut String, last_was_space: &mut bool, ch: char) {
-    if let Some(replacement) = c1_control_text_replacement(ch) {
+    if let Some(replacement) = oximd_core::control_char_text(ch) {
         for replacement_ch in replacement.chars() {
             push_normalized_text_char(normalized, last_was_space, replacement_ch);
         }
@@ -180,20 +181,5 @@ fn push_normalized_text_char(normalized: &mut String, last_was_space: &mut bool,
     } else {
         normalized.push(ch);
         *last_was_space = false;
-    }
-}
-
-fn c1_control_text_replacement(ch: char) -> Option<&'static str> {
-    match ch as u32 {
-        0x81 => Some(" "),
-        0x83 | 0x85 => Some("..."),
-        0x84 | 0x96 | 0x97 => Some(" - "),
-        0x8B => Some("<"),
-        0x8D | 0x8E | 0x93 | 0x94 => Some("\""),
-        0x90..=0x92 => Some("'"),
-        0x95 => Some("-"),
-        0x9B => Some(">"),
-        0x80..=0x9F => Some(" "),
-        _ => None,
     }
 }

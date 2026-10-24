@@ -7,6 +7,7 @@ mod code_fences;
 mod error;
 mod math_alphabet;
 mod process;
+mod sizes;
 mod structure_words;
 mod typography;
 pub use block_kind::BlockKind;
@@ -15,14 +16,15 @@ pub use code_fences::{CodeFences, FenceLine, backtick_run, closing_fence, fence_
 pub use error::Error;
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{path_operand, run_bounded};
+pub use sizes::{median, weighted_median};
 pub use structure_words::{
     Division, is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
     opens_a_caption,
 };
 pub use typography::{
-    BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, ends_with_page_reference, is_bullet_glyph, is_full_stop,
-    is_list_marker_glyph, is_page_reference_list, needs_space_between, starts_with_list_marker,
-    trim_closing_marks, writes_without_spaces,
+    BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
+    is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference_list,
+    needs_space_between, starts_with_list_marker, trim_closing_marks, writes_without_spaces,
 };
 
 mod page_router;

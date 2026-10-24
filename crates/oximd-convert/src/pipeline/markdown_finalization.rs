@@ -246,8 +246,8 @@ pub(super) fn rebuild_structured_line_text_from_spans(
     }
 
     let rebuilt = join_structured_line_spans_for_text(line.spans.as_slice());
-    let rebuilt = normalize_spaces(rebuilt.as_str());
-    let current = normalize_spaces(line.text.as_str());
+    let rebuilt = squeeze_spaces(rebuilt.as_str());
+    let current = squeeze_spaces(line.text.as_str());
     if rebuilt.is_empty() || rebuilt == current {
         return None;
     }

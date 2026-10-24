@@ -164,17 +164,17 @@ fn adjacent_fragment_assembly_merges_code_continuations_for_fenced_rendering() {
 
 #[test]
 fn a_lone_line_set_in_the_code_font_is_code() {
-    let prose = "Rust programmers gather their declarations near the top of the file, which keeps them easy to find.";
+    let prose = "Programs often list their imports near the top of the file, which keeps them easy to find again.";
     let listing = [
-        "fn post_gcd(form: web::Form<Params>) -> HttpResponse {",
-        "    if form.n == 0 || form.m == 0 {",
+        "fn post_sum(form: web::Form<Pair>) -> HttpResponse {",
+        "    if form.left == 0 && form.right == 0 {",
         "        return HttpResponse::BadRequest().finish();",
         "    }",
-        "    HttpResponse::Ok().body(format!(\"{}\", gcd(form.n, form.m)))",
+        "    HttpResponse::Ok().body(format!(\"{}\", form.left + form.right))",
         "}",
         "fn main() {",
-        "    let server = HttpServer::new(|| App::new().route(\"/gcd\", web::post().to(post_gcd)));",
-        "    server.bind(\"127.0.0.1:3000\").expect(\"bind\").run().expect(\"run\");",
+        "    let server = HttpServer::new(|| App::new().route(\"/sum\", web::post().to(post_sum)));",
+        "    server.bind(\"127.0.0.1:8080\").expect(\"bind\").run().expect(\"run\");",
         "}",
     ];
     let prose_block = |index| block_from_lines(index, vec![styled_line(&[(prose, false)])]);
@@ -193,7 +193,7 @@ fn a_lone_line_set_in_the_code_font_is_code() {
     page.push(prose_block(7));
     page.push(block_from_lines(
         8,
-        vec![styled_line(&[("Next, define the form type:", false)])],
+        vec![styled_line(&[("Then declare the input type:", false)])],
     ));
     page.push(prose_block(9));
 
@@ -206,7 +206,7 @@ fn a_lone_line_set_in_the_code_font_is_code() {
     };
     assert_eq!(role_of("use serde::Deserialize;").as_deref(), Some("code"));
     assert_ne!(
-        role_of("Next, define the form type:").as_deref(),
+        role_of("Then declare the input type:").as_deref(),
         Some("code")
     );
     assert_ne!(role_of(prose).as_deref(), Some("code"));
@@ -214,18 +214,18 @@ fn a_lone_line_set_in_the_code_font_is_code() {
 
 #[test]
 fn console_output_set_in_the_code_font_stays_one_listing() {
-    let prose = "Having written the program, we can use cargo to fetch the crates, build everything and start it.";
+    let prose = "With the program written, cargo fetches each crate, builds the whole thing and then starts it.";
     let console = [
         "$ cargo run",
         "    Updating crates.io index",
         " Downloading crates ...",
-        "  Downloaded serde v1.0.100",
-        "  Downloaded actix-web v1.0.8",
-        "  Downloaded serde_derive v1.0.100",
-        "   Compiling serde_json v1.0.40",
-        "   Compiling actix-router v0.1.5",
-        "    Finished dev [unoptimized + debuginfo] target(s) in 1m 24s",
-        "Serving on http://localhost:3000...",
+        "  Downloaded serde v1.0.190",
+        "  Downloaded actix-web v4.4.0",
+        "  Downloaded serde_derive v1.0.190",
+        "   Compiling serde_json v1.0.108",
+        "   Compiling actix-router v0.5.1",
+        "    Finished dev [unoptimized + debuginfo] target(s) in 52s",
+        "Listening on http://localhost:8080...",
     ];
     let mut page: Vec<StructuredBlockRecord> = (0..8)
         .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
@@ -251,7 +251,7 @@ fn console_output_set_in_the_code_font_stays_one_listing() {
     assert!(
         listings[0]
             .text
-            .ends_with("Serving on http://localhost:3000...")
+            .ends_with("Listening on http://localhost:8080...")
     );
 }
 

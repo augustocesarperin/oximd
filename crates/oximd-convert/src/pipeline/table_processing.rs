@@ -1,4 +1,5 @@
 use super::*;
+use oximd_core::median;
 
 mod page_fragments;
 pub(super) use page_fragments::*;
@@ -6,18 +7,13 @@ pub(super) use page_fragments::*;
 mod positioned_tables;
 pub(super) use positioned_tables::*;
 
-pub(crate) fn median_size(mut values: Vec<f64>) -> f64 {
-    values.retain(|value| value.is_finite() && *value > 0.0);
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_by(|a, b| a.total_cmp(b));
-    let mid = values.len() / 2;
-    if values.len() % 2 == 1 {
-        values[mid]
-    } else {
-        0.5 * (values[mid - 1] + values[mid])
-    }
+pub(crate) fn median_size(values: Vec<f64>) -> f64 {
+    median(
+        values
+            .into_iter()
+            .filter(|value| value.is_finite() && *value > 0.0),
+    )
+    .unwrap_or(0.0)
 }
 
 pub(super) fn apply_basic_table_heuristics(
@@ -157,7 +153,67 @@ pub(super) fn table_candidate_block_evidence(
     } else {
         block.raw_lines.iter().map(String::as_str).collect()
     };
+    let cells = CellCounts::of(grid);
+    let table_score = grid_table_score(grid, &cells);
+    let prose_score = grid_prose_score(text, &raw_lines, &cells);
+    let code_score = grid_code_score(&raw_lines);
+    let toc_score = toc_like_block_score(raw_lines.as_slice(), text);
+    BlockEvidence {
+        prose_score: prose_score.min(1.0),
+        table_score: table_score.min(1.0),
+        code_score: code_score.min(1.0),
+        toc_score: toc_score.min(1.0),
+    }
+}
 
+#[derive(Default)]
+struct CellCounts {
+    non_empty: usize,
+    numeric: usize,
+    markers: usize,
+    short_labels: usize,
+    prose: usize,
+    dense: usize,
+}
+
+impl CellCounts {
+    fn of(grid: &[Vec<String>]) -> Self {
+        let mut counts = Self::default();
+        for cell in grid.iter().flatten() {
+            let trimmed = cell.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            counts.non_empty += 1;
+            if table_cell_has_numeric_signal(trimmed) {
+                counts.numeric += 1;
+            }
+            if is_support_matrix_marker_token(trimmed) || matches!(trimmed, "-" | "—" | "–") {
+                counts.markers += 1;
+            }
+            if looks_short_label_phrase(trimmed) {
+                counts.short_labels += 1;
+            }
+            if cell_has_common_prose_stopword(trimmed) || looks_like_sentence(trimmed) {
+                counts.prose += 1;
+            }
+            if trimmed.split_whitespace().count() >= 6 || trimmed.chars().count() >= 44 {
+                counts.dense += 1;
+            }
+        }
+        counts
+    }
+
+    fn share(&self, count: usize) -> f64 {
+        ratio(count, self.non_empty.max(1))
+    }
+
+    fn numeric_ratio(&self) -> f64 {
+        self.share(self.numeric + self.markers)
+    }
+}
+
+fn grid_table_score(grid: &[Vec<String>], cells: &CellCounts) -> f64 {
     let row_count = grid.len();
     let column_count = grid.iter().map(Vec::len).max().unwrap_or(0);
     let regular_rows = grid
@@ -165,44 +221,6 @@ pub(super) fn table_candidate_block_evidence(
         .filter(|row| row.len() == column_count && column_count > 0)
         .count();
     let regularity = ratio(regular_rows, row_count.max(1));
-
-    let mut non_empty_cells = 0usize;
-    let mut numeric_cells = 0usize;
-    let mut marker_cells = 0usize;
-    let mut short_label_cells = 0usize;
-    let mut prose_cells = 0usize;
-    let mut dense_cells = 0usize;
-
-    for row in grid {
-        for cell in row {
-            let trimmed = cell.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            non_empty_cells += 1;
-            if table_cell_has_numeric_signal(trimmed) {
-                numeric_cells += 1;
-            }
-            if is_support_matrix_marker_token(trimmed) || matches!(trimmed, "-" | "—" | "–") {
-                marker_cells += 1;
-            }
-            if looks_short_label_phrase(trimmed) {
-                short_label_cells += 1;
-            }
-            if cell_has_common_prose_stopword(trimmed) || looks_like_sentence(trimmed) {
-                prose_cells += 1;
-            }
-            if trimmed.split_whitespace().count() >= 6 || trimmed.chars().count() >= 44 {
-                dense_cells += 1;
-            }
-        }
-    }
-
-    let numeric_ratio = ratio(numeric_cells + marker_cells, non_empty_cells.max(1));
-    let short_label_ratio = ratio(short_label_cells, non_empty_cells.max(1));
-    let dense_cell_ratio = ratio(dense_cells, non_empty_cells.max(1));
-    let prose_cell_ratio = ratio(prose_cells, non_empty_cells.max(1));
-
     let mut table_score = 0.0;
     if row_count >= 3 {
         table_score += 0.18;
@@ -211,17 +229,20 @@ pub(super) fn table_candidate_block_evidence(
         table_score += 0.16;
     }
     table_score += regularity * 0.20;
-    table_score += numeric_ratio.min(0.45) * 0.90;
-    if short_label_ratio >= 0.45 && dense_cell_ratio <= 0.35 {
+    table_score += cells.numeric_ratio().min(0.45) * 0.90;
+    if cells.share(cells.short_labels) >= 0.45 && cells.share(cells.dense) <= 0.35 {
         table_score += 0.12;
     }
-    if marker_cells >= 3 {
+    if cells.markers >= 3 {
         table_score += 0.16;
     }
     if row_count >= 4 && column_count >= 4 && regularity >= 0.70 {
         table_score += 0.12;
     }
+    table_score
+}
 
+fn grid_prose_score(text: &str, raw_lines: &[&str], cells: &CellCounts) -> f64 {
     let mut word_count = 0usize;
     let mut stopwords = 0usize;
     for word in text
@@ -251,6 +272,7 @@ pub(super) fn table_candidate_block_evidence(
     let alpha_count = text.chars().filter(|ch| ch.is_alphabetic()).count();
     let alpha_ratio = ratio(alpha_count, alpha_count + digit_count);
 
+    let numeric_ratio = cells.numeric_ratio();
     let mut prose_score = 0.0;
     if word_count >= 18 {
         prose_score += 0.18;
@@ -261,14 +283,17 @@ pub(super) fn table_candidate_block_evidence(
     prose_score += stopword_ratio.min(0.32) * 1.15;
     prose_score += ratio(sentence_lines, raw_lines.len().max(1)).min(0.50) * 0.42;
     prose_score += ratio(long_prose_lines, raw_lines.len().max(1)).min(0.50) * 0.30;
-    prose_score += prose_cell_ratio.min(0.65) * 0.30;
+    prose_score += cells.share(cells.prose).min(0.65) * 0.30;
     if alpha_ratio >= 0.88 && numeric_ratio < 0.20 {
         prose_score += 0.14;
     }
-    if dense_cell_ratio >= 0.30 && numeric_ratio < 0.20 {
+    if cells.share(cells.dense) >= 0.30 && numeric_ratio < 0.20 {
         prose_score += 0.12;
     }
+    prose_score
+}
 
+fn grid_code_score(raw_lines: &[&str]) -> f64 {
     let code_lines = raw_lines
         .iter()
         .filter(|line| markdown_line_looks_like_code(line))
@@ -277,15 +302,7 @@ pub(super) fn table_candidate_block_evidence(
     if code_lines >= 2 {
         code_score += 0.18;
     }
-
-    let toc_score = toc_like_block_score(raw_lines.as_slice(), text);
-
-    BlockEvidence {
-        prose_score: prose_score.min(1.0),
-        table_score: table_score.min(1.0),
-        code_score: code_score.min(1.0),
-        toc_score: toc_score.min(1.0),
-    }
+    code_score
 }
 
 pub(super) fn ratio(part: usize, total: usize) -> f64 {
@@ -818,15 +835,7 @@ pub(super) fn gap_table_rows_are_plausible(rows: &[Vec<String>]) -> bool {
         return false;
     }
 
-    let mut non_empty_cells = 0usize;
-    let mut total_words = 0usize;
-    let mut prose_like_rows = 0usize;
-    let mut math_like_rows = 0usize;
-    let mut formula_fragment_cells = 0usize;
-    let mut strongly_formulaic_rows = 0usize;
-    let mut numeric_like_cells = 0usize;
-    let mut hierarchical_label_rows = 0usize;
-
+    let mut shapes = Vec::with_capacity(rows.len());
     for row in rows {
         let cells: Vec<&str> = row
             .iter()
@@ -836,80 +845,24 @@ pub(super) fn gap_table_rows_are_plausible(rows: &[Vec<String>]) -> bool {
         if cells.len() < 2 {
             return false;
         }
-
-        let mut row_words = 0usize;
-        let mut max_cell_words = 0usize;
-        let mut max_cell_chars = 0usize;
-        let mut row_numeric_cells = 0usize;
-        let mut formula_cells_in_row = 0usize;
-        let mut has_long_dense_cell = false;
-
-        for cell in &cells {
-            let cell_words = cell.split_whitespace().count();
-            let cell_chars = cell.chars().count();
-            row_words += cell_words;
-            max_cell_words = max_cell_words.max(cell_words);
-            max_cell_chars = max_cell_chars.max(cell_chars);
-            if cell_words >= 6 && cell_chars >= 32 {
-                has_long_dense_cell = true;
-            }
-            if (!looks_hierarchical_marker_cell(cell) && looks_sticky_numeric_cell(cell))
-                || matches!(*cell, "-" | "—" | "–")
-            {
-                row_numeric_cells += 1;
-            }
-            if looks_formula_fragment_cell(cell) {
-                formula_cells_in_row += 1;
-            }
-        }
-
-        non_empty_cells += cells.len();
-        total_words += row_words;
-        numeric_like_cells += row_numeric_cells;
-        formula_fragment_cells += formula_cells_in_row;
-
-        if column_count == 2
-            && looks_hierarchical_marker_cell(cells[0])
-            && cells
-                .iter()
-                .skip(1)
-                .all(|cell| looks_short_label_phrase(cell))
-        {
-            hierarchical_label_rows += 1;
-        }
-
-        if column_count <= 2
-            && (row_words >= 12
-                || max_cell_words >= 6
-                || max_cell_chars >= 32
-                || has_long_dense_cell)
-        {
-            prose_like_rows += 1;
-        }
-
-        if column_count <= 4 {
-            let mut row_text = String::with_capacity(
-                cells.iter().map(|cell| cell.len()).sum::<usize>() + cells.len().saturating_sub(1),
-            );
-            for (index, cell) in cells.iter().enumerate() {
-                if index > 0 {
-                    row_text.push(' ');
-                }
-                row_text.push_str(cell);
-            }
-            if detect_math_signal(row_text.as_str())
-                && (contains_explicit_latex(row_text.as_str())
-                    || math_density(row_text.as_str()) >= 0.28
-                    || row_text.contains('(')
-                    || row_text.contains('['))
-            {
-                math_like_rows += 1;
-            }
-        }
-        if column_count <= 4 && formula_cells_in_row * 2 >= cells.len().max(1) {
-            strongly_formulaic_rows += 1;
-        }
+        shapes.push(GapRowShape::of(&cells, column_count));
     }
+
+    let non_empty_cells: usize = shapes.iter().map(|row| row.cells).sum();
+    let total_words: usize = shapes.iter().map(|row| row.words).sum();
+    let numeric_like_cells: usize = shapes.iter().map(|row| row.numeric_cells).sum();
+    let formula_fragment_cells: usize = shapes.iter().map(|row| row.formula_cells).sum();
+    let prose_like_rows = shapes.iter().filter(|row| row.prose_like).count();
+    let math_like_rows = shapes.iter().filter(|row| row.math_like).count();
+    let hierarchical_label_rows = shapes.iter().filter(|row| row.hierarchical_label).count();
+    let strongly_formulaic_rows = if column_count <= 4 {
+        shapes
+            .iter()
+            .filter(|row| row.formula_cells * 2 >= row.cells.max(1))
+            .count()
+    } else {
+        0
+    };
 
     let avg_words_per_cell = total_words as f64 / non_empty_cells.max(1) as f64;
     if column_count <= 2 && prose_like_rows * 2 >= rows.len() {
@@ -933,6 +886,73 @@ pub(super) fn gap_table_rows_are_plausible(rows: &[Vec<String>]) -> bool {
     }
 
     true
+}
+
+struct GapRowShape {
+    cells: usize,
+    words: usize,
+    numeric_cells: usize,
+    formula_cells: usize,
+    prose_like: bool,
+    math_like: bool,
+    hierarchical_label: bool,
+}
+
+impl GapRowShape {
+    fn of(cells: &[&str], column_count: usize) -> Self {
+        let mut words = 0usize;
+        let mut max_cell_words = 0usize;
+        let mut max_cell_chars = 0usize;
+        let mut numeric_cells = 0usize;
+        let mut formula_cells = 0usize;
+        let mut has_long_dense_cell = false;
+
+        for cell in cells {
+            let cell_words = cell.split_whitespace().count();
+            let cell_chars = cell.chars().count();
+            words += cell_words;
+            max_cell_words = max_cell_words.max(cell_words);
+            max_cell_chars = max_cell_chars.max(cell_chars);
+            if cell_words >= 6 && cell_chars >= 32 {
+                has_long_dense_cell = true;
+            }
+            if (!looks_hierarchical_marker_cell(cell) && looks_sticky_numeric_cell(cell))
+                || matches!(*cell, "-" | "—" | "–")
+            {
+                numeric_cells += 1;
+            }
+            if looks_formula_fragment_cell(cell) {
+                formula_cells += 1;
+            }
+        }
+
+        let hierarchical_label = column_count == 2
+            && looks_hierarchical_marker_cell(cells[0])
+            && cells
+                .iter()
+                .skip(1)
+                .all(|cell| looks_short_label_phrase(cell));
+        let prose_like = column_count <= 2
+            && (words >= 12 || max_cell_words >= 6 || max_cell_chars >= 32 || has_long_dense_cell);
+        let math_like = column_count <= 4 && row_reads_as_math(&cells.join(" "));
+        GapRowShape {
+            cells: cells.len(),
+            words,
+            numeric_cells,
+            formula_cells,
+            prose_like,
+            math_like,
+            hierarchical_label,
+        }
+    }
+}
+
+fn row_reads_as_math(text: &str) -> bool {
+    detect_math_signal(text)
+        && (contains_explicit_latex(text)
+            || math_density(text) >= 0.28
+            || text.contains('(')
+            || text.contains('['))
 }
 
 pub(super) fn looks_formula_fragment_cell(cell: &str) -> bool {

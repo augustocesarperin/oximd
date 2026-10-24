@@ -78,17 +78,7 @@ pub fn convert_epub_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
-    refuse_oversized_archive(input_path, MAX_UNPACKED_ENTRY, MAX_UNPACKED_TOTAL)?;
-    let mut doc = EpubDoc::new(input_path).map_err(|err| {
-        let detail = err.to_string();
-        if detail.contains("EOCD") || detail.contains("invalid Zip") {
-            format!(
-                "EPUB is corrupt or an incomplete download (the ZIP container is truncated): {detail}"
-            )
-        } else {
-            format!("Failed to open EPUB container: {detail}")
-        }
-    })?;
+    let mut doc = open_epub(input_path)?;
     let spine: Vec<String> = doc.spine.iter().map(|item| item.idref.clone()).collect();
     if spine.is_empty() {
         return Err("EPUB has an empty spine (no readable chapters).".into());
@@ -104,15 +94,7 @@ pub fn convert_epub_to_markdown(
     let mut first_heading: Option<String> = None;
     let mut chapters = 0usize;
 
-    let documents: Vec<(String, String)> = spine
-        .into_iter()
-        .filter_map(|id| {
-            let item = doc.resources.get(&id)?;
-            let markup = item.mime.contains("html") || item.mime.contains("xml");
-            let path = html::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
-            markup.then_some((path, id))
-        })
-        .collect();
+    let documents = markup_documents(&doc, spine);
     let generic_alts = html::generic_alt_texts(
         documents
             .iter()
@@ -154,21 +136,8 @@ pub fn convert_epub_to_markdown(
         if blocks.is_empty() {
             continue;
         }
-        if let Some((depth, _)) = titles.get(path) {
-            align_headings_to_depth(&mut blocks, *depth);
-        }
-        let headed = blocks
-            .iter()
-            .take(4)
-            .any(|block| matches!(block, Block::Heading { .. }));
-        if let Some((depth, title)) = titles.get(path).filter(|_| !headed) {
-            blocks.insert(
-                0,
-                Block::Heading {
-                    level: *depth,
-                    text: title.clone(),
-                },
-            );
+        if let Some(entry) = titles.get(path) {
+            head_with_contents_title(&mut blocks, entry);
         }
         if first_heading.is_none() {
             first_heading = blocks.iter().find_map(|block| match block {
@@ -184,15 +153,6 @@ pub fn convert_epub_to_markdown(
     if chapters == 0 {
         return Err("EPUB spine contained no convertible XHTML chapters.".into());
     }
-    let same_title = |a: &str, b: &str| {
-        let key = |text: &str| {
-            text.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase()
-        };
-        key(a) == key(b)
-    };
     let titled_by_the_book = book_title
         .as_deref()
         .zip(first_heading.as_deref())
@@ -201,6 +161,59 @@ pub fn convert_epub_to_markdown(
         markdown.insert_str(0, &front);
     }
     Ok(markdown.trim_end().to_string())
+}
+
+fn open_epub(input_path: &str) -> Result<EpubDoc<io::BufReader<File>>, Error> {
+    refuse_oversized_archive(input_path, MAX_UNPACKED_ENTRY, MAX_UNPACKED_TOTAL)?;
+    Ok(EpubDoc::new(input_path).map_err(|err| {
+        let detail = err.to_string();
+        if detail.contains("EOCD") || detail.contains("invalid Zip") {
+            format!(
+                "EPUB is corrupt or an incomplete download (the ZIP container is truncated): {detail}"
+            )
+        } else {
+            format!("Failed to open EPUB container: {detail}")
+        }
+    })?)
+}
+
+fn markup_documents<R: Read + Seek>(doc: &EpubDoc<R>, spine: Vec<String>) -> Vec<(String, String)> {
+    spine
+        .into_iter()
+        .filter_map(|id| {
+            let item = doc.resources.get(&id)?;
+            let markup = item.mime.contains("html") || item.mime.contains("xml");
+            let path = html::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
+            markup.then_some((path, id))
+        })
+        .collect()
+}
+
+fn head_with_contents_title(blocks: &mut Vec<Block>, (depth, title): &(usize, String)) {
+    align_headings_to_depth(blocks, *depth);
+    let headed = blocks
+        .iter()
+        .take(4)
+        .any(|block| matches!(block, Block::Heading { .. }));
+    if !headed {
+        blocks.insert(
+            0,
+            Block::Heading {
+                level: *depth,
+                text: title.clone(),
+            },
+        );
+    }
+}
+
+fn same_title(a: &str, b: &str) -> bool {
+    let key = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    key(a) == key(b)
 }
 
 fn parse_chapter<R: Read + Seek>(doc: &mut EpubDoc<R>, id: &str) -> Option<dom::Dom> {

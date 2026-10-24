@@ -14,7 +14,7 @@ use oximd_core::{
     DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, DocumentAstNode, EMBED_READY_THRESHOLD,
     EMBED_REFUSE_THRESHOLD, EmbedGateOut, PageAudit, STRUCTURED_DOCUMENT_SCHEMA_VERSION,
     StructuredBlockOut, StructuredDocumentOut, StructuredMetadataOut, StructuredPageOut,
-    StructuredPageRecord,
+    StructuredPageRecord, median,
 };
 use oximd_markdown::render_markdown_table;
 use regex::Regex;
@@ -153,17 +153,6 @@ pub fn build_document_profile_from_structured_records(
     SizeProfile {
         body_size,
         heading_sizes,
-    }
-}
-
-fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut values: Vec<f64> = values.collect();
-    values.sort_by(f64::total_cmp);
-    let middle = values.len() / 2;
-    match values.len() {
-        0 => None,
-        len if len % 2 == 1 => Some(values[middle]),
-        _ => Some(0.5 * (values[middle - 1] + values[middle])),
     }
 }
 

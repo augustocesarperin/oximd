@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use oximd_core::is_bullet_glyph;
 use oximd_core::{
     StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
-    StructuredSpanRecord,
+    StructuredSpanRecord, median,
 };
 use oximd_markdown::is_footer_noise;
 use regex::Regex;
@@ -225,20 +225,6 @@ fn is_bullet_marker(text: &str) -> bool {
     chars.next().is_some_and(|ch| {
         is_bullet_glyph(ch) || matches!(ch, '\u{b7}' | '-' | '\u{2014}' | '\u{2013}')
     }) && chars.next().is_none()
-}
-
-fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
-    let mut values: Vec<f64> = values.collect();
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_by(f64::total_cmp);
-    let mid = values.len() / 2;
-    Some(if values.len() % 2 == 1 {
-        values[mid]
-    } else {
-        0.5 * (values[mid - 1] + values[mid])
-    })
 }
 
 fn rebuild_block(

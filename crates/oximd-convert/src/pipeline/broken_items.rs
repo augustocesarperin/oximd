@@ -237,15 +237,15 @@ mod tests {
     #[test]
     fn a_number_a_bold_name_and_its_definition_on_three_lines_are_one_item() {
         let page = vec![
-            block(0, 51.0, &[("Key Design Patterns", true)]),
+            block(0, 51.0, &[("Key Reading Steps", true)]),
             block(2, 51.0, &[("1.", false)]),
             block(
                 3,
                 51.0,
                 &[
-                    ("Repository Pattern", true),
-                    (": An abstraction for", false),
-                    ("persistent storage.", false),
+                    ("Table Detection", true),
+                    (": Finding the rows and", false),
+                    ("columns of a grid.", false),
                     ("2.", false),
                 ],
             ),
@@ -253,8 +253,8 @@ mod tests {
                 7,
                 51.0,
                 &[
-                    ("Aggregate Pattern", true),
-                    (": Ensures data integrity.", false),
+                    ("Heading Levels", true),
+                    (": Ranking titles by size.", false),
                 ],
             ),
         ];
@@ -262,9 +262,9 @@ mod tests {
         assert_eq!(
             texts(page),
             [
-                "Key Design Patterns",
-                "1. Repository Pattern: An abstraction for\npersistent storage.",
-                "2. Aggregate Pattern: Ensures data integrity.",
+                "Key Reading Steps",
+                "1. Table Detection: Finding the rows and\ncolumns of a grid.",
+                "2. Heading Levels: Ranking titles by size.",
             ]
         );
     }

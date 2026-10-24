@@ -5,7 +5,7 @@ use oximd_core::{
 };
 
 fn routing_probe_text(text: &str) -> String {
-    normalize_spaces(text)
+    squeeze_spaces(text)
 }
 
 fn routing_is_book_heading_text(text: &str) -> bool {
@@ -106,68 +106,26 @@ pub(super) fn classify_document_routing_records(
         .take(early_page_limit)
         .filter(|context| context.probable_toc || context.probable_front_matter)
         .count();
-    let mut early_cover_signals = 0usize;
-    let mut early_book_headings = 0usize;
-    let mut late_signals = 0usize;
-    let mut late_back_headings = 0usize;
-    let mut table_pages = 0usize;
-    let mut code_pages = 0usize;
-    let mut multi_column_pages = 0usize;
-
-    for (page_index, page) in pages.iter().enumerate() {
-        if page_looks_multi_column_for_routing(page) {
-            multi_column_pages += 1;
-        }
-        if page.iter().any(|block| block.table_grid.is_some()) {
-            table_pages += 1;
-        }
-        if page
-            .iter()
-            .filter(|block| block_looks_like_code_for_routing(block))
-            .count()
-            >= 2
-        {
-            code_pages += 1;
-        }
-
-        let semantics = all_page_semantics.get(page_index);
-        let is_early = page_index < early_page_limit;
-        let is_late = page_index >= late_page_start;
-        for (block_index, block) in page.iter().enumerate() {
-            let text = routing_probe_text(block.text.as_str());
-            if text.is_empty() {
-                continue;
-            }
-            let is_heading = semantics
-                .and_then(|page_semantics| page_semantics.get(block_index))
-                .is_some_and(|semantics| semantics.kind == BlockKind::Heading);
-            if is_early && routing_is_cover_signal_text(text.as_str()) {
-                early_cover_signals += 1;
-            }
-            if is_early && is_heading && routing_is_book_heading_text(text.as_str()) {
-                early_book_headings += 1;
-            }
-            if is_late && routing_is_back_matter_signal_text(text.as_str()) {
-                late_signals += 1;
-            }
-            if is_late && is_heading && is_back_matter_title(text.as_str()) {
-                late_back_headings += 1;
-            }
-        }
-    }
+    let signals = MatterSignals::count(
+        pages,
+        &all_page_semantics,
+        early_page_limit,
+        late_page_start,
+    );
+    let layout = LayoutPages::count(pages);
 
     let page_count = pages.len();
     let front_matter_likely =
-        front_context_pages > 0 || early_cover_signals >= 3 || early_book_headings >= 2;
-    let back_matter_likely = late_signals >= 3 || late_back_headings >= 1;
-    let multi_column =
-        multi_column_pages >= 2 || (page_count >= 6 && multi_column_pages * 3 >= page_count.max(1));
+        front_context_pages > 0 || signals.early_cover >= 3 || signals.early_book_headings >= 2;
+    let back_matter_likely = signals.late >= 3 || signals.late_back_headings >= 1;
+    let multi_column = layout.multi_column >= 2
+        || (page_count >= 6 && layout.multi_column * 3 >= page_count.max(1));
     let table_heavy =
-        table_pages >= 2 && (table_pages * 4 >= page_count.max(1) || table_pages >= 6);
-    let code_heavy = code_pages >= 2 && (code_pages * 3 >= page_count.max(1) || code_pages >= 6);
+        layout.tables >= 2 && (layout.tables * 4 >= page_count.max(1) || layout.tables >= 6);
+    let code_heavy = layout.code >= 2 && (layout.code * 3 >= page_count.max(1) || layout.code >= 6);
 
     let document_kind = if front_matter_likely
-        && (early_book_headings >= 1 || page_count >= 24 || back_matter_likely)
+        && (signals.early_book_headings >= 1 || page_count >= 24 || back_matter_likely)
     {
         "book"
     } else if code_heavy && !front_matter_likely {
@@ -186,8 +144,82 @@ pub(super) fn classify_document_routing_records(
         table_heavy,
         code_heavy,
         aggressive_cleanup: document_kind == "book"
-            || early_cover_signals >= 4
-            || late_signals >= 4,
+            || signals.early_cover >= 4
+            || signals.late >= 4,
+    }
+}
+
+struct MatterSignals {
+    early_cover: usize,
+    early_book_headings: usize,
+    late: usize,
+    late_back_headings: usize,
+}
+
+impl MatterSignals {
+    fn count(
+        pages: &[StructuredPageRecord],
+        semantics: &[Vec<BlockSemantics>],
+        early_page_limit: usize,
+        late_page_start: usize,
+    ) -> Self {
+        let mut signals = MatterSignals {
+            early_cover: 0,
+            early_book_headings: 0,
+            late: 0,
+            late_back_headings: 0,
+        };
+        for (page_index, page) in pages.iter().enumerate() {
+            let page_semantics = semantics.get(page_index);
+            let is_early = page_index < early_page_limit;
+            let is_late = page_index >= late_page_start;
+            for (block_index, block) in page.iter().enumerate() {
+                let text = routing_probe_text(block.text.as_str());
+                if text.is_empty() {
+                    continue;
+                }
+                let is_heading = page_semantics
+                    .and_then(|page_semantics| page_semantics.get(block_index))
+                    .is_some_and(|semantics| semantics.kind == BlockKind::Heading);
+                if is_early && routing_is_cover_signal_text(text.as_str()) {
+                    signals.early_cover += 1;
+                }
+                if is_early && is_heading && routing_is_book_heading_text(text.as_str()) {
+                    signals.early_book_headings += 1;
+                }
+                if is_late && routing_is_back_matter_signal_text(text.as_str()) {
+                    signals.late += 1;
+                }
+                if is_late && is_heading && is_back_matter_title(text.as_str()) {
+                    signals.late_back_headings += 1;
+                }
+            }
+        }
+        signals
+    }
+}
+
+struct LayoutPages {
+    multi_column: usize,
+    tables: usize,
+    code: usize,
+}
+
+impl LayoutPages {
+    fn count(pages: &[StructuredPageRecord]) -> Self {
+        let pages_where = |test: fn(&StructuredPageRecord) -> bool| {
+            pages.iter().filter(|page| test(page)).count()
+        };
+        LayoutPages {
+            multi_column: pages_where(|page| page_looks_multi_column_for_routing(page)),
+            tables: pages_where(|page| page.iter().any(|block| block.table_grid.is_some())),
+            code: pages_where(|page| {
+                page.iter()
+                    .filter(|block| block_looks_like_code_for_routing(block))
+                    .count()
+                    >= 2
+            }),
+        }
     }
 }
 

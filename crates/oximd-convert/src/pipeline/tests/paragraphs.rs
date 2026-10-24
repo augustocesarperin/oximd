@@ -6,34 +6,34 @@ fn numbered_steps_inside_a_paragraph_block_stay_list_items() {
         0,
         vec![
             (
-                "problem; add any basic blocks that contain such uses, to the",
+                "step; add any table rows that hold such cells, to the",
                 10.0,
                 false,
             ),
             ("region.", 10.0, false),
             (
-                "3. Find any other definitions that also can affect a use found in the",
+                "3. Find any other headers that also can name a cell found in the",
                 10.0,
                 false,
             ),
             (
-                "previous step and add the blocks containing those definitions.",
+                "last step and add the rows holding those headers.",
                 10.0,
                 false,
             ),
             (
-                "4. Repeat steps 2 and 3 using the definitions discovered in step 3",
+                "4. Repeat steps 2 and 3 using the headers found in step 3",
                 10.0,
                 false,
             ),
-            ("until convergence.", 10.0, false),
+            ("until nothing changes.", 10.0, false),
         ],
         Some((72.0, 100.0, 500.0, 180.0)),
     );
     let markdown =
         render_document_markdown_records(&[vec![block]], &[10.0], 4, 1.15, true, false, &[]);
     assert!(
-        markdown.contains("\n3. Find any other definitions"),
+        markdown.contains("\n3. Find any other headers"),
         "{markdown}"
     );
     assert!(markdown.contains("\n4. Repeat steps 2 and 3"), "{markdown}");
@@ -73,7 +73,7 @@ fn a_numbered_step_cut_by_the_page_break_continues_on_the_next_page() {
             ),
             ("section.", 10.0, false),
             (
-                "2. Find any uses of that definition, which is a data flow analysis",
+                "2. Find any cells under that header, which is a table layout",
                 10.0,
                 false,
             ),
@@ -83,7 +83,7 @@ fn a_numbered_step_cut_by_the_page_break_continues_on_the_next_page() {
     let second = multiline_block(
         0,
         vec![(
-            "problem; add any basic blocks that contain such uses.",
+            "step; add any table rows that hold such cells.",
             10.0,
             false,
         )],
@@ -99,7 +99,9 @@ fn a_numbered_step_cut_by_the_page_break_continues_on_the_next_page() {
         &[],
     );
     assert!(
-        markdown.contains("2. Find any uses of that definition, which is a data flow analysis problem; add any basic blocks"),
+        markdown.contains(
+            "2. Find any cells under that header, which is a table layout step; add any table rows"
+        ),
         "{markdown}"
     );
 }
@@ -162,38 +164,38 @@ fn short_words_of_other_languages_are_not_broken_english_words() {
 }
 
 #[test]
-fn normalize_spaces_collapses_unicode_whitespace_without_regex() {
-    assert_eq!(normalize_spaces(" \tA\u{00A0}\nB\u{2003} C  "), "A B C");
+fn squeeze_spaces_collapses_unicode_whitespace_without_regex() {
+    assert_eq!(squeeze_spaces(" \tA\u{00A0}\nB\u{2003} C  "), "A B C");
 }
 
 #[test]
-fn normalize_spaces_repairs_common_c1_book_punctuation() {
+fn squeeze_spaces_repairs_common_c1_book_punctuation() {
     assert_eq!(
-        normalize_spaces("I\u{0090}ll quote \u{008d}architecture\u{008e}\u{0084}carefully"),
-        "I'll quote \"architecture\" - carefully"
+        squeeze_spaces("I\u{0090}ll quote \u{008d}architecture\u{008e}\u{0084}carefully"),
+        "I'll quote \"architecture\"\u{2014}carefully"
     );
 }
 
 #[test]
-fn normalize_spaces_does_not_apply_corpus_specific_portuguese_repairs() {
+fn squeeze_spaces_does_not_apply_corpus_specific_portuguese_repairs() {
     assert_eq!(
-        normalize_spaces("por to do o apoio for am essenciais em momentos difíce is"),
+        squeeze_spaces("por to do o apoio for am essenciais em momentos difíce is"),
         "por to do o apoio for am essenciais em momentos difíce is"
     );
     assert_eq!(
-        normalize_spaces("Nem to do grafo admite um méto do no can to superior."),
+        squeeze_spaces("Nem to do grafo admite um méto do no can to superior."),
         "Nem to do grafo admite um méto do no can to superior."
     );
     assert_eq!(
-        normalize_spaces("Uma árvore 𝑇 é acíclica conexa, is to 𝑇 é, sem ciclos."),
+        squeeze_spaces("Uma árvore 𝑇 é acíclica conexa, is to 𝑇 é, sem ciclos."),
         "Uma árvore 𝑇 é acíclica conexa, is to 𝑇 é, sem ciclos."
     );
     assert_eq!(
-        normalize_spaces("Is to ocorre após uma divisão."),
+        squeeze_spaces("Is to ocorre após uma divisão."),
         "Is to ocorre após uma divisão."
     );
     assert_eq!(
-        normalize_spaces("what teams do is keep to do lists"),
+        squeeze_spaces("what teams do is keep to do lists"),
         "what teams do is keep to do lists"
     );
 }

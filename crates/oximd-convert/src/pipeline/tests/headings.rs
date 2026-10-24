@@ -90,12 +90,12 @@ fn render_document_promotes_leading_heading_line_with_paragraph_tail() {
         vec![
             ("FORWARD", 16.8, true),
             (
-                "We are delighted that you have decided to join us in learning the system design interviews.",
+                "We are glad that you have chosen to join us in learning how documents are converted.",
                 12.0,
                 false,
             ),
             (
-                "System design interview questions are the most difficult to tackle among all the technical interviews.",
+                "Document layout problems are the hardest part to settle among all the parts of a converter.",
                 12.0,
                 false,
             ),
@@ -112,10 +112,10 @@ fn render_document_promotes_leading_heading_line_with_paragraph_tail() {
 
     let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
     assert!(
-        markdown.starts_with("# FORWARD\n\nWe are delighted")
-            || markdown.starts_with("## FORWARD\n\nWe are delighted")
+        markdown.starts_with("# FORWARD\n\nWe are glad")
+            || markdown.starts_with("## FORWARD\n\nWe are glad")
     );
-    assert!(markdown.contains("System design interview questions are the most difficult"));
+    assert!(markdown.contains("Document layout problems are the hardest part"));
 }
 
 #[test]
@@ -123,10 +123,10 @@ fn render_document_promotes_multiline_chapter_heading_with_paragraph_tail() {
     let page = vec![multiline_block(
         0,
         vec![
-            ("CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF", 16.8, true),
+            ("CHAPTER 1: READ FROM ONE TO THOUSANDS OF", 16.8, true),
             ("USERS", 16.8, true),
             (
-                "Designing a system that supports millions of users is challenging, and it is a journey that requires continuous refinement.",
+                "Building a reader that handles thousands of pages is hard, and it is work that calls for steady checking.",
                 12.0,
                 false,
             ),
@@ -139,16 +139,16 @@ fn render_document_promotes_multiline_chapter_heading_with_paragraph_tail() {
     assert_eq!(plan[0][0].kind, BlockKind::Heading);
     assert_eq!(
         plan[0][0].heading_text.as_deref(),
-        Some("CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
+        Some("CHAPTER 1: READ FROM ONE TO THOUSANDS OF USERS")
     );
     assert_eq!(plan[0][0].heading_line_count, 2);
 
     let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
     assert!(
-        markdown.contains("# CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
-            || markdown.contains("## CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS")
+        markdown.contains("# CHAPTER 1: READ FROM ONE TO THOUSANDS OF USERS")
+            || markdown.contains("## CHAPTER 1: READ FROM ONE TO THOUSANDS OF USERS")
     );
-    assert!(markdown.contains("Designing a system that supports millions of users is challenging"));
+    assert!(markdown.contains("Building a reader that handles thousands of pages is hard"));
 }
 
 #[test]

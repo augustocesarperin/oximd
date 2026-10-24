@@ -17,6 +17,7 @@ use oximd_core::{Error, path_operand, run_bounded, starts_with_list_marker, trim
 use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
+use oximd_markdown::{NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE};
 use oximd_structured::{ChunkOptions, StructuredExport, export_structured_document};
 use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
 use rayon::prelude::*;
@@ -97,24 +98,11 @@ use self::structured_output::{
     DocumentPlan, PlannedBlock, build_document_outline_from_structured_pages,
     build_structured_block_output_records, structured_plan_from_records_with_flags,
 };
-pub(crate) use self::text_normalization::normalize_spaces;
+pub(crate) use self::text_normalization::squeeze_spaces;
 pub(crate) use table_processing::{benchmark_apply_basic_table_heuristics, median_size};
-
-static NUMBERED_PREFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\d+)[\.\)]\s+").unwrap());
 
 static MULTI_NUMBERED_HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(\d+(?:\.\d+){1,5})\.?|(\d+)[\.\:\)])\s+\S").unwrap());
-
-static STRUCT_ISBN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bisbn(?:-1[03])?:?\s*(?:97[89][\s-]?)?[\dXx][\dXx\s-]*").unwrap()
-});
-
-static STRUCT_URLISH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:https?://|www\.|[\w.+-]+@[\w.-]+\.\w+)").unwrap());
-
-static STRUCT_PRICE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:US|CAN|EUR|GBP|R)?\s*[$€£]\s*\d").unwrap());
 
 static STRUCT_DATE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -149,9 +137,6 @@ static HIERARCHICAL_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:\(?\d{1,3}\)?|[A-Za-z][\.\)]|\(?[ivxlcdm]{1,6}\)?|[ivxlcdm]{1,6}[\.\)])$")
         .unwrap()
 });
-
-static CODE_OPERATOR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:==|!=|<=|>=|->|=>|::|:=|\+=|-=|\*=|/=|&&|\|\|)").unwrap());
 
 static CODE_PROMPT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:\$|>\s|PS>\s|C:\\|[\w.-]+@[\w.-]+[:$#])").unwrap());

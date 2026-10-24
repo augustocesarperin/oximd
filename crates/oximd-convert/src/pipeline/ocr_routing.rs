@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use oximd_core::{DocumentAudit, Error, StructuredPageRecord};
 use oximd_document::{NativeDocument, needs_ocr_probe};
@@ -10,7 +11,7 @@ use super::audit::{
 use super::image_ocr::read_text_in_page_images;
 use super::page_router::{ensure_page_router_audit, ocr_page_indexes_from_router};
 use super::{
-    ConvertPathsBorrowed, compile_extracted_document_outputs_for_request,
+    ConvertPathsBorrowed, PreparedDocumentRecords, compile_extracted_document_outputs_for_request,
     compile_extracted_document_outputs_for_request_with_outline,
     compile_pdf_document_outputs_from_path_to_files, compile_prepared_document_outputs,
     create_temp_dir, default_probe_pages, export_page_images,
@@ -165,31 +166,8 @@ fn compile_with_ocr_where_text_is_missing(
     )?;
     let mut prepared = prepare_document_records(native_pages.clone(), options)?;
     prepared.page_images = page_images.clone();
-    let mut audit = build_document_audit_records_with_images(
-        prepared.transformed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        None,
-        &prepared.page_images,
-    );
-    normalize_document_audit_confidence(&mut audit);
-    ensure_page_router_audit(&mut audit);
-    let mut selected_page_indexes = ocr_page_indexes_from_router(&audit);
-    if selected_page_indexes.is_empty()
-        && needs_ocr_probe(input_pdf, pdf_password, default_probe_pages(options))?
-    {
-        selected_page_indexes = low_text_page_indexes_for_ocr_fallback(
-            prepared.transformed.as_slice(),
-            ocr_fallback_text_threshold(options),
-            ocr_force_mode(options),
-        );
-    }
-
-    selected_page_indexes = auto_ocr_page_indexes(
-        prepared.transformed.as_slice(),
-        &audit,
-        selected_page_indexes,
-        options,
-    );
+    let selected_page_indexes =
+        pages_to_read_with_ocr(input_pdf, pdf_password, &prepared, options)?;
 
     let tmpdir = create_temp_dir("oximd_ocr")?;
     let images_read = read_text_in_page_images(
@@ -222,37 +200,85 @@ fn compile_with_ocr_where_text_is_missing(
         return write_outputs(paths, options, outputs);
     }
 
-    let result = (|| -> Result<String, Error> {
-        let ocr_pages = if selected_page_indexes.is_empty() {
-            Vec::new()
-        } else {
-            read_pages(
-                input_pdf,
-                pdf_password,
-                Some(&selected_page_indexes),
-                &tmpdir,
-                &OcrOptions::of(options),
-            )?
-        };
-        for (page_index, page_struct) in ocr_pages {
-            if page_struct.is_empty() {
-                continue;
-            }
-            if let Some(native_page) = native_pages.get_mut(page_index) {
-                *native_page = page_struct;
-            }
-        }
-        let outputs = compile_extracted_document_outputs_for_request_with_outline(
-            native_pages,
-            page_images,
-            exported_images,
-            options,
-            should_compile_sidecar_analysis(options),
-            pdf_outline.as_slice(),
-            struct_tree_used,
-        )?;
-        write_outputs(paths, options, outputs)
-    })();
+    let replaced = replace_pages_with_ocr(
+        &mut native_pages,
+        &selected_page_indexes,
+        input_pdf,
+        pdf_password,
+        &tmpdir,
+        options,
+    );
     let _ = fs::remove_dir_all(&tmpdir);
-    result
+    replaced?;
+    let outputs = compile_extracted_document_outputs_for_request_with_outline(
+        native_pages,
+        page_images,
+        exported_images,
+        options,
+        should_compile_sidecar_analysis(options),
+        pdf_outline.as_slice(),
+        struct_tree_used,
+    )?;
+    write_outputs(paths, options, outputs)
+}
+
+fn pages_to_read_with_ocr(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    prepared: &PreparedDocumentRecords,
+    options: &oximd_core::Options,
+) -> Result<Vec<usize>, Error> {
+    let mut audit = build_document_audit_records_with_images(
+        prepared.transformed.as_slice(),
+        prepared.body_sizes.as_slice(),
+        None,
+        &prepared.page_images,
+    );
+    normalize_document_audit_confidence(&mut audit);
+    ensure_page_router_audit(&mut audit);
+    let mut selected_page_indexes = ocr_page_indexes_from_router(&audit);
+    if selected_page_indexes.is_empty()
+        && needs_ocr_probe(input_pdf, pdf_password, default_probe_pages(options))?
+    {
+        selected_page_indexes = low_text_page_indexes_for_ocr_fallback(
+            prepared.transformed.as_slice(),
+            ocr_fallback_text_threshold(options),
+            ocr_force_mode(options),
+        );
+    }
+    Ok(auto_ocr_page_indexes(
+        prepared.transformed.as_slice(),
+        &audit,
+        selected_page_indexes,
+        options,
+    ))
+}
+
+fn replace_pages_with_ocr(
+    native_pages: &mut [StructuredPageRecord],
+    selected_page_indexes: &[usize],
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    tmpdir: &Path,
+    options: &oximd_core::Options,
+) -> Result<(), Error> {
+    if selected_page_indexes.is_empty() {
+        return Ok(());
+    }
+    let ocr_pages = read_pages(
+        input_pdf,
+        pdf_password,
+        Some(selected_page_indexes),
+        tmpdir,
+        &OcrOptions::of(options),
+    )?;
+    for (page_index, page_struct) in ocr_pages {
+        if page_struct.is_empty() {
+            continue;
+        }
+        if let Some(native_page) = native_pages.get_mut(page_index) {
+            *native_page = page_struct;
+        }
+    }
+    Ok(())
 }

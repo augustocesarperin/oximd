@@ -1,0 +1,570 @@
+use super::*;
+
+pub(super) const MIN_BAND_PIECES: usize = 4;
+pub(super) const MIN_ALIGNED_GUTTER_EM: f64 = 0.3;
+pub(super) const MIN_ALIGNED_ROWS: usize = 3;
+pub(super) const MIN_ALIGNED_ROW_SHARE: f64 = 0.6;
+pub(super) const MAX_BAND_CODE_SHARE: f64 = 0.5;
+pub(super) const MAX_BAND_CELL_WORDS: usize = 16;
+pub(super) const MIN_COMPLETE_ROW_SHARE: f64 = 0.75;
+pub(super) const MIN_BAND_OCCUPANCY: f64 = 0.5;
+pub(super) const MAX_BAND_PAGE_SHARE: f64 = 0.6;
+pub(super) const MIN_PAGE_REFERENCES: usize = 3;
+pub(super) const MAX_SPANNING_HEADER_WORDS: usize = 10;
+pub(super) const MAX_PAGE_NUMBER_DIGITS: usize = 4;
+pub(super) const MIN_INDEX_ENTRY_SHARE: f64 = 0.6;
+pub(super) const MAX_HEADER_ROWS: usize = 3;
+pub(super) const MAX_FORM_LABEL_WORDS: usize = 4;
+pub(super) const MIN_FORM_GUTTER_EM: f64 = 0.6;
+pub(super) const INTERLOCKED_LINE_SHARE: f64 = 0.25;
+pub(super) const SCRIPT_SIZE_SHARE: f64 = 0.9;
+pub(super) const MAX_CENTRING_OFFSET: f64 = 0.2;
+pub(super) const MAX_CELL_SIZE_DIFFERENCE: f64 = 0.05;
+pub(super) fn is_numeric_cell(cell: &str) -> bool {
+    cell.chars().any(|c| c.is_ascii_digit())
+        && cell
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_whitespace() || ".,%+-−–()$€£¥*".contains(c))
+}
+
+pub(super) fn is_book_index(grid: &[Vec<String>]) -> bool {
+    let entries: Vec<&str> = grid
+        .iter()
+        .flatten()
+        .map(|cell| cell.trim())
+        .filter(|cell| !cell.is_empty())
+        .collect();
+    let indexed = entries
+        .iter()
+        .filter(|entry| ends_in_page_numbers(entry))
+        .count();
+    entries.len() >= MIN_PAGE_REFERENCES
+        && indexed as f64 >= entries.len() as f64 * MIN_INDEX_ENTRY_SHARE
+}
+
+pub(super) fn ends_in_page_numbers(entry: &str) -> bool {
+    let term_end = entry
+        .char_indices()
+        .rfind(|&(_, ch)| !(ch.is_ascii_digit() || matches!(ch, ',' | ' ' | '-' | '–')))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    let pages = &entry[term_end..];
+    term_end > 0
+        && entry[..term_end].chars().any(char::is_alphabetic)
+        && pages.split([',', ' ']).any(|page| {
+            let page = page.trim_matches(['-', '–']);
+            !page.is_empty() && page.len() <= MAX_PAGE_NUMBER_DIGITS && page.parse::<u32>().is_ok()
+        })
+}
+
+pub(super) fn lists_page_numbers(grid: &[Vec<String>]) -> bool {
+    let columns = grid.first().map_or(0, Vec::len);
+    let entries = |col: usize| {
+        grid.iter()
+            .map(move |row| row[col].trim())
+            .filter(|cell| !cell.is_empty())
+    };
+    let counts_pages = |col: usize| {
+        let pages: Option<Vec<u32>> = entries(col)
+            .map(|cell| {
+                (cell.len() <= MAX_PAGE_NUMBER_DIGITS)
+                    .then(|| cell.parse().ok())
+                    .flatten()
+            })
+            .collect();
+        pages.is_some_and(|pages| {
+            pages.len() >= MIN_PAGE_REFERENCES
+                && pages.first() < pages.last()
+                && pages.windows(2).all(|pair| pair[0] <= pair[1])
+        })
+    };
+    let holds_titles = |col: usize| !entries(col).any(is_numeric_cell);
+    let titles_beside_pages = columns > 0
+        && columns.is_multiple_of(2)
+        && (0..columns)
+            .step_by(2)
+            .all(|col| holds_titles(col) && counts_pages(col + 1));
+    titles_beside_pages
+        || columns == 2 && counts_pages(0) && holds_titles(1)
+        || columns > 2 && counts_pages(columns - 1) && (1..columns - 1).all(holds_titles)
+}
+
+pub(super) fn row_extent(row: &[&TextPiece]) -> (f64, f64) {
+    row.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(top, bottom), piece| (top.min(piece.bbox.1), bottom.max(piece.bbox.3)),
+    )
+}
+
+pub(super) fn table_in(
+    bbox: Bbox,
+    header_ruled_off: bool,
+    pieces: &[TextPiece],
+    page_pieces: usize,
+    max_mean_words: f64,
+    table_type: &'static str,
+) -> Option<NativeTable> {
+    let inside: Vec<&TextPiece> = pieces
+        .iter()
+        .filter(|piece| {
+            let (x, y) = center(piece.bbox);
+            bbox.0 <= x && x <= bbox.2 && bbox.1 <= y && y <= bbox.3
+        })
+        .collect();
+    let visible = inside.iter().filter(|piece| is_visible(piece)).count();
+    if visible < MIN_BAND_PIECES || visible as f64 > page_pieces as f64 * MAX_BAND_PAGE_SHARE {
+        return None;
+    }
+    let chars = |piece: &&TextPiece| piece.text.chars().filter(|ch| !ch.is_whitespace()).count();
+    let code_chars: usize = inside
+        .iter()
+        .filter(|piece| piece.monospace)
+        .map(chars)
+        .sum();
+    let all_chars: usize = inside.iter().map(chars).sum();
+    if code_chars as f64 > all_chars as f64 * MAX_BAND_CODE_SHARE {
+        return None;
+    }
+    let rows: Vec<Vec<&TextPiece>> = text_rows(inside)
+        .into_iter()
+        .filter(|row| row.iter().any(|piece| is_visible(piece)))
+        .collect();
+    if rows.len() < 2 {
+        return None;
+    }
+    let size = text_size(rows.iter().flatten().copied())?;
+    if rows[1..].iter().any(|row| is_numbered_caption(row, size)) {
+        return None;
+    }
+    let gutters = body_gutters(&rows, size).or_else(|| {
+        header_ruled_off
+            .then(|| form_gutters(&rows, size))
+            .flatten()
+    })?;
+    let mut grid: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
+            for run in unbroken_runs(row, size) {
+                let left = run
+                    .iter()
+                    .map(|piece| piece.bbox.0)
+                    .fold(f64::MAX, f64::min);
+                let right = run
+                    .iter()
+                    .map(|piece| piece.bbox.2)
+                    .fold(f64::MIN, f64::max);
+                let middle = (left + right) / 2.0;
+                cells[gutters.partition_point(|&gutter| gutter < middle)].extend(run);
+            }
+            cells.into_iter().map(cell_text).collect()
+        })
+        .collect();
+    put_titles_over_their_values(&mut grid);
+    let filled: Vec<usize> = grid
+        .iter()
+        .flatten()
+        .filter(|cell| !cell.is_empty())
+        .map(|cell| cell.split_whitespace().count())
+        .collect();
+    let columns = grid[0].len();
+    let mean_words = filled.iter().sum::<usize>() as f64 / filled.len().max(1) as f64;
+    let every_column_used = (0..columns).all(|col| grid.iter().any(|row| !row[col].is_empty()));
+    let complete_rows = grid
+        .iter()
+        .filter(|row| row.iter().filter(|cell| !cell.is_empty()).count() >= 2)
+        .count();
+    let rows_fill_columns = complete_rows as f64 >= grid.len() as f64 * MIN_COMPLETE_ROW_SHARE
+        && filled.len() as f64 >= (grid.len() * columns) as f64 * MIN_BAND_OCCUPANCY;
+    let blank_form = header_ruled_off
+        && grid.len() > MIN_ALIGNED_ROWS
+        && grid[0].iter().all(|cell| !cell.is_empty())
+        && grid[1..].iter().all(|row| {
+            row.iter().filter(|cell| !cell.is_empty()).count() == 1
+                && row[0].split_whitespace().count() <= MAX_FORM_LABEL_WORDS
+        });
+    (every_column_used
+        && (rows_fill_columns || blank_form)
+        && (columns > 2 || header_ruled_off)
+        && !lists_page_numbers(&grid)
+        && mean_words <= max_mean_words
+        && filled.iter().all(|&words| words <= MAX_BAND_CELL_WORDS))
+    .then(|| NativeTable {
+        bbox: Some(bbox),
+        cells: join_wrapped_rows(grid),
+        score: 1.0,
+        table_type,
+    })
+}
+
+pub(super) fn put_titles_over_their_values(grid: &mut [Vec<String>]) {
+    if grid[0].len() <= 2 || grid[0].iter().any(|cell| is_numeric_cell(cell)) {
+        return;
+    }
+    let mut col = 0;
+    while col + 1 < grid[0].len() {
+        let heads = |title: usize, values: usize| {
+            grid.iter().enumerate().all(|(row, cells)| {
+                cells[title].is_empty() == (row > 0) && cells[values].is_empty() == (row == 0)
+            })
+        };
+        if heads(col, col + 1) || heads(col + 1, col) {
+            for row in grid.iter_mut() {
+                let beside = row.remove(col + 1);
+                row[col].push_str(&beside);
+            }
+        }
+        col += 1;
+    }
+}
+
+pub(super) fn unbroken_runs<'p>(
+    row: &[&'p TextPiece<'p>],
+    size: f64,
+) -> Vec<Vec<&'p TextPiece<'p>>> {
+    let mut pieces = row.to_vec();
+    pieces.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+    let mut runs: Vec<Vec<&TextPiece>> = Vec::new();
+    let mut reach = f64::MIN;
+    for piece in pieces {
+        match runs.last_mut() {
+            Some(run) if piece.bbox.0 - reach < size * MIN_ALIGNED_GUTTER_EM => run.push(piece),
+            _ => runs.push(vec![piece]),
+        }
+        reach = reach.max(piece.bbox.2);
+    }
+    runs
+}
+
+pub(super) fn is_numbered_caption(row: &[&TextPiece], size: f64) -> bool {
+    let text = cell_text(row.to_vec());
+    let numbered = text
+        .split_whitespace()
+        .nth(1)
+        .is_some_and(|label| label.starts_with(|ch: char| ch.is_ascii_digit()));
+    numbered
+        && text.starts_with(char::is_uppercase)
+        && opens_a_caption(&text)
+        && cell_starts(row, size).len() == 1
+}
+
+pub(super) fn join_wrapped_rows(grid: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let labelled = grid
+        .iter()
+        .filter(|row| row.first().is_some_and(|cell| !cell.is_empty()))
+        .count();
+    if labelled * 2 <= grid.len() {
+        return grid;
+    }
+    let mut joined: Vec<Vec<String>> = Vec::with_capacity(grid.len());
+    for row in grid {
+        let wraps = joined.len() > 1
+            && joined.last().is_some_and(|above: &Vec<String>| {
+                row.first().is_some_and(String::is_empty)
+                    && filled(&row) > 0
+                    && 2 * filled(&row) <= filled(above)
+                    && row
+                        .iter()
+                        .zip(above)
+                        .all(|(cell, above)| cell.is_empty() || !above.is_empty())
+            });
+        match joined.last_mut() {
+            Some(above) if wraps => {
+                for (target, cell) in above.iter_mut().zip(row) {
+                    if cell.is_empty() {
+                        continue;
+                    }
+                    if !target.ends_with(['-', '\u{2010}']) {
+                        target.push(' ');
+                    }
+                    target.push_str(&cell);
+                }
+            }
+            _ => joined.push(row),
+        }
+    }
+    joined
+}
+
+pub(super) fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
+    pieces.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
+    let mut lines: Vec<Vec<&TextPiece>> = Vec::new();
+    for piece in pieces {
+        match lines.last_mut() {
+            Some(line) if same_line(line[0], piece) => line.push(piece),
+            _ => lines.push(vec![piece]),
+        }
+    }
+    join_script_lines(&mut lines);
+    let mut rows: Vec<Vec<&TextPiece>> = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let taken = match &lines[index..] {
+            [above, middle, below, ..] if centered_between(above, middle, below) => 3,
+            _ => 1,
+        };
+        rows.push(lines[index..index + taken].concat());
+        index += taken;
+    }
+    rows
+}
+
+pub(super) fn join_script_lines(lines: &mut Vec<Vec<&TextPiece>>) {
+    let mut index = 0;
+    while index < lines.len() {
+        let marks = &lines[index];
+        let host = [index.checked_sub(1), Some(index + 1)]
+            .into_iter()
+            .flatten()
+            .filter(|&host| host < lines.len() && marks.iter().any(|mark| is_visible(mark)))
+            .find(|&host| {
+                marks.iter().filter(|mark| is_visible(mark)).all(|mark| {
+                    lines[host]
+                        .iter()
+                        .any(|text| mark.size < text.size && script_of(mark, text))
+                })
+            });
+        match host {
+            Some(host) => {
+                let marks = std::mem::take(&mut lines[index]);
+                lines[host].extend(marks);
+                lines.remove(index);
+            }
+            None => index += 1,
+        }
+    }
+}
+
+pub(super) fn centered_between(
+    above: &[&TextPiece],
+    middle: &[&TextPiece],
+    below: &[&TextPiece],
+) -> bool {
+    let middle_of = |line: &[&TextPiece]| {
+        let (top, bottom) = row_extent(line);
+        (top + bottom) / 2.0
+    };
+    let height = middle
+        .iter()
+        .map(|piece| piece.bbox.3 - piece.bbox.1)
+        .fold(0.0, f64::max);
+    let midway = (middle_of(above) + middle_of(below)) / 2.0;
+    let size_of = |line: &[&TextPiece]| line.iter().map(|piece| piece.size).fold(0.0, f64::max);
+    let same_size = |line: &[&TextPiece]| {
+        (size_of(line) - size_of(middle)).abs() <= size_of(middle) * MAX_CELL_SIZE_DIFFERENCE
+    };
+    same_size(above)
+        && same_size(below)
+        && (middle_of(middle) - midway).abs() <= height * MAX_CENTRING_OFFSET
+        && interlocks(above, middle)
+        && interlocks(middle, below)
+        && shares_columns(above, below)
+        && !shares_columns(above, middle)
+        && !shares_columns(middle, below)
+}
+
+pub(super) fn shares_columns(a: &[&TextPiece], b: &[&TextPiece]) -> bool {
+    full_size(a).any(|first| {
+        full_size(b).any(|second| first.bbox.0 < second.bbox.2 && second.bbox.0 < first.bbox.2)
+    })
+}
+
+pub(super) fn full_size<'l>(
+    line: &'l [&'l TextPiece<'l>],
+) -> impl Iterator<Item = &'l TextPiece<'l>> {
+    let size = line.iter().map(|piece| piece.size).fold(0.0, f64::max);
+    line.iter()
+        .copied()
+        .filter(move |piece| piece.size >= size * SCRIPT_SIZE_SHARE)
+}
+
+pub(super) fn interlocks(above: &[&TextPiece], below: &[&TextPiece]) -> bool {
+    let bottom = above
+        .iter()
+        .map(|piece| piece.bbox.3)
+        .fold(f64::MIN, f64::max);
+    let top = below
+        .iter()
+        .map(|piece| piece.bbox.1)
+        .fold(f64::MAX, f64::min);
+    let height = below
+        .iter()
+        .map(|piece| piece.bbox.3 - piece.bbox.1)
+        .fold(0.0, f64::max);
+    bottom - top >= height * INTERLOCKED_LINE_SHARE
+}
+
+pub(super) fn is_visible(piece: &TextPiece) -> bool {
+    !piece.text.trim().is_empty()
+}
+
+pub(super) fn form_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
+    let (header, body) = rows.split_first()?;
+    let mut header: Vec<&TextPiece> = header
+        .iter()
+        .copied()
+        .filter(|piece| is_visible(piece))
+        .collect();
+    header.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+    let gutters: Vec<f64> = header
+        .windows(2)
+        .filter(|pair| pair[1].bbox.0 - pair[0].bbox.2 >= size * MIN_FORM_GUTTER_EM)
+        .map(|pair| (pair[0].bbox.2 + pair[1].bbox.0) / 2.0)
+        .collect();
+    let first = *gutters.first()?;
+    body.iter()
+        .flatten()
+        .all(|piece| piece.bbox.2 < first)
+        .then_some(gutters)
+}
+
+pub(super) fn body_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
+    let mut best = column_gutters(rows, size);
+    for header_rows in 1..=MAX_HEADER_ROWS.min(rows.len() - 1) {
+        let header = cell_text(rows[header_rows - 1].clone());
+        let body = &rows[header_rows..];
+        if header.split_whitespace().count() > MAX_SPANNING_HEADER_WORDS
+            || (best.is_some() && body.len() < MIN_ALIGNED_ROWS)
+        {
+            break;
+        }
+        if let Some(gutters) = column_gutters(body, size) {
+            if best.as_ref().is_none_or(|best| gutters.len() > best.len()) {
+                best = Some(gutters);
+            }
+        }
+    }
+    best
+}
+
+pub(super) fn column_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
+    let mut spans: Vec<(f64, f64)> = rows
+        .iter()
+        .flatten()
+        .filter(|piece| is_visible(piece))
+        .map(|piece| (piece.bbox.0, piece.bbox.2))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gutters = Vec::new();
+    let mut reach = spans.first()?.1;
+    for &(start, end) in &spans[1..] {
+        let gap = start - reach;
+        let wide = gap >= size * MIN_GUTTER_EM;
+        if wide || gap >= size * MIN_ALIGNED_GUTTER_EM && starts_a_column(rows, start) {
+            gutters.push((reach + start) / 2.0);
+        }
+        reach = reach.max(end);
+    }
+    (!gutters.is_empty()).then_some(gutters)
+}
+
+pub(super) fn starts_a_column(rows: &[Vec<&TextPiece>], left: f64) -> bool {
+    let first_pieces: Vec<&TextPiece> = rows
+        .iter()
+        .filter_map(|row| {
+            row.iter()
+                .copied()
+                .filter(|piece| is_visible(piece) && piece.bbox.0 >= left - SNAP)
+                .min_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0))
+        })
+        .filter(|piece| !piece.monospace)
+        .collect();
+    let figures: Vec<Bbox> = first_pieces
+        .iter()
+        .filter(|piece| is_numeric_cell(piece.text.trim()))
+        .map(|piece| piece.bbox)
+        .collect();
+    let fills_enough_rows = |aligned: usize| {
+        aligned >= MIN_ALIGNED_ROWS && aligned as f64 >= rows.len() as f64 * MIN_ALIGNED_ROW_SHARE
+    };
+    let starts_here = |start: f64| (start - left).abs() <= SNAP;
+    let figures_share = |edge: fn(Bbox) -> f64| {
+        let mut edges: Vec<f64> = figures.iter().copied().map(edge).collect();
+        edges.sort_by(f64::total_cmp);
+        let Some(&median) = edges.get(edges.len() / 2) else {
+            return false;
+        };
+        let aligned: Vec<&Bbox> = figures
+            .iter()
+            .filter(|&&figure| (edge(figure) - median).abs() <= SNAP)
+            .collect();
+        fills_enough_rows(aligned.len()) && aligned.iter().any(|figure| starts_here(figure.0))
+    };
+    let starting_here = first_pieces
+        .iter()
+        .filter(|piece| starts_here(piece.bbox.0))
+        .count();
+    fills_enough_rows(starting_here)
+        || figures_share(|bbox| bbox.2)
+        || figures_share(|bbox| center(bbox).0)
+}
+
+pub(super) fn text_size<'p>(pieces: impl Iterator<Item = &'p TextPiece<'p>>) -> Option<f64> {
+    weighted_median(pieces.map(|piece| (piece.size, piece.text.chars().count())))
+}
+
+pub(super) fn cell_text(mut pieces: Vec<&TextPiece>) -> String {
+    pieces.sort_by(|a, b| {
+        center(a.bbox)
+            .1
+            .total_cmp(&center(b.bbox).1)
+            .then(a.bbox.0.total_cmp(&b.bbox.0))
+    });
+    let mut lines: Vec<Vec<&TextPiece>> = Vec::new();
+    for piece in pieces {
+        match lines.last_mut() {
+            Some(line)
+                if same_line(line[0], piece)
+                    || line.iter().any(|other| script_of(other, piece)) =>
+            {
+                line.push(piece)
+            }
+            _ => lines.push(vec![piece]),
+        }
+    }
+    let mut text = String::new();
+    for mut line in lines {
+        line.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+        let word_gaps = WordGaps::new(
+            line[0].size,
+            line.windows(2).map(|pair| pair[1].bbox.0 - pair[0].bbox.2),
+        );
+        let mut previous: Option<&TextPiece> = None;
+        for piece in line {
+            let separate = match previous {
+                Some(previous) => {
+                    word_gaps.separates(piece.bbox.0 - previous.bbox.2, &text, piece.text)
+                }
+                None if text.ends_with(['-', '\u{2010}', '\u{AD}']) => {
+                    text.push('\n');
+                    false
+                }
+                None => !text.is_empty(),
+            };
+            if separate {
+                text.push(' ');
+            }
+            text.push_str(piece.text);
+            previous = Some(piece);
+        }
+    }
+    text.split('\n')
+        .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn same_line(a: &TextPiece, b: &TextPiece) -> bool {
+    let height = (a.bbox.3 - a.bbox.1).min(b.bbox.3 - b.bbox.1);
+    (center(a.bbox).1 - center(b.bbox).1).abs() <= height / 2.0
+}
+
+pub(super) fn script_of(a: &TextPiece, b: &TextPiece) -> bool {
+    let (small, large) = if a.size < b.size { (a, b) } else { (b, a) };
+    let gap = small.bbox.0 - large.bbox.2;
+    small.size <= large.size * SCRIPT_MAX_SIZE_RATIO
+        && small.bbox.1 < large.bbox.3
+        && small.bbox.3 > large.bbox.1
+        && (-SCRIPT_GAP_EM..=SCRIPT_GAP_EM).contains(&(gap / large.size))
+}
+
+pub(super) const SCRIPT_GAP_EM: f64 = 0.15;

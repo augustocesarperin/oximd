@@ -122,7 +122,7 @@ mod tests {
             "a 12\" pipe and a 3\" pipe",
             "call it \"main.rs\" and run it",
             "see \"Formal Inspections,\" and \"Other Kinds of",
-            "review is \"peer pressure.\" In addition to",
+            "read is \"the slow part.\" Apart from that",
             "only one \" quote here",
         ] {
             assert_eq!(tidy(text), text);

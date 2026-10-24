@@ -27,7 +27,7 @@ pub(super) fn apply_structured_pre_render_processors(
 }
 
 pub(super) fn structural_text_has_substantial_prose(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let words = normalized.split_whitespace().count();
     words >= 12
         && looks_like_sentence(normalized.as_str())
@@ -89,7 +89,7 @@ fn structured_page_has_dense_toc_signals(page: &StructuredPageRecord) -> bool {
     for block in page {
         let lines = block_lines(block);
         for line in &lines {
-            let normalized = normalize_spaces(line);
+            let normalized = squeeze_spaces(line);
             if normalized.is_empty() || structured_text_is_printed_page_label(&normalized) {
                 continue;
             }
@@ -119,11 +119,8 @@ fn rebuild_structured_toc_page(
     page: &StructuredPageRecord,
     page_count: usize,
 ) -> Option<StructuredPageRecord> {
-    let mut toc_heading: Option<String> = None;
-    let mut toc_entries: Vec<TocListEntry> = Vec::new();
+    let mut contents = ContentsReader::default();
     let mut passthrough_blocks: Vec<StructuredBlockRecord> = Vec::new();
-    let mut pending_heading: Option<String> = None;
-    let mut saw_toc_signal = false;
 
     for block in page {
         if block.semantic_role.as_deref() == Some("furniture") {
@@ -133,65 +130,11 @@ fn rebuild_structured_toc_page(
         let mut block_had_toc = false;
         let mut leftover_lines: Vec<String> = Vec::new();
         for line in &block.lines {
-            let normalized = normalize_spaces(line.text.as_str());
-            if normalized.is_empty() || structured_text_is_printed_page_label(&normalized) {
-                continue;
+            match contents.read_line(line.text.as_str()) {
+                ContentsLine::Skipped => {}
+                ContentsLine::Read => block_had_toc = true,
+                ContentsLine::Other(text) => leftover_lines.push(text),
             }
-
-            if is_explicit_contents_heading(&normalized) {
-                if toc_heading.is_none() {
-                    toc_heading = Some(normalized);
-                }
-                saw_toc_signal = true;
-                block_had_toc = true;
-                continue;
-            }
-
-            if is_standalone_toc_page_number(&normalized) {
-                if let Some(heading_text) = pending_heading.take() {
-                    toc_entries.push(TocListEntry {
-                        text: heading_text,
-                        page: Some(normalized),
-                    });
-                    saw_toc_signal = true;
-                    block_had_toc = true;
-                    continue;
-                }
-            }
-
-            if structured_text_is_front_matter_page_label(&normalized) {
-                continue;
-            }
-
-            if let Some((entry_text, entry_page)) = extract_toc_entry_parts(line.text.as_str()) {
-                if let Some(pending_text) = pending_heading.take() {
-                    toc_entries.push(TocListEntry {
-                        text: pending_text,
-                        page: None,
-                    });
-                }
-                toc_entries.push(TocListEntry {
-                    text: entry_text,
-                    page: Some(entry_page),
-                });
-                saw_toc_signal = true;
-                block_had_toc = true;
-                continue;
-            }
-
-            if looks_like_contents_line(&normalized) && !looks_like_sentence(&normalized) {
-                if let Some(pending_text) = pending_heading.replace(normalized.clone()) {
-                    toc_entries.push(TocListEntry {
-                        text: pending_text,
-                        page: None,
-                    });
-                }
-                saw_toc_signal = true;
-                block_had_toc = true;
-                continue;
-            }
-
-            leftover_lines.push(normalized);
         }
 
         if block_had_toc && !leftover_lines.is_empty() {
@@ -199,52 +142,112 @@ fn rebuild_structured_toc_page(
         }
         if !block_had_toc
             && !structured_block_is_front_matter_page_label(block)
-            && !structured_text_is_printed_page_label(
-                normalize_spaces(block.text.as_str()).as_str(),
-            )
+            && !structured_text_is_printed_page_label(squeeze_spaces(block.text.as_str()).as_str())
         {
             passthrough_blocks.push(block.clone());
         }
     }
 
-    if let Some(pending_text) = pending_heading.take() {
-        toc_entries.push(TocListEntry {
-            text: pending_text,
-            page: None,
-        });
-    }
-    toc_entries = repair_structured_toc_entries(toc_entries);
-
-    if !saw_toc_signal
+    contents.flush_pending_heading();
+    let toc_entries = repair_structured_toc_entries(contents.entries);
+    if !contents.saw_contents
         || toc_entries.len() < 3
-        || (toc_heading.is_none() && !page_numbers_read_as_contents(&toc_entries, page_count))
+        || (contents.heading.is_none() && !page_numbers_read_as_contents(&toc_entries, page_count))
     {
         return None;
     }
+    Some(contents_page(
+        contents.heading,
+        &toc_entries,
+        passthrough_blocks,
+    ))
+}
 
-    let mut normalized_page = Vec::new();
-    let mut next_index = 0usize;
+enum ContentsLine {
+    Skipped,
+    Read,
+    Other(String),
+}
 
-    if let Some(heading) = toc_heading {
-        normalized_page.push(build_structured_toc_heading_block(
-            next_index,
+#[derive(Default)]
+struct ContentsReader {
+    heading: Option<String>,
+    entries: Vec<TocListEntry>,
+    pending_heading: Option<String>,
+    saw_contents: bool,
+}
+
+impl ContentsReader {
+    fn read_line(&mut self, raw: &str) -> ContentsLine {
+        let normalized = squeeze_spaces(raw);
+        if normalized.is_empty() || structured_text_is_printed_page_label(&normalized) {
+            return ContentsLine::Skipped;
+        }
+        if is_explicit_contents_heading(&normalized) {
+            self.heading.get_or_insert(normalized);
+            return self.read();
+        }
+        if is_standalone_toc_page_number(&normalized) {
+            if let Some(text) = self.pending_heading.take() {
+                self.entries.push(TocListEntry {
+                    text,
+                    page: Some(normalized),
+                });
+                return self.read();
+            }
+        }
+        if structured_text_is_front_matter_page_label(&normalized) {
+            return ContentsLine::Skipped;
+        }
+        if let Some((text, page)) = extract_toc_entry_parts(raw) {
+            self.flush_pending_heading();
+            self.entries.push(TocListEntry {
+                text,
+                page: Some(page),
+            });
+            return self.read();
+        }
+        if looks_like_contents_line(&normalized) && !looks_like_sentence(&normalized) {
+            if let Some(text) = self.pending_heading.replace(normalized) {
+                self.entries.push(TocListEntry { text, page: None });
+            }
+            return self.read();
+        }
+        ContentsLine::Other(normalized)
+    }
+
+    fn read(&mut self) -> ContentsLine {
+        self.saw_contents = true;
+        ContentsLine::Read
+    }
+
+    fn flush_pending_heading(&mut self) {
+        if let Some(text) = self.pending_heading.take() {
+            self.entries.push(TocListEntry { text, page: None });
+        }
+    }
+}
+
+fn contents_page(
+    heading: Option<String>,
+    entries: &[TocListEntry],
+    rest: Vec<StructuredBlockRecord>,
+) -> StructuredPageRecord {
+    let mut page = Vec::new();
+    if let Some(heading) = heading {
+        page.push(build_structured_toc_heading_block(
+            page.len(),
             heading.as_str(),
         ));
-        next_index += 1;
     }
-
-    if !toc_entries.is_empty() {
-        normalized_page.push(build_structured_toc_list_block(next_index, &toc_entries));
-        next_index += 1;
+    if !entries.is_empty() {
+        page.push(build_structured_toc_list_block(page.len(), entries));
     }
-
-    for mut block in passthrough_blocks {
-        block.index = next_index;
-        next_index += 1;
-        normalized_page.push(block);
+    for mut block in rest {
+        block.index = page.len();
+        page.push(block);
     }
-
-    Some(normalized_page)
+    page
 }
 
 fn page_numbers_read_as_contents(entries: &[TocListEntry], page_count: usize) -> bool {
@@ -325,9 +328,9 @@ fn build_structured_toc_list_block(
 }
 
 pub(super) fn render_toc_list_entry(entry: &TocListEntry) -> String {
-    let text = normalize_spaces(entry.text.as_str());
+    let text = squeeze_spaces(entry.text.as_str());
     if let Some(page) = entry.page.as_deref() {
-        format!("- {} ... {}", text, normalize_spaces(page))
+        format!("- {} ... {}", text, squeeze_spaces(page))
     } else {
         format!("- {}", text)
     }
@@ -338,7 +341,7 @@ pub(super) fn repair_structured_toc_entries(entries: Vec<TocListEntry>) -> Vec<T
     let mut index = 0usize;
     while index < entries.len() {
         let entry = &entries[index];
-        let text = normalize_spaces(entry.text.as_str());
+        let text = squeeze_spaces(entry.text.as_str());
 
         if text.eq_ignore_ascii_case("part") {
             if let Some(next) = entries.get(index + 1) {
@@ -378,7 +381,7 @@ pub(super) fn repair_structured_toc_entries(entries: Vec<TocListEntry>) -> Vec<T
 
 fn skip_toc_decorative_part_fragments(entries: &[TocListEntry], mut index: usize) -> usize {
     while let Some(entry) = entries.get(index) {
-        let text = normalize_spaces(entry.text.as_str());
+        let text = squeeze_spaces(entry.text.as_str());
         if text.eq_ignore_ascii_case("part")
             || parse_toc_part_number_fragment(text.as_str()).is_some()
             || looks_numbered_toc_chapter_entry(text.as_str())
@@ -392,7 +395,7 @@ fn skip_toc_decorative_part_fragments(entries: &[TocListEntry], mut index: usize
 }
 
 fn parse_toc_part_number_fragment(text: &str) -> Option<String> {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let (number, suffix) = normalized.split_once(':')?;
     let number = number.trim();
     if number.is_empty()
@@ -415,7 +418,7 @@ fn parse_toc_part_number_fragment(text: &str) -> Option<String> {
 }
 
 fn looks_numbered_toc_chapter_entry(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let mut parts = normalized.split_whitespace();
     let Some(first) = parts.next() else {
         return false;
@@ -429,7 +432,7 @@ fn looks_numbered_toc_chapter_entry(text: &str) -> bool {
 }
 
 fn looks_decorative_toc_part_fragment(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty()
         || normalized.chars().any(|ch| ch.is_ascii_digit())
         || looks_like_sentence(normalized.as_str())
@@ -448,7 +451,7 @@ fn looks_decorative_toc_part_fragment(text: &str) -> bool {
 }
 
 fn structured_text_is_front_matter_page_label(text: &str) -> bool {
-    let compact: String = normalize_spaces(text)
+    let compact: String = squeeze_spaces(text)
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect();
@@ -460,7 +463,7 @@ fn structured_text_is_front_matter_page_label(text: &str) -> bool {
 }
 
 pub(super) fn structured_text_is_printed_page_label(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let lower = normalized.to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix("page ") else {
         return false;
@@ -474,7 +477,7 @@ pub(super) fn structured_text_is_printed_page_label(text: &str) -> bool {
 }
 
 fn is_standalone_toc_page_number(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     let compact: String = normalized
         .chars()
         .filter(|ch| !ch.is_whitespace())
@@ -509,7 +512,7 @@ fn extract_toc_entry_parts(text: &str) -> Option<(String, String)> {
     }
 
     let title = before_page.trim_end_matches(is_leader_char).trim();
-    (!title.is_empty()).then(|| (normalize_spaces(title), normalize_spaces(page)))
+    (!title.is_empty()).then(|| (squeeze_spaces(title), squeeze_spaces(page)))
 }
 
 const MAX_PAGE_NUMBER_DIGITS: usize = 4;
@@ -538,13 +541,13 @@ pub(super) fn structured_block_is_toc_heading(block: &StructuredBlockRecord) -> 
     if block.table_grid.is_some() {
         return false;
     }
-    let text = normalize_spaces(block.text.as_str());
+    let text = squeeze_spaces(block.text.as_str());
     if is_explicit_contents_heading(text.as_str()) {
         return true;
     }
     block_lines(block)
         .first()
-        .map(|line| is_explicit_contents_heading(normalize_spaces(line).as_str()))
+        .map(|line| is_explicit_contents_heading(squeeze_spaces(line).as_str()))
         .unwrap_or(false)
 }
 
@@ -566,7 +569,7 @@ pub(super) fn structured_block_toc_entry_score(block: &StructuredBlockRecord) ->
         return 0;
     }
     if lines.len() == 1 {
-        let text = normalize_spaces(lines[0].as_str());
+        let text = squeeze_spaces(lines[0].as_str());
         if structured_block_is_front_matter_page_label(block)
             || is_explicit_contents_heading(text.as_str())
         {
@@ -587,7 +590,7 @@ pub(super) fn structured_block_toc_entry_score(block: &StructuredBlockRecord) ->
 }
 
 pub(super) fn structured_block_is_front_matter_page_label(block: &StructuredBlockRecord) -> bool {
-    let text = normalize_spaces(block.text.as_str());
+    let text = squeeze_spaces(block.text.as_str());
     if text.is_empty() || text.chars().count() > 12 {
         return false;
     }

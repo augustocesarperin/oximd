@@ -33,7 +33,7 @@ fn count_dot_leader_runs(text: &str) -> usize {
 }
 
 pub(in crate::pipeline) fn looks_dense_toc_line(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
         return false;
     }
@@ -70,7 +70,7 @@ pub(in crate::pipeline) fn looks_dense_toc_line(text: &str) -> bool {
 }
 
 pub(in crate::pipeline) fn looks_like_contents_line(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
         return false;
     }
@@ -106,7 +106,7 @@ pub(in crate::pipeline) fn looks_fused_toc_block(block: &StructuredBlockRecord) 
         return false;
     }
 
-    let first = normalize_spaces(&lines[0]);
+    let first = squeeze_spaces(&lines[0]);
     if !is_explicit_contents_heading(&first) {
         return false;
     }
@@ -122,7 +122,7 @@ pub(in crate::pipeline) fn looks_fused_toc_block(block: &StructuredBlockRecord) 
         .count();
     let short_lines = tail
         .iter()
-        .filter(|line| normalize_spaces(line).chars().count() <= 90)
+        .filter(|line| squeeze_spaces(line).chars().count() <= 90)
         .count();
 
     contents_lines >= 3
@@ -176,7 +176,7 @@ fn is_probable_front_matter_page(
     let mut sentence_blocks = 0usize;
     let mut front_heading = false;
     for (block, semantics) in page.iter().zip(semantics.iter()) {
-        let text = normalize_spaces(block.text.as_str());
+        let text = squeeze_spaces(block.text.as_str());
         if text.is_empty() {
             continue;
         }
@@ -263,13 +263,7 @@ fn mark_notes_at_the_foot_of_the_page(
             && is_small(block)
             && (opens_a_note || after_a_note)
         {
-            *semantics = BlockSemantics {
-                kind: BlockKind::Footnote,
-                heading_level: None,
-                heading_text: None,
-                heading_line_count: 0,
-                heading_source: None,
-            };
+            *semantics = BlockSemantics::of_kind(BlockKind::Footnote);
         }
         after_a_note = semantics.kind == BlockKind::Footnote;
     }

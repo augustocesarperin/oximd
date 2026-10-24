@@ -1,5 +1,5 @@
 use super::*;
-use oximd_core::{Division, opening_division, opens_a_caption};
+use oximd_core::{Division, opening_division, opens_a_caption, weighted_median};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pipeline) struct HeadingStyleSignature {
@@ -202,7 +202,7 @@ pub(super) fn should_suppress_heading_candidate(
     explicit_heading_level: Option<usize>,
     early_page: Option<usize>,
 ) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
         return true;
     }
@@ -242,7 +242,7 @@ pub(in crate::pipeline) fn looks_like_prose_heading(
     avg_line_size: f64,
     page_body_size: f64,
 ) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
         return false;
     }
@@ -297,7 +297,7 @@ pub(super) fn heading_source_for_explicit(
 }
 
 pub(super) fn explicit_heading_level_hint(text: &str) -> Option<usize> {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 120 {
         return None;
     }
@@ -315,7 +315,7 @@ pub(super) fn explicit_heading_level_hint(text: &str) -> Option<usize> {
 }
 
 pub(in crate::pipeline) fn looks_like_chapter_prose_reference(text: &str) -> bool {
-    let normalized = normalize_spaces(text);
+    let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
         return false;
     }
@@ -382,7 +382,7 @@ pub(super) fn heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidat
     let mut total_words = 0usize;
 
     for raw_line in raw_lines {
-        let line = normalize_spaces(raw_line);
+        let line = squeeze_spaces(raw_line);
         if line.is_empty() {
             continue;
         }
@@ -415,7 +415,7 @@ pub(super) fn heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidat
 fn leading_heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
     let normalized_lines: Vec<String> = raw_lines
         .iter()
-        .map(|line| normalize_spaces(line))
+        .map(|line| squeeze_spaces(line))
         .filter(|line| !line.is_empty())
         .collect();
     if normalized_lines.len() < 2 {
@@ -459,7 +459,7 @@ fn leading_heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> 
 fn numbered_title_over_wrapped_prose(raw_lines: &[String]) -> Option<HeadingCandidate> {
     let mut lines = raw_lines
         .iter()
-        .map(|line| normalize_spaces(line))
+        .map(|line| squeeze_spaces(line))
         .filter(|line| !line.is_empty());
     let title = lines.next()?;
     let opening = lines.next()?;
@@ -483,7 +483,7 @@ fn tail_looks_like_paragraph_after_heading(
     let tail_lines: Vec<String> = raw_lines
         .iter()
         .skip(heading_line_count)
-        .map(|line| normalize_spaces(line))
+        .map(|line| squeeze_spaces(line))
         .filter(|line| !line.is_empty())
         .collect();
     if tail_lines.is_empty() {
@@ -503,7 +503,7 @@ fn tail_looks_like_paragraph_after_heading(
         return true;
     }
 
-    let merged_tail = normalize_spaces(
+    let merged_tail = squeeze_spaces(
         &tail_lines
             .iter()
             .take(3)
@@ -942,7 +942,7 @@ fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
     let [line] = block.raw_lines.as_slice() else {
         return None;
     };
-    let line = normalize_spaces(line);
+    let line = squeeze_spaces(line);
     let plain_title = !line.ends_with(['?', '!'])
         && !line.contains('|')
         && line.split_whitespace().count() <= 14
@@ -1017,11 +1017,7 @@ pub(in crate::pipeline) fn demote_callout_labels(
                 continue;
             }
             if column.sets_beside(block) {
-                labels.push((
-                    page_index,
-                    index,
-                    Some(normalize_spaces(text).to_lowercase()),
-                ));
+                labels.push((page_index, index, Some(squeeze_spaces(text).to_lowercase())));
             } else if largest_size(block) < largest_heading
                 && column.titles_a_box(page, semantics, index)
             {
@@ -1185,7 +1181,7 @@ pub(in crate::pipeline) fn title_a_document_without_headings(
                 body_size.is_some_and(|body_size| largest < body_size * SMALLER_THAN_BODY);
             let larger_than_body =
                 body_size.is_some_and(|body_size| largest >= body_size * FALLBACK_LARGER_THAN_BODY);
-            let title = normalize_spaces(&block.text);
+            let title = squeeze_spaces(&block.text);
             if smaller_than_body
                 || !spans_run_contiguously(block)
                 || !fallback_title(&title, &words_after(index), larger_than_body)
@@ -1297,7 +1293,7 @@ fn page_edges(page: &[StructuredBlockRecord]) -> Option<(f64, f64, f64)> {
         .iter()
         .map(|bbox| bbox.3)
         .fold(f64::NEG_INFINITY, f64::max);
-    let mut sizes: Vec<(f64, usize)> = page
+    let sizes: Vec<(f64, usize)> = page
         .iter()
         .flat_map(|block| block.lines.iter().flat_map(|line| &line.spans))
         .map(|span| (span.size, span.text.chars().count()))
@@ -1306,16 +1302,7 @@ fn page_edges(page: &[StructuredBlockRecord]) -> Option<(f64, f64, f64)> {
     if boxes.is_empty() || sizes.is_empty() || bottom <= top {
         return None;
     }
-    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let half = sizes.iter().map(|&(_, chars)| chars).sum::<usize>() / 2;
-    let mut seen = 0;
-    let body_size = sizes
-        .iter()
-        .find(|&&(_, chars)| {
-            seen += chars;
-            seen > half
-        })
-        .map(|&(size, _)| size)?;
+    let body_size = weighted_median(sizes)?;
     let band = (bottom - top) * EDGE_BAND_SHARE;
     Some((top + band, bottom - band, body_size))
 }

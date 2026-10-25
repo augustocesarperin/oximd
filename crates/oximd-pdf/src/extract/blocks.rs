@@ -145,7 +145,12 @@ impl BlockBuilder<'_> {
             }
             _ => false,
         };
-        if element_changed || opens_item || after_epigraph {
+        let opens_with_a_label = label_end(line_spans).is_some()
+            && !self
+                .lines
+                .last()
+                .is_some_and(|line| ends_in_an_open_bold_run(&line.record));
+        if element_changed || opens_item || after_epigraph || opens_with_a_label {
             self.flush();
         }
         let Some(prev) = self.prev_y else {
@@ -156,13 +161,15 @@ impl BlockBuilder<'_> {
             .lines
             .last()
             .is_some_and(|line| continues_run_in(&line.record, line_spans));
-        let style_changed = self.prev_style.is_some_and(|previous| {
-            let both_code = previous.monospace && style.monospace;
-            (previous.size - style.size).abs() > previous.size.min(style.size) * 0.15
-                || (previous.bold != style.bold && !both_code && !run_in_continues)
-                || previous.monospace != style.monospace
-                || previous.small_caps != style.small_caps
-        });
+        let wraps = wraps_in_plain_text(&self.lines, line_spans);
+        let style_changed = !wraps
+            && self.prev_style.is_some_and(|previous| {
+                let both_code = previous.monospace && style.monospace;
+                sizes_differ(previous.size, style.size)
+                    || (previous.bold != style.bold && !both_code && !run_in_continues)
+                    || previous.monospace != style.monospace
+                    || previous.small_caps != style.small_caps
+            });
         let paragraph_gap = !style.monospace
             && self
                 .prose_pitch_em
@@ -356,9 +363,6 @@ pub(super) fn continues_run_in(
     previous: &oximd_core::StructuredLineRecord,
     line: &[&TextSpanOut],
 ) -> bool {
-    let visible = |text: &str| !text.trim().is_empty();
-    let tail = previous.spans.iter().rev().find(|span| visible(&span.text));
-    let head = line.iter().find(|span| visible(&span.text));
     let opens_with_a_word = |text: &str| {
         text.split_whitespace().next().is_some_and(|word| {
             word.starts_with(char::is_lowercase)
@@ -366,19 +370,130 @@ pub(super) fn continues_run_in(
                 && !word.ends_with(['.', ')', ':'])
         })
     };
-    match (tail, head) {
-        (Some(tail), Some(head)) => {
-            tail.bold
-                && head.bold
-                && !ends_sentence(&previous.text)
-                && previous.text.split_whitespace().count() >= RUN_IN_MIN_WORDS
-                && opens_with_a_word(&head.text)
-        }
-        _ => false,
-    }
+    let head = line.iter().find(|span| !span.text.trim().is_empty());
+    ends_in_an_open_bold_run(previous)
+        && head.is_some_and(|head| head.bold && opens_with_a_word(&head.text))
+}
+
+fn ends_in_an_open_bold_run(line: &oximd_core::StructuredLineRecord) -> bool {
+    line.spans
+        .iter()
+        .rev()
+        .find(|span| !span.text.trim().is_empty())
+        .is_some_and(|tail| tail.bold)
+        && !ends_sentence(&line.text)
+        && line.text.split_whitespace().count() >= RUN_IN_MIN_WORDS
+}
+
+fn label_end(spans: &[&TextSpanOut]) -> Option<usize> {
+    let opening = spans
+        .iter()
+        .position(|span| span.text.chars().any(char::is_alphabetic))?;
+    let end = opening
+        + spans[opening..]
+            .iter()
+            .take_while(|span| span.bold || visible_chars(span) == 0)
+            .count();
+    let closes_a_label = spans[opening..end]
+        .iter()
+        .rev()
+        .find(|span| visible_chars(span) > 0)
+        .is_some_and(|span| span.text.trim_end().ends_with(['.', ':']));
+    let text_follows = spans[end..].iter().any(|span| visible_chars(span) > 0);
+    (closes_a_label && text_follows).then_some(end)
 }
 
 pub(super) const RUN_IN_MIN_WORDS: usize = 4;
+
+fn wraps_in_plain_text(above: &[BuiltLine], line: &[&TextSpanOut]) -> bool {
+    let visible = |text: &str| !text.trim().is_empty();
+    let letters = |text: &str| text.chars().filter(|ch| ch.is_alphabetic()).count();
+    let Some(previous) = above.last() else {
+        return false;
+    };
+    let spans = &previous.record.spans;
+    let tail = spans.iter().rev().find(|span| visible(&span.text));
+    let head = line.iter().find(|span| visible(&span.text));
+    let last = line.iter().rev().find(|span| visible(&span.text));
+    let (Some(tail), Some(head), Some(last)) = (tail, head, last) else {
+        return false;
+    };
+    let plain_above: usize = spans
+        .iter()
+        .filter(|span| !span.bold && !span.is_monospace)
+        .map(|span| letters(&span.text))
+        .sum();
+    let plain_here: usize = line
+        .iter()
+        .filter(|span| !span.bold && !span.monospace)
+        .map(|span| letters(&span.text))
+        .sum();
+    let size_above = spans
+        .iter()
+        .rev()
+        .find(|span| visible(&span.text) && !span.bold && !span.is_monospace)
+        .map(|span| span.size);
+    let size_here = line
+        .iter()
+        .find(|span| visible(&span.text) && !span.bold && !span.monospace)
+        .map(|span| span.size);
+    let same_size = size_above
+        .zip(size_here)
+        .is_none_or(|(above, here)| !sizes_differ(above, here));
+    let set_above_in = |size: f64| {
+        spans
+            .iter()
+            .any(|span| visible(&span.text) && !sizes_differ(span.size, size))
+    };
+    let goes_on_in_smaller_type = size_above
+        .zip(size_here)
+        .is_some_and(|(size_above, here)| here < size_above && !set_above_in(here))
+        && above.len() >= 2
+        && head.text.trim_start().starts_with(char::is_lowercase);
+    let closes_in_plain_text =
+        !last.bold && !last.monospace && last.text.trim_end().ends_with(['.', ',', ':', ';', ')']);
+    let column_right = above
+        .iter()
+        .map(|line| line.bbox.2)
+        .chain(line.iter().map(|span| span_end(span)))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let no_room_for_the_next_word =
+        previous.bbox.2 + head.size * WORD_GAP_EM + first_word_width(line) >= column_right;
+    plain_above >= PLAIN_TEXT_MIN_LETTERS
+        && (plain_here >= PLAIN_TEXT_MIN_LETTERS || closes_in_plain_text)
+        && (same_size || goes_on_in_smaller_type)
+        && (tail.bold || !head.bold)
+        && no_room_for_the_next_word
+        && !ends_sentence(&previous.record.text)
+}
+
+fn first_word_width(line: &[&TextSpanOut]) -> f64 {
+    let mut word: Option<(f64, f64)> = None;
+    for span in line.iter().skip_while(|span| span.text.trim().is_empty()) {
+        if word.is_some_and(|(_, end)| span.x - end >= span.size * WORD_GAP_EM) {
+            break;
+        }
+        let (start, _) = *word.get_or_insert((span.x, span.x));
+        let text = span.text.trim_end();
+        let written = text
+            .trim_start()
+            .chars()
+            .take_while(|ch| !ch.is_whitespace());
+        let share = written.count() as f64 / text.trim_start().chars().count().max(1) as f64;
+        word = Some((start, span.x + (span_end(span) - span.x) * share));
+        if share < 1.0 || span.text.ends_with(char::is_whitespace) {
+            break;
+        }
+    }
+    word.map_or(0.0, |(start, end)| end - start)
+}
+
+const PLAIN_TEXT_MIN_LETTERS: usize = 2;
+const SIZE_CHANGE_SHARE: f64 = 0.15;
+
+fn sizes_differ(a: f64, b: f64) -> bool {
+    (a - b).abs() > a.min(b) * SIZE_CHANGE_SHARE
+}
 
 fn closes_an_epigraph(quote: &BuiltLine, attribution: &BuiltLine, next_left: f64) -> bool {
     let opens_with_a_name = attribution
@@ -410,7 +525,7 @@ pub(super) const MARGIN_TOLERANCE_EM: f64 = 0.3;
 pub(super) const PARAGRAPH_END_SHORT_EM: f64 = 1.0;
 
 pub(super) fn paragraph_starts(lines: &[BuiltLine]) -> Vec<usize> {
-    if lines.len() < 2 || lines.iter().any(|line| line.monospace) {
+    if lines.len() < 2 || lines.iter().all(|line| line.monospace) {
         return Vec::new();
     }
     let left = lines
@@ -510,6 +625,8 @@ impl WordGaps {
     }
 }
 
+const SAME_SIZE_TOLERANCE: f64 = 0.05;
+
 #[derive(Clone, Copy)]
 pub(super) struct LineStyle {
     pub(super) size: f64,
@@ -519,7 +636,21 @@ pub(super) struct LineStyle {
 }
 
 pub(super) fn dominant_line_style(spans: &[&TextSpanOut]) -> LineStyle {
-    let Some(main) = spans.iter().copied().max_by_key(|span| visible_chars(span)) else {
+    let text = label_end(spans).map_or(spans, |end| &spans[end..]);
+    let mut styles: Vec<(&TextSpanOut, usize)> = Vec::new();
+    for &span in text {
+        let letters = visible_chars(span);
+        let same_style = |(first, _): &&mut (&TextSpanOut, usize)| {
+            first.bold == span.bold
+                && first.monospace == span.monospace
+                && (first.size - span.size).abs() <= span.size * SAME_SIZE_TOLERANCE
+        };
+        match styles.iter_mut().find(same_style) {
+            Some((_, total)) => *total += letters,
+            None => styles.push((span, letters)),
+        }
+    }
+    let Some((main, _)) = styles.into_iter().max_by_key(|&(_, letters)| letters) else {
         return LineStyle {
             size: 12.0,
             bold: false,

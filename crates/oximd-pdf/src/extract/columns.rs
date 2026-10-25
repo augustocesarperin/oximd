@@ -361,14 +361,26 @@ pub(super) fn sets_notes_in_a_margin(
         return false;
     };
     let note_size = dominant_size(notes);
+    let beside_a_listing = mostly_monospace(text) && !mostly_monospace(notes);
     let right_starts: Vec<f64> = right_lines.iter().map(|spans| spans[0].x).collect();
     width > 0.0
         && text.len() >= COLUMN_MIN_SPLIT_LINES
         && note_size > 0.0
-        && note_size <= dominant_size(text) * MARGIN_MAX_SIZE_RATIO
+        && (beside_a_listing || note_size <= dominant_size(text) * MARGIN_MAX_SIZE_RATIO)
         && largest_aligned_group(&right_starts, size * COLUMN_MARGIN_TOLERANCE_EM)
             >= COLUMN_MIN_SPLIT_LINES
         && reads_as_running_text(notes, notes_right, note_size)
+}
+
+fn mostly_monospace(lines: &[&[&TextSpanOut]]) -> bool {
+    let (code, all) = lines
+        .iter()
+        .flat_map(|spans| spans.iter())
+        .map(|span| (span.monospace, visible_chars(span)))
+        .fold((0, 0), |(code, all), (monospace, chars)| {
+            (code + if monospace { chars } else { 0 }, all + chars)
+        });
+    code * 2 > all
 }
 
 pub(super) fn dominant_size(lines: &[&[&TextSpanOut]]) -> f64 {

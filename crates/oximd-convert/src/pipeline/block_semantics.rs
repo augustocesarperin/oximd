@@ -876,6 +876,117 @@ mod tests {
         assert_eq!(split[0].raw_lines, block.raw_lines);
     }
 
+    fn lines_of_fonts(lines: &[&[(&str, bool)]]) -> StructuredBlockRecord {
+        let records: Vec<StructuredLineRecord> = lines
+            .iter()
+            .map(|parts| StructuredLineRecord {
+                text: parts.iter().map(|(text, _)| *text).collect(),
+                spans: parts
+                    .iter()
+                    .map(|(text, monospace)| StructuredSpanRecord {
+                        text: text.to_string(),
+                        size: 10.0,
+                        is_monospace: *monospace,
+                        bbox: Some((72.0, 100.0, 300.0, 110.0)),
+                        ..StructuredSpanRecord::default()
+                    })
+                    .collect(),
+                ..StructuredLineRecord::default()
+            })
+            .collect();
+        StructuredBlockRecord {
+            text: records
+                .iter()
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            raw_lines: records.iter().map(|line| line.text.clone()).collect(),
+            line_sizes: vec![10.0; records.len()],
+            lines: records,
+            bbox: Some((72.0, 100.0, 300.0, 200.0)),
+            ..StructuredBlockRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_line_that_opens_with_code_and_goes_on_in_words_stays_in_its_paragraph() {
+        let block = lines_of_fonts(&[
+            &[
+                ("and this is what ", false),
+                ("as_ref()", true),
+                (" and ", false),
+                ("as_mut()", true),
+                (" do for us. For", false),
+            ],
+            &[
+                ("value.as_ref().ok()", true),
+                (", which only borrows ", false),
+                ("value", true),
+                (",", false),
+            ],
+            &[
+                ("returning a borrowed ", false),
+                ("Option", true),
+                (" rather than an owned one.", false),
+            ],
+        ]);
+        assert_eq!(split_mixed_code_prose_block(&block, true).len(), 1);
+    }
+
+    #[test]
+    fn a_listing_line_with_a_comment_in_the_text_font_stays_code() {
+        let block = lines_of_fonts(&[
+            &[("We add each amount to the total:", false)],
+            &[("for item in items {", true)],
+            &[
+                ("    total = total + item.amount;", true),
+                (" // add it in", false),
+            ],
+            &[("}", true)],
+        ]);
+        let split = split_mixed_code_prose_block(&block, true);
+        assert_eq!(split.len(), 2, "{split:?}");
+        assert!(
+            split[1]
+                .raw_lines
+                .iter()
+                .any(|line| line.contains("// add it in"))
+        );
+    }
+
+    #[test]
+    fn a_prototype_whose_parameter_names_are_in_the_text_font_stays_code() {
+        let block = lines_of_fonts(&[
+            &[("#include <unistd.h>", true)],
+            &[
+                ("int dup3(int ", true),
+                ("oldfd", false),
+                (", int ", true),
+                ("ne", false),
+                ("wf", false),
+                ("d", false),
+                (", int", true),
+                (" ", true),
+                ("fla", false),
+                ("gs", false),
+                (");", true),
+            ],
+            &[(
+                "Returns the new descriptor on success, or -1 on error",
+                false,
+            )],
+        ]);
+        let split = split_mixed_code_prose_block(&block, true);
+        assert!(
+            split[0]
+                .raw_lines
+                .iter()
+                .any(|line| line.starts_with("int dup3")),
+            "{split:?}"
+        );
+        assert_eq!(split[0].semantic_role.as_deref(), Some("code"), "{split:?}");
+    }
+
     #[test]
     fn a_plain_word_line_in_the_listing_font_stays_with_the_listing() {
         let block = listing(&["static void", "reset(int *n)", "{", "    *n = 0;", "}"]);

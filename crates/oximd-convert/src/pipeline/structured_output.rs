@@ -8,7 +8,7 @@ use oximd_core::{
     body_size_at, compute_readiness_score, weighted_median,
 };
 use oximd_document::ExportedImage;
-use oximd_markdown::render_structured_payload_markdown;
+use oximd_markdown::{Vocabulary, render_structured_payload_markdown};
 use oximd_structured::build_document_profile_from_structured_records;
 use rayon::prelude::*;
 
@@ -775,6 +775,7 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
             Some(&[x0, y0, x1, y1]) => Some((x0, y0, x1, y1)),
             _ => None,
         },
+        type_sizes: type_sizes(block.lines.iter().map(placed_spans)),
         lines,
     }
 }
@@ -874,6 +875,7 @@ fn render_page_blocks(
             figure_text: image_ocr::is_figure_text(block),
             source: Some(item_index),
             bbox: block.bbox,
+            type_sizes: type_sizes(block.lines.iter().map(placed_record_spans)),
             lines: render_structured_payload_markdown(
                 plan_item.kind,
                 plan_item.heading_level,
@@ -999,7 +1001,60 @@ struct RenderedBlock {
     figure_text: bool,
     source: Option<usize>,
     bbox: Option<Bbox>,
+    type_sizes: Option<(f64, f64)>,
     lines: Vec<String>,
+}
+
+const NOTE_MAX_SIZE_RATIO: f64 = 0.85;
+const RUN_OF_TEXT_MIN_LETTERS: usize = 25;
+const SAME_SIZE_TOLERANCE: f64 = 0.05;
+const COMMON_SIZE_MIN_SHARE: f64 = 0.3;
+
+fn type_sizes<'a, L>(lines: impl IntoIterator<Item = L>) -> Option<(f64, f64)>
+where
+    L: Iterator<Item = (f64, &'a str)>,
+{
+    let mut runs: Vec<(f64, usize)> = Vec::new();
+    for (size, text) in lines.into_iter().flatten() {
+        let letters = text.chars().filter(|ch| ch.is_alphabetic()).count();
+        match runs.last_mut() {
+            Some((run, count)) if (*run - size).abs() <= SAME_SIZE_TOLERANCE => *count += letters,
+            _ => runs.push((size, letters)),
+        }
+    }
+    let of_runs = |min_letters: usize| {
+        runs.iter()
+            .filter(move |&&(_, letters)| letters >= min_letters)
+            .map(|&(size, _)| size)
+    };
+    let largest = of_runs(2).reduce(f64::max)?;
+    let smallest = of_runs(RUN_OF_TEXT_MIN_LETTERS).reduce(f64::min);
+    Some((smallest.unwrap_or(largest), largest))
+}
+
+fn placed_spans(line: &StructuredLineOut) -> impl Iterator<Item = (f64, &str)> {
+    let spans = line.spans.iter().filter(|span| span.bbox.is_some());
+    spans.map(|span| (span.size, span.text.as_str()))
+}
+
+fn placed_record_spans(line: &StructuredLineRecord) -> impl Iterator<Item = (f64, &str)> {
+    let spans = line.spans.iter().filter(|span| span.bbox.is_some());
+    spans.map(|span| (span.size, span.text.as_str()))
+}
+
+fn has_a_common_size(pages: &[Vec<RenderedBlock>]) -> bool {
+    let mut letters_by_size: HashMap<i64, usize> = HashMap::new();
+    for block in pages.iter().flatten() {
+        if let Some((_, size)) = block.type_sizes {
+            let letters: usize = block.lines.iter().map(|line| line.chars().count()).sum();
+            *letters_by_size
+                .entry((size / (2.0 * SAME_SIZE_TOLERANCE)).round() as i64)
+                .or_default() += letters;
+        }
+    }
+    let all: usize = letters_by_size.values().sum();
+    let commonest = letters_by_size.values().max().copied().unwrap_or_default();
+    commonest as f64 >= all as f64 * COMMON_SIZE_MIN_SHARE
 }
 
 impl RenderedBlock {
@@ -1009,6 +1064,7 @@ impl RenderedBlock {
             figure_text: false,
             source: None,
             bbox: Some(image.bbox),
+            type_sizes: None,
             lines: vec![format!("![]({})", image.path), String::new()],
         }
     }
@@ -1023,6 +1079,15 @@ impl RenderedBlock {
             (self.bbox, other.bbox),
             (Some((x0, _, x1, _)), Some((left, _, right, _))) if x1 <= left || x0 >= right
         )
+    }
+
+    fn is_a_note_to(&self, text: &Self) -> bool {
+        let mut words = self.lines.iter().flat_map(|line| line.split_whitespace());
+        words.nth(1).is_some()
+            && matches!(
+                (self.type_sizes, text.type_sizes),
+                (Some((_, note)), Some((text, _))) if note < text * NOTE_MAX_SIZE_RATIO
+            )
     }
 
     fn holds_prose(&self) -> bool {
@@ -1064,7 +1129,7 @@ impl RenderedBlock {
             .filter(|&index| !self.lines[index].starts_with("```"))
     }
 
-    fn join_own_lines(&mut self, vocabulary: &HashSet<String>) {
+    fn join_own_lines(&mut self, vocabulary: &Vocabulary) {
         if !self.holds_prose() || self.lines.iter().any(|line| line.starts_with("```")) {
             return;
         }
@@ -1085,7 +1150,7 @@ impl RenderedBlock {
         self.lines = joined;
     }
 
-    fn take_continuation(&mut self, tail: &str, vocabulary: &HashSet<String>) -> bool {
+    fn take_continuation(&mut self, tail: &str, vocabulary: &Vocabulary) -> bool {
         self.holds_prose()
             && self
                 .lines
@@ -1096,9 +1161,12 @@ impl RenderedBlock {
     }
 }
 
-fn append_continuation(line: &mut String, tail: &str, vocabulary: &HashSet<String>) -> bool {
+fn append_continuation(line: &mut String, tail: &str, vocabulary: &Vocabulary) -> bool {
     let (earlier, last) = line.rsplit_once('\n').unwrap_or(("", line.as_str()));
-    let (marker, body) = split_step_number(last);
+    let (marker, body) = split_item_marker(last);
+    if is_short_item(marker, body) {
+        return false;
+    }
     let Some(joined) = oximd_markdown::join_paragraph_continuation(body, tail, vocabulary) else {
         return false;
     };
@@ -1110,16 +1178,22 @@ fn append_continuation(line: &mut String, tail: &str, vocabulary: &HashSet<Strin
     true
 }
 
-fn split_step_number(line: &str) -> (&str, &str) {
-    let digits = line.len()
-        - line
-            .trim_start_matches(|ch: char| ch.is_ascii_digit())
-            .len();
-    match line[digits..].strip_prefix(". ") {
-        Some(body) if (1..=3).contains(&digits) => (&line[..digits + 2], body),
-        _ => ("", line),
+fn split_item_marker(line: &str) -> (&str, &str) {
+    let indent = line.len() - line.trim_start().len();
+    match oximd_core::split_list_marker(&line[indent..]) {
+        Some((marker, _)) => line.split_at(indent + marker.len()),
+        None => ("", line),
     }
 }
+
+fn is_short_item(marker: &str, body: &str) -> bool {
+    let numbered = marker
+        .trim_start()
+        .starts_with(|ch: char| ch.is_ascii_digit());
+    !marker.is_empty() && !numbered && body.chars().count() < OPEN_ITEM_MIN_CHARS
+}
+
+const OPEN_ITEM_MIN_CHARS: usize = 35;
 
 fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
     let placed: Vec<Vec<(Bbox, usize)>> = pages
@@ -1136,19 +1210,23 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
         })
         .collect();
     let frames = TextFrame::of_spread(&placed);
-    let text: String = pages
-        .iter()
-        .flatten()
-        .filter(|block| block.kind == BlockKind::Paragraph)
-        .flat_map(|block| &block.lines)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let vocabulary = oximd_markdown::document_vocabulary(&text);
+    let vocabulary = Vocabulary::of_lines(
+        pages
+            .iter()
+            .flatten()
+            .filter(|block| block.kind == BlockKind::Paragraph)
+            .flat_map(|block| &block.lines)
+            .map(String::as_str),
+    );
     pages
         .iter_mut()
         .flatten()
         .for_each(|block| block.join_own_lines(&vocabulary));
+    if !has_a_common_size(pages) {
+        for block in pages.iter_mut().flatten() {
+            block.type_sizes = None;
+        }
+    }
     let positions: Vec<(usize, usize)> = pages
         .iter()
         .enumerate()
@@ -1160,8 +1238,7 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
                 .map(move |(index, _)| (page, index))
         })
         .collect();
-    let mut target: Option<(usize, usize)> = None;
-    let mut before_margin: Option<(usize, usize)> = None;
+    let mut waiting: Vec<(usize, usize)> = Vec::new();
     for (slot, &(page, index)) in positions.iter().enumerate() {
         let at_page_edge = [slot.wrapping_sub(1), slot + 1]
             .into_iter()
@@ -1172,7 +1249,9 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
             });
         let block = &pages[page][index];
         let label_beside_text = block.is_single_short_line()
-            && target.is_some_and(|(page, index)| block.sits_beside(&pages[page][index]))
+            && waiting
+                .last()
+                .is_some_and(|&(page, index)| block.sits_beside(&pages[page][index]))
             && positions
                 .get(slot + 1)
                 .is_none_or(|&(page, index)| block.sits_beside(&pages[page][index]));
@@ -1189,15 +1268,23 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
             continue;
         }
         let margin_line = at_page_edge && block.is_single_short_line();
+        let still_waiting: Vec<(usize, usize)> = waiting
+            .iter()
+            .copied()
+            .filter(|&(from, at)| {
+                let earlier = &pages[from][at];
+                let cut_note = page > from && earlier.is_a_note_to(block);
+                page <= from + 1 && (margin_line || cut_note || block.is_a_note_to(earlier))
+            })
+            .collect();
         if let Some(opening) = block.opening_line() {
             let tail = block.lines[opening].clone();
-            let joined =
-                [target, before_margin]
-                    .into_iter()
-                    .flatten()
-                    .any(|(target_page, target_index)| {
-                        pages[target_page][target_index].take_continuation(&tail, &vocabulary)
-                    });
+            let joined = waiting.iter().rev().any(|&(target_page, target_index)| {
+                let (block, earlier) = (&pages[page][index], &pages[target_page][target_index]);
+                !block.is_a_note_to(earlier)
+                    && !earlier.is_a_note_to(block)
+                    && pages[target_page][target_index].take_continuation(&tail, &vocabulary)
+            });
             if joined {
                 let block = &mut pages[page][index];
                 block.lines.drain(..=opening);
@@ -1207,12 +1294,8 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
                 }
             }
         }
-        before_margin = if margin_line {
-            before_margin.or(target)
-        } else {
-            None
-        };
-        target = Some((page, index));
+        waiting = still_waiting;
+        waiting.push((page, index));
     }
 }
 
@@ -1265,6 +1348,7 @@ mod tests {
             figure_text: false,
             source: None,
             bbox: None,
+            type_sizes: None,
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         }
     }
@@ -1458,6 +1542,122 @@ mod tests {
         );
     }
 
+    fn sized(text: &str, size: f64) -> RenderedBlock {
+        RenderedBlock {
+            type_sizes: Some((size, size)),
+            ..block(BlockKind::Paragraph, &[text, ""])
+        }
+    }
+
+    #[test]
+    fn a_paragraph_continues_past_notes_set_in_smaller_type() {
+        let mut pages = vec![
+            vec![
+                sized("The cache keeps the", 11.0),
+                sized("3 An entry is a row and its", 9.0),
+            ],
+            vec![
+                sized("most recent entries in memory until", 11.0),
+                sized("more rows need their place, and then", 11.0),
+                sized("key, kept side by side.", 9.0),
+            ],
+            vec![sized("it drops the oldest.", 11.0)],
+        ];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(
+            markdown(&pages),
+            [
+                "The cache keeps the most recent entries in memory until more rows need their \
+                 place, and then it drops the oldest.",
+                "3 An entry is a row and its key, kept side by side.",
+            ]
+        );
+    }
+
+    #[test]
+    fn text_below_a_large_title_is_no_note_of_it() {
+        let mut title = sized("### Keeping entries", 18.0);
+        title.kind = BlockKind::Heading;
+        let mut pages = vec![
+            vec![title, sized("The cache keeps the", 11.0), sized("27", 18.0)],
+            vec![sized("most recent entries in memory.", 11.0)],
+        ];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(
+            markdown(&pages)[1],
+            "The cache keeps the most recent entries in memory."
+        );
+    }
+
+    #[test]
+    fn a_small_word_alone_belongs_to_the_text_before_it() {
+        let mut pages = vec![vec![
+            sized("which would look like the smaller number", 11.0),
+            sized("ten", 7.0),
+        ]];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(
+            markdown(&pages),
+            ["which would look like the smaller number ten"]
+        );
+    }
+
+    #[test]
+    fn the_sizes_of_a_scan_tell_no_note_from_the_text() {
+        let mut pages = vec![vec![
+            sized("The cache keeps the most recent", 11.3),
+            sized("entries in memory, and a reader", 8.7),
+            sized("that asks for one of them finds", 12.1),
+            sized("it there without a second call.", 9.4),
+        ]];
+        join_paragraph_continuations(&mut pages);
+        assert_eq!(markdown(&pages).len(), 1);
+    }
+
+    #[test]
+    fn the_sizes_of_a_block_leave_out_code_and_marks() {
+        let line: &[(f64, &str)] = &[
+            (18.0, "Interface"),
+            (11.0, "The text of the block opens "),
+            (11.0, "with a word of"),
+            (9.5, "code"),
+            (6.0, "3"),
+            (24.0, "+"),
+        ];
+        assert_eq!(type_sizes([line.iter().copied()]), Some((11.0, 18.0)));
+        assert_eq!(type_sizes([line[3..].iter().copied()]), Some((9.5, 9.5)));
+        assert_eq!(type_sizes([line[4..].iter().copied()]), None);
+    }
+
+    #[test]
+    fn a_line_set_again_without_its_place_tells_no_size() {
+        let sizes = |bbox: Option<Vec<f64>>| {
+            let text = "Interface Modern machines issue several calls";
+            let line = StructuredLineOut {
+                text: text.to_string(),
+                spans: vec![StructuredSpanOut {
+                    text: text.to_string(),
+                    size: 18.0,
+                    bold: false,
+                    italic: false,
+                    bbox,
+                }],
+                math_kind: None,
+                math_tex: None,
+            };
+            let block = StructuredBlockOut {
+                lines: vec![line],
+                ..out_block(1, BlockKind::Paragraph, text)
+            };
+            reading_block(&block).type_sizes
+        };
+        assert_eq!(sizes(None), None);
+        assert_eq!(
+            sizes(Some(vec![72.0, 700.0, 400.0, 718.0])),
+            Some((18.0, 18.0))
+        );
+    }
+
     #[test]
     fn a_note_of_several_lines_in_the_margin_does_not_split_the_paragraph() {
         let note = "**Cross-Reference** For details on testing,\nsee Chapter 22.";
@@ -1584,6 +1784,43 @@ mod tests {
         );
         assert_eq!(pages[0].blocks[1].text, "KEY POINT");
         assert_eq!(pages[0].blocks[2].text, "");
+    }
+
+    #[test]
+    fn an_item_cut_by_the_end_of_the_page_goes_on_in_the_next_one() {
+        for marker in ["- ", "* ", "12. ", "3) ", "b. ", "c) ", "  - "] {
+            let item = format!("{marker}When a reader sends a row to the remote");
+            let mut pages = vec![
+                vec![block(BlockKind::Paragraph, &[&item, ""])],
+                vec![block(
+                    BlockKind::Paragraph,
+                    &["server, the row is checked twice.", ""],
+                )],
+            ];
+            join_paragraph_continuations(&mut pages);
+            assert_eq!(
+                markdown(&pages),
+                [format!("{item} server, the row is checked twice.")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_item_or_the_next_item_takes_no_continuation() {
+        for (item, next) in [
+            ("- Only the reader", "and the writer after it."),
+            (
+                "c. The cache holds the rows that the first reader asked for",
+                "d. It holds nothing",
+            ),
+        ] {
+            let mut pages = vec![
+                vec![block(BlockKind::Paragraph, &[item, ""])],
+                vec![block(BlockKind::Paragraph, &[next, ""])],
+            ];
+            join_paragraph_continuations(&mut pages);
+            assert_eq!(markdown(&pages), [item, next]);
+        }
     }
 
     #[test]

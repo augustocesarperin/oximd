@@ -1,6 +1,7 @@
 use oximd_core::BlockKind;
 use std::borrow::Cow;
 
+use super::vocabulary::{JOINING_WORDS, hyphen_hangs_before};
 use super::{
     ALPHA_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, MARKDOWN_LIST_RE, NUMBERED_PREFIX_RE,
     SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE,
@@ -179,14 +180,18 @@ pub(crate) fn fix_hyphenation_text(text: &str) -> String {
     let repaired = HYPHENATION_RE
         .replace_all(text, |caps: &regex::Captures| {
             let (left, hyphen, right) = (&caps[1], &caps[2], &caps[3]);
-            join_hyphenated_parts(left, hyphen, right).unwrap_or_else(|| format!("{left}-{right}"))
+            join_hyphenated_parts(left, hyphen, right).unwrap_or_else(|| {
+                let next = caps.get(3).map_or("", |rest| &text[rest.start()..]);
+                let gap = if hyphen_hangs_before(next) { " " } else { "" };
+                format!("{left}-{gap}{right}")
+            })
         })
         .to_string();
     INLINE_HYPHENATION_RE
         .replace_all(repaired.as_str(), |caps: &regex::Captures| {
             let (left, hyphen, right) = (&caps[1], &caps[2], &caps[3]);
             join_hyphenated_parts(left, hyphen, right).unwrap_or_else(|| {
-                if SUSPENDED_HYPHEN_CONJUNCTIONS.contains(&right.to_lowercase().as_str()) {
+                if JOINING_WORDS.contains(&right.to_lowercase().as_str()) {
                     caps[0].to_string()
                 } else {
                     format!("{left}-{right}")
@@ -195,9 +200,6 @@ pub(crate) fn fix_hyphenation_text(text: &str) -> String {
         })
         .to_string()
 }
-
-const SUSPENDED_HYPHEN_CONJUNCTIONS: [&str; 10] =
-    ["and", "or", "nor", "to", "e", "ou", "y", "o", "und", "et"];
 
 fn join_hyphenated_parts(left: &str, hyphen: &str, right: &str) -> Option<String> {
     (hyphen == "\u{AD}").then(|| format!("{left}{right}"))

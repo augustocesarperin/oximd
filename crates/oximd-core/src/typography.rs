@@ -16,10 +16,12 @@ pub fn is_list_marker_glyph(ch: char) -> bool {
 }
 
 pub fn starts_with_list_marker(line: &str) -> bool {
+    split_list_marker(line).is_some()
+}
+
+pub fn split_list_marker(line: &str) -> Option<(&str, &str)> {
     let mut chars = line.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
+    let first = chars.next()?;
     let rest = chars.as_str();
     let after_marker = if MARKDOWN_BULLETS.contains(&first) || is_list_marker_glyph(first) {
         Some(rest)
@@ -30,8 +32,9 @@ pub fn starts_with_list_marker(line: &str) -> bool {
         rest.strip_prefix(['.', ')'])
     } else {
         None
-    };
-    after_marker.is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    }?;
+    let text = after_marker.trim_start();
+    (text.len() < after_marker.len()).then(|| line.split_at(line.len() - text.len()))
 }
 
 const MAX_PAGE_DIGITS: usize = 4;

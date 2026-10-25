@@ -26,7 +26,8 @@ pub use structure_words::{
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
     is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference_list,
-    needs_space_between, starts_with_list_marker, trim_closing_marks, writes_without_spaces,
+    needs_space_between, split_list_marker, starts_with_list_marker, trim_closing_marks,
+    writes_without_spaces,
 };
 
 mod page_router;

@@ -3,8 +3,9 @@ use std::ops::Range;
 use oximd_core::{
     StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
 };
+use oximd_markdown::Vocabulary;
 
-use super::dehyphenation::Vocabulary;
+use super::dehyphenation::vocabulary_of;
 
 const MIN_SPACED_LETTERS: usize = 4;
 const MIN_SPACED_LETTERS_IN_A_SPACED_LINE: usize = 3;
@@ -17,7 +18,7 @@ pub(super) fn close_up_letter_spaced_words(pages: &mut [StructuredPageRecord]) -
     if !pages.iter().flatten().any(may_hold_spaced_letters) {
         return 0;
     }
-    let vocabulary = Vocabulary::of(pages);
+    let vocabulary = vocabulary_of(pages);
     pages
         .iter_mut()
         .flatten()

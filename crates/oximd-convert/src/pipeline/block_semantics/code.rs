@@ -426,8 +426,9 @@ fn classify_pre_repair_line(
         is_strong,
         structural,
     } = code_line_signals(source.raw.as_str(), monospace_ratio);
-    let set_in_prose_font =
-        evidence != CodeFontEvidence::None && monospace_ratio < PROSE_MAX_MONOSPACE_RATIO;
+    let set_in_prose_font = evidence != CodeFontEvidence::None
+        && (monospace_ratio < PROSE_MAX_MONOSPACE_RATIO
+            || oximd_markdown::quotes_code_inline(&source.line));
     let set_in_code_font =
         evidence != CodeFontEvidence::None && monospace_ratio >= CODE_FONT_MIN_RATIO;
     if (is_code || set_in_code_font) && !set_in_prose_font {

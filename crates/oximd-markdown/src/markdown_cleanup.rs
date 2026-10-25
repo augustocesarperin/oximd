@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use super::*;
 
 pub(super) fn compact_markdown_for_ai(text: &str) -> String {
@@ -334,13 +332,6 @@ fn strip_inline_front_matter_page_header(line: &str) -> String {
     }
 }
 
-pub fn document_vocabulary(text: &str) -> HashSet<String> {
-    text.split(|ch: char| !ch.is_ascii_alphabetic())
-        .filter(|word| word.len() >= 4)
-        .map(str::to_ascii_lowercase)
-        .collect()
-}
-
 pub(super) fn is_short_running_heading_fragment(line: &str) -> bool {
     let Some((_, body)) = parse_markdown_heading_line(line) else {
         return false;
@@ -489,7 +480,7 @@ fn split_decorative_heading_line(line: &str) -> Option<(String, String)> {
 pub fn join_paragraph_continuation(
     previous: &str,
     current: &str,
-    vocabulary: &HashSet<String>,
+    vocabulary: &Vocabulary,
 ) -> Option<String> {
     let previous = previous.trim();
     let current = current.trim();
@@ -508,8 +499,16 @@ pub fn join_paragraph_continuation(
     if let Some(merged) = merge_split_word_across_markdown_break(previous, current, vocabulary) {
         return Some(merged);
     }
-    if let Some(merged) = merge_hyphenated_word_across_break(previous, current, vocabulary) {
-        return Some(merged);
+    if let Some(cut) = vocabulary
+        .cut_word(previous, current)
+        .filter(|cut| !cut.doubtful)
+    {
+        let start = if cut.keeps_hyphen {
+            previous
+        } else {
+            previous.trim_end_matches(HYPHENS)
+        };
+        return Some(normalize_spaces(&format!("{start}{current}")));
     }
 
     let first = current.chars().next();
@@ -521,7 +520,7 @@ pub fn join_paragraph_continuation(
     let previous_open = trim_closing_marks(previous)
         .chars()
         .last()
-        .is_some_and(|ch| !is_full_stop(ch) && !matches!(ch, ';' | ':' | '\u{ff1b}' | '\u{ff1a}'));
+        .is_some_and(|ch| !is_full_stop(ch) && !matches!(ch, ':' | '\u{ff1b}' | '\u{ff1a}'));
     (previous_open && current_starts_continuation || previous.ends_with(',')).then(|| {
         let separator = if needs_space_between(previous, current) {
             " "
@@ -595,30 +594,10 @@ fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
             || line.starts_with('}'))
 }
 
-fn merge_hyphenated_word_across_break(
-    previous: &str,
-    current: &str,
-    vocabulary: &HashSet<String>,
-) -> Option<String> {
-    let before_hyphen = previous.strip_suffix(['-', '\u{2010}', '\u{AD}'])?;
-    let head = before_hyphen
-        .rsplit(|ch: char| !ch.is_ascii_alphabetic())
-        .next()
-        .unwrap_or_default();
-    let tail: String = current
-        .chars()
-        .take_while(char::is_ascii_alphabetic)
-        .collect();
-    let joins = head.len() >= 2
-        && tail.starts_with(|ch: char| ch.is_ascii_lowercase())
-        && vocabulary.contains(&format!("{head}{tail}").to_ascii_lowercase());
-    joins.then(|| normalize_spaces(&format!("{before_hyphen}{current}")))
-}
-
 fn merge_split_word_across_markdown_break(
     previous: &str,
     current: &str,
-    vocabulary: &HashSet<String>,
+    vocabulary: &Vocabulary,
 ) -> Option<String> {
     let previous_token = trailing_alpha_token(previous)?;
     if previous_token.len() > 3 || fused_alpha_boundary_stopword(previous_token) {
@@ -637,7 +616,7 @@ fn merge_split_word_across_markdown_break(
     let combined = format!("{previous_token}{current_token}").to_ascii_lowercase();
     if combined.len() < 4
         || fused_alpha_boundary_stopword(combined.as_str())
-        || !vocabulary.contains(&combined)
+        || !vocabulary.is_word(&combined)
     {
         return None;
     }
@@ -721,6 +700,7 @@ pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {
         || starts_with_list_marker(trimmed)
         || ((line_has_hard_code_signal_for_reflow(trimmed)
             || plain_markdown_code_fragment_boundary(trimmed))
+            && !ends_with_a_full_stop(trimmed)
             && !reads_as_prose(trimmed))
     {
         return false;
@@ -754,6 +734,19 @@ fn starts_like_code(line: &str) -> bool {
     (CODE_PROMPT_RE.is_match(line) && !prompt_marker_looks_like_plain_prose(line))
         || starts_with_code_keyword(line)
         || CODE_LINE_STARTS.iter().any(|start| line.starts_with(start))
+        || (opens_with_a_word_of_code(line) && prose_words(line) < PROSE_MIN_WORDS_IN_DOUBT)
+}
+
+fn opens_with_a_word_of_code(line: &str) -> bool {
+    WORDS_CODE_STARTS_WITH_TOO
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+fn prose_words(line: &str) -> usize {
+    line.split_whitespace()
+        .filter(|token| PROSE_WORD_RE.is_match(token))
+        .count()
 }
 
 fn has_code_punctuation(line: &str) -> bool {
@@ -763,11 +756,17 @@ fn has_code_punctuation(line: &str) -> bool {
         || DOTTED_CALL_RE.is_match(line)
 }
 
+/// A sentence may end in a call or a name of code, but no statement of code ends in a full stop.
+fn ends_with_a_full_stop(line: &str) -> bool {
+    line.ends_with('.') && !line.ends_with("..")
+}
+
 pub(super) fn reads_as_prose(line: &str) -> bool {
     let line = line.trim();
-    if starts_like_code(line)
+    let clause = line.strip_suffix(';').unwrap_or(line);
+    if starts_like_code(clause)
         || CODE_STATEMENT_START_RE.is_match(line)
-        || line.ends_with(['{', '}', ';'])
+        || line.ends_with(['{', '}'])
     {
         return false;
     }
@@ -776,17 +775,18 @@ pub(super) fn reads_as_prose(line: &str) -> bool {
         .iter()
         .filter(|token| CODE_TOKEN_RE.is_match(token))
         .count();
-    let words = tokens
-        .iter()
-        .filter(|token| PROSE_WORD_RE.is_match(token))
-        .count();
-    words >= PROSE_MIN_WORDS && code as f64 <= tokens.len() as f64 * PROSE_MAX_CODE_SHARE
+    let enough = if line.ends_with(';') {
+        PROSE_MIN_WORDS_IN_DOUBT
+    } else {
+        PROSE_MIN_WORDS
+    };
+    prose_words(line) >= enough && code as f64 <= tokens.len() as f64 * PROSE_MAX_CODE_SHARE
 }
 
-const CODE_LINE_STARTS: [&str; 10] = [
-    "package ", "import ", "func ", "fn ", "let ", "use ", "impl ", "pub ", "def ", "class ",
-];
+const CODE_LINE_STARTS: [&str; 5] = ["func ", "fn ", "impl ", "pub ", "def "];
+const WORDS_CODE_STARTS_WITH_TOO: [&str; 5] = ["package ", "import ", "let ", "use ", "class "];
 const PROSE_MIN_WORDS: usize = 4;
+const PROSE_MIN_WORDS_IN_DOUBT: usize = 6;
 const PROSE_MAX_CODE_SHARE: f64 = 0.25;
 
 static CODE_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {

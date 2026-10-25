@@ -889,6 +889,30 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
 }
 
 #[test]
+fn a_note_beside_a_listing_stays_out_of_its_lines_though_the_code_is_set_smaller() {
+    let pages = extract_stream(
+        b"BT /F1 8 Tf 36 700 Td (The two sizes) Tj ET \
+          BT /F3 7 Tf 144 700 Td (let width) Tj 42 0 Td (= first_of_pair\\(header, 0\\)) Tj ET \
+          BT /F1 8 Tf 36 690 Td (are read from) Tj ET \
+          BT /F3 7 Tf 144 690 Td (let depth) Tj 42 0 Td (= second_of_pair\\(header, 1\\)) Tj ET \
+          BT /F1 8 Tf 36 680 Td (the header.) Tj ET \
+          BT /F3 7 Tf 144 680 Td (let total) Tj 42 0 Td (= width * depth) Tj ET \
+          BT /F3 7 Tf 131 670 Td (end) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "The two sizes\nare read from\nthe header.",
+            "let width = first_of_pair(header, 0)\n\
+             let depth = second_of_pair(header, 1)\n\
+             let total = width * depth\n\
+             end",
+        ]
+    );
+}
+
+#[test]
 fn a_note_in_the_margin_stays_out_of_the_body_lines_it_shares_a_baseline_with() {
     let pages = extract_stream(
         b"BT /F1 8 Tf 92 700 Td (For details on) Tj ET \
@@ -2912,6 +2936,117 @@ fn a_hanging_list_indent_stays_in_its_item() {
           -15 -12 Td (- Another item) Tj ET",
     );
     assert_eq!(pages[0].len(), 1);
+}
+
+#[test]
+fn a_label_longer_than_any_word_beside_it_does_not_cut_its_item() {
+    for label in ["/F2 10 Tf (Throughput:)", "/F3 10 Tf (read_to_end)"] {
+        let stream = format!(
+            "BT /F1 10 Tf 72 700 Td (\\225) Tj 12 0 Td {label} Tj \
+             /F1 10 Tf [-400 (is)-400 (the)-400 (count)-400 (of)-400 (calls)] TJ \
+             0 -12 Td [(that)-400 (end)-400 (in)-400 (one)-400 (second)] TJ ET"
+        );
+        let pages = extract_stream(stream.as_bytes());
+        assert_eq!(pages[0].len(), 1, "{:?}", block_texts(&pages));
+    }
+}
+
+#[test]
+fn a_line_that_opens_with_a_label_opens_a_block() {
+    let pages = extract_stream(
+        b"BT /F2 10 Tf 72 700 Td (Trash) Tj \
+          0 -12 Td (m. Waste Segregation and Bins.) Tj /F1 10 Tf ( The office sorts it) Tj \
+          0 -12 Td (by kind and keeps each kind apart.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2, "{:?}", block_texts(&pages));
+    assert_eq!(pages[0][0].text, "Trash");
+}
+
+#[test]
+fn a_line_that_is_mostly_label_or_code_stays_in_its_paragraph() {
+    for (first, second) in [
+        (
+            "/F2 10 Tf (Service agreements:) Tj /F1 10 Tf ( After the sale)",
+            "/F1 10 Tf (decide what to track)",
+        ),
+        (
+            "/F1 10 Tf (The call returns a reference, so the type of ) Tj /F3 10 Tf (count)",
+            "/F1 10 Tf (is ) Tj /F3 10 Tf (&mut usize)",
+        ),
+        (
+            "/F1 10 Tf (The program keeps the rows it reads in a)",
+            "/F3 10 Tf (bufio.Scanner) Tj /F1 10 Tf (:)",
+        ),
+        (
+            "/F3 10 Tf (remove_user {id: number}) Tj /F1 10 Tf ( is called with the)",
+            "/F3 10 Tf (id) Tj /F1 10 Tf ( of the row to remove)",
+        ),
+        (
+            "/F3 10 Tf (spawn_blocking) Tj /F1 10 Tf (. This function takes a)",
+            "/F1 10 Tf (closure, starts it running on a thread of its own)",
+        ),
+    ] {
+        let stream = format!("BT 72 700 Td {first} Tj 0 -12 Td {second} Tj ET");
+        let pages = extract_stream(stream.as_bytes());
+        assert_eq!(pages[0].len(), 1, "{:?}", block_texts(&pages));
+    }
+}
+
+#[test]
+fn a_title_or_a_listing_stays_apart_from_the_text_beside_it() {
+    for (first, second) in [
+        (
+            "/F2 10 Tf (Chapter Four) Tj /F1 10 Tf ( Queues)",
+            "/F1 10 Tf (a queue holds the calls that wait for a free worker)",
+        ),
+        (
+            "/F1 10 Tf (The reader goes over the rows of the file as in)",
+            "/F3 10 Tf (for row in reader.rows\\(\\))",
+        ),
+        (
+            "/F1 10 Tf (The worker ends the calls that wait too long)",
+            "/F2 10 Tf (Retries:) Tj /F1 10 Tf ( a call)",
+        ),
+        (
+            "/F1 10 Tf (He changed the source file and then he was)",
+            "/F1 8 Tf (a note set in the margin)",
+        ),
+    ] {
+        let stream = format!("BT 72 700 Td {first} Tj 0 -12 Td {second} Tj ET");
+        let pages = extract_stream(stream.as_bytes());
+        assert_eq!(pages[0].len(), 2, "{:?}", block_texts(&pages));
+    }
+}
+
+#[test]
+fn a_paragraph_that_opens_in_larger_type_goes_on_in_the_text_size() {
+    let pages = extract_stream(
+        b"BT /F1 14 Tf 72 700 Td (The book shows how a program is put together from) Tj \
+          0 -17 Td (the first line to the last, and why some of them) Tj \
+          /F1 10 Tf 0 -15 Td (break where others hold, with the code to try on your own.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1, "{:?}", block_texts(&pages));
+}
+
+#[test]
+fn a_note_set_on_a_line_of_the_text_does_not_go_on_in_it() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (He changed the source file that day) Tj \
+          0 -12 Td /F1 8 Tf (Never rush a fix.) Tj /F1 10 Tf ( and then he found that he was late) Tj \
+          0 -12 Td /F1 8 Tf (a note in the margin) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2, "{:?}", block_texts(&pages));
+}
+
+#[test]
+fn an_indented_paragraph_opens_after_one_that_quotes_code() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (The call returns a reference, so the type of the count is) Tj \
+          0 -12 Td (then ) Tj /F3 10 Tf (&mut usize) Tj /F1 10 Tf (.) Tj \
+          /F1 10 Tf 15 -12 Td (The next call finds the entry and leaves it as it is, so) Tj \
+          -15 -12 Td (nothing changes in the map and the count goes on as before.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 2, "{:?}", block_texts(&pages));
 }
 
 #[test]

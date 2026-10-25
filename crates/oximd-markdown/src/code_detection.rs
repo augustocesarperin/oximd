@@ -1,5 +1,5 @@
 use super::{CODE_OPERATOR_RE, CODE_PROMPT_RE, MARKDOWN_LIST_RE, starts_with_code_keyword};
-use oximd_core::StructuredLineRecord;
+use oximd_core::{StructuredLineRecord, StructuredSpanRecord};
 
 pub fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
     let mut mono_chars = 0usize;
@@ -19,6 +19,84 @@ pub fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
     } else {
         mono_chars as f64 / total_chars as f64
     }
+}
+
+pub fn quotes_code_inline(line: &StructuredLineRecord) -> bool {
+    let monospace = line_monospace_ratio(line);
+    let text = line.text.trim();
+    if monospace == 0.0 || text.contains(COLUMN_GAP) {
+        return false;
+    }
+    let words_in_a_row = text_font_words_in_a_row(line);
+    let pieces_of_words = line
+        .spans
+        .iter()
+        .filter(|span| !span.is_monospace)
+        .flat_map(|span| span.text.split_whitespace())
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .count();
+    let mostly_text = monospace < 0.5 && pieces_of_words >= MOSTLY_TEXT_MIN_WORDS;
+    let goes_on_in_words = words_in_a_row.iter().sum::<usize>() >= PHRASE_MIN_WORDS
+        && words_in_a_row.iter().any(|&words| words >= 2)
+        && !COMMENT_MARKERS.iter().any(|marker| text.contains(marker));
+    mostly_text || goes_on_in_words
+}
+
+pub(crate) fn lines_quoting_code(lines: &[StructuredLineRecord]) -> Vec<bool> {
+    let mut open_sentence = false;
+    lines
+        .iter()
+        .map(|line| {
+            let in_text_font = line_monospace_ratio(line) == 0.0;
+            let quotes = quotes_code_inline(line)
+                || (open_sentence && !in_text_font && closes_in_text_font(line));
+            let words = line.text.split_whitespace().count();
+            open_sentence = (quotes || (in_text_font && words >= PHRASE_MIN_WORDS))
+                && !line.text.trim_end().ends_with(['.', ':', '!', '?']);
+            quotes
+        })
+        .collect()
+}
+
+fn closes_in_text_font(line: &StructuredLineRecord) -> bool {
+    let last = line
+        .spans
+        .iter()
+        .rev()
+        .find(|span| !span.text.trim().is_empty());
+    let is_set_apart = line.text.trim().contains(COLUMN_GAP)
+        || COMMENT_MARKERS
+            .iter()
+            .any(|marker| line.text.contains(marker));
+    !is_set_apart
+        && last.is_some_and(|span| {
+            !span.is_monospace
+                && span.text.trim_end().ends_with(|ch: char| {
+                    ch.is_alphabetic() || matches!(ch, '.' | ',' | ':' | ';' | ')')
+                })
+        })
+}
+
+const MOSTLY_TEXT_MIN_WORDS: usize = 4;
+
+const PHRASE_MIN_WORDS: usize = 3;
+
+const COLUMN_GAP: &str = "   ";
+
+const COMMENT_MARKERS: [&str; 4] = ["//", "/*", "#", "--"];
+
+fn text_font_words_in_a_row(line: &StructuredLineRecord) -> Vec<usize> {
+    let is_code = |span: &StructuredSpanRecord| span.is_monospace && !span.text.trim().is_empty();
+    line.spans
+        .chunk_by(|one, next| is_code(one) == is_code(next))
+        .filter(|stretch| !is_code(&stretch[0]))
+        .map(|stretch| {
+            let text: String = stretch.iter().map(|span| span.text.as_str()).collect();
+            text.split_whitespace()
+                .filter(|word| word.chars().any(char::is_alphabetic))
+                .count()
+        })
+        .collect()
 }
 
 const CODE_FONT_MIN_RATIO: f64 = 0.9;

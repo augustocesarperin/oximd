@@ -3,132 +3,21 @@ use std::collections::HashSet;
 use oximd_core::{
     StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
 };
+use oximd_markdown::{HYPHENS, Vocabulary, hyphen_hangs_before};
 
-const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{AD}'];
-const SOFT_HYPHEN: char = '\u{AD}';
-const TIED_PRONOUNS: [&str; 7] = ["se", "lo", "la", "los", "las", "lhe", "lhes"];
-const MIN_TIED_PRONOUNS: usize = 3;
-const COMPOUND_PARTICLES: [&str; 6] = ["of", "in", "on", "up", "to", "by"];
-
-#[derive(Default)]
-pub(super) struct Vocabulary {
-    words: HashSet<String>,
-    compounds: HashSet<String>,
-    compound_parts: HashSet<String>,
-    tied_pronouns: HashSet<String>,
-}
-
-impl Vocabulary {
-    pub(super) fn of(pages: &[StructuredPageRecord]) -> Self {
-        let mut vocabulary = Self::default();
-        let mut after_break = false;
-        for block in pages.iter().flatten().filter(|block| holds_words(block)) {
-            for line in &block.lines {
-                let tokens: Vec<&str> = line.text.split_whitespace().collect();
-                let ends_in_break = line.text.trim_end().ends_with(HYPHENS);
-                let last = tokens.len().saturating_sub(1);
-                for (index, token) in tokens.iter().enumerate() {
-                    if (index == 0 && after_break) || (index == last && ends_in_break) {
-                        continue;
-                    }
-                    vocabulary.add(token.trim_matches(|ch: char| !ch.is_alphanumeric()));
-                }
-                after_break = ends_in_break;
-            }
-        }
-        vocabulary
-    }
-
-    fn add(&mut self, token: &str) {
-        let camel_case = token
-            .chars()
-            .zip(token.chars().skip(1))
-            .any(|(left, right)| left.is_lowercase() && right.is_uppercase());
-        if camel_case || token.is_empty() {
-            return;
-        }
-        if token.chars().all(char::is_alphabetic) {
-            self.words.insert(token.to_lowercase());
-            return;
-        }
-        let parts: Vec<String> = token.split(HYPHENS).map(str::to_lowercase).collect();
-        let all_words = parts
+pub(super) fn vocabulary_of(pages: &[StructuredPageRecord]) -> Vocabulary {
+    Vocabulary::of_lines(
+        pages
             .iter()
-            .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic));
-        if parts.len() < 2 || !all_words {
-            return;
-        }
-        if let [verb, pronoun] = parts.as_slice() {
-            if TIED_PRONOUNS.contains(&pronoun.as_str()) && verb.chars().count() >= 2 {
-                self.tied_pronouns.insert(format!("{verb}-{pronoun}"));
-            }
-        }
-        for pair in parts.windows(2) {
-            self.compounds.insert(format!("{}-{}", pair[0], pair[1]));
-        }
-        self.compound_parts.extend(parts);
-    }
-
-    pub(super) fn is_word(&self, word: &str) -> bool {
-        self.words.contains(word) || self.compound_parts.contains(word)
-    }
-
-    fn join_breaks(&self, text: &str) -> String {
-        let mut lines = text.split('\n');
-        let mut out = lines.next().unwrap_or_default().to_string();
-        for line in lines {
-            match line_end_break(&out, line) {
-                Some(found) => {
-                    let keep = self.keeps_hyphen(&found);
-                    attach_tail(&mut out, "", keep);
-                    out.push_str(line.trim_start());
-                }
-                None if ends_with_attached_hyphen(&out) => out.push_str(line.trim_start()),
-                None => {
-                    out.push('\n');
-                    out.push_str(line);
-                }
-            }
-        }
-        out
-    }
-
-    fn keeps_hyphen(&self, found: &Break) -> bool {
-        let (head, tail) = (found.head.to_lowercase(), found.tail.to_lowercase());
-        if found.soft || self.words.contains(&format!("{head}{tail}")) {
-            return false;
-        }
-        if self.compounds.contains(&format!("{head}-{tail}")) {
-            return true;
-        }
-        let acronym = found.head.chars().count() >= 2 && found.head.chars().all(char::is_uppercase);
-        let tail_word = (tail.chars().count() >= 3 && self.is_word(&tail))
-            || COMPOUND_PARTICLES.contains(&tail.as_str());
-        let both_words = self.is_word(&head) && tail_word;
-        acronym
-            || (both_words && (found.chained || head.chars().count() >= 3))
-            || self.ties_a_pronoun(&head, &tail)
-    }
-
-    fn ties_a_pronoun(&self, head: &str, tail: &str) -> bool {
-        let stressed_end = head.ends_with(['á', 'é', 'ê', 'í', 'ô']) && tail.starts_with('l');
-        let known_verb = head.chars().count() >= 3 && self.words.contains(head);
-        self.tied_pronouns.len() >= MIN_TIED_PRONOUNS
-            && TIED_PRONOUNS.contains(&tail)
-            && (stressed_end || known_verb)
-    }
+            .flatten()
+            .filter(|block| holds_words(block))
+            .flat_map(|block| &block.lines)
+            .map(|line| line.text.as_str()),
+    )
 }
 
 fn holds_words(block: &StructuredBlockRecord) -> bool {
     !matches!(block.semantic_role.as_deref(), Some("code" | "math"))
-}
-
-struct Break {
-    head: String,
-    tail: String,
-    token: String,
-    soft: bool,
-    chained: bool,
 }
 
 fn ends_with_attached_hyphen(text: &str) -> bool {
@@ -137,36 +26,29 @@ fn ends_with_attached_hyphen(text: &str) -> bool {
         && chars.next().is_some_and(|ch| !ch.is_whitespace())
 }
 
-fn line_end_break(line: &str, next: &str) -> Option<Break> {
-    let line = line.trim_end();
-    let hyphen = line.chars().next_back().filter(|ch| HYPHENS.contains(ch))?;
-    let word = line[..line.len() - hyphen.len_utf8()]
-        .rsplit(char::is_whitespace)
-        .next()
-        .unwrap_or_default()
-        .trim_start_matches(|ch: char| !ch.is_alphanumeric());
-    if !word
-        .chars()
-        .all(|ch| ch.is_alphabetic() || HYPHENS.contains(&ch))
-    {
-        return None;
-    }
-    let head = word.rsplit(HYPHENS).next().unwrap_or_default();
-    let token = next.split_whitespace().next().unwrap_or_default();
-    let tail: String = token.chars().take_while(|ch| ch.is_alphabetic()).collect();
-    (head.chars().count() >= 2 && tail.chars().next().is_some_and(char::is_lowercase)).then(|| {
-        Break {
-            head: head.to_string(),
-            tail,
-            token: token.to_string(),
-            soft: hyphen == SOFT_HYPHEN,
-            chained: head.len() < word.len(),
+fn join_cell_breaks(text: &str, vocabulary: &Vocabulary) -> String {
+    let mut lines = text.split('\n');
+    let mut out = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        match vocabulary.cut_word(&out, line) {
+            Some(cut) => {
+                attach_tail(&mut out, "", cut.keeps_hyphen);
+                out.push_str(line.trim_start());
+            }
+            None if ends_with_attached_hyphen(&out) && !hyphen_hangs_before(line) => {
+                out.push_str(line.trim_start());
+            }
+            None => {
+                out.push('\n');
+                out.push_str(line);
+            }
         }
-    })
+    }
+    out
 }
 
 pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize {
-    let vocabulary = Vocabulary::of(pages);
+    let vocabulary = vocabulary_of(pages);
     let mut joined = 0;
     for block in pages
         .iter_mut()
@@ -175,7 +57,7 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
     {
         if let Some(grid) = block.table_grid.as_mut() {
             for cell in grid.iter_mut().flatten() {
-                *cell = vocabulary.join_breaks(cell);
+                *cell = join_cell_breaks(cell, &vocabulary);
             }
             continue;
         }
@@ -184,12 +66,11 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
         }
         let mut index = 1;
         while index < block.lines.len() {
-            if let Some(found) =
-                line_end_break(&block.lines[index - 1].text, &block.lines[index].text)
+            if let Some(cut) =
+                vocabulary.cut_word(&block.lines[index - 1].text, &block.lines[index].text)
             {
-                let keep = vocabulary.keeps_hyphen(&found);
                 let lines_before = block.lines.len();
-                if move_word_end_up(block, index, &found.token, keep) {
+                if move_word_end_up(block, index, &cut.rest, cut.keeps_hyphen) {
                     joined += 1;
                 }
                 if block.lines.len() < lines_before {
@@ -657,6 +538,42 @@ mod tests {
     }
 
     #[test]
+    fn a_hyphen_that_hangs_before_a_joining_word_cuts_no_word() {
+        let text = joined_text(vec![
+            paragraph(&["The pre-test ran first; each single line or pair and all of them count."]),
+            paragraph(&[
+                "It compares the pre-",
+                "and post-test scores, in one-",
+                "or two-word answers, from mid-",
+                "to late-summer runs.",
+            ]),
+            paragraph(&["Os exames pré-", "e pós-operatórios."]),
+        ]);
+        assert_eq!(
+            text[1],
+            "It compares the pre-\nand post-test scores, in one-\nor two-word answers, from mid-\nto late-summer runs."
+        );
+        assert_eq!(text[2], "Os exames pré-\ne pós-operatórios.");
+    }
+
+    #[test]
+    fn a_joining_word_inside_a_compound_or_at_the_end_of_a_word_is_still_joined() {
+        let text = joined_text(vec![
+            paragraph(&["A minor change; drag and drop it, as the manual says how to."]),
+            paragraph(&[
+                "The mi-",
+                "nor edition explains drag-",
+                "and-drop in a how-",
+                "to manual.",
+            ]),
+        ]);
+        assert_eq!(
+            text[1],
+            "The minor\nedition explains drag-and-drop\nin a how-to\nmanual."
+        );
+    }
+
+    #[test]
     fn a_word_end_opening_the_next_block_is_not_a_word() {
         let text = joined_text(vec![
             paragraph(&["Closures capture each variable by the least demand-"]),
@@ -760,6 +677,18 @@ mod tests {
         let grid = pages[0][1].table_grid.clone().unwrap();
         assert_eq!(grid[0][1], "Low on memory reclaiming");
         assert_eq!(grid[1][1], "a well-known default");
+    }
+
+    #[test]
+    fn a_hyphen_that_hangs_in_a_cell_keeps_its_break() {
+        let mut table = paragraph(&["Field | Meaning"]);
+        table.table_grid = Some(vec![vec!["pre-\nand post-test".to_string()]]);
+        let mut pages = vec![vec![table]];
+        join_line_end_hyphens(&mut pages);
+        assert_eq!(
+            pages[0][0].table_grid.as_ref().unwrap()[0][0],
+            "pre-\nand post-test"
+        );
     }
 
     #[test]

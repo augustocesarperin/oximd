@@ -319,14 +319,14 @@ fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
     let mut base_code_count = 0usize;
     let mut continuation_count = 0usize;
     let mut prose_count = 0usize;
-    for line in lines {
+    let quoting = lines_quoting_code(lines);
+    for (line, &quotes_code) in lines.iter().zip(&quoting) {
         let raw = line.text.trim_end();
         if raw.trim().is_empty() {
             base_code_flags.push(false);
             continue;
         }
-        let is_code =
-            !quotes_code_inline(line) && code_line_flags(raw, line_monospace_ratio(line)).0;
+        let is_code = !quotes_code && code_line_flags(raw, line_monospace_ratio(line)).0;
         if looks_like_code_continuation_line(raw) {
             continuation_count += 1;
         }
@@ -350,7 +350,7 @@ fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
         .map(|(index, line)| {
             let raw = line.text.trim_end();
             !raw.trim().is_empty()
-                && !quotes_code_inline(line)
+                && !quoting[index]
                 && (base_code_flags[index]
                     || (looks_like_code_continuation_line(raw)
                         && (base_code_flags[..index].contains(&true)
@@ -360,30 +360,15 @@ fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
     Some(code_flags)
 }
 
-fn quotes_code_inline(line: &StructuredLineRecord) -> bool {
-    let monospace = line_monospace_ratio(line);
-    let prose_words = line
-        .spans
-        .iter()
-        .filter(|span| !span.is_monospace)
-        .flat_map(|span| span.text.split_whitespace())
-        .filter(|word| word.chars().any(char::is_alphabetic))
-        .count();
-    monospace > 0.0
-        && monospace < 0.5
-        && prose_words >= INLINE_CODE_PROSE_MIN_WORDS
-        && !line.text.trim().contains(COLUMN_GAP)
-}
-
 fn is_prose_quoting_code(lines: &[StructuredLineRecord]) -> bool {
-    let written = || lines.iter().filter(|line| !line.text.trim().is_empty());
-    written().any(quotes_code_inline)
-        && written().all(|line| quotes_code_inline(line) || line_monospace_ratio(line) == 0.0)
+    let quoting = lines_quoting_code(lines);
+    let mut written = lines
+        .iter()
+        .zip(&quoting)
+        .filter(|(line, _)| !line.text.trim().is_empty());
+    quoting.contains(&true)
+        && written.all(|(line, &quotes_code)| quotes_code || line_monospace_ratio(line) == 0.0)
 }
-
-const COLUMN_GAP: &str = "   ";
-
-const INLINE_CODE_PROSE_MIN_WORDS: usize = 4;
 
 fn code_on_both_sides(lines: &[StructuredLineRecord], code_flags: &[bool], index: usize) -> bool {
     let written = |(line, _): &(&StructuredLineRecord, &bool)| !line.text.trim().is_empty();
@@ -584,8 +569,9 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
     let mut structural_lines = 0usize;
     let mut rendered: Vec<String> = Vec::with_capacity(lines.len());
     let indents = listing_indents(lines);
+    let quoting = lines_quoting_code(lines);
 
-    for (line, indent) in lines.iter().zip(&indents) {
+    for ((line, indent), &quotes_code) in lines.iter().zip(&indents).zip(&quoting) {
         let raw = line.text.trim_end();
         if raw.trim().is_empty() {
             rendered.push(String::new());
@@ -595,7 +581,7 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
         if has_structural_code_signal(raw.trim_start()) {
             structural_lines += 1;
         }
-        let (is_code, is_strong) = if quotes_code_inline(line) {
+        let (is_code, is_strong) = if quotes_code {
             (false, false)
         } else {
             code_line_flags(raw, line_monospace_ratio(line))

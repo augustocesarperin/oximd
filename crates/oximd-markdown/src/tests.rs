@@ -615,14 +615,14 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
 fn a_word_split_across_a_blank_line_is_rejoined() {
     let previous = "Pages hold many kinds of text. Every reader meets them. They al";
     let current = "low converters to keep the tables, lists and code of a book in order.";
-    let vocabulary = document_vocabulary(&format!("{previous}\n{current}\nallow"));
+    let vocabulary = Vocabulary::of_lines([previous, current, "allow"]);
     let joined = join_paragraph_continuation(previous, current, &vocabulary).unwrap_or_default();
     assert!(joined.contains("They allow converters"), "{joined}");
 }
 
 #[test]
 fn a_word_hyphenated_across_a_page_break_is_rejoined_when_the_book_uses_it_whole() {
-    let vocabulary = document_vocabulary("Consequently, the figure shows it.");
+    let vocabulary = Vocabulary::of_lines(["Consequently, the figure shows it."]);
     assert_eq!(
         join_paragraph_continuation(
             "Few experts share what they have learned. Conse-",
@@ -642,9 +642,51 @@ fn a_word_hyphenated_across_a_page_break_is_rejoined_when_the_book_uses_it_whole
 }
 
 #[test]
+fn a_word_cut_by_a_page_break_closes_up_like_one_cut_by_a_line_end() {
+    let vocabulary =
+        Vocabulary::of_lines(["The speed is high and the temperature of the disk low."]);
+    for (previous, current, expected) in [
+        (
+            "The disk runs at high-",
+            "temperature for hours.",
+            "The disk runs at high-temperature for hours.",
+        ),
+        (
+            "The chance of that is van-",
+            "ishingly small.",
+            "The chance of that is vanishingly small.",
+        ),
+        (
+            "Ele preserva a estru-",
+            "tura do documento.",
+            "Ele preserva a estrutura do documento.",
+        ),
+    ] {
+        assert_eq!(
+            join_paragraph_continuation(previous, current, &vocabulary).as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn halves_that_make_no_known_word_are_not_fused_across_a_page_break() {
+    let vocabulary = Vocabulary::of_lines(["The next chapter will show the rest."]);
+    assert_eq!(
+        join_paragraph_continuation(
+            "one of the hardest parts of any pro-",
+            "will show",
+            &vocabulary
+        )
+        .as_deref(),
+        Some("one of the hardest parts of any pro- will show")
+    );
+}
+
+#[test]
 fn a_hyphen_across_a_page_break_stays_when_the_joined_word_is_not_in_the_book() {
     let vocabulary =
-        document_vocabulary("Good architecture is largely independent of the machine.");
+        Vocabulary::of_lines(["Good architecture is largely independent of the machine."]);
     assert_eq!(
         join_paragraph_continuation(
             "Good architecture is largely machine-",
@@ -795,6 +837,73 @@ fn an_indented_paragraph_that_quotes_code_is_not_fenced() {
 fn a_sentence_that_quotes_code_is_not_fenced_at_the_end() {
     let text = "Some words before.\n\nenum variant that holds a `Shape::Square` variant; then the pattern binds its two inner `u32` values. The second arm also matches a `Message::Resize` enum variant, but the inner enum matches `Shape::Circle` instead. We can state both conditions in one `match` expression.\n\nSome words after.";
     assert_eq!(crate::code_fences::fence_code_blocks(text), text);
+}
+
+#[test]
+fn a_paragraph_whose_lines_open_with_code_and_go_on_in_words_is_not_fenced() {
+    let lines = vec![
+        line_of_fonts(&[("A type may leave its size open. To allow it,", false)]),
+        line_of_fonts(&[
+            ("declare it as ", false),
+            ("struct Cell<T: ?Sized> { inner: Box<T> }", true),
+            (", and then", false),
+        ]),
+        line_of_fonts(&[
+            ("struct Cell<T: ?Sized> { ... }", true),
+            (" takes both kinds. The ", false),
+            ("?Sized", true),
+        ]),
+        line_of_fonts(&[("part is the only new thing here.", false)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    assert!(
+        !rendered.iter().any(|line| line.starts_with("```")),
+        "{rendered:?}"
+    );
+}
+
+#[test]
+fn a_sentence_whose_last_line_is_mostly_code_is_not_fenced() {
+    for (code, close) in [
+        ("Error::MissingField", " error."),
+        ("Reader<File>", ":"),
+        ("== 0", ")."),
+        ("parse::<Row>()", " and "),
+    ] {
+        let lines = vec![
+            line_of_fonts(&[("This does the same for the whole file. If a row", false)]),
+            line_of_fonts(&[("is cut short, the call gives back an", false)]),
+            line_of_fonts(&[(code, true), (close, false)]),
+        ];
+        let rendered =
+            render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+        let written: Vec<&String> = rendered
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(written.len(), 1, "{rendered:?}");
+        assert!(!written[0].starts_with("```"), "{rendered:?}");
+    }
+}
+
+#[test]
+fn a_listing_below_a_sentence_is_fenced_though_its_lines_end_in_the_text_font() {
+    let lines = vec![
+        line_of_fonts(&[("The loop below goes over the rows of the file", false)]),
+        line_of_fonts(&[("let mut total = 0;", true), (" // rows so far", false)]),
+        line_of_fonts(&[("for row in rows {", true), (" \u{2776}", false)]),
+        line_of_fonts(&[("    total += 1;", true)]),
+        line_of_fonts(&[("}", true)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    let open = rendered
+        .iter()
+        .position(|line| line.starts_with("```"))
+        .expect("the listing is fenced");
+    assert!(
+        rendered[open + 1].starts_with("let mut total"),
+        "{rendered:?}"
+    );
 }
 
 #[test]
@@ -2179,7 +2288,7 @@ fn a_paragraph_with_an_inline_formula_takes_its_continuation() {
     let joined = join_paragraph_continuation(
         "so the value $x_{i}$ grows without the",
         "optimization that the next page describes.",
-        &std::collections::HashSet::new(),
+        &Vocabulary::default(),
     );
     assert_eq!(
         joined.as_deref(),
@@ -2312,7 +2421,7 @@ fn a_display_block_is_not_joined_to_the_paragraph_before_it() {
         join_paragraph_continuation(
             "admits the Calabi homomorphism:",
             "$$",
-            &std::collections::HashSet::new()
+            &Vocabulary::default()
         ),
         None
     );
@@ -2320,7 +2429,7 @@ fn a_display_block_is_not_joined_to_the_paragraph_before_it() {
 
 #[test]
 fn a_display_formula_on_one_line_is_not_joined_to_its_neighbours() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "the directed information is defined as",
@@ -2353,7 +2462,7 @@ fn a_display_formula_is_not_taken_for_an_orphan_fragment() {
 
 #[test]
 fn a_paragraph_continued_with_inline_code_is_joined() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "Loads the whole page",
@@ -2379,6 +2488,65 @@ fn a_paragraph_continued_with_inline_code_is_joined() {
 }
 
 #[test]
+fn a_sentence_goes_on_in_words_that_code_also_uses() {
+    let vocabulary = Vocabulary::default();
+    for (previous, current) in [
+        (
+            "To read the whole file at once you can",
+            "use `read_to_string`. The text comes back in one piece.",
+        ),
+        (
+            "The report is light, with a single",
+            "class of note and two small records that hold the rows.",
+        ),
+        (
+            "The old scheme was dropped and there is no plan",
+            "for replacement.",
+        ),
+        (
+            "The value is dropped when nobody holds it, the same as",
+            "vec.truncate(0).",
+        ),
+        (
+            "A reader that finds nothing has little to do;",
+            "a writer, however, has to wait for its turn.",
+        ),
+        (
+            "The first call fills the cache, so the second",
+            "returns at once; the third one has to ask again;",
+        ),
+    ] {
+        assert_eq!(
+            join_paragraph_continuation(previous, current, &vocabulary),
+            Some(format!("{previous} {current}")),
+            "{previous} | {current}"
+        );
+    }
+}
+
+#[test]
+fn a_statement_of_code_does_not_go_on_the_sentence_before_it() {
+    let vocabulary = Vocabulary::default();
+    for code in [
+        "use std::fmt;",
+        "import os",
+        "class Reader {",
+        "for item in items:",
+        "total = count + 1;",
+        "release(reader); release(writer);",
+        "let total = 0",
+        "import numpy as np",
+        "class Reader extends Stream",
+    ] {
+        assert_eq!(
+            join_paragraph_continuation("Then the program", code, &vocabulary),
+            None,
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn every_bullet_glyph_becomes_a_markdown_item() {
     for glyph in oximd_core::BULLET_GLYPHS {
         assert_eq!(
@@ -2399,7 +2567,7 @@ fn every_bullet_glyph_becomes_a_markdown_item() {
 
 #[test]
 fn a_long_continuation_on_the_next_page_is_still_joined() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     let previous = "It makes the old printer rattle and hum for a while. The clerk then";
     let current = format!(
         "gets up, walks over to the shelf and asks the two of us to wait there.{}",
@@ -2550,7 +2718,7 @@ fn a_paragraph_that_starts_with_a_hash_is_not_a_heading() {
 
 #[test]
 fn an_index_entry_does_not_take_the_next_entry() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     for (previous, current) in [
         ("browsers, 709", "brute-force attacks, 629"),
         ("buffer overflow, 713\u{2013}714", "bus, switching via, 348"),
@@ -2575,7 +2743,7 @@ fn an_index_entry_does_not_take_the_next_entry() {
 
 #[test]
 fn a_row_of_figures_does_not_take_the_next_paragraph() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "All 82-83 72.4 73.5 73.4 76.8",
@@ -2597,7 +2765,7 @@ fn a_row_of_figures_does_not_take_the_next_paragraph() {
 
 #[test]
 fn portuguese_prose_is_joined_across_the_page_break() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "A regra mais importante da construção",
@@ -2651,7 +2819,7 @@ fn wrapped_chinese_and_japanese_lines_join_without_a_space() {
 
 #[test]
 fn a_caseless_script_continues_across_the_page_break() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "所有国家和所有利益攸关方将携手合作，我们决心让人",
@@ -2686,7 +2854,7 @@ fn a_caseless_script_continues_across_the_page_break() {
 
 #[test]
 fn a_paragraph_that_mentions_code_is_joined() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     for (previous, current) in [
         (
             "reason, as with a reader::Page, where the type",
@@ -2732,7 +2900,7 @@ fn a_long_paragraph_that_mentions_code_is_not_fenced() {
 
 #[test]
 fn a_call_with_a_long_string_is_not_joined_into_prose() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "When the server starts it logs",
@@ -2745,7 +2913,7 @@ fn a_call_with_a_long_string_is_not_joined_into_prose() {
 
 #[test]
 fn code_lines_are_still_not_joined_into_prose() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     for (previous, current) in [
         ("Then we create the vector", "let v = Vec::new();"),
         ("and the call looks like", "value.push_str(foo.bar())"),
@@ -2765,7 +2933,7 @@ fn code_lines_are_still_not_joined_into_prose() {
 
 #[test]
 fn a_line_of_dialogue_is_not_joined_to_the_one_before_it() {
-    let vocabulary = std::collections::HashSet::new();
+    let vocabulary = Vocabulary::default();
     assert_eq!(
         join_paragraph_continuation(
             "He's just a \"kind clerk.\"",
@@ -2961,6 +3129,22 @@ fn f18_parse_rejects_tight_hash_directives() {
         parse_markdown_heading_line("## 1.2.1 File I/O"),
         Some((2, "1.2.1 File I/O"))
     );
+}
+
+#[test]
+fn a_hyphen_that_hangs_at_a_line_end_keeps_its_space() {
+    for (text, expected) in [
+        ("pre-\nand post-processing", "pre- and post-processing"),
+        (
+            "single-\nor double-precision",
+            "single- or double-precision",
+        ),
+        ("from mid-\nto late-summer", "from mid- to late-summer"),
+        ("a how-\nto manual", "a how-to manual"),
+        ("drag-\nand-drop", "drag-and-drop"),
+    ] {
+        assert_eq!(fix_hyphenation_text(text), expected);
+    }
 }
 
 #[test]
@@ -3237,6 +3421,7 @@ fn a_leading_keyword_needs_code_syntax_after_it() {
         "for the reader who wants to skip ahead, the summary is at the end",
         "use the len() function to get the length of any sequence",
         "match the order of the arguments (see the previous section)",
+        "for now we leave the branch alone; it comes back in the next chapter",
     ] {
         assert!(!starts_with_code_keyword(prose), "{prose}");
     }
@@ -3351,7 +3536,7 @@ fn unfenced_labels_cannot_turn_into_headings() {
 
 #[test]
 fn paragraphs_split_at_a_blank_keep_their_word_boundary() {
-    let vocabulary = document_vocabulary("We can read this table to check it.");
+    let vocabulary = Vocabulary::of_lines(["We can read this table to check it."]);
     let merged = join_paragraph_continuation("We can", "read this table to check it.", &vocabulary)
         .unwrap_or_default();
     assert!(!merged.contains("canread"), "{merged}");

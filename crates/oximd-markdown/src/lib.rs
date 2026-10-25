@@ -9,6 +9,7 @@ mod markdown_readability;
 mod prose_spacing;
 mod table_rendering;
 mod text_repair;
+mod vocabulary;
 
 mod block_rendering;
 mod finalize;
@@ -24,7 +25,7 @@ use regex::Regex;
 
 use self::block_rendering::*;
 use self::markdown_cleanup::*;
-use code_detection::{code_line_flags, has_structural_code_signal};
+use code_detection::{code_line_flags, has_structural_code_signal, lines_quoting_code};
 use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_fenced_blocks};
 use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
 use markdown_readability::polish_markdown_for_ai_readability;
@@ -37,17 +38,18 @@ pub use self::finalize::{
 pub use code_detection::{
     CodeMarks, code_score, line_monospace_ratio, looks_like_c_family_code_line,
     looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
-    looks_like_shell_command_signal, set_in_code_font,
+    looks_like_shell_command_signal, quotes_code_inline, set_in_code_font,
 };
 pub use code_language::label_code_fences;
 pub use document::{Block, render_blocks};
 pub(crate) use heading_markdown::*;
 pub use inline_math::{display_tex, math_share};
-pub use markdown_cleanup::{document_vocabulary, join_paragraph_continuation};
+pub use markdown_cleanup::join_paragraph_continuation;
 pub use prose_spacing::tidy_prose_spacing;
 pub(crate) use table_rendering::normalize_table_cell_spacing;
 pub use table_rendering::{estimate_table_row_capacity, render_markdown_table};
 pub(crate) use text_repair::*;
+pub use vocabulary::{CutWord, HYPHENS, Vocabulary, hyphen_hangs_before};
 
 static SENTENCE_END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]+$").unwrap());
 
@@ -127,7 +129,8 @@ pub fn starts_with_code_keyword(line: &str) -> bool {
         .windows(2)
         .any(|pair| pair[1] == b'(' && (pair[0].is_ascii_alphanumeric() || pair[0] == b'_'));
     tokens <= 3
-        || line.contains(['{', '}', '=', ';'])
+        || line.contains(['{', '}', '='])
+        || (line.contains(';') && (tokens <= 8 || line.trim_end().ends_with(';')))
         || line.contains("::")
         || line.contains("->")
         || (line.trim_end().ends_with(':') && tokens <= 8)

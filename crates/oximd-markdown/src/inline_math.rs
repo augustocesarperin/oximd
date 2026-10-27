@@ -3,6 +3,7 @@ use oximd_core::{SCRIPT_MAX_SIZE_RATIO, StructuredLineRecord, StructuredSpanReco
 const SCRIPT_RAISE_MIN_EM: f64 = 0.2;
 const SCRIPT_DROP_MIN_EM: f64 = 0.1;
 const MARKS: &[char] = &['•', '∗', '†', '‡', '§', '¶', '◦', '·', '∙'];
+const PLAIN_SIGNS: &[char] = &['−', '–', '—', '‘', '’', '“', '”', '′', '″', '…'];
 const DELIMITERS: &[char] = &['⟨', '⟩', '(', ')', '[', ']', '|', '‖', '∥', '/'];
 const OPERATORS: &str = "0123456789=+-−()[]{},.:;/<>|!'*·×÷";
 const RELATIONS: &[char] = &[
@@ -126,7 +127,11 @@ fn leading_number(text: &str) -> Option<usize> {
 }
 
 fn has_substance(ch: char) -> bool {
-    ch.is_alphanumeric() || (!ch.is_ascii() && !DELIMITERS.contains(&ch) && !MARKS.contains(&ch))
+    ch.is_alphanumeric()
+        || (!ch.is_ascii()
+            && ![DELIMITERS, MARKS, PLAIN_SIGNS]
+                .iter()
+                .any(|signs| signs.contains(&ch)))
 }
 
 fn main_baseline(spans: &[StructuredSpanRecord]) -> Option<(f64, f64)> {

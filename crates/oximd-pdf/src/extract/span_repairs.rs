@@ -259,16 +259,21 @@ pub(super) fn unflag_prose_set_in_math_fonts(spans: &mut [TextSpanOut]) {
         }
         for index in run.spans {
             let span = &mut spans[index];
-            if span
-                .text
-                .chars()
-                .all(|ch| ch.is_alphabetic() || ch.is_whitespace() || ch.is_ascii_punctuation())
-            {
+            if span.text.chars().all(|ch| {
+                ch.is_alphabetic()
+                    || ch.is_whitespace()
+                    || ch.is_ascii_punctuation()
+                    || PRINTED_PUNCTUATION.contains(&ch)
+            }) {
                 span.math = false;
             }
         }
     }
 }
+
+const PRINTED_PUNCTUATION: [char; 7] = [
+    '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2013}', '\u{2014}', '\u{2026}',
+];
 
 pub(super) struct MathRun {
     pub(super) spans: Vec<usize>,

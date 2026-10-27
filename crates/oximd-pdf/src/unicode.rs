@@ -74,6 +74,7 @@ struct Font {
     dingbats: bool,
     alphabet: Option<oximd_core::MathAlphabet>,
     symbols: Option<SymbolFont>,
+    em_scale: f64,
 }
 
 const FIRST_PRINTABLE_CODE: u32 = 0x20;
@@ -133,6 +134,10 @@ impl FontMaps {
             Some(f) => f.width(code),
             None => FALLBACK_WIDTH,
         }
+    }
+
+    pub(crate) fn em_scale(&self, font: &str) -> f64 {
+        self.fonts.get(font).map_or(1.0, |font| font.em_scale)
     }
 
     pub fn style(&self, font: &str) -> FontStyle {
@@ -357,7 +362,15 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
             }
         }
     }
-    apply_encoding(doc, dict, &mut encoding);
+    let own_names = apply_encoding(doc, dict, &mut encoding);
+    let to_unicode = to_unicode.filter(|map| {
+        own_names
+            .as_ref()
+            .is_none_or(|codes| !maps_few_of(map, codes))
+    });
+    if let Some(codes) = &own_names {
+        set_tex_ligatures(&mut encoding, codes);
+    }
     if is_tex_symbol_font(dict) {
         for (slot, symbol) in encoding.iter_mut().zip(TEX_SYMBOL_LOW_CODES) {
             if slot.is_none_or(char::is_whitespace) {
@@ -367,10 +380,15 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
     }
 
     let (mut widths, mut default_width) = simple_widths(doc, dict);
-    if let Some(scale) = type3_width_scale(doc, dict) {
+    let type3_scale = type3_width_scale(doc, dict);
+    if let Some(scale) = type3_scale {
         widths.values_mut().for_each(|width| *width *= scale);
         default_width *= scale;
     }
+    let em_scale = type3_scale
+        .filter(|scale| !(THOUSANDTHS_MIN_SCALE..=THOUSANDTHS_MAX_SCALE).contains(scale))
+        .and_then(|_| em_of_letters(&encoding, &widths))
+        .unwrap_or(1.0);
     if widths.is_empty() {
         fill_missing_simple_widths(dict, &encoding, &mut widths, &mut default_width);
     }
@@ -404,7 +422,62 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
         dingbats: false,
         alphabet: None,
         symbols: None,
+        em_scale,
     }
+}
+
+fn em_of_letters(encoding: &[Option<char>; 256], widths: &FxHashMap<u32, f64>) -> Option<f64> {
+    let lowercase = |code: u32| {
+        usize::try_from(code)
+            .ok()
+            .and_then(|code| encoding.get(code).copied().flatten())
+            .is_some_and(|ch| ch.is_ascii_lowercase())
+    };
+    let mut sample: Vec<f64> = widths
+        .iter()
+        .filter(|&(&code, &width)| lowercase(code) && width > 0.0)
+        .map(|(_, &width)| width)
+        .collect();
+    if sample.len() < MIN_LETTERS_FOR_EM {
+        sample = widths
+            .values()
+            .copied()
+            .filter(|&width| width > 0.0)
+            .collect();
+    }
+    if sample.len() < MIN_LETTERS_FOR_EM {
+        return None;
+    }
+    sample.sort_by(f64::total_cmp);
+    let median = *sample.get(sample.len() / 2)?;
+    Some(median / LETTER_WIDTH_THOUSANDTHS)
+}
+
+const THOUSANDTHS_MIN_SCALE: f64 = 0.5;
+const THOUSANDTHS_MAX_SCALE: f64 = 2.0;
+const MIN_LETTERS_FOR_EM: usize = 3;
+const LETTER_WIDTH_THOUSANDTHS: f64 = 500.0;
+
+/// TeX's text fonts hold ff, fi, fl, ffi and ffl at 11 to 15 in OT1 and at 27 to 31 in T1: a font
+/// with glyphs at the first codes is read as OT1, one with glyphs only at the second as T1.
+fn set_tex_ligatures(encoding: &mut [Option<char>; 256], codes: &[u32]) {
+    const LIGATURES: [char; 5] = ['\u{FB00}', '\u{FB01}', '\u{FB02}', '\u{FB03}', '\u{FB04}'];
+    let holds = |first: u32| codes.iter().any(|code| (first..first + 5).contains(code));
+    let Some(first) = [0x0B, 0x1B].into_iter().find(|&first| holds(first)) else {
+        return;
+    };
+    for (slot, ligature) in encoding[first as usize..][..5].iter_mut().zip(LIGATURES) {
+        slot.get_or_insert(ligature);
+    }
+}
+
+fn maps_few_of(map: &CMap, codes: &[u32]) -> bool {
+    codes
+        .iter()
+        .filter(|&&code| map.lookup(code).is_some())
+        .count()
+        * 2
+        < codes.len()
 }
 
 fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMap>) -> Font {
@@ -434,6 +507,7 @@ fn build_composite(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<
         dingbats: false,
         alphabet: None,
         symbols: None,
+        em_scale: 1.0,
     }
 }
 
@@ -581,6 +655,28 @@ mod tests {
     }
 
     #[test]
+    fn tex_glyph_names_the_adobe_list_lacks_resolve_to_their_symbols() {
+        let cases = [
+            ("prime", '\u{2032}'),
+            ("epsilon1", '\u{03F5}'),
+            ("rho1", '\u{03F1}'),
+            ("lscript", '\u{2113}'),
+            ("angbracketleft", '\u{27E8}'),
+            ("lessmuch", '\u{226A}'),
+            ("similarequal", '\u{2243}'),
+            ("bardbl", '\u{2016}'),
+            ("latticetop", '\u{22A4}'),
+            ("follows", '\u{227B}'),
+            ("square", '\u{25A1}'),
+            ("lessorequalslant", '\u{2A7D}'),
+            ("notexistential", '\u{2204}'),
+        ];
+        for (name, symbol) in cases {
+            assert_eq!(glyph_name_to_char(name), Some(symbol), "{name}");
+        }
+    }
+
+    #[test]
     fn a_stray_closing_paren_does_not_stall_the_tokenizer() {
         let src = b"beginbfchar ) <41> <0042> endbfchar";
         assert_eq!(tokenize_cmap(src).len(), 4);
@@ -628,6 +724,7 @@ mod tests {
             dingbats,
             alphabet: None,
             symbols: None,
+            em_scale: 1.0,
         };
         let text = |font: &Font| -> String {
             font.glyphs(&[0, 0x7A])
@@ -664,6 +761,7 @@ mod tests {
             dingbats,
             alphabet: None,
             symbols,
+            em_scale: 1.0,
         };
         let glyph = |font: &Font, code: u8| -> String {
             font.glyphs(&[0, code])
@@ -699,6 +797,7 @@ mod tests {
             dingbats,
             alphabet: None,
             symbols,
+            em_scale: 1.0,
         };
         let text = |font: &Font, raw: &[u8]| -> String {
             font.glyphs(raw).into_iter().map(|(_, g)| g).collect()
@@ -727,6 +826,7 @@ mod tests {
             dingbats: false,
             alphabet: None,
             symbols: None,
+            em_scale: 1.0,
         };
         let text = |declared, raw: &[u8]| -> String {
             font(declared)
@@ -739,6 +839,75 @@ mod tests {
         assert_eq!(text(true, b"\x00T\x00h\x00i\x00s"), "This");
         assert_eq!(text(true, b"a\x81b"), "a\u{FFFD}b");
         assert_eq!(text(false, b"bu\x0Bered"), "bu\u{FFFD}ered");
+    }
+
+    #[test]
+    fn a_font_that_names_its_glyphs_itself_reads_its_codes_as_letters() {
+        let mut doc = Document::with_version("1.5");
+        let mut map = |entries: &[u8]| {
+            doc.add_object(lopdf::Stream::new(
+                lopdf::Dictionary::new(),
+                entries.to_vec(),
+            ))
+        };
+        let made_from_names = map(b"1 beginbfrange <63> <63> <000D> endbfrange");
+        let whole = map(b"1 beginbfrange <61> <63> <0078> endbfrange");
+        let named = |first: i64, names: &[&str]| -> Vec<Object> {
+            let names = names
+                .iter()
+                .map(|name| Object::Name(name.as_bytes().to_vec()));
+            [Object::Integer(first)].into_iter().chain(names).collect()
+        };
+        let read = |subtype: &[u8], to_unicode: ObjectId, differences: Vec<Object>, raw: &[u8]| {
+            let mut encoding = lopdf::Dictionary::new();
+            encoding.set("BaseEncoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+            encoding.set("Differences", differences);
+            let mut dict = lopdf::Dictionary::new();
+            dict.set("Subtype", Object::Name(subtype.to_vec()));
+            dict.set("Encoding", Object::Dictionary(encoding));
+            dict.set("ToUnicode", Object::Reference(to_unicode));
+            build_font(&doc, &dict)
+                .glyphs(raw)
+                .into_iter()
+                .map(|(_, g)| g)
+                .collect::<String>()
+        };
+        let text = |subtype: &[u8], to_unicode: ObjectId, raw: &[u8]| -> String {
+            read(subtype, to_unicode, named(97, &["CP", "CQ", "AE"]), raw)
+        };
+        let mut filled = vec!["g0"; 97];
+        filled.extend(["g61", "g62", "g63"]);
+
+        assert_eq!(read(b"Type3", whole, named(0, &filled), b"cab"), "zxy");
+        assert_eq!(text(b"Type3", made_from_names, b"cab"), "cab");
+        assert_eq!(text(b"Type3", whole, b"cab"), "zxy");
+        assert_eq!(text(b"Type1", made_from_names, b"ab"), "\u{FFFD}\u{FFFD}");
+    }
+
+    #[test]
+    fn a_font_that_names_its_glyphs_itself_reads_tex_ligatures() {
+        let doc = Document::with_version("1.5");
+        let text = |codes: &[i64], raw: &[u8]| -> String {
+            let mut differences = Vec::new();
+            for &code in codes {
+                differences.push(Object::Integer(code));
+                differences.push(Object::Name(format!("G{code}X").into_bytes()));
+            }
+            let mut encoding = lopdf::Dictionary::new();
+            encoding.set("BaseEncoding", Object::Name(b"WinAnsiEncoding".to_vec()));
+            encoding.set("Differences", differences);
+            let mut dict = lopdf::Dictionary::new();
+            dict.set("Subtype", Object::Name(b"Type3".to_vec()));
+            dict.set("Encoding", Object::Dictionary(encoding));
+            build_font(&doc, &dict)
+                .glyphs(raw)
+                .into_iter()
+                .map(|(_, g)| g)
+                .collect()
+        };
+
+        assert_eq!(text(&[0x0C, 0x61, 0x6C, 0x6E], b"\x0Cnal"), "final");
+        assert_eq!(text(&[0x1C, 0x61, 0x6C, 0x6E], b"\x1Cnal"), "final");
     }
 
     #[test]
@@ -780,6 +949,7 @@ mod tests {
             dingbats: false,
             alphabet,
             symbols: None,
+            em_scale: 1.0,
         };
         let text =
             |font: &Font| -> String { font.glyphs(b"Rx").into_iter().map(|(_, g)| g).collect() };

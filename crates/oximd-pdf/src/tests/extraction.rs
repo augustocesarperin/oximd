@@ -274,6 +274,47 @@ fn an_accent_over_a_letter_without_a_composed_form_keeps_its_mark() {
 }
 
 #[test]
+fn a_slash_or_a_bar_drawn_over_a_sign_reads_as_one_sign_with_it() {
+    let mut widths = vec![Object::Integer(500); 30];
+    widths[54 - 33] = Object::Integer(0);
+    widths[55 - 33] = Object::Integer(0);
+    let names = [
+        (33, "arrowright"),
+        (50, "element"),
+        (54, "negationslash"),
+        (55, "mapstochar"),
+    ];
+    let differences: Vec<Object> = names
+        .into_iter()
+        .flat_map(|(code, name)| [Object::Integer(code), Object::Name(name.into())])
+        .collect();
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F1" => helvetica(),
+                    "F4" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "ABCDEF+Signs",
+                        "FirstChar" => 33,
+                        "LastChar" => 62,
+                        "Widths" => widths,
+                        "Encoding" => dictionary! { "Differences" => differences },
+                    },
+                },
+            }
+        },
+        b"BT /F1 10 Tf 72 700 Td (when a ) Tj /F4 10 Tf (6) Tj /F1 10 Tf (= b, x ) Tj \
+          /F4 10 Tf (62) Tj /F1 10 Tf ( S and f: x ) Tj /F4 10 Tf (7!) Tj /F1 10 Tf ( y) Tj ET",
+    );
+    assert_eq!(
+        text_of(pages),
+        "when a \u{2260} b, x \u{2209} S and f: x \u{21A6} y"
+    );
+}
+
+#[test]
 fn a_tilde_or_a_backquote_before_a_word_stays_a_character_of_its_own() {
     let text = text_of(extract_stream(
         b"BT /F1 10 Tf 72 700 Td [(cd ~)20(user and type `)20(a)20(` here)]TJ ET",
@@ -1133,6 +1174,22 @@ fn prose_set_in_a_math_named_font_is_not_math() {
         .map(|span| span.text.as_str())
         .collect();
     assert_eq!(math, ["x"]);
+}
+
+#[test]
+fn the_apostrophes_and_dashes_of_prose_set_in_a_math_named_font_are_not_math() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 64 700 Td (This shows how the service) Tj (\\222) Tj (s load grows over the years) Tj \
+          (\\226) Tj (and what it costs) Tj ET",
+    );
+    let math: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter(|span| span.is_math)
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(math, [""; 0]);
 }
 
 #[test]
@@ -2663,6 +2720,102 @@ fn type3_widths_are_scaled_by_the_font_matrix() {
         b"BT /F3 1 Tf 12 0 0 12 72 700 Tm [(a) 30 (b) 30 (c) -400 (a)] TJ ET",
     );
     assert_eq!(text_of(pages), "abc a");
+}
+
+#[test]
+fn a_font_drawn_in_pixels_is_sized_by_its_letters() {
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F3" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type3",
+                        "FontMatrix" => vec![1.into(), 0.into(), 0.into(), (-1).into(), 0.into(), 0.into()],
+                        "FontBBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+                        "FirstChar" => 82,
+                        "LastChar" => 116,
+                        "Widths" => vec![Object::Integer(40); 35],
+                        "Encoding" => dictionary! {
+                            "Type" => "Encoding",
+                            "BaseEncoding" => "WinAnsiEncoding",
+                        },
+                        "CharProcs" => dictionary! {},
+                        "Resources" => dictionary! {},
+                    },
+                },
+            }
+        },
+        b"BT /F3 0.12 Tf 72 700 Td [(Rep) -3333 (ort) -25000 (of)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "Report of");
+}
+
+#[test]
+fn a_drawn_sign_of_its_own_font_keeps_the_size_it_is_set_in() {
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F1" => helvetica(),
+                    "F3" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type3",
+                        "FontMatrix" => vec![0.0285.into(), 0.into(), 0.into(), (-0.0285).into(), 0.into(), 0.into()],
+                        "FontBBox" => vec![3.into(), (-25).into(), 29.into(), 0.into()],
+                        "FirstChar" => 0,
+                        "LastChar" => 0,
+                        "Widths" => vec![Object::Integer(32)],
+                        "CharProcs" => dictionary! {},
+                        "Resources" => dictionary! {},
+                    },
+                },
+            }
+        },
+        b"BT /F1 8 Tf 72 700 Td (62 length = ) Tj /F3 8 Tf (\x00) Tj /F1 8 Tf (recv_line) Tj ET",
+    );
+    let sizes: Vec<f64> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .map(|span| span.size)
+        .collect();
+    assert!(
+        sizes.iter().all(|size| (size - 8.0).abs() < 0.05),
+        "{sizes:?}"
+    );
+}
+
+#[test]
+fn a_subscript_is_measured_from_the_letter_it_is_set_on() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (The cost q) Tj /F1 5 Tf 2.7 Ts (i) Tj /F1 10 Tf 0 Ts ( of r) Tj \
+          /F1 7 Tf -1.5 Ts (w) Tj /F1 10 Tf 0 Ts (, which grows.) Tj ET \
+          BT /F1 10 Tf 330 697.5 Td (and the other column goes on.) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert!(
+        lines.iter().any(|line| line.contains("of rw, which")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_superscript_after_a_subscript_is_measured_from_the_letter_both_are_set_on() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (Returns on investments r) Tj /F1 8 Tf -1.2 Ts (t) Tj \
+          4.9 Ts (p) Tj /F1 10 Tf 0 Ts ( and on a new one) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
 }
 
 #[test]

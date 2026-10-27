@@ -221,13 +221,12 @@ pub(super) fn settle_staggered_marks(line: &mut (f64, Vec<&TextSpanOut>), side: 
 pub(super) fn move_script_marks(lines: &mut [(f64, Vec<&TextSpanOut>)], index: usize, host: usize) {
     let mut spans = std::mem::take(&mut lines[index].1);
     spans.sort_by(|a, b| compare_f64_asc(a.x, b.x));
-    let (host_y, host_spans) = &lines[host];
+    let host_spans = &lines[host].1;
     let size = dominant_line_style(host_spans).size;
-    let rise = (lines[index].0 - host_y) / size;
     let mut kept = Vec::with_capacity(spans.len());
     let mut moved = Vec::new();
     for mark in touching_runs(spans) {
-        if is_script_mark_of(&mark, host_spans, size, rise) {
+        if is_script_mark_of(&mark, host_spans, size) {
             moved.extend(mark);
         } else {
             kept.extend(mark);
@@ -254,22 +253,31 @@ pub(super) fn touching_runs(spans: Vec<&TextSpanOut>) -> Vec<Vec<&TextSpanOut>> 
     runs
 }
 
-pub(super) fn is_script_mark_of(
-    marks: &[&TextSpanOut],
-    host: &[&TextSpanOut],
-    size: f64,
-    rise: f64,
-) -> bool {
+pub(super) fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], size: f64) -> bool {
     let mark_chars: usize = marks.iter().map(|span| visible_chars(span)).sum();
-    let (mark_left, _) = side_extent(marks);
+    let gap = size * SCRIPT_MAX_GAP_EM;
+    let is_script = |span: &TextSpanOut| span.size <= size * SCRIPT_MAX_SIZE_RATIO;
+    let (mut reach, _) = side_extent(marks);
+    while let Some(script) = host
+        .iter()
+        .find(|span| is_script(span) && span.x < reach && (reach - span_end(span)).abs() <= gap)
+    {
+        reach = script.x;
+    }
+    let distance = |span: &&&TextSpanOut| (reach - span_end(span)).abs();
+    let Some(base) = host
+        .iter()
+        .filter(|span| !is_script(span) && distance(span) <= gap)
+        .min_by(|a, b| compare_f64_asc(distance(a), distance(b)))
+    else {
+        return false;
+    };
+    let rise = (marks[0].y - base.y) / size;
     (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
         && marks
             .iter()
             .all(|span| span.sideways.is_none() && span.size <= size * SCRIPT_MAX_SIZE_RATIO)
         && (-SUBSCRIPT_MAX_DROP_EM..=SUPERSCRIPT_MAX_RISE_EM).contains(&rise)
-        && host
-            .iter()
-            .any(|span| (mark_left - span_end(span)).abs() <= size * SCRIPT_MAX_GAP_EM)
 }
 
 pub(super) fn is_display_glyph(span: &TextSpanOut, text_size: f64) -> bool {

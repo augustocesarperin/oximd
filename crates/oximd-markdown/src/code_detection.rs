@@ -44,18 +44,49 @@ pub fn quotes_code_inline(line: &StructuredLineRecord) -> bool {
 
 pub(crate) fn lines_quoting_code(lines: &[StructuredLineRecord]) -> Vec<bool> {
     let mut open_sentence = false;
+    let mut open_link = false;
     lines
         .iter()
         .map(|line| {
             let in_text_font = line_monospace_ratio(line) == 0.0;
+            let goes_on_with_the_link = open_link && opens_with_the_rest_of_a_link(line);
             let quotes = quotes_code_inline(line)
+                || goes_on_with_the_link
                 || (open_sentence && !in_text_font && closes_in_text_font(line));
             let words = line.text.split_whitespace().count();
             open_sentence = (quotes || (in_text_font && words >= PHRASE_MIN_WORDS))
                 && !line.text.trim_end().ends_with(['.', ':', '!', '?']);
+            open_link = ends_in_code_font(line) && (goes_on_with_the_link || ends_in_a_link(line));
             quotes
         })
         .collect()
+}
+
+fn ends_in_code_font(line: &StructuredLineRecord) -> bool {
+    line.spans
+        .iter()
+        .rev()
+        .find(|span| !span.text.trim().is_empty())
+        .is_some_and(|span| span.is_monospace)
+}
+
+fn ends_in_a_link(line: &StructuredLineRecord) -> bool {
+    line.text.split_whitespace().last().is_some_and(|word| {
+        word.starts_with("http") || word.starts_with("www.") || word.contains("://")
+    })
+}
+
+fn opens_with_the_rest_of_a_link(line: &StructuredLineRecord) -> bool {
+    let code: String = line
+        .spans
+        .iter()
+        .filter(|span| span.is_monospace)
+        .map(|span| span.text.as_str())
+        .collect();
+    let code = code.trim();
+    !code.is_empty()
+        && !code.contains(char::is_whitespace)
+        && line.text.trim_start().starts_with(code)
 }
 
 fn closes_in_text_font(line: &StructuredLineRecord) -> bool {
@@ -142,6 +173,13 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
     if !structural_signal && leading_ws == 0 && token_count >= 4 {
         return (false, false);
     }
+    if leading_ws == 0
+        && mono_ratio == 0.0
+        && marks.notation_only()
+        && prose_words(stripped) >= PROSE_WORDS_BESIDE_NOTATION
+    {
+        return (false, false);
+    }
 
     let (score, strong) = code_score(
         stripped,
@@ -185,6 +223,17 @@ impl CodeMarks {
             assignment: stripped.contains('='),
             comment: stripped.starts_with("//") || stripped.starts_with("/*"),
         }
+    }
+
+    pub fn notation_only(&self) -> bool {
+        !(self.keyword
+            || self.prompt
+            || self.operator
+            || self.preprocessor
+            || self.shebang
+            || self.c_family
+            || self.shell
+            || self.comment)
     }
 
     pub fn structural(&self) -> bool {
@@ -266,6 +315,20 @@ pub fn code_score(
     }
     (score, strong)
 }
+
+fn prose_words(stripped: &str) -> usize {
+    stripped
+        .split_whitespace()
+        .map(|word| word.trim_matches(|ch: char| matches!(ch, ',' | '.' | ';' | ':' | '(' | ')')))
+        .filter(|word| {
+            word.chars().count() >= 2
+                && word.starts_with(char::is_lowercase)
+                && word.chars().all(|ch| ch.is_alphabetic() || ch == '-')
+        })
+        .count()
+}
+
+const PROSE_WORDS_BESIDE_NOTATION: usize = 4;
 
 fn symbol_heavy(stripped: &str) -> bool {
     let mut alpha = 0usize;

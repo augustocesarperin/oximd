@@ -907,6 +907,52 @@ fn a_listing_below_a_sentence_is_fenced_though_its_lines_end_in_the_text_font() 
 }
 
 #[test]
+fn prose_that_holds_a_formula_with_braces_is_not_fenced() {
+    let lines = vec![
+        line_of_fonts(&[("Assume the reader keeps a set of rules R = {r", false)]),
+        line_of_fonts(&[("i}ni=1 and the costs C = {c(r)} that go with", false)]),
+        line_of_fonts(&[("them, so that each rule is weighed the same way.", false)]),
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    let written: Vec<&String> = rendered
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(written.len(), 1, "{rendered:?}");
+    assert!(!written[0].starts_with("```"), "{rendered:?}");
+}
+
+#[test]
+fn the_rest_of_a_link_cut_at_a_line_end_is_not_fenced() {
+    for (opens, rest) in [
+        ("https://example.", vec!["org/notes/tables?id=4QxT2."]),
+        (
+            "https:",
+            vec!["//example.org/collections/", "notes/831/items/1.0042."],
+        ),
+    ] {
+        let mut lines = vec![
+            line_of_fonts(&[(
+                "Lee, K. Notes on reading tables. In Proceedings of the",
+                false,
+            )]),
+            line_of_fonts(&[("Workshop on Layout, 2021. URL ", false), (opens, true)]),
+        ];
+        lines.extend(rest.iter().map(|piece| line_of_fonts(&[(piece, true)])));
+        lines.push(line_of_fonts(&[(
+            "Mori, T. A second paper with its own title, 2020.",
+            false,
+        )]));
+        let rendered =
+            render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+        assert!(
+            !rendered.iter().any(|line| line.starts_with("```")),
+            "{rendered:?}"
+        );
+    }
+}
+
+#[test]
 fn a_listing_inside_prose_is_still_fenced() {
     let lines = vec![
         line_of_fonts(&[("Here is the loop that renders each band in turn:", false)]),
@@ -2262,6 +2308,22 @@ fn a_lone_angle_bracket_from_a_math_font_stays_text() {
         render_structured_line_record(&line),
         "the value of the final \u{27E8}exp\u{27E9} is returned"
     );
+}
+
+#[test]
+fn a_sign_alone_in_a_math_font_stays_text() {
+    for (sign, text) in [
+        ("\u{2212}", "a point is \u{2212}1 for a saddle"),
+        ("\u{2019}", "a point is \u{2019}1 for a saddle"),
+        ("\u{2032}", "a point is \u{2032}1 for a saddle"),
+    ] {
+        let line = math_line(&[
+            ("a point is ", 10.0, false, 100.0),
+            (sign, 10.0, true, 100.0),
+            ("1 for a saddle", 10.0, false, 100.0),
+        ]);
+        assert_eq!(render_structured_line_record(&line), text);
+    }
 }
 
 #[test]

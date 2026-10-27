@@ -6,6 +6,9 @@ pub(super) const INVISIBLE_RENDER_MODE: i32 = 3;
 pub(super) const MIN_COLUMN_JUMP_EM: f64 = 2.0;
 pub(super) const MAX_PLACED_IMAGES: usize = 256;
 pub(super) const ACCENT_MAX_RISE_EM: f64 = 0.5;
+pub(super) const OVERLAY_MAX_SHIFT_EM: f64 = 0.3;
+pub(super) const NEGATION_SLASH: char = '\u{338}';
+pub(super) const MAPS_TO: char = '\u{21A6}';
 
 pub(super) const MIN_LEADER_GLYPHS: usize = 3;
 
@@ -69,6 +72,12 @@ pub(super) struct DrawnGlyph {
 }
 
 impl DrawnGlyph {
+    pub(super) fn as_drawn_over(&self, sign: &DrawnGlyph) -> Option<String> {
+        let on_the_sign = (self.start_x - sign.start_x).abs() <= self.size * OVERLAY_MAX_SHIFT_EM
+            && (self.y - sign.y).abs() <= self.size * ACCENT_MAX_RISE_EM;
+        on_the_sign.then(|| overlaid(self.ch, sign.ch)).flatten()
+    }
+
     pub(super) fn as_accent_of(&self, letter: &DrawnGlyph) -> Option<String> {
         let mark = combining_mark(self.ch)?;
         let center = (self.start_x + self.end_x) / 2.0;
@@ -77,6 +86,32 @@ impl DrawnGlyph {
         (on_the_letter && letter.ch.is_alphabetic() && !letter.math)
             .then(|| accented(letter.ch, mark))
     }
+}
+
+pub(super) fn overlaid(mark: char, sign: char) -> Option<String> {
+    match (mark, sign) {
+        (NEGATION_SLASH, sign) if !sign.is_whitespace() => Some(accented(sign, NEGATION_SLASH)),
+        (MAPS_TO, '\u{2192}') => Some(MAPS_TO.to_string()),
+        _ => None,
+    }
+}
+
+pub(super) fn join_signs_drawn_over(text: String) -> String {
+    if !text.contains([NEGATION_SLASH, MAPS_TO]) {
+        return text;
+    }
+    let mut joined = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match chars.peek().and_then(|&next| overlaid(ch, next)) {
+            Some(sign) => {
+                joined.push_str(&sign);
+                chars.next();
+            }
+            None => joined.push(ch),
+        }
+    }
+    joined
 }
 
 pub(super) fn combining_mark(accent: char) -> Option<char> {
@@ -417,13 +452,14 @@ impl<'a> Interpreter<'a> {
         axes > 0.0 && (a * c + b * d).abs() / axes >= SLANT_MIN_COSINE
     }
 
-    pub(super) fn rendered_font_size(&self) -> f64 {
+    pub(super) fn rendered_font_size(&self, font: &str) -> f64 {
+        let em = (self.font_size * self.fonts.em_scale(font)).abs();
         let rendering = multiply_matrix(self.ctm, self.text_matrix);
-        let size = (self.font_size * rendering[2].hypot(rendering[3])).abs();
+        let size = em * rendering[2].hypot(rendering[3]);
         if size.is_finite() && size > 0.0 {
             size
         } else {
-            self.font_size.abs()
+            em
         }
     }
 
@@ -513,7 +549,7 @@ impl<'a> Interpreter<'a> {
         font: &str,
         glyphs: &[(u32, String)],
     ) -> Option<(usize, usize)> {
-        let min_blank = self.font_size.abs() * MIN_COLUMN_JUMP_EM;
+        let min_blank = self.font_size.abs() * self.fonts.em_scale(font) * MIN_COLUMN_JUMP_EM;
         let mut ink_end = 0;
         let mut blank = 0.0;
         for (index, (code, glyph)) in glyphs.iter().enumerate() {
@@ -547,11 +583,11 @@ impl<'a> Interpreter<'a> {
     ) {
         let (tx, ty) = transform_point(self.text_matrix, 0.0, self.rise);
         let (mut x, y) = transform_point(self.ctm, tx, ty);
-        let size = self.rendered_font_size();
+        let size = self.rendered_font_size(font);
         let layout = self.lay_out_glyphs(font, glyphs);
         let start_matrix = self.text_matrix;
         self.text_matrix = translate_x(start_matrix, layout.advance);
-        let mut text = actual_text.unwrap_or(layout.text);
+        let mut text = actual_text.unwrap_or_else(|| join_signs_drawn_over(layout.text));
         if text.is_empty() {
             return;
         }
@@ -618,7 +654,10 @@ impl<'a> Interpreter<'a> {
         let (Some(previous), Some(before)) = (self.last_glyph.take(), self.spans.last_mut()) else {
             return false;
         };
-        if let Some(letter) = previous.as_accent_of(&first) {
+        if let Some(letter) = previous
+            .as_drawn_over(&first)
+            .or_else(|| previous.as_accent_of(&first))
+        {
             before.text.pop();
             before.end_x = previous.start_x;
             if before.text.is_empty() {
@@ -642,7 +681,7 @@ impl<'a> Interpreter<'a> {
 
     pub(super) fn lay_out_glyphs(&self, font: &str, glyphs: &[(u32, String)]) -> GlyphLayout {
         let scale = self.horizontal_scaling / 100.0;
-        let em = self.font_size.abs();
+        let em = self.font_size.abs() * self.fonts.em_scale(font);
         let spaces_are_columns = self.sets_monospace(font);
         let mut layout = GlyphLayout::default();
         let mut gap_after_previous = false;

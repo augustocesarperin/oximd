@@ -193,9 +193,20 @@ fn closable_gaps(
 fn closable_run(run: &[Fragment], vocabulary: &Vocabulary) -> Option<Vec<usize>> {
     let first = run.iter().position(Fragment::is_single_letter)?;
     let last = run.iter().rposition(Fragment::is_single_letter)? + 1;
-    [(0, run.len()), (0, last), (first, run.len()), (first, last)]
-        .into_iter()
-        .find_map(|(from, to)| gaps_inside_words(&run[from..to], vocabulary))
+    let stretch = first
+        + run[first..]
+            .iter()
+            .take_while(|fragment| fragment.is_single_letter())
+            .count();
+    [
+        (0, run.len()),
+        (0, last),
+        (first, run.len()),
+        (first, last),
+        (first, stretch),
+    ]
+    .into_iter()
+    .find_map(|(from, to)| gaps_inside_words(&run[from..to], vocabulary))
 }
 
 fn gaps_inside_words(fragments: &[Fragment], vocabulary: &Vocabulary) -> Option<Vec<usize>> {
@@ -324,6 +335,16 @@ mod tests {
         assert_eq!(label.raw_lines, ["NOTE"]);
         assert_eq!(label.lines[0].text, "NOTE");
         assert_eq!(label.lines[0].spans[0].text, "NOTE");
+    }
+
+    #[test]
+    fn spaced_letters_close_up_before_the_short_words_that_follow_them() {
+        let label = closed_up(
+            block(&["N O T E In a white box test, it"]),
+            "Take note of the reply.",
+        );
+
+        assert_eq!(label.text, "NOTE In a white box test, it");
     }
 
     #[test]

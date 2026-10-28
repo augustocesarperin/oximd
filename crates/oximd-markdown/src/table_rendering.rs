@@ -116,9 +116,6 @@ fn cell_looks_numeric_for_alignment(cell: &str) -> bool {
 
 fn push_normalized_escaped_markdown(out: &mut String, text: &str) {
     let raw = text.trim();
-    if matches!(raw, "|" | "||" | "¦") {
-        return;
-    }
     if raw.is_ascii()
         && !raw.bytes().any(|byte| {
             matches!(

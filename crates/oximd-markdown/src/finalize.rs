@@ -195,7 +195,8 @@ fn may_have_space_before_punctuation(text: &str) -> bool {
 }
 
 fn may_have_code_fence_candidates(text: &str) -> bool {
-    text.lines().any(|line| code_line_flags(line, 0.0).0)
+    text.lines()
+        .any(|line| code_line_signals(line, 0.0).is_code)
 }
 
 fn may_have_plain_hard_break_run(text: &str) -> bool {

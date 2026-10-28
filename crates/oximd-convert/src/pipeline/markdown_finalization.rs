@@ -185,6 +185,10 @@ pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> Strin
             });
         let repaired = ESCAPED_LEADING_UNDERSCORE_RE
             .replace_all(repaired.as_ref(), |caps: &regex::Captures| {
+                let start = caps.get(0).map_or(0, |whole| whole.start());
+                if repaired[..start].ends_with(char::is_alphanumeric) {
+                    return caps[0].to_string();
+                }
                 format!("`{}`", caps[0].replace('\\', ""))
             })
             .into_owned();
@@ -614,5 +618,10 @@ mod format_independent_cleanup_tests {
         let out = clean(md);
         assert!(!out.contains('\u{274d}'), "exotic bullet converted: {out}");
         assert!(out.contains("first item"), "list text kept: {out}");
+    }
+
+    #[test]
+    fn an_underscore_inside_a_word_opens_no_code_mark() {
+        assert_eq!(clean("| 100\\_i8 | \\_start |"), "| 100\\_i8 | `_start` |");
     }
 }

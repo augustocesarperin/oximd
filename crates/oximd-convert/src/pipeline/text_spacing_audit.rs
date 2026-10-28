@@ -53,7 +53,7 @@ fn should_skip_text_spacing_audit_line(line: &StructuredLineRecord, line_text: &
     }
 
     let mono_ratio = oximd_markdown::line_monospace_ratio(line);
-    let code = code_line_signals(line_text, mono_ratio);
+    let code = oximd_markdown::code_line_signals(line_text, mono_ratio);
     code.is_code
         || code.is_strong
         || oximd_markdown::looks_like_code_continuation_line(line_text)

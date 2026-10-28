@@ -988,6 +988,35 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_between_two_lines_of_prose_stays_in_its_block() {
+        let block = lines_of_fonts(&[
+            &[("The weight of a rule is the sum of its two sides,", false)],
+            &[("w(r) = a(r) + b(r),", false)],
+            &[(
+                "and a rule that weighs more than all others is left out.",
+                false,
+            )],
+        ]);
+        assert_eq!(split_mixed_code_prose_block(&block, false).len(), 1);
+    }
+
+    #[test]
+    fn a_lone_brace_in_the_text_font_goes_with_the_code_it_closes() {
+        let block = lines_of_fonts(&[
+            &[("int main(void) {", false)],
+            &[("return 0;", false)],
+            &[("}", false)],
+            &[(
+                "This program returns at once and prints nothing on the screen",
+                false,
+            )],
+        ]);
+        let split = split_mixed_code_prose_block(&block, false);
+        assert_eq!(split.len(), 2, "{split:?}");
+        assert_eq!(split[0].raw_lines, ["int main(void) {", "return 0;", "}"]);
+    }
+
+    #[test]
     fn a_plain_word_line_in_the_listing_font_stays_with_the_listing() {
         let block = listing(&["static void", "reset(int *n)", "{", "    *n = 0;", "}"]);
         assert_eq!(split_mixed_code_prose_block(&block, false).len(), 1);

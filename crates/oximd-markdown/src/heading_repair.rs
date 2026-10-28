@@ -38,7 +38,26 @@ pub(crate) fn normalize_markdown_heading_lines(text: &str) -> String {
     }
 }
 
+fn is_numbered(title: &str) -> bool {
+    looks_numbered_heading(title) || looks_loose_numbered_heading(title)
+}
+
+fn step_of_numbered_headings(text: &str) -> usize {
+    let mut found = [0usize; 6];
+    for (level, title) in text.lines().filter_map(parse_markdown_heading_line) {
+        let own_level = inferred_markdown_heading_level(title);
+        if own_level < 3 && level >= own_level && is_numbered(title) {
+            found[level - own_level] += 1;
+        }
+    }
+    (0..found.len())
+        .rev()
+        .max_by_key(|&step| found[step])
+        .unwrap_or(0)
+}
+
 pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
+    let step = step_of_numbered_headings(text);
     let mut out: Vec<String> = Vec::new();
 
     for raw_line in text.lines() {
@@ -52,9 +71,7 @@ pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
             .chars()
             .find(|ch| ch.is_alphabetic())
             .is_none_or(char::is_uppercase);
-        let numbered = looks_numbered_heading(normalized_title.as_str())
-            || looks_loose_numbered_heading(normalized_title.as_str());
-        if !rest_starts_a_sentence && !numbered {
+        if !rest_starts_a_sentence && !is_numbered(normalized_title.as_str()) {
             out.push(raw_line.to_string());
             continue;
         }
@@ -64,7 +81,7 @@ pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
             continue;
         }
 
-        let level = inferred_markdown_heading_level(normalized_title.as_str());
+        let level = (inferred_markdown_heading_level(normalized_title.as_str()) + step).min(6);
         out.push(format!("{} {}", "#".repeat(level), normalized_title));
         out.push(String::new());
 

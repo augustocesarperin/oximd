@@ -757,6 +757,7 @@ pub(in crate::pipeline) fn promote_repeated_heading_style(
 
 const SIZE_ROUNDING: f64 = 0.01;
 const MAX_HEADING_LEVEL: usize = 6;
+const MIN_TEXT_LINES: usize = 3;
 const BOLD_TITLE_MAX_LINES: usize = 2;
 
 const BOLD_TITLE_MAX_WORDS: usize = 12;
@@ -1414,6 +1415,75 @@ pub(in crate::pipeline) fn normalize_document_heading_levels(
             semantics.heading_level = Some(normalized_level);
             previous_level = Some(normalized_level);
         }
+    }
+}
+
+/// Numbers and bookmarks count from the first section. Where a title opens the text, without a
+/// number and set larger or heavier than every section, the sections rank one level under it.
+pub(in crate::pipeline) fn rank_sections_under_the_title(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+    page_contexts: &[PageDocumentContext],
+) {
+    let headings: Vec<(usize, usize)> = all_page_semantics
+        .iter()
+        .zip(page_contexts)
+        .enumerate()
+        .filter(|(_, (_, context))| !context.probable_toc && !context.probable_front_matter)
+        .flat_map(|(page, (semantics, _))| {
+            let headings = semantics.iter().enumerate();
+            headings
+                .filter(|(_, semantics)| semantics.kind == BlockKind::Heading)
+                .map(move |(index, _)| (page, index))
+        })
+        .collect();
+    let Some((&title, sections)) = headings.split_first() else {
+        return;
+    };
+    let semantics_of = |(page, index): (usize, usize)| &all_page_semantics[page][index];
+    let is_counted = |at| {
+        let semantics = semantics_of(at);
+        semantics.heading_source == Some("outline")
+            || semantics
+                .heading_text
+                .as_deref()
+                .is_some_and(|text| explicit_heading_level_hint(text).is_some())
+    };
+    let weight = |(page, index): (usize, usize)| {
+        let block = &pages[page][index];
+        (
+            (largest_size(block) * 2.0).round() as i32,
+            block_is_all_bold(block),
+        )
+    };
+    let opens_the_text =
+        pages[title.0]
+            .iter()
+            .zip(&all_page_semantics[title.0])
+            .any(|(block, semantics)| {
+                semantics.kind == BlockKind::Paragraph && block.raw_lines.len() >= MIN_TEXT_LINES
+            });
+    let carries_a_number = semantics_of(title)
+        .heading_text
+        .as_deref()
+        .is_some_and(opens_with_section_number);
+    let shares_its_level =
+        |at| is_counted(at) || semantics_of(at).heading_level == semantics_of(title).heading_level;
+    if !opens_the_text
+        || carries_a_number
+        || is_counted(title)
+        || sections
+            .iter()
+            .any(|&at| shares_its_level(at) && weight(at) >= weight(title))
+    {
+        return;
+    }
+    let counted: Vec<bool> = sections.iter().map(|&at| is_counted(at)).collect();
+    for (&(page, index), counted) in sections.iter().zip(counted) {
+        let semantics = &mut all_page_semantics[page][index];
+        semantics.heading_level = semantics
+            .heading_level
+            .map(|level| (level + usize::from(counted)).clamp(2, MAX_HEADING_LEVEL));
     }
 }
 

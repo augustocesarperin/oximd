@@ -5,6 +5,7 @@ use oximd_core::{SCRIPT_MAX_SIZE_RATIO, opens_a_caption, weighted_median};
 mod aligned;
 mod bands;
 mod grids;
+mod headed;
 mod joining;
 mod paths;
 mod text;
@@ -14,6 +15,7 @@ pub(crate) use paths::{PathCollector, Segment};
 use aligned::*;
 use bands::*;
 use grids::*;
+use headed::*;
 use joining::*;
 use text::*;
 
@@ -62,6 +64,12 @@ pub(crate) fn detect(
         return tables;
     };
     let (horizontal, vertical) = rulings(&paths.segments, page_top);
+    let headed = headed_tables(paths, page_top, &horizontal, pieces)
+        .into_iter()
+        .filter(|table| on_the_page(table, page_area))
+        .filter(|table| set_at_reading_size(table, pieces, body_size, MIN_TABLE_TEXT_RATIO))
+        .collect();
+    add_widening(&mut tables, headed);
     let banded = rule_bounded_tables(&horizontal, &vertical, pieces)
         .into_iter()
         .filter(|table| on_the_page(table, page_area))

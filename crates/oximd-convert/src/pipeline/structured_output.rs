@@ -20,7 +20,7 @@ use super::block_semantics::{
     demote_callout_labels, demote_chart_label_headings, document_sets_code_in_monospace,
     is_compact_toc_list_block, looks_like_false_heading_payload, normalize_document_heading_levels,
     normalize_page_semantics_for_document_context, page_document_context,
-    promote_repeated_heading_style, promote_standalone_bold_titles,
+    promote_repeated_heading_style, promote_standalone_bold_titles, rank_sections_under_the_title,
     title_a_document_without_headings,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
@@ -276,6 +276,7 @@ fn settle_document_semantics(
     normalize_document_heading_levels(all_page_semantics, page_contexts);
     let outline_applied_count =
         outline_hierarchy::apply_pdf_outline_heading_levels(pages, all_page_semantics, pdf_outline);
+    rank_sections_under_the_title(pages, all_page_semantics, page_contexts);
     tagged_roles::apply_tagged_heading_roles(pages, all_page_semantics);
     outline_hierarchy::late_demote_unanchored_prose_headings(
         pages,

@@ -141,9 +141,6 @@ static HIERARCHICAL_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-static CODE_PROMPT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:\$|>\s|PS>\s|C:\\|[\w.-]+@[\w.-]+[:$#])").unwrap());
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AdjacentFragmentMergeKind {
     Heading,

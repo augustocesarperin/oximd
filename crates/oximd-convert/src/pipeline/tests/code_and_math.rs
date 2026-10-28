@@ -1,4 +1,5 @@
 use super::*;
+use oximd_markdown::code_line_signals;
 
 #[test]
 fn preprocessor_and_shebang_lines_are_code_and_not_headings() {
@@ -49,6 +50,107 @@ fn a_short_block_that_is_mostly_math_becomes_display_math() {
     assert_eq!(line.math_kind.as_deref(), Some("display"));
     assert_eq!(line.math_tex.as_deref(), Some("F(x)=x^{2}"));
     assert_eq!(annotated[0][1].lines[0].math_kind, None);
+}
+
+fn block_of_lines(lines: &[&[(&str, f64, bool)]]) -> StructuredBlockRecord {
+    let records: Vec<StructuredLineRecord> = lines
+        .iter()
+        .enumerate()
+        .map(|(row, pieces)| {
+            let bottom = 110.0 + 12.0 * row as f64;
+            StructuredLineRecord {
+                text: pieces.iter().map(|(text, ..)| *text).collect(),
+                spans: pieces
+                    .iter()
+                    .map(|&(text, x, is_math)| StructuredSpanRecord {
+                        text: text.to_string(),
+                        size: 10.0,
+                        is_math,
+                        bbox: Some((
+                            x,
+                            bottom - 10.0,
+                            x + 5.0 * text.chars().count() as f64,
+                            bottom,
+                        )),
+                        ..StructuredSpanRecord::default()
+                    })
+                    .collect(),
+                ..StructuredLineRecord::default()
+            }
+        })
+        .collect();
+    StructuredBlockRecord {
+        text: records
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        raw_lines: records.iter().map(|line| line.text.clone()).collect(),
+        line_sizes: vec![10.0; records.len()],
+        lines: records,
+        ..StructuredBlockRecord::default()
+    }
+}
+
+fn math_kinds(block: StructuredBlockRecord) -> Vec<Option<String>> {
+    annotate_math_document_records(&[vec![block]])[0][0]
+        .lines
+        .iter()
+        .map(|line| line.math_kind.clone())
+        .collect()
+}
+
+#[test]
+fn a_formula_set_in_from_both_sides_of_its_paragraph_is_displayed() {
+    let weight = [
+        ("w", 180.0, true),
+        (" = ", 185.0, false),
+        ("a", 200.0, true),
+        (" + ", 205.0, false),
+        ("b", 220.0, true),
+    ];
+    let numbered_after = [&weight[..], &[(" (2.1)", 350.0, false)]].concat();
+    let numbered_before = [&[("(2.1) ", 100.0, false)], &weight[..]].concat();
+    for formula in [&weight[..], &numbered_after, &numbered_before] {
+        let kinds = math_kinds(block_of_lines(&[
+            &[(
+                "The weight of a rule is the sum of its two sides, as in",
+                100.0,
+                false,
+            )],
+            formula,
+            &[(
+                "where the sides are weighed by the words they are made of",
+                100.0,
+                false,
+            )],
+        ]));
+        assert_eq!(
+            kinds,
+            [None, Some("display".to_string()), None],
+            "{formula:?}"
+        );
+    }
+}
+
+#[test]
+fn a_formula_at_the_margin_of_its_paragraph_stays_in_the_sentence() {
+    let kinds = math_kinds(block_of_lines(&[
+        &[(
+            "The weight of a rule is the sum of its two sides, that is",
+            100.0,
+            false,
+        )],
+        &[
+            ("w", 100.0, true),
+            (" = ", 105.0, false),
+            ("a", 120.0, true),
+            (" + ", 125.0, false),
+            ("b", 140.0, true),
+            (".", 145.0, false),
+        ],
+    ]));
+    assert_ne!(kinds[1].as_deref(), Some("display"));
 }
 
 #[test]

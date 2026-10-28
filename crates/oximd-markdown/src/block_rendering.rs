@@ -315,28 +315,20 @@ fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
     {
         return None;
     }
-    let mut base_code_flags = Vec::with_capacity(lines.len());
-    let mut base_code_count = 0usize;
-    let mut continuation_count = 0usize;
-    let mut prose_count = 0usize;
     let quoting = lines_quoting_code(lines);
-    for (line, &quotes_code) in lines.iter().zip(&quoting) {
-        let raw = line.text.trim_end();
-        if raw.trim().is_empty() {
-            base_code_flags.push(false);
-            continue;
-        }
-        let is_code = !quotes_code && code_line_flags(raw, line_monospace_ratio(line)).0;
-        if looks_like_code_continuation_line(raw) {
-            continuation_count += 1;
-        }
-        if is_code {
-            base_code_count += 1;
-        } else {
-            prose_count += 1;
-        }
-        base_code_flags.push(is_code);
-    }
+    let signals = signals_of_lines(lines, &quoting);
+    let written = || {
+        lines
+            .iter()
+            .zip(&signals)
+            .filter(|(line, _)| !line.text.trim().is_empty())
+    };
+    let base_code_count = written().filter(|(_, signals)| signals.is_code).count();
+    let prose_count = written().count() - base_code_count;
+    let continuation_count = written()
+        .filter(|(line, _)| looks_like_code_continuation_line(line.text.trim_end()))
+        .count();
+    let base_code_flags: Vec<bool> = signals.iter().map(|signals| signals.is_code).collect();
     let mixed_anchor = base_code_count >= 2
         || (base_code_count >= 1
             && continuation_count > 0
@@ -358,6 +350,22 @@ fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
         })
         .collect();
     Some(code_flags)
+}
+
+fn signals_of_lines(lines: &[StructuredLineRecord], quoting: &[bool]) -> Vec<CodeLineSignals> {
+    let mut signals: Vec<CodeLineSignals> = lines
+        .iter()
+        .zip(quoting)
+        .map(|(line, &quotes_code)| {
+            if quotes_code {
+                CodeLineSignals::default()
+            } else {
+                code_line_signals(line.text.trim_end(), line_monospace_ratio(line))
+            }
+        })
+        .collect();
+    take_in_notation_beside_code(&mut signals);
+    signals
 }
 
 fn is_prose_quoting_code(lines: &[StructuredLineRecord]) -> bool {
@@ -433,7 +441,7 @@ fn block_ends_with_prose_tail(lines: &[StructuredLineRecord]) -> bool {
         .split_whitespace()
         .filter(|word| word.chars().filter(char::is_ascii_alphabetic).count() >= 2)
         .count();
-    alpha_words >= 5 && !code_line_flags(text, line_monospace_ratio(last)).0
+    alpha_words >= 5 && !code_line_signals(text, line_monospace_ratio(last)).is_code
 }
 
 fn render_single_inline_code_word(lines: &[StructuredLineRecord]) -> Option<Vec<String>> {
@@ -569,9 +577,9 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
     let mut structural_lines = 0usize;
     let mut rendered: Vec<String> = Vec::with_capacity(lines.len());
     let indents = listing_indents(lines);
-    let quoting = lines_quoting_code(lines);
+    let signals = signals_of_lines(lines, &lines_quoting_code(lines));
 
-    for ((line, indent), &quotes_code) in lines.iter().zip(&indents).zip(&quoting) {
+    for ((line, indent), signals) in lines.iter().zip(&indents).zip(&signals) {
         let raw = line.text.trim_end();
         if raw.trim().is_empty() {
             rendered.push(String::new());
@@ -581,17 +589,8 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
         if has_structural_code_signal(raw.trim_start()) {
             structural_lines += 1;
         }
-        let (is_code, is_strong) = if quotes_code {
-            (false, false)
-        } else {
-            code_line_flags(raw, line_monospace_ratio(line))
-        };
-        if is_code {
-            code_lines += 1;
-        }
-        if is_strong {
-            strong_lines += 1;
-        }
+        code_lines += usize::from(signals.is_code);
+        strong_lines += usize::from(signals.is_strong);
         rendered.push(format!("{}{raw}", " ".repeat(*indent)));
     }
 

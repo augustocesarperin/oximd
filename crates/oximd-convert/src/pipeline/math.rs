@@ -2,11 +2,12 @@ use std::sync::LazyLock;
 
 use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord, StructuredPageRecord};
 use oximd_document::detect_math_signal;
+use oximd_markdown::code_line_signals;
 use rayon::prelude::*;
 use regex::Regex;
 
 use super::document_routing::block_looks_like_code_for_routing;
-use super::table_processing::{code_line_signals, looks_table_like_numeric_row};
+use super::table_processing::looks_table_like_numeric_row;
 
 static ACCOUNTING_REF_FORMULA_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -161,8 +162,22 @@ pub(super) fn annotate_math_document_records(
                     }
                     continue;
                 }
+                let set_apart = formulas_set_apart(block);
+                for (line, &set_apart) in block.lines.iter_mut().zip(&set_apart) {
+                    if let Some(tex) = set_apart
+                        .then(|| oximd_markdown::display_tex(line))
+                        .flatten()
+                    {
+                        line.math_kind = Some("display".to_string());
+                        line.math_tex = Some(tex);
+                    }
+                }
                 let code_like = block_looks_like_code_for_routing(block);
-                for line in &mut block.lines {
+                for line in block
+                    .lines
+                    .iter_mut()
+                    .filter(|line| line.math_kind.is_none())
+                {
                     let raw = line.text.trim();
                     if raw.is_empty() {
                         continue;
@@ -198,6 +213,58 @@ fn is_display_math_block(block: &StructuredBlockRecord) -> bool {
     all >= DISPLAY_MIN_CHARS && math as f64 >= all as f64 * DISPLAY_MIN_MATH_SHARE
 }
 
+fn formulas_set_apart(block: &StructuredBlockRecord) -> Vec<bool> {
+    let extents: Vec<Option<(f64, f64)>> = block
+        .lines
+        .iter()
+        .map(|line| {
+            let boxes = line.spans.iter().filter_map(|span| span.bbox);
+            boxes
+                .map(|bbox| (bbox.0, bbox.2))
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        })
+        .collect();
+    let text = extents
+        .iter()
+        .flatten()
+        .copied()
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+    block
+        .lines
+        .iter()
+        .zip(extents)
+        .map(|(line, extent)| {
+            let (Some((left, right)), Some((start, end))) = (text, extent) else {
+                return false;
+            };
+            let size = line.spans.iter().map(|span| span.size).fold(0.0, f64::max);
+            let mut words = line.text.split_whitespace();
+            let opens = words.next().filter(|word| is_formula_number(word));
+            let closes = words.next_back().filter(|word| is_formula_number(word));
+            let number = opens.or(closes).map_or(0, |word| word.chars().count());
+            let (math, all) = oximd_markdown::math_share(line);
+            let all = all.saturating_sub(number);
+            all >= DISPLAY_MIN_CHARS
+                && math as f64 >= all as f64 * DISPLAY_MIN_MATH_SHARE
+                && (opens.is_some() || start - left >= size)
+                && (closes.is_some() || right - end >= size)
+        })
+        .collect()
+}
+
+fn is_formula_number(word: &str) -> bool {
+    word.strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|number| {
+            number.len() <= MAX_FORMULA_NUMBER
+                && number.contains(|ch: char| ch.is_ascii_digit())
+                && number
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
+        })
+}
+
+const MAX_FORMULA_NUMBER: usize = 7;
 const DISPLAY_MAX_LINES: usize = 3;
 const DISPLAY_MIN_CHARS: usize = 4;
 const DISPLAY_MIN_MATH_SHARE: f64 = 0.6;

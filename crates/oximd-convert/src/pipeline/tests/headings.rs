@@ -321,6 +321,71 @@ fn structured_plan_promotes_explicit_numbered_heading_without_size_signal() {
     );
 }
 
+fn heading_levels_of(titles: &[(&str, f64)], on_its_own_page: bool) -> Vec<(String, usize)> {
+    let body = "The engine was run for an hour at each speed, and the heat was written down.";
+    let mut blocks = Vec::new();
+    for &(text, size) in titles {
+        blocks.push(vec![(text, size, true)]);
+        blocks.push(vec![(body, 10.0, false); 4]);
+    }
+    let mut page: Vec<StructuredBlockRecord> = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(index, lines)| {
+            let top = 60.0 + index as f64 * 60.0;
+            multiline_block(index, lines, Some((72.0, top, 522.0, top + 50.0)))
+        })
+        .collect();
+    let pages = if on_its_own_page {
+        let sections = page.split_off(2);
+        page.truncate(1);
+        vec![page, sections]
+    } else {
+        vec![page]
+    };
+    let sizes = vec![10.0; pages.len()];
+    structured_plan_from_records(&pages, &sizes, 4, 1.15, true, &[])
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.heading_text.zip(block.heading_level))
+        .collect()
+}
+
+#[test]
+fn sections_rank_under_the_title_that_opens_the_text() {
+    let sections = [("1. Introduction", 12.0), ("1.1 Earlier engines", 11.0)];
+    let levels_under = |title, size, on_its_own_page| {
+        let titles = [&[(title, size)][..], &sections].concat();
+        let levels = heading_levels_of(&titles, on_its_own_page);
+        let of = |text: &str| {
+            levels
+                .iter()
+                .find(|(title, _)| title == text)
+                .map(|found| found.1)
+        };
+        [of(title), of("1. Introduction"), of("1.1 Earlier engines")]
+    };
+    assert_eq!(
+        levels_under("A Study of Small Engines", 17.0, false),
+        [Some(1), Some(2), Some(3)]
+    );
+    assert_eq!(
+        levels_under("Preface", 12.0, false),
+        [Some(1), Some(1), Some(2)],
+        "a heading set like the sections"
+    );
+    assert_eq!(
+        levels_under("3 Training Details", 17.0, false),
+        [Some(1), Some(1), Some(2)],
+        "a section with its number"
+    );
+    assert_eq!(
+        levels_under("A Study of Small Engines", 17.0, true)[1..],
+        [Some(1), Some(2)],
+        "a title page"
+    );
+}
+
 #[test]
 fn classify_block_does_not_promote_roman_page_label_to_heading() {
     let semantics = classify_test_block("xxxi", &[String::from("xxxi")], &[16.0], 11.0, 1.15, 2);

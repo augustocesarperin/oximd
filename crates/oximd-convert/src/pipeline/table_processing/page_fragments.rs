@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use oximd_core::{Bbox, bbox_union};
-use oximd_markdown::{CodeMarks, code_score};
+use oximd_markdown::{CodeLineSignals, code_line_signals, take_in_notation_beside_code};
 
 use super::*;
 
@@ -203,61 +203,6 @@ pub(in crate::pipeline) fn block_monospace_ratio(block: &StructuredBlockRecord) 
     }
 }
 
-pub(in crate::pipeline) struct CodeLineSignals {
-    pub(in crate::pipeline) is_code: bool,
-    pub(in crate::pipeline) is_strong: bool,
-    pub(in crate::pipeline) structural: bool,
-}
-
-pub(in crate::pipeline) fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
-    let stripped = line.trim();
-    let marks = CodeMarks {
-        prompt: CODE_PROMPT_RE.is_match(stripped),
-        ..CodeMarks::of(stripped)
-    };
-    let structural = marks.structural();
-    let prose = CodeLineSignals {
-        is_code: false,
-        is_strong: false,
-        structural,
-    };
-    if stripped.is_empty() {
-        return prose;
-    }
-    let has_rust_attribute =
-        (stripped.starts_with("#[") || stripped.starts_with("#![")) && stripped.contains(']');
-    if stripped.starts_with("```")
-        || stripped.starts_with('|')
-        || (stripped.starts_with('#')
-            && !marks.preprocessor
-            && !marks.shebang
-            && !has_rust_attribute)
-        || starts_with_list_marker(stripped)
-    {
-        return prose;
-    }
-
-    let leading_ws = line.chars().take_while(|ch| ch.is_whitespace()).count();
-    let token_count = stripped.split_whitespace().count();
-    if !structural && leading_ws == 0 && token_count >= 4 {
-        return prose;
-    }
-
-    let (score, strong) = code_score(
-        stripped,
-        &marks,
-        structural,
-        has_rust_attribute,
-        leading_ws,
-        mono_ratio,
-    );
-    CodeLineSignals {
-        is_code: score >= 2 && (structural || leading_ws >= 4 || mono_ratio >= 0.6),
-        is_strong: strong || score >= 4,
-        structural,
-    }
-}
-
 pub(in crate::pipeline) fn line_ends_with_code_joiner(text: &str) -> bool {
     let trimmed = text.trim_end();
     trimmed.ends_with('(')
@@ -301,8 +246,22 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
     };
     let mut first_indent = None;
     let mut last_non_empty = None::<&str>;
+    let mut signals: Vec<CodeLineSignals> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let ratio = block
+                .lines
+                .get(index)
+                .map(oximd_markdown::line_monospace_ratio)
+                .filter(|ratio| *ratio > 0.0)
+                .unwrap_or(monospace_ratio);
+            code_line_signals(line, ratio)
+        })
+        .collect();
+    take_in_notation_beside_code(&mut signals);
 
-    for (index, line) in lines.iter().enumerate() {
+    for (line, signals) in lines.iter().zip(signals) {
         let raw = line.as_str();
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -316,13 +275,6 @@ pub(in crate::pipeline) fn block_code_fragment_stats(
             first_indent = Some(raw.chars().take_while(|ch| ch.is_whitespace()).count());
         }
 
-        let line_mono_ratio = block
-            .lines
-            .get(index)
-            .map(oximd_markdown::line_monospace_ratio)
-            .filter(|ratio| *ratio > 0.0)
-            .unwrap_or(monospace_ratio);
-        let signals = code_line_signals(raw, line_mono_ratio);
         let continuation = oximd_markdown::looks_like_code_continuation_line(raw);
         if signals.is_code {
             stats.code_lines += 1;

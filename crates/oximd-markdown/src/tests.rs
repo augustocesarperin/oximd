@@ -923,6 +923,19 @@ fn prose_that_holds_a_formula_with_braces_is_not_fenced() {
 }
 
 #[test]
+fn notation_set_in_the_text_font_is_no_code_by_itself() {
+    let lines = [
+        "We weigh each rule by its two sides,",
+        "w(r) = a(r) + b(r)",
+        "W(R) = {w(r)} \u{2264} 1",
+        "and keep the rules that weigh the least.",
+    ]
+    .map(|text| line_of_fonts(&[(text, false)]));
+    let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
+    assert!(!rendered.join("\n").contains("```"), "{rendered:?}");
+}
+
+#[test]
 fn the_rest_of_a_link_cut_at_a_line_end_is_not_fenced() {
     for (opens, rest) in [
         ("https://example.", vec!["org/notes/tables?id=4QxT2."]),
@@ -3579,12 +3592,13 @@ fn words_starting_with_int_are_not_c_types() {
 
 #[test]
 fn dollar_amounts_are_not_prompts() {
-    assert_eq!(code_line_flags("$9.99 per month", 0.0), (false, false));
+    let signals = code_line_signals("$9.99 per month", 0.0);
+    assert!(!signals.is_code && !signals.is_strong);
 }
 
 #[test]
 fn tab_indented_code_counts_as_indented() {
-    assert!(code_line_flags("\tfmt.Println(x)", 0.0).0);
+    assert!(code_line_signals("\tfmt.Println(x)", 0.0).is_code);
 }
 
 #[test]
@@ -3723,6 +3737,14 @@ fn a_numbered_bold_lead_becomes_a_heading_before_a_carried_over_sentence() {
 }
 
 #[test]
+fn a_numbered_bold_lead_ranks_like_the_other_numbered_headings() {
+    let promoted = heading_repair::promote_bold_heading_leads(
+        "# A Study of Engines\n\n## 1. Introduction\n\nProse.\n\n**2. Method** They ran it twice.",
+    );
+    assert!(promoted.contains("\n## 2. Method\n"), "{promoted}");
+}
+
+#[test]
 fn code_that_shows_a_fence_is_wrapped_in_a_longer_one() {
     let block = render_code_block(&["```js", "const total = items.length;", "```"], true);
     let markdown = format!("Before the listing.\n\n{block}\nAfter the listing.");
@@ -3837,4 +3859,19 @@ fn styles_apart_by_a_space_or_with_nothing_in_common_keep_their_own_marks() {
         emphasized(&[("A", false, true), ("B", true, false)]),
         "*A***B**"
     );
+}
+
+#[test]
+fn a_table_cell_that_holds_only_a_vertical_bar_keeps_it() {
+    let grid = [
+        ["Operator", "Meaning"],
+        ["&", "And"],
+        ["|", "Or"],
+        ["||", "Or else"],
+    ]
+    .map(|row| row.map(str::to_string).to_vec())
+    .to_vec();
+    let rendered = render_markdown_table(&grid).join("\n");
+    assert!(rendered.contains("| \\| | Or |"), "{rendered}");
+    assert!(rendered.contains("| \\|\\| | Or else |"), "{rendered}");
 }

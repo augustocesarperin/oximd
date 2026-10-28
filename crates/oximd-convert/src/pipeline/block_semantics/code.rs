@@ -1,5 +1,7 @@
 use std::cell::OnceCell;
 
+use oximd_markdown::{CodeLineSignals, code_line_signals, take_in_notation_beside_code};
+
 use super::*;
 
 pub(in crate::pipeline) fn annotate_code_related_semantics(
@@ -280,10 +282,7 @@ pub(super) fn split_mixed_code_prose_block(
     } else {
         CodeFontEvidence::None
     };
-    let mut classifications: Vec<PreRepairLineClassification> = sources
-        .iter()
-        .map(|source| classify_pre_repair_line(source, evidence))
-        .collect();
+    let mut classifications = classify_pre_repair_lines(&sources, evidence);
     promote_adjacent_terminal_output_lines(classifications.as_mut_slice(), &sources);
     blank_lines_take_their_neighbours_role(classifications.as_mut_slice(), &sources);
 
@@ -407,43 +406,53 @@ enum CodeFontEvidence {
     Document,
 }
 
-fn classify_pre_repair_line(
-    source: &PreRepairLineSource,
+fn classify_pre_repair_lines(
+    sources: &[PreRepairLineSource],
     evidence: CodeFontEvidence,
-) -> PreRepairLineClassification {
-    let trimmed = source.raw.trim();
-    if trimmed.is_empty() {
-        return PreRepairLineClassification {
-            role: PreRepairLineRole::Prose,
-            anchor: false,
-            monospace_ratio: 0.0,
-        };
-    }
-
-    let monospace_ratio = oximd_markdown::line_monospace_ratio(&source.line);
-    let CodeLineSignals {
-        is_code,
-        is_strong,
-        structural,
-    } = code_line_signals(source.raw.as_str(), monospace_ratio);
-    let set_in_prose_font = evidence != CodeFontEvidence::None
-        && (monospace_ratio < PROSE_MAX_MONOSPACE_RATIO
-            || oximd_markdown::quotes_code_inline(&source.line));
-    let set_in_code_font =
-        evidence != CodeFontEvidence::None && monospace_ratio >= CODE_FONT_MIN_RATIO;
-    if (is_code || set_in_code_font) && !set_in_prose_font {
-        return PreRepairLineClassification {
-            role: PreRepairLineRole::Code,
-            anchor: is_strong || structural || monospace_ratio >= 0.6,
-            monospace_ratio,
-        };
-    }
-
-    PreRepairLineClassification {
-        role: PreRepairLineRole::Prose,
-        anchor: false,
-        monospace_ratio,
-    }
+) -> Vec<PreRepairLineClassification> {
+    let ratios: Vec<f64> = sources
+        .iter()
+        .map(|source| oximd_markdown::line_monospace_ratio(&source.line))
+        .collect();
+    let in_prose_font = |source: &PreRepairLineSource, ratio: f64| {
+        evidence != CodeFontEvidence::None
+            && (ratio < PROSE_MAX_MONOSPACE_RATIO
+                || oximd_markdown::quotes_code_inline(&source.line))
+    };
+    let mut signals: Vec<CodeLineSignals> = sources
+        .iter()
+        .zip(&ratios)
+        .map(|(source, &ratio)| {
+            if source.raw.trim().is_empty() || in_prose_font(source, ratio) {
+                CodeLineSignals::default()
+            } else {
+                code_line_signals(source.raw.as_str(), ratio)
+            }
+        })
+        .collect();
+    take_in_notation_beside_code(&mut signals);
+    sources
+        .iter()
+        .zip(ratios)
+        .zip(signals)
+        .map(|((source, monospace_ratio), signals)| {
+            let set_in_code_font = evidence != CodeFontEvidence::None
+                && monospace_ratio >= CODE_FONT_MIN_RATIO
+                && !source.raw.trim().is_empty()
+                && !in_prose_font(source, monospace_ratio);
+            let is_code = signals.is_code || set_in_code_font;
+            PreRepairLineClassification {
+                role: if is_code {
+                    PreRepairLineRole::Code
+                } else {
+                    PreRepairLineRole::Prose
+                },
+                anchor: is_code
+                    && (signals.is_strong || signals.structural || monospace_ratio >= 0.6),
+                monospace_ratio,
+            }
+        })
+        .collect()
 }
 
 fn promote_adjacent_terminal_output_lines(

@@ -1,5 +1,5 @@
-use super::{CODE_OPERATOR_RE, CODE_PROMPT_RE, MARKDOWN_LIST_RE, starts_with_code_keyword};
-use oximd_core::{StructuredLineRecord, StructuredSpanRecord};
+use super::{CODE_OPERATOR_RE, CODE_PROMPT_RE, starts_with_code_keyword};
+use oximd_core::{StructuredLineRecord, StructuredSpanRecord, starts_with_list_marker};
 
 pub fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
     let mut mono_chars = 0usize;
@@ -144,23 +144,33 @@ pub fn set_in_code_font(lines: &[StructuredLineRecord]) -> bool {
     total > 0 && mono as f64 >= total as f64 * CODE_FONT_MIN_RATIO
 }
 
-pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
-    let trimmed = line.trim_end();
-    let stripped = trimmed.trim_start();
-    if stripped.is_empty() {
-        return (false, false);
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CodeLineSignals {
+    pub is_code: bool,
+    pub is_strong: bool,
+    pub structural: bool,
+    pub notation: bool,
+}
+
+pub fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
+    let stripped = line.trim();
     let marks = CodeMarks::of(stripped);
+    let structural = marks.structural();
+    let prose = CodeLineSignals {
+        structural,
+        ..CodeLineSignals::default()
+    };
     let has_rust_attribute = looks_like_rust_attribute_line(stripped);
-    if stripped.starts_with("```")
+    if stripped.is_empty()
+        || stripped.starts_with("```")
         || stripped.starts_with('|')
         || (stripped.starts_with('#')
             && !marks.preprocessor
             && !marks.shebang
             && !has_rust_attribute)
-        || MARKDOWN_LIST_RE.is_match(stripped)
+        || starts_with_list_marker(stripped)
     {
-        return (false, false);
+        return prose;
     }
 
     let leading_ws: usize = line
@@ -168,48 +178,75 @@ pub(crate) fn code_line_flags(line: &str, mono_ratio: f64) -> (bool, bool) {
         .take_while(|ch| ch.is_whitespace())
         .map(|ch| if ch == '\t' { 4 } else { 1 })
         .sum();
-    let structural_signal = marks.structural();
     let token_count = stripped.split_whitespace().count();
-    if !structural_signal && leading_ws == 0 && token_count >= 4 {
-        return (false, false);
+    if !structural && leading_ws == 0 && token_count >= 4 {
+        return prose;
     }
-    if leading_ws == 0
-        && mono_ratio == 0.0
-        && marks.notation_only()
-        && prose_words(stripped) >= PROSE_WORDS_BESIDE_NOTATION
-    {
-        return (false, false);
+    if leading_ws == 0 && mono_ratio == 0.0 && !has_rust_attribute {
+        let is_math = holds_a_math_sign(stripped);
+        if is_math || marks.notation_only() {
+            return CodeLineSignals {
+                notation: structural
+                    && !is_math
+                    && prose_words(stripped) < PROSE_WORDS_BESIDE_NOTATION,
+                ..CodeLineSignals::default()
+            };
+        }
     }
 
     let (score, strong) = code_score(
         stripped,
         &marks,
-        structural_signal,
+        structural,
         has_rust_attribute,
         leading_ws,
         mono_ratio,
     );
-    let is_code = score >= 2 && (structural_signal || leading_ws >= 4 || mono_ratio >= 0.6);
-    let is_strong = strong || score >= 4;
-    (is_code, is_strong)
+    CodeLineSignals {
+        is_code: score >= 2 && (structural || leading_ws >= 4 || mono_ratio >= 0.6),
+        is_strong: strong || score >= 4,
+        structural,
+        notation: false,
+    }
 }
 
-pub struct CodeMarks {
-    pub keyword: bool,
-    pub prompt: bool,
-    pub operator: bool,
-    pub preprocessor: bool,
-    pub shebang: bool,
-    pub c_family: bool,
-    pub shell: bool,
-    pub braces: bool,
-    pub call_shape: bool,
-    pub assignment: bool,
-    pub comment: bool,
+pub fn take_in_notation_beside_code(signals: &mut [CodeLineSignals]) {
+    for index in 1..signals.len() {
+        signals[index].is_code |= signals[index].notation && signals[index - 1].is_code;
+    }
+    for index in (1..signals.len()).rev() {
+        signals[index - 1].is_code |= signals[index - 1].notation && signals[index].is_code;
+    }
+}
+
+fn holds_a_math_sign(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(ch,
+            '\u{370}'..='\u{3FF}'
+            | '\u{2100}'..='\u{214F}'
+            | '\u{2190}'..='\u{22FF}'
+            | '\u{27C0}'..='\u{27EF}'
+            | '\u{2980}'..='\u{2AFF}'
+            | '\u{1D400}'..='\u{1D7FF}')
+    })
+}
+
+struct CodeMarks {
+    keyword: bool,
+    prompt: bool,
+    operator: bool,
+    preprocessor: bool,
+    shebang: bool,
+    c_family: bool,
+    shell: bool,
+    braces: bool,
+    call_shape: bool,
+    assignment: bool,
+    comment: bool,
 }
 
 impl CodeMarks {
-    pub fn of(stripped: &str) -> Self {
+    fn of(stripped: &str) -> Self {
         Self {
             keyword: starts_with_code_keyword(stripped),
             prompt: CODE_PROMPT_RE.is_match(stripped),
@@ -225,7 +262,7 @@ impl CodeMarks {
         }
     }
 
-    pub fn notation_only(&self) -> bool {
+    fn notation_only(&self) -> bool {
         !(self.keyword
             || self.prompt
             || self.operator
@@ -236,7 +273,7 @@ impl CodeMarks {
             || self.comment)
     }
 
-    pub fn structural(&self) -> bool {
+    fn structural(&self) -> bool {
         self.keyword
             || self.prompt
             || self.operator
@@ -251,7 +288,7 @@ impl CodeMarks {
     }
 }
 
-pub fn code_score(
+fn code_score(
     stripped: &str,
     marks: &CodeMarks,
     structural: bool,
@@ -345,19 +382,7 @@ fn symbol_heavy(stripped: &str) -> bool {
 }
 
 pub(crate) fn has_structural_code_signal(stripped: &str) -> bool {
-    starts_with_code_keyword(stripped)
-        || CODE_PROMPT_RE.is_match(stripped)
-        || CODE_OPERATOR_RE.is_match(stripped)
-        || looks_like_c_preprocessor_line(stripped)
-        || looks_like_shebang_line(stripped)
-        || looks_like_c_family_code_line(stripped)
-        || looks_like_shell_command_signal(stripped)
-        || stripped.contains('{')
-        || stripped.contains('}')
-        || stripped.contains('=')
-        || (stripped.contains('(') && stripped.contains(')'))
-        || stripped.starts_with("//")
-        || stripped.starts_with("/*")
+    CodeMarks::of(stripped).structural()
 }
 
 pub fn looks_like_c_preprocessor_line(stripped: &str) -> bool {

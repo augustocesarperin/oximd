@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use super::code_detection::{
-    code_line_flags, has_structural_code_signal, looks_like_c_family_code_line,
+    CodeLineSignals, code_line_signals, has_structural_code_signal, looks_like_c_family_code_line,
     looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
+    take_in_notation_beside_code,
 };
 use super::markdown_cleanup::{reads_as_prose, starts_display_formula};
 use super::text_repair::unescape_markdown_text;
@@ -68,7 +69,9 @@ pub(crate) fn remove_empty_code_fence_blocks(text: &str) -> String {
 
 pub(crate) fn fence_code_blocks(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let flags: Vec<(bool, bool)> = lines.iter().map(|line| guessed_code_flags(line)).collect();
+    let mut signals: Vec<CodeLineSignals> =
+        lines.iter().map(|line| guessed_signals(line)).collect();
+    take_in_notation_beside_code(&mut signals);
     let mut out: Vec<String> = Vec::with_capacity(lines.len() + 8);
     let mut run = GuessedRun::default();
     let mut fences = CodeFences::default();
@@ -94,12 +97,14 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
             out.push(line.to_string());
             continue;
         }
-        let (is_code, is_strong) = flags[at];
+        let CodeLineSignals {
+            is_code, is_strong, ..
+        } = signals[at];
         let is_continuation =
             !run.is_empty() && !is_code && looks_like_code_continuation_line(trimmed);
         let blank_inside = !run.is_empty()
             && trimmed.trim().is_empty()
-            && next_non_blank_is_code(&lines, &flags, at + 1);
+            && next_non_blank_is_code(&lines, &signals, at + 1);
         if is_code || is_continuation || blank_inside {
             run.push(line, is_code || is_continuation, is_strong);
         } else {
@@ -111,15 +116,15 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
     out.join("\n")
 }
 
-fn guessed_code_flags(line: &str) -> (bool, bool) {
+fn guessed_signals(line: &str) -> CodeLineSignals {
     if line.trim_start().starts_with('>')
         || starts_display_formula(line)
         || reads_as_prose(line)
         || quotes_inline_code(line)
     {
-        (false, false)
+        CodeLineSignals::default()
     } else {
-        code_line_flags(line, 0.0)
+        code_line_signals(line, 0.0)
     }
 }
 
@@ -138,13 +143,13 @@ fn quotes_inline_code(line: &str) -> bool {
 
 const PROSE_WORDS_AROUND_INLINE_CODE: usize = 6;
 
-fn next_non_blank_is_code(lines: &[&str], flags: &[(bool, bool)], start: usize) -> bool {
+fn next_non_blank_is_code(lines: &[&str], signals: &[CodeLineSignals], start: usize) -> bool {
     lines
         .iter()
-        .zip(flags)
+        .zip(signals)
         .skip(start)
         .find(|(line, _)| !line.trim().is_empty())
-        .is_some_and(|(_, &(is_code, _))| is_code)
+        .is_some_and(|(_, signals)| signals.is_code)
 }
 
 #[derive(Default)]
@@ -649,12 +654,8 @@ fn fenced_mixed_block_code_signal(line: &str) -> bool {
     if line.is_empty() {
         return false;
     }
-    let (is_code, is_strong) = code_line_flags(line, 0.0);
-    is_code
-        || is_strong
-        || has_structural_code_signal(line)
-        || CODE_PROMPT_RE.is_match(line)
-        || line.starts_with("//")
+    let signals = code_line_signals(line, 0.0);
+    signals.is_code || signals.is_strong || has_structural_code_signal(line)
 }
 
 fn trim_blank_edges(lines: &mut Vec<String>) {

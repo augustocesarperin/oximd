@@ -45,7 +45,14 @@ pub(super) fn detect_in<'s>(
     grid_tables(&horizontal, &vertical, pieces)
         .into_iter()
         .filter(|table| on_the_page(table, page_area))
-        .filter(|table| set_at_reading_size(table, pieces, body_size, MIN_TABLE_TEXT_RATIO))
+        .filter(|table| {
+            let ratio = if max_cell_words.is_none() && repeated_numeric_rows(&table.cells) {
+                MIN_RULE_BOUNDED_TEXT_RATIO
+            } else {
+                MIN_TABLE_TEXT_RATIO
+            };
+            set_at_reading_size(table, pieces, body_size, ratio)
+        })
         .filter(|table| max_cell_words.is_none() || columns(table) >= 2)
         .filter(|table| {
             max_cell_words.is_none_or(|limit| {
@@ -57,6 +64,19 @@ pub(super) fn detect_in<'s>(
             })
         })
         .collect()
+}
+
+/// A ruled matrix of labeled values is still a table in small type.
+/// Require repeated filled rows, not stray coordinates inside a chart.
+fn repeated_numeric_rows(grid: &[Vec<String>]) -> bool {
+    grid.iter()
+        .filter(|row| {
+            row.len() >= MIN_ANCHORED_COLUMNS
+                && row[0].chars().any(char::is_alphabetic)
+                && row[1..].iter().all(|cell| is_numeric_cell(cell))
+        })
+        .nth(MIN_ALIGNED_ROWS - 1)
+        .is_some()
 }
 
 pub(super) fn grid_tables(
@@ -347,13 +367,69 @@ fn place_pieces<'p>(
         while col > 0 && !has_ruling(vs, xs[col], row_mid) {
             col -= 1;
         }
+        if row == 0 {
+            col = col.max(own_col);
+        }
         let col_mid = (xs[col] + xs[col + 1]) / 2.0;
         while row > 0 && !has_ruling(hs, ys[row], col_mid) {
             row -= 1;
         }
         placed.cells[row][col].push(piece);
     }
+    share_header_labels(&mut placed.cells[0], xs, ys, vs);
     placed
+}
+
+fn share_header_labels<'p>(
+    cells: &mut [Vec<&'p TextPiece<'p>>],
+    xs: &[f64],
+    ys: &[f64],
+    vs: &[Ruling],
+) {
+    let partial = |col: usize| {
+        vs.iter()
+            .find(|v| {
+                (v.pos - xs[col]).abs() <= SNAP
+                    && v.start > ys[0] + SNAP
+                    && v.start < ys[1] - SNAP
+                    && v.covers(ys[1])
+            })
+            .map(|v| v.start)
+    };
+    let mut col = 1;
+    while col < cells.len() {
+        let Some(start) = partial(col) else {
+            col += 1;
+            continue;
+        };
+        let first = col - 1;
+        col += 1;
+        while col < cells.len() && partial(col).is_some_and(|y| (y - start).abs() <= SNAP) {
+            col += 1;
+        }
+        let group = &mut cells[first..col];
+        let below = |p: &&TextPiece| center(p.bbox).1 >= start;
+        if group.iter().any(|cell| !cell.iter().any(below)) {
+            continue;
+        }
+        let label: Vec<_> = group
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|p| !below(p))
+            .collect();
+        if label.iter().flat_map(|p| p.text.split_whitespace()).count() > MAX_SPANNING_HEADER_WORDS
+            || !label
+                .iter()
+                .any(|p| p.text.chars().any(char::is_alphabetic))
+        {
+            continue;
+        }
+        for cell in group {
+            cell.retain(below);
+            cell.extend(&label);
+        }
+    }
 }
 
 fn stray_dividers(xs: &[f64], ys: &[f64], vs: &[Ruling]) -> Vec<bool> {

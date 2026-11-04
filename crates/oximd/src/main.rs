@@ -115,10 +115,13 @@ struct Args {
     /// Preset for retrieval: llm content plus JSON, chunks and audit
     #[arg(long)]
     ai_rag: bool,
+    /// Like --ai-rag, but write only Markdown and retrieval chunks by default
+    #[arg(long)]
+    rag_chunks: bool,
     /// Largest chunk, in characters
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
     chunk_max_chars: usize,
-    /// Largest chunk in tokens (o200k_base for --ai-rag, estimated otherwise; 0 disables)
+    /// Token budget (o200k_base for retrieval presets, estimated otherwise; 0 disables)
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
     chunk_max_tokens: usize,
     /// Keep small neighbouring chunks apart
@@ -268,7 +271,8 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
     )?;
     options.export_images = args.export_images;
     options.export_json = args.export_json || args.ai_rag;
-    options.export_chunks = args.export_chunks || args.ai_rag;
+    options.ai_rag = args.ai_rag || args.rag_chunks;
+    options.export_chunks = args.export_chunks || options.ai_rag;
     options.ocr_language = non_empty(args.ocr_language.as_deref());
     options.tesseract_data_dir = non_empty(args.tesseract_data_dir.as_deref());
     options.preview_only = args.preview_only;
@@ -285,8 +289,7 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
     options.strict_quality = args.strict_quality;
     options.quality_notice = args.quality_notice;
     options.strict_embed = args.strict_embed;
-    options.ai_rag = args.ai_rag;
-    if args.ai_rag && args.content_mode.is_none() {
+    if options.ai_rag && args.content_mode.is_none() {
         options.content_mode = "llm".to_string();
     }
     Ok(options)
@@ -321,8 +324,8 @@ fn print_ocr_doctor(status: &OcrEnvironmentStatus) {
     }
 }
 
-fn options_cache_hash(options: &Options) -> Result<String, String> {
-    Ok(format!("{}:{}", build_fingerprint(), options.cache_key()?))
+fn options_cache_hash(options: &Options, build: Option<&str>) -> Option<String> {
+    Some(format!("{}:{}", build?, options.cache_key().ok()?))
 }
 
 fn output_for_single(input_path: &Path, output: Option<&str>) -> PathBuf {
@@ -376,7 +379,8 @@ fn cache_allowed(args: &Args, options: &Options) -> bool {
         .password
         .as_deref()
         .is_some_and(|password| !password.is_empty());
-    !args.no_cache && !needs_side_outputs && !protected
+    let external_ocr = oximd_convert::extraction::ocr::uses_external_reader(options);
+    !args.no_cache && !needs_side_outputs && !protected && !external_ocr
 }
 
 fn convert_one(
@@ -394,12 +398,15 @@ fn convert_one(
         fs::create_dir_all(parent)?;
     }
 
-    let use_cache = cache_allowed(args, options);
-    let options_hash = use_cache.then(|| options_cache_hash(options)).transpose()?;
+    let options_hash = if cache_allowed(args, options) {
+        options_cache_hash(options, build_fingerprint())
+    } else {
+        None
+    };
 
-    if use_cache {
+    if let Some(hash) = options_hash.as_deref() {
         let started = Instant::now();
-        let cached = cache_get_markdown(cache_dir, input_path, options_hash.as_deref())?;
+        let cached = cache_get_markdown(cache_dir, input_path, Some(hash))?;
         timer.log(
             if cached.is_some() {
                 "cache_lookup_hit"
@@ -425,13 +432,13 @@ fn convert_one(
     )?;
     timer.log("convert_path", started);
 
-    if use_cache {
+    if let Some(hash) = options_hash.as_deref() {
         let started = Instant::now();
         if let Err(err) = cache_store_markdown(
             cache_dir,
             input_path,
             &markdown,
-            options_hash.as_deref(),
+            Some(hash),
             DEFAULT_MAX_CACHE_SIZE_MB,
         ) {
             eprintln!(

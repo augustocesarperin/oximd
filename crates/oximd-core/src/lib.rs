@@ -20,8 +20,8 @@ pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{path_operand, run_bounded};
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
-    Division, is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
-    opens_a_caption,
+    Division, has_caption_label, is_back_matter_title, is_contents_title, is_front_matter_title,
+    opening_division, opens_a_caption,
 };
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
@@ -162,6 +162,8 @@ pub struct PageSignals {
     pub table_error: Option<String>,
     #[serde(skip)]
     pub sheet: Option<Bbox>,
+    #[serde(skip)]
+    pub ocr_listing: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -219,6 +221,14 @@ pub struct DocumentAudit {
     pub struct_tree_used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_coverage: Option<TextCoverageAudit>,
+}
+
+pub const OCR_CODE_REVIEW: &str = "ocr_code_review";
+
+impl DocumentAudit {
+    pub fn has_ocr_code(&self) -> bool {
+        self.warnings.iter().any(|w| w.code == OCR_CODE_REVIEW)
+    }
 }
 
 const RELIABLE_PAGE_CONFIDENCE: f64 = 0.75;
@@ -412,6 +422,8 @@ pub struct Options {
 fn default_chunk_merge_peers() -> bool {
     true
 }
+
+pub const FIGURE_TEXT_ROLE: &str = "figure_text";
 
 pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;

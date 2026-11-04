@@ -25,8 +25,19 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
         return None;
     }
     let source = with_compared_numbers(&line.spans);
-    let base = main_baseline(&source);
-    let roles: Vec<Role> = source.iter().map(|span| role(span, base)).collect();
+    let mut base = main_baseline(&source);
+    let roles: Vec<Role> = source
+        .iter()
+        .map(|span| {
+            let current = role(span, base);
+            if current == Role::Math && span.text.contains(char::is_alphanumeric) {
+                if let Some(bbox) = span.bbox {
+                    base = Some((span.size, bbox.3));
+                }
+            }
+            current
+        })
+        .collect();
     let mut spans: Vec<StructuredSpanRecord> = Vec::with_capacity(source.len());
     let mut index = 0;
     let mut formulas = 0;
@@ -137,7 +148,17 @@ fn has_substance(ch: char) -> bool {
 fn main_baseline(spans: &[StructuredSpanRecord]) -> Option<(f64, f64)> {
     let main = spans
         .iter()
-        .max_by_key(|span| span.text.chars().filter(|ch| !ch.is_whitespace()).count())?;
+        .filter(|s| s.bbox.is_some() && s.text.contains(char::is_alphanumeric))
+        .max_by(|a, b| {
+            a.size
+                .total_cmp(&b.size)
+                .then(a.text.len().cmp(&b.text.len()))
+        })
+        .or_else(|| {
+            spans
+                .iter()
+                .find(|s| s.bbox.is_some() && !s.text.trim().is_empty())
+        })?;
     main.bbox.map(|bbox| (main.size, bbox.3))
 }
 
@@ -293,36 +314,75 @@ fn tagged(body: String) -> String {
 
 fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     let mut body = String::new();
-    let mut open_script = None;
-    for (span, &role) in spans.iter().zip(roles) {
-        match role {
-            Role::Raised | Role::Lowered => {
-                let piece = latex(span.text.trim());
-                let piece = piece.trim();
-                if open_script == Some(role) && body.ends_with('}') {
-                    body.pop();
-                    if ends_with_command(&body)
-                        && piece.starts_with(|ch: char| ch.is_ascii_alphabetic())
-                    {
-                        body.push(' ');
-                    }
-                    body.push_str(piece);
-                    body.push('}');
-                } else {
-                    body.truncate(body.trim_end().len());
-                    let mark = if role == Role::Raised { '^' } else { '_' };
-                    body.push_str(&format!("{mark}{{{piece}}}"));
-                }
-                open_script = Some(role);
-            }
-            _ if open_script.is_some() && span.text.trim().is_empty() => {}
-            _ => {
-                body.push_str(&latex(&span.text));
-                open_script = None;
-            }
+    let mut index = 0;
+    while index < spans.len() {
+        if !matches!(roles[index], Role::Raised | Role::Lowered) {
+            body.push_str(&latex(&spans[index].text));
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < spans.len()
+            && (matches!(roles[index], Role::Raised | Role::Lowered)
+                || spans[index].text.trim().is_empty())
+        {
+            index += 1;
+        }
+        body.truncate(body.trim_end().len());
+        for level in [Role::Lowered, Role::Raised] {
+            let script = (start..index)
+                .filter(|&i| roles[i] == level)
+                .map(|i| &spans[i]);
+            write_script(&mut body, level, script);
         }
     }
     body.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A superscript and a subscript can overlap in x. Read each independently,
+/// measuring any smaller index from its parent's baseline, not the page's.
+fn write_script<'a>(
+    body: &mut String,
+    level: Role,
+    spans: impl Iterator<Item = &'a StructuredSpanRecord>,
+) {
+    let mark = |r| if r == Role::Raised { "^{" } else { "_{" };
+    let mut base = None;
+    let mut nested = None;
+    let mut started = false;
+    for span in spans {
+        if !started {
+            body.push_str(mark(level));
+            started = true;
+        }
+        let next = match role(span, base) {
+            child @ (Role::Lowered | Role::Raised) => Some(child),
+            _ => {
+                base = span.bbox.map(|b| (span.size, b.3));
+                None
+            }
+        };
+        if nested != next {
+            if nested.is_some() {
+                body.push('}');
+            }
+            if let Some(child) = next {
+                body.push_str(mark(child));
+            }
+            nested = next;
+        }
+        let piece = latex(span.text.trim());
+        if ends_with_command(body) && piece.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+            body.push(' ');
+        }
+        body.push_str(piece.trim());
+    }
+    if nested.is_some() {
+        body.push('}');
+    }
+    if started {
+        body.push('}');
+    }
 }
 
 fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<StructuredSpanRecord> {
@@ -359,11 +419,47 @@ fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<Structur
     .collect()
 }
 
+fn math_variable(ch: char) -> char {
+    match ch {
+        '𝐴'..='𝑧' | 'ℎ' => oximd_core::unstyled_char(ch),
+        '𝛢'..='𝜛' => "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ∇αβγδεζηθικλμνξοπρςστυφχψω∂ϵϑϰϕϱϖ"
+            .chars()
+            .nth(ch as usize - '𝛢' as usize)
+            .unwrap_or(ch),
+        _ => ch,
+    }
+}
+
 fn latex(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_alphabetic() {
+            let accent = match chars.peek() {
+                Some('\u{302}') => Some("\\hat"),
+                Some('\u{303}') => Some("\\tilde"),
+                Some('\u{304}') => Some("\\bar"),
+                Some('\u{307}') => Some("\\dot"),
+                Some('\u{308}') => Some("\\ddot"),
+                _ => None,
+            };
+            if let Some(accent) = accent {
+                chars.next();
+                out.push_str(accent);
+                out.push('{');
+                out.push_str(latex(&ch.to_string()).trim_end());
+                out.push('}');
+                continue;
+            }
+        }
+        let ch = math_variable(ch);
         if let Some(letter) = oximd_core::math_letter_latex(ch) {
             out.push_str(&letter);
+            continue;
+        }
+        if matches!(ch, '{' | '}' | '%' | '#' | '&') {
+            out.push('\\');
+            out.push(ch);
             continue;
         }
         match latex_symbol(ch) {
@@ -413,7 +509,7 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
         'Σ' => "\\Sigma",
         'Φ' => "\\Phi",
         'Ψ' => "\\Psi",
-        'Ω' => "\\Omega",
+        'Ω' | 'Ω' => "\\Omega",
         '≤' => "\\leq",
         '≥' => "\\geq",
         '≠' => "\\neq",
@@ -473,9 +569,15 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
         '√' => "\\sqrt",
         '⟨' => "\\langle",
         '⟩' => "\\rangle",
-        '∥' => "\\|",
+        '∥' | '‖' => "\\|",
         '…' => "\\ldots",
         '⋯' => "\\cdots",
+        'ℓ' => "\\ell",
+        'ϑ' => "\\vartheta",
+        'ϰ' => "\\varkappa",
+        'ϱ' => "\\varrho",
+        'ϖ' => "\\varpi",
+        'ς' => "\\varsigma",
         '∗' => "*",
         '−' => "-",
         '′' => "'",
@@ -486,6 +588,20 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::latex;
+
+    #[test]
+    fn a_combining_hat_modifies_one_variable_even_before_a_comma() {
+        assert_eq!(latex("p\u{302},q\u{302}"), "\\hat{p},\\hat{q}");
+        assert_eq!(latex("p^2"), "p^2");
+    }
+
+    #[test]
+    fn mathematical_italics_use_tex_variables_without_erasing_other_styles() {
+        assert_eq!(latex("𝑥𝑖+𝑁=𝑡"), "xi+N=t");
+        assert_eq!(latex("𝜏(𝜙) Ω‖𝑦‖"), "\\tau (\\phi ) \\Omega \\| y\\| ");
+        assert_eq!(latex("𝒱 ℝ"), "\\mathcal{V} \\mathbb{R}");
+        assert_eq!(latex("{𝑛}"), "\\{n\\}");
+    }
 
     #[test]
     fn letters_of_math_alphabets_take_their_latex_commands() {

@@ -17,7 +17,7 @@ impl ChunkBudget {
     }
 
     pub(crate) fn admits(self, size: TextSize) -> bool {
-        (self.max_chars == 0 || size.bytes <= self.max_chars)
+        (self.max_chars == 0 || size.chars <= self.max_chars)
             && (self.max_tokens == 0 || size.tokens() <= self.max_tokens)
     }
 
@@ -32,29 +32,34 @@ impl ChunkBudget {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TextSize {
-    bytes: usize,
+    chars: usize,
     words: usize,
     visible_chars: usize,
 }
 
 impl TextSize {
     pub(crate) fn of(text: &str) -> Self {
-        Self {
-            bytes: text.len(),
-            words: text.split_whitespace().count(),
-            visible_chars: text.chars().filter(|ch| !ch.is_whitespace()).count(),
+        let mut size = Self::default();
+        let mut in_word = false;
+        for ch in text.chars() {
+            let visible = !ch.is_whitespace();
+            size.chars += 1;
+            size.words += usize::from(visible && !in_word);
+            size.visible_chars += usize::from(visible);
+            in_word = visible;
         }
+        size
     }
 
     pub(crate) fn joined(self, whitespace: &str, next: Self) -> Self {
-        if self.bytes == 0 {
+        if self.chars == 0 {
             return next;
         }
-        if next.bytes == 0 {
+        if next.chars == 0 {
             return self;
         }
         Self {
-            bytes: self.bytes + whitespace.len() + next.bytes,
+            chars: self.chars + whitespace.chars().count() + next.chars,
             words: self.words + next.words,
             visible_chars: self.visible_chars + next.visible_chars,
         }
@@ -127,7 +132,11 @@ pub(super) fn build_textual_chunk_pieces(
     block: &StructuredBlockOut,
     budget: ChunkBudget,
 ) -> Vec<BlockChunkPiece> {
-    let text = block_text_for_chunk(block);
+    let text = if budget.rag && block.kind == BlockKind::Math {
+        math_for_retrieval(block)
+    } else {
+        block_text_for_chunk(block)
+    };
     if text.is_empty() {
         return Vec::new();
     }
@@ -158,6 +167,34 @@ pub(super) fn build_textual_chunk_pieces(
         .filter(|segment| !segment.trim().is_empty())
         .map(|segment| piece(segment.clone(), segment))
         .collect()
+}
+
+fn math_for_retrieval(block: &StructuredBlockOut) -> String {
+    if !block
+        .text
+        .lines()
+        .eq(block.lines.iter().map(|line| line.text.as_str()))
+    {
+        return block_text_for_chunk(block);
+    }
+    let mut text = String::with_capacity(block.text.len());
+    for line in &block.lines {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        match (
+            line.math_kind.as_deref(),
+            line.math_tex.as_deref().map(str::trim),
+        ) {
+            (Some("display"), Some(tex)) if !tex.is_empty() && !tex.starts_with('$') => {
+                text.push_str("$$");
+                text.push_str(tex);
+                text.push_str("$$");
+            }
+            _ => text.push_str(&line.text),
+        }
+    }
+    text
 }
 
 fn split_list_text_for_budget(
@@ -247,23 +284,15 @@ pub(super) fn split_table_grid_for_budget(
     }
 
     let header_size = TextSize::of(&header.join(" | "));
-    let repeat_header = budget.admits(header_size);
     let mut groups = Vec::new();
-    let mut group: Vec<Vec<String>> = Vec::new();
-    let mut size = TextSize::default();
-    if repeat_header {
-        group.push(header.clone());
-        size = header_size;
-    }
+    let mut group = vec![header.clone()];
+    let mut size = header_size;
     for row in rows {
         let row_size = TextSize::of(&row.join(" | "));
         if !budget.admits(size.joined("\n", row_size)) {
-            if group.len() > usize::from(repeat_header) {
-                groups.push(std::mem::take(&mut group));
-            }
-            group.clear();
+            groups.push(std::mem::take(&mut group));
             size = TextSize::default();
-            if repeat_header && budget.admits(header_size.joined("\n", row_size)) {
+            if budget.admits(header_size.joined("\n", row_size)) {
                 group.push(header.clone());
                 size = header_size;
             }

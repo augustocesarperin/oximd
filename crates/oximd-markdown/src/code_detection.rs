@@ -21,11 +21,45 @@ pub fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
     }
 }
 
+pub(crate) fn is_address(text: &str) -> bool {
+    super::URL_RE
+        .find(text)
+        .is_some_and(|m| m.start() == 0 && m.end() == text.len())
+}
+
+pub fn is_web_reference(line: &StructuredLineRecord) -> bool {
+    if !line.text.contains("://") && !line.text.contains("www.") {
+        return false;
+    }
+    let mut found = false;
+    for run in line
+        .spans
+        .chunk_by(|left, right| left.is_monospace == right.is_monospace)
+    {
+        if !run[0].is_monospace {
+            continue;
+        }
+        let printed: String = run.iter().map(|part| part.text.as_str()).collect();
+        let body = printed.trim();
+        if body.is_empty() {
+            continue;
+        }
+        if !is_address(body) {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 pub fn quotes_code_inline(line: &StructuredLineRecord) -> bool {
     let monospace = line_monospace_ratio(line);
     let text = line.text.trim();
     if monospace == 0.0 || text.contains(COLUMN_GAP) {
         return false;
+    }
+    if is_web_reference(line) {
+        return true;
     }
     let words_in_a_row = text_font_words_in_a_row(line);
     let pieces_of_words = line
@@ -612,6 +646,7 @@ fn contains_identifier_dot(text: &str) -> bool {
         if chars[index] == '.'
             && chars[index - 1].is_ascii_alphanumeric()
             && chars[index + 1].is_ascii_alphanumeric()
+            && (chars[index - 1].is_ascii_alphabetic() || chars[index + 1].is_ascii_alphabetic())
         {
             return true;
         }

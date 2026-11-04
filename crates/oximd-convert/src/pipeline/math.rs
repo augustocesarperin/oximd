@@ -195,9 +195,100 @@ pub(super) fn annotate_math_document_records(
                     }
                 }
             }
+            join_numbered_equations(&mut page);
             page
         })
         .collect()
+}
+
+fn join_numbered_equations(page: &mut Vec<StructuredBlockRecord>) {
+    let mut at = 0;
+    let count = page.len();
+    while at + 2 < page.len() {
+        let Some(tex) = joined_tex(&page[at], &page[at + 1], &page[at + 2]) else {
+            at += 1;
+            continue;
+        };
+        let mut tag = page.remove(at + 1);
+        let mut below = page.remove(at + 1);
+        let above = &mut page[at];
+        let line = &mut above.lines[0];
+        let tail = &mut below.lines[0];
+        line.math_tex = Some(tex);
+        line.spans.append(&mut tail.spans);
+        if let Some(last) = line.spans.last_mut() {
+            last.text.push(' ');
+        }
+        line.spans.append(&mut tag.lines[0].spans);
+        line.text = format!("{}{} {}", line.text, tail.text, tag.text);
+        above.raw_lines = vec![line.text.clone()];
+        above.text = line.text.clone();
+        above.bbox = [above.bbox, tag.bbox, below.bbox]
+            .into_iter()
+            .flatten()
+            .reduce(oximd_core::bbox_union);
+        at += 1;
+    }
+    if count != page.len() {
+        for (i, block) in page.iter_mut().enumerate() {
+            block.index = i;
+        }
+    }
+}
+
+fn joined_tex(
+    a: &StructuredBlockRecord,
+    tag: &StructuredBlockRecord,
+    b: &StructuredBlockRecord,
+) -> Option<String> {
+    let number = tag.text.trim();
+    if !is_formula_number(number)
+        || [a, tag, b].iter().any(|part| {
+            part.lines.len() != 1
+                || part.table_grid.is_some()
+                || part.semantic_role.is_some()
+                || part.lines[0].text != part.text
+        })
+    {
+        return None;
+    }
+    let (top, mark, bottom) = (a.bbox?, tag.bbox?, b.bbox?);
+    let size = a.line_sizes.first().copied()?;
+    let gap = mark.0 - top.2.max(bottom.2);
+    if !(gap > 0.
+        && gap < size * 14.
+        && top.3 < mark.3
+        && mark.3 < bottom.3
+        && bottom.3 - top.3 <= 2.2 * size
+        && bottom.0 < top.2
+        && bottom.2 > top.0)
+    {
+        return None;
+    }
+    let mut depth = 0;
+    let mut tex = String::new();
+    for (i, part) in [a, b].iter().enumerate() {
+        let line = &part.lines[0];
+        let body = line.math_tex.as_deref()?;
+        if line.math_kind.as_deref() != Some("display") || body.contains("\\tag") {
+            return None;
+        }
+        for ch in part.text.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth < 0 {
+                return None;
+            }
+        }
+        if i == 0 && depth == 0 {
+            return None;
+        }
+        tex.push_str(body);
+    }
+    (depth == 0).then(|| format!("{tex}\\tag{{{}}}", &number[1..number.len() - 1]))
 }
 
 fn is_display_math_block(block: &StructuredBlockRecord) -> bool {
@@ -284,6 +375,53 @@ fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<&'static str> {
 #[cfg(test)]
 mod dollar_tests {
     use super::contains_explicit_latex;
+
+    #[test]
+    fn the_tag_between_halves_of_an_equation_goes_after_it() {
+        use oximd_core::{StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord};
+        let line = |text: &str, x: f64, y: f64, math: bool| {
+            let bbox = (x, y, x + text.len() as f64 * 5., y + 10.);
+            StructuredBlockRecord {
+                text: text.into(),
+                bbox: Some(bbox),
+                raw_lines: vec![text.into()],
+                line_sizes: vec![10.],
+                lines: vec![StructuredLineRecord {
+                    text: text.into(),
+                    spans: vec![StructuredSpanRecord {
+                        text: text.into(),
+                        bbox: Some(bbox),
+                        size: 10.,
+                        is_math: math,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        };
+        let pages = super::annotate_math_document_records(vec![
+            vec![
+                line("x = f(a,", 50., 30., true),
+                line("(4)", 180., 37., false),
+                line("b + c)", 70., 44., true),
+            ],
+            vec![
+                line("x = a", 50., 30., true),
+                line("(5)", 180., 37., false),
+                line("y = b", 70., 44., true),
+            ],
+        ]);
+        assert_eq!(pages[0].len(), 1);
+        let joined = &pages[0][0];
+        assert!(joined.lines_in_step());
+        assert!(joined.lines[0].has_exact_positioned_text());
+        assert_eq!(
+            joined.lines[0].math_tex.as_deref(),
+            Some("x=f(a,b+c)\\tag{4}")
+        );
+        assert_eq!(pages[1].len(), 3);
+    }
 
     #[test]
     fn prices_and_shell_variables_are_not_math() {

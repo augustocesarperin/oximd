@@ -1557,6 +1557,85 @@ fn rag_flags_impossible_limits_rather_than_corrupting_a_character() {
 }
 
 #[test]
+fn rows_larger_than_the_budget_never_discard_data_or_the_original_header() {
+    for header in ["ID", "An unusually wide header containing several words"] {
+        let rows: &[&[&str]] = &[
+            &[header, "Name"],
+            &["101", "A deliberately long first value"],
+            &["102", "A deliberately long second value"],
+            &["103", "OK"],
+        ];
+        for rag in [false, true] {
+            let chunks = chunks_of(
+                &document_of(vec![table_at("p1-t1", 1, [10., 20., 50., 80.], rows)]),
+                &ChunkOptions {
+                    rag,
+                    max_tokens: 0,
+                    max_chars: 24,
+                    ..Default::default()
+                },
+            );
+            let field = if rag { "answer_text" } else { "text" };
+            let all: Vec<_> = chunks
+                .iter()
+                .flat_map(|c| c[field].as_str().unwrap().lines())
+                .collect();
+            assert_eq!(all[0], rows[0].join(" | "));
+            for row in &rows[1..] {
+                assert_eq!(
+                    all.iter().filter(|&&line| line == row.join(" | ")).count(),
+                    1,
+                    "{all:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn retrieval_keeps_the_display_equation_instead_of_flattening_its_indices() {
+    let mut block = paragraph("p1-b1", 1, &[], "The result is\nA=∫0u f(x)dx\nas required.");
+    block.kind = BlockKind::Math;
+    block.lines = block
+        .text
+        .lines()
+        .map(|text| oximd_core::StructuredLineOut {
+            text: text.into(),
+            spans: Vec::new(),
+            math_kind: text.starts_with("A=").then(|| "display".into()),
+            math_tex: text
+                .starts_with("A=")
+                .then(|| r"A=\int_{0}^{u}f(x)dx".into()),
+        })
+        .collect();
+    let options = ChunkOptions {
+        rag: true,
+        ..Default::default()
+    };
+    let chunks = chunks_of(&document_of(vec![block.clone()]), &options);
+    let text = chunks[0]["answer_text"].as_str().unwrap();
+    assert!(text.contains(r"$$A=\int_{0}^{u}f(x)dx$$"), "{text}");
+    assert!(!text.contains("∫0u"));
+    assert!(text.starts_with("The result is") && text.ends_with("as required."));
+    block.text.push_str(" Additional text.");
+    let chunks = chunks_of(&document_of(vec![block]), &options);
+    assert!(
+        chunks[0]["answer_text"]
+            .as_str()
+            .unwrap()
+            .ends_with("Additional text.")
+    );
+}
+
+#[test]
+fn character_limits_are_not_utf8_byte_limits() {
+    let budget = ChunkBudget::new(6, 0, false);
+    assert!(budget.fits("ação 水"));
+    assert!(budget.admits(TextSize::of("ação").joined(" ", TextSize::of("水"))));
+    assert!(!budget.fits("ação 水水"));
+}
+
+#[test]
 fn rag_tables_repeat_the_header_but_not_any_data_row() {
     let rows: &[&[&str]] = &[
         &["Field", "Value"],
@@ -2131,6 +2210,41 @@ fn exported(document: &StructuredDocumentOut, rag: bool) -> Value {
     };
     let export = export_structured_document(document, &options).expect("export");
     serde_json::from_str(&export.chunks).expect("chunks json")
+}
+
+#[test]
+fn strong_prose_does_not_certify_code_recognized_from_pixels() {
+    for score in [0.2, 0.95] {
+        let mut document = audited_document(score);
+        document
+            .metadata
+            .audit
+            .as_mut()
+            .unwrap()
+            .warnings
+            .push(AuditWarning {
+                code: "ocr_code_review".into(),
+                severity: AuditSeverity::Warning,
+                message: "Check code against the original image.".into(),
+                page: None,
+            });
+        let value = exported(&document, true);
+        let source = &value["source"];
+        if score > 0.9 {
+            assert_eq!(source["processing_state"], "partial_needs_ocr_review");
+        }
+        assert_eq!(source["embed_gate"]["ready_to_embed"], false);
+        assert_eq!(source["embed_gate"]["refuse_to_embed"], score < 0.3);
+        let chunks = exported(&document, false);
+        assert_eq!(chunks["embed_gate"]["ready_to_embed"], false);
+        assert!(
+            chunks["embed_gate"]["reason_codes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c == "ocr_code_review")
+        );
+    }
 }
 
 #[test]

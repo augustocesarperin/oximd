@@ -285,12 +285,20 @@ fn settle_document_semantics(
     outline_hierarchy::late_demote_numbering_covered_by_bookmarks(pages, all_page_semantics);
     outline_hierarchy::late_demote_furniture_style_headings(pages, all_page_semantics);
     image_ocr::keep_figure_text_out_of_headings(pages, all_page_semantics);
+    if let Some((page, kinds)) = pages.first().zip(all_page_semantics.first_mut()) {
+        for (block, kind) in page.iter().zip(kinds) {
+            if super::bylines::role(block).is_some() {
+                *kind = BlockSemantics::default();
+            }
+        }
+    }
 
     let code_font_known = document_sets_code_in_monospace(pages);
     for (page, page_semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         annotate_table_related_semantics(page, page_semantics.as_mut_slice());
         annotate_code_related_semantics(page, page_semantics.as_mut_slice(), code_font_known);
     }
+    super::block_semantics::confirm_cover_title(pages, all_page_semantics, page_body_sizes);
     outline_applied_count > 0
 }
 
@@ -399,15 +407,18 @@ pub(super) fn build_structured_block_output_records(
         }
     }
 
-    let mut export_text = if line_outputs.is_empty() {
-        block.text.clone()
-    } else {
-        line_outputs
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let mut export_text =
+        if let Some(grid) = block.table_grid.as_ref().filter(|grid| !grid.is_empty()) {
+            oximd_structured::table_text_from_grid(grid)
+        } else if line_outputs.is_empty() {
+            block.text.clone()
+        } else {
+            line_outputs
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
     let mut export_heading_line_count = *heading_line_count;
     if *kind == BlockKind::Heading {
         if let Some(title) = heading_text
@@ -444,7 +455,12 @@ pub(super) fn build_structured_block_output_records(
         },
         section_title: section_title.clone(),
         section_level: *section_level,
-        semantic_role: Some(kind.as_str().to_string()),
+        semantic_role: Some(
+            super::bylines::role(block)
+                .or_else(|| image_ocr::is_figure_text(block).then_some(image_ocr::FIGURE_TEXT_ROLE))
+                .unwrap_or(kind.as_str())
+                .to_string(),
+        ),
         heading_source: heading_source.map(str::to_string),
         region: Some(region),
     })
@@ -820,6 +836,30 @@ pub(super) fn render_planned_markdown(
     join_rendered_pages(rendered_pages, assembly.page_breaks)
 }
 
+fn numeric_figure_rows(block: &StructuredBlockRecord, kind: BlockKind) -> Option<Vec<String>> {
+    if kind != BlockKind::Paragraph || !image_ocr::is_figure_text(block) || block.lines.len() < 3 {
+        return None;
+    }
+    if !block.lines.iter().all(|line| {
+        let mut numbers = line
+            .text
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty());
+        numbers.nth(1).is_some()
+            && line
+                .text
+                .chars()
+                .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+−-×*/÷=.,:()%".contains(c))
+    }) {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(block.lines.len() + 3);
+    rows.push("```text".into());
+    rows.extend(block.lines.iter().map(|line| line.text.clone()));
+    rows.extend(["```".into(), String::new()]);
+    Some(rows)
+}
+
 fn render_page_blocks(
     page: &StructuredPageRecord,
     page_plan: Option<&Vec<PlannedBlock>>,
@@ -858,17 +898,19 @@ fn render_page_blocks(
             source: Some(item_index),
             bbox: block.bbox,
             type_sizes: type_sizes(block.lines.iter().map(placed_record_spans)),
-            lines: render_structured_payload_markdown(
-                plan_item.kind,
-                plan_item.heading_level,
-                if heading_override.is_some() {
-                    1
-                } else {
-                    plan_item.heading_line_count
-                },
-                render_lines,
-                block.table_grid.as_ref(),
-            ),
+            lines: numeric_figure_rows(block, plan_item.kind).unwrap_or_else(|| {
+                render_structured_payload_markdown(
+                    plan_item.kind,
+                    plan_item.heading_level,
+                    if heading_override.is_some() {
+                        1
+                    } else {
+                        plan_item.heading_line_count
+                    },
+                    render_lines,
+                    block.table_grid.as_ref(),
+                )
+            }),
         });
     }
     rendered
@@ -1091,27 +1133,32 @@ impl RenderedBlock {
     }
 
     fn is_a_note_to(&self, text: &Self) -> bool {
+        let (Some((_, note)), Some((body, _))) = (self.type_sizes, text.type_sizes) else {
+            return false;
+        };
         let mut words = self.lines.iter().flat_map(|line| line.split_whitespace());
-        words.nth(1).is_some()
-            && matches!(
-                (self.type_sizes, text.type_sizes),
-                (Some((_, note)), Some((text, _))) if note < text * NOTE_MAX_SIZE_RATIO
-            )
+        note < body
+            && words.nth(1).is_some()
+            && (note < body * NOTE_MAX_SIZE_RATIO || self.is_rights_notice())
+    }
+
+    fn is_rights_notice(&self) -> bool {
+        self.lines.first().is_some_and(|line| {
+            let start = line.trim_start_matches([' ', '*', '_']);
+            start.starts_with('©')
+                || start
+                    .split_once('©')
+                    .is_some_and(|(label, _)| label.trim_end().eq_ignore_ascii_case("copyright"))
+        })
     }
 
     fn holds_prose(&self) -> bool {
-        self.kind != BlockKind::Table && !self.figure_text
-    }
-
-    fn is_closed_caption(&self) -> bool {
-        self.kind == BlockKind::Caption
-            && self
+        self.kind != BlockKind::Table
+            && !self.figure_text
+            && !self
                 .lines
-                .iter()
-                .rev()
-                .find(|line| !line.is_empty())
-                .and_then(|line| line.trim_end_matches(['*', '_', ' ']).chars().last())
-                .is_some_and(|last| matches!(last, '.' | '!' | '?' | ':'))
+                .first()
+                .is_some_and(|line| oximd_markdown::is_email_line(line))
     }
 
     fn has_text(&self) -> bool {
@@ -1261,18 +1308,21 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>], page_breaks: b
             });
         let block = &pages[page][index];
         let label_beside_text = block.is_single_short_line()
-            && waiting
-                .last()
-                .is_some_and(|&(page, index)| block.sits_beside(&pages[page][index]))
+            && waiting.last().is_some_and(|&(from, at)| {
+                let earlier = &pages[from][at];
+                from == page
+                    && block.sits_beside(earlier)
+                    && matches!((block.bbox, earlier.bbox),
+                        (Some((_, _, _, bottom)), Some((_, top, _, _))) if bottom >= top)
+            })
             && positions
                 .get(slot + 1)
-                .is_none_or(|&(page, index)| block.sits_beside(&pages[page][index]));
+                .is_none_or(|&(next, at)| page != next || block.sits_beside(&pages[page][at]));
         let in_the_margin = matches!(
             (&frames[page % 2], block.bbox),
             (Some(frame), Some(bbox)) if frame.leaves_out(bbox)
         );
-        if block.is_closed_caption()
-            || block.kind == BlockKind::Footnote
+        if matches!(block.kind, BlockKind::Caption | BlockKind::Footnote)
             || block.figure_text
             || label_beside_text
             || in_the_margin
@@ -1418,6 +1468,63 @@ mod tests {
             .collect()
     }
 
+    fn paragraph_plan() -> PlannedBlock {
+        PlannedBlock {
+            kind: BlockKind::Paragraph,
+            heading_level: None,
+            heading_line_count: 0,
+            heading_text: None,
+            heading_source: None,
+            section_path: Vec::new(),
+            section_title: None,
+            section_level: None,
+        }
+    }
+
+    #[test]
+    fn rows_of_numbers_in_an_image_do_not_become_one_sentence() {
+        let lines = ["2 × 5=10", "2 × 6=12", "2 × 7=14"];
+        let mut page = vec![StructuredBlockRecord {
+            text: lines.join("\n"),
+            lines: lines
+                .iter()
+                .map(|s| StructuredLineRecord {
+                    text: s.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            semantic_role: Some(oximd_core::FIGURE_TEXT_ROLE.into()),
+            ..Default::default()
+        }];
+        let plan = vec![paragraph_plan()];
+        let rendered = |page: &StructuredPageRecord| {
+            markdown(&[render_page_blocks(
+                page,
+                Some(&plan),
+                &ListingTurn::default(),
+            )])
+        };
+        assert_eq!(
+            rendered(&page),
+            ["```text", lines[0], lines[1], lines[2], "```"]
+        );
+        page[0].semantic_role = None;
+        assert!(!rendered(&page).iter().any(|line| line.starts_with("```")));
+    }
+
+    #[test]
+    fn figure_labels_keep_their_role_in_search_and_export() {
+        let label = StructuredBlockRecord {
+            semantic_role: Some(oximd_core::FIGURE_TEXT_ROLE.into()),
+            text: "Temperature: 10, 20, 30".into(),
+            ..Default::default()
+        };
+        let plan = paragraph_plan();
+        let out = build_structured_block_output_records(0, &label, &plan, &[]).unwrap();
+        assert_eq!(out.semantic_role.as_deref(), Some("figure_text"));
+        assert!(reading_block(&out).figure_text);
+    }
+
     #[test]
     fn text_read_from_a_picture_neither_takes_nor_gives_a_continuation() {
         let mut pages = vec![vec![
@@ -1559,6 +1666,33 @@ mod tests {
             type_sizes: Some((size, size)),
             ..block(BlockKind::Paragraph, &[text, ""])
         }
+    }
+
+    #[test]
+    fn a_rights_notice_does_not_cut_a_parenthetical_reference_across_columns() {
+        let mut left = sized("This result is reproduced in later work (Doe et al.", 10.);
+        left.bbox = Some((50., 600., 290., 660.));
+        let mut notice = sized("Copyright © 2001. All rights reserved.", 9.);
+        notice.bbox = Some((50., 675., 290., 696.));
+        let mut right = sized("2000; Lee 2001). The next sentence follows.", 10.);
+        right.bbox = Some((320., 100., 550., 150.));
+        let mut pages = vec![vec![left, notice, right]];
+        join_paragraph_continuations(&mut pages, false);
+        assert_eq!(
+            markdown(&pages),
+            [
+                "This result is reproduced in later work (Doe et al. 2000; Lee 2001). The next sentence follows.",
+                "Copyright © 2001. All rights reserved."
+            ]
+        );
+
+        let mut separate = vec![vec![
+            sized("This result was confirmed by Doe et al.", 10.),
+            sized("Copyright © 2001. All rights reserved.", 9.),
+            sized("2000; Lee 2001). The next sentence follows.", 10.),
+        ]];
+        join_paragraph_continuations(&mut separate, false);
+        assert_eq!(markdown(&separate).len(), 3);
     }
 
     #[test]

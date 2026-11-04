@@ -61,6 +61,7 @@ use oximd_markdown::finalize_markdown_output;
 mod audit;
 mod block_semantics;
 mod broken_items;
+mod bylines;
 mod chapter_lists;
 mod dehyphenation;
 mod document_routing;
@@ -737,7 +738,11 @@ fn compile_prepared_document_outputs(
         prose_column_demotions += demote_mirrored_diagram_table_blocks(processed.as_mut_slice());
         normalize_structural_table_metadata_in_place(processed.as_mut_slice());
     }
+    if let Some(first) = processed.first_mut() {
+        bylines::separate_affiliations(first);
+    }
     for page in &mut processed {
+        block_semantics::separate_caption_lines(page);
         footnote_links::separate_cited_notes(page);
     }
     log_phase_timing("compile.table_cleanup", phase);
@@ -1128,9 +1133,9 @@ fn write_outputs(
         audit_text,
         audit,
     } = outputs;
-    let notice = audit
-        .as_ref()
-        .filter(|audit| options.quality_notice || has_blocking_ocr_need(audit));
+    let notice = audit.as_ref().filter(|audit| {
+        options.quality_notice || has_blocking_ocr_need(audit) || audit.has_ocr_code()
+    });
     if let Some(audit) = notice {
         finalized = prepend_extraction_quality_notice(finalized.as_str(), audit, options);
     }

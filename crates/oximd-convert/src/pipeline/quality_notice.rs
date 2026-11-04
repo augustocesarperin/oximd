@@ -82,6 +82,9 @@ pub(super) fn strict_embed_error(
 
 fn strict_quality_blocking_signals(audit: &DocumentAudit) -> Vec<&'static str> {
     let mut signals = Vec::new();
+    if audit.has_ocr_code() {
+        signals.push(oximd_core::OCR_CODE_REVIEW);
+    }
     if audit.confidence < 0.75 {
         signals.push("low_confidence");
     }
@@ -119,10 +122,31 @@ pub(super) fn prepend_extraction_quality_notice(
     audit: &DocumentAudit,
     options: &oximd_core::Options,
 ) -> String {
-    let signals = extraction_quality_notice_signals(audit);
-    if !document_is_unreliable(audit) {
-        return markdown.to_string();
+    let mut notice = String::new();
+    if audit.has_ocr_code() {
+        let pages = audit
+            .pages
+            .iter()
+            .filter(|page| {
+                page.warnings
+                    .iter()
+                    .any(|w| w.code == oximd_core::OCR_CODE_REVIEW)
+            })
+            .map(|page| page.page)
+            .collect::<Vec<_>>();
+        let pages = summarize_attention_pages(&pages)
+            .map_or(String::new(), |list| format!(" (pages {list})"));
+        notice = format!(
+            "> OCR code{pages}: verify symbols and indentation against the original image before use.\n\n"
+        );
     }
+    if !document_is_unreliable(audit)
+        || !notice.is_empty() && !options.quality_notice && !has_blocking_ocr_need(audit)
+    {
+        notice.push_str(markdown);
+        return notice;
+    }
+    let signals = extraction_quality_notice_signals(audit);
 
     let pages = summarize_attention_pages(audit.pages_requiring_attention.as_slice());
     let needs_ocr = has_blocking_ocr_need(audit);
@@ -157,7 +181,6 @@ pub(super) fn prepend_extraction_quality_notice(
         "Review the flagged pages and audit JSON before using this Markdown for final reading or AI/RAG indexing.".to_string()
     };
 
-    let mut notice = String::new();
     notice.push_str("> [!WARNING]\n");
     notice.push_str(&format!(
         "> {title}: {} {detail}\n",

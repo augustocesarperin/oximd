@@ -1,6 +1,71 @@
 use super::*;
 
 #[test]
+fn byline_marks_link_to_separate_affiliations_instead_of_a_section() {
+    let mut title = spans_block(0, &[("New Measurements", 18., false, 0.)], 60.);
+    title.lines[0].spans[0].bold = true;
+    title.line_sizes[0] = 18.;
+    let mut authors = spans_block(
+        1,
+        &[
+            ("Maria Lima", 12., false, 0.),
+            ("1,2", 8., false, -4.),
+            (",João Reis", 12., false, 0.),
+            ("1", 8., false, -4.),
+            ("2", 8., false, -4.),
+        ],
+        90.,
+    );
+    for span in &mut authors.lines[0].spans {
+        span.bold = span.size == 12.;
+    }
+    authors.line_sizes[0] = 12.;
+    let mut addresses = spans_block(
+        2,
+        &[("1 ", 7., false, -3.), ("First College", 10., false, 0.)],
+        110.,
+    );
+    let second = spans_block(
+        3,
+        &[("2 ", 7., false, -3.), ("Second College", 10., false, 0.)],
+        122.,
+    );
+    let email = spans_block(4, &[("team@college.test", 10., false, 0.)], 134.);
+    for part in [second, email] {
+        addresses.lines.extend(part.lines);
+        addresses.line_sizes.extend(part.line_sizes);
+        addresses.raw_lines.extend(part.raw_lines);
+    }
+    addresses.text = addresses.raw_lines.join("\n");
+    addresses.bbox = Some((120., 99., 240., 134.));
+    let (markdown, export, _) = compile_extracted_document_outputs(
+        vec![vec![title, authors, addresses]],
+        &Options {
+            export_json: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        markdown.contains("Maria Lima¹,², João Reis¹²"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("# Maria"), "{markdown}");
+    assert!(
+        markdown.contains("¹ First College\n\n² Second College\n\nteam@college.test"),
+        "{markdown}"
+    );
+    let d: serde_json::Value = serde_json::from_str(&export).unwrap();
+    let blocks = &d["pages"][0]["blocks"];
+    assert_eq!(blocks[1]["kind"], "paragraph");
+    assert_eq!(blocks[1]["text"], "Maria Lima¹,², João Reis¹²");
+    assert_eq!(blocks[2]["text"], "¹ First College");
+    assert_eq!(blocks[3]["text"], "² Second College");
+    assert_eq!(blocks[4]["text"], "team@college.test");
+    assert_eq!(blocks[3]["section_title"], "New Measurements");
+}
+
+#[test]
 fn exported_code_keeps_its_indent_after_a_page_turn() {
     let listing = |top: f64, lines: &[(&str, f64)]| {
         let bbox = Some((60.0, top, 250.0, top + lines.len() as f64 * 12.0));
@@ -551,6 +616,38 @@ fn a_planned_heading_exports_its_heading_role() {
         super::super::build_structured_block_output_records(0, &block, &plan_item, &[]).unwrap();
     assert_eq!(block_out.kind, BlockKind::Heading);
     assert_eq!(block_out.semantic_role, Some("heading".to_string()));
+}
+
+#[test]
+fn table_block_text_follows_logical_rows_while_lines_keep_the_physical_order() {
+    let plan = PlannedBlock {
+        kind: BlockKind::Table,
+        heading_level: None,
+        heading_text: None,
+        heading_line_count: 0,
+        section_path: Vec::new(),
+        section_title: None,
+        section_level: None,
+        heading_source: None,
+    };
+    let block = StructuredBlockRecord {
+        table_grid: Some(vec![
+            vec!["Name".into(), "Value".into()],
+            vec!["Delta".into(), "12".into()],
+        ]),
+        lines: ["Name", "Delta", "Value", "12"]
+            .into_iter()
+            .map(|text| StructuredLineRecord {
+                text: text.into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let out = build_structured_block_output_records(0, &block, &plan, &[]).unwrap();
+    assert_eq!(out.text, "Name | Value\nDelta | 12");
+    assert_eq!(out.lines.len(), 4);
+    assert_eq!(out.lines[1].text, "Delta");
 }
 
 #[test]

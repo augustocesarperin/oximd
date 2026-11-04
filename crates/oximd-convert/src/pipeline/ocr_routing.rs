@@ -153,7 +153,7 @@ fn compile_with_ocr_where_text_is_missing(
 ) -> Result<String, Error> {
     let NativeDocument {
         pages: mut native_pages,
-        page_signals: page_images,
+        page_signals: mut page_images,
         outline: pdf_outline,
         struct_tree_used,
     } = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
@@ -172,7 +172,7 @@ fn compile_with_ocr_where_text_is_missing(
     let tmpdir = create_temp_dir("oximd_ocr")?;
     let images_read = read_text_in_page_images(
         &mut native_pages,
-        &page_images,
+        &mut page_images,
         &selected_page_indexes,
         input_pdf,
         pdf_password,

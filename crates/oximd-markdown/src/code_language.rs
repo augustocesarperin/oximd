@@ -385,7 +385,17 @@ impl LanguageScores {
             scores[Shell as usize] = CONFIDENT_SCORE + CONFIDENT_MARGIN;
             return Self(scores);
         }
+        let closing_tag = lines.peek().and_then(|line| {
+            let tag = line.trim().strip_prefix('<')?.strip_suffix('>')?;
+            (tag.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b)))
+            .then(|| format!("</{tag}>"))
+        });
+        let mut paired = false;
         for line in lines {
+            paired |= closing_tag.as_deref().is_some_and(|tag| tag == line.trim());
             for index in RULE_SET.matches(line.as_bytes()).iter() {
                 let rule = &RULES[index];
                 for &language in rule.languages {
@@ -394,6 +404,13 @@ impl LanguageScores {
             }
             if looks_like_shell_command_signal(line) {
                 scores[Shell as usize] += SHELL_COMMAND_WEIGHT;
+            }
+        }
+        if paired {
+            for language in LANGUAGES {
+                if !matches!(language, Html | Xml) {
+                    scores[language as usize] = 0;
+                }
             }
         }
         for dialect in LANGUAGES {
@@ -654,6 +671,14 @@ mod tests {
         .join("\n");
         let labeled = label_code_fences(&markdown);
         assert_eq!(labeled.matches("```rust").count(), 4, "{labeled}");
+    }
+
+    #[test]
+    fn paired_outer_tags_enclose_mixed_examples_not_a_python_file() {
+        let sample = "<problem>\nDescribe the procedure.\n</problem>\n<example>\nfrom math import pi\ndef area(r):\n    return pi*r*r\n</example>";
+        assert_eq!(detect_code_language(sample.lines()), None);
+        let source = "from math import pi\ndef area(r):\n    return pi*r*r";
+        assert_eq!(detect_code_language(source.lines()), Some(Python));
     }
 
     #[test]

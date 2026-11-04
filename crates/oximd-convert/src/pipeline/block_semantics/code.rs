@@ -27,6 +27,7 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
         .map(|block| {
             crate::pipeline::image_ocr::is_figure_text(block)
                 || oximd_markdown::is_email_line(&block.text)
+                || matches!(block.lines.as_slice(), [line] if oximd_markdown::is_web_reference(line))
                 || set_in_prose_font(block, code_font_known)
         })
         .collect();

@@ -1,6 +1,84 @@
 use super::*;
 
 #[test]
+fn a_numbered_hanging_paragraph_keeps_its_first_line() {
+    let mut item = multiline_block(
+        0,
+        vec![
+            ("3.4 Record the values from the North", 11., false),
+            (
+                "Atlantic and compare them with the measurements",
+                11.,
+                false,
+            ),
+            ("that were taken last year.", 11., false),
+        ],
+        Some((40., 40., 306., 81.)),
+    );
+    for (line, bbox) in item.lines.iter_mut().zip([
+        (40., 40., 306., 51.),
+        (62., 55., 306., 66.),
+        (62., 70., 240., 81.),
+    ]) {
+        line.spans[0].bbox = Some(bbox);
+    }
+    let plan = structured_plan_from_records(&[vec![item]], &[11.], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Paragraph);
+}
+
+#[test]
+fn a_display_title_repeated_on_the_title_page_is_not_a_program() {
+    let display = |lines, y: f64, size: f64| {
+        let mut block = monospace_block(0, lines, Some((50., y, 400., y + 120.)));
+        block.line_sizes.fill(size);
+        for span in block.lines.iter_mut().flat_map(|line| &mut line.spans) {
+            span.size = size;
+        }
+        block.semantic_role = Some("code".into());
+        block
+    };
+    let cover = vec![
+        display(vec!["Illustrated", "Algorithms"], 70., 68.),
+        multiline_block(
+            1,
+            vec![("DESIGN AND ANALYSIS", 14., false)],
+            Some((50., 250., 400., 266.)),
+        ),
+        multiline_block(
+            2,
+            vec![("Marie Poole", 18., false)],
+            Some((270., 540., 400., 560.)),
+        ),
+    ];
+    let plan = |title| {
+        let inner = vec![
+            display(vec![title], 60., 24.),
+            multiline_block(
+                1,
+                vec![(
+                    "This volume follows a series of worked examples.",
+                    11.,
+                    false,
+                )],
+                Some((40., 200., 460., 215.)),
+            ),
+        ];
+        structured_plan_from_records(&[cover.clone(), inner], &[14., 11.], 4, 1.15, true, &[])
+    };
+
+    let confirmed = plan("Illustrated Algorithms");
+    assert_eq!(
+        confirmed[0][0].heading_text.as_deref(),
+        Some("Illustrated Algorithms")
+    );
+    assert_eq!(confirmed[0][0].heading_level, Some(1));
+    assert_eq!(confirmed[0][1].kind, BlockKind::Paragraph);
+    assert_eq!(confirmed[0][2].kind, BlockKind::Paragraph);
+    assert_ne!(confirmed[1][0].kind, BlockKind::Code);
+    assert_eq!(plan("Illustrated Examples")[0][0].kind, BlockKind::Code);
+}
+
+#[test]
 fn a_numbered_title_on_the_first_line_of_a_paragraph_becomes_a_heading() {
     let page = vec![
         multiline_block(

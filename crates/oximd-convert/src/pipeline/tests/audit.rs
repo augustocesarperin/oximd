@@ -631,6 +631,45 @@ fn a_scanned_cover_does_not_keep_the_pages_with_broken_words_from_ocr() {
 }
 
 #[test]
+fn dense_columns_need_review_only_when_the_output_disagrees_with_the_layout() {
+    let prose = "Each experiment has a description, a result and a conclusion. ".repeat(5);
+    let block = |i, x, y| {
+        record_block(
+            i,
+            &prose,
+            vec![prose.as_str()],
+            Some((x, y, x + 230.0, y + 110.0)),
+            None,
+            0.0,
+        )
+    };
+    let mut page = vec![
+        block(0, 30.0, 10.0),
+        block(1, 30.0, 130.0),
+        block(2, 300.0, 10.0),
+        block(3, 300.0, 130.0),
+    ];
+    let check = |page| {
+        build_document_audit_records(&[page], &[11.0], None)
+            .pages
+            .remove(0)
+    };
+    let aligned = check(page.clone());
+    assert!(aligned.suspicious_columns);
+    assert!(!aligned.suspicious_reading_order);
+
+    page.swap(1, 2);
+    let interleaved = check(page);
+    assert!(interleaved.suspicious_reading_order);
+    assert!(
+        interleaved
+            .warnings
+            .iter()
+            .any(|w| w.code == "reading_order_suspect")
+    );
+}
+
+#[test]
 fn audit_tracks_low_risk_columns_without_reading_order_warning() {
     let page = vec![
         record_block(
@@ -936,6 +975,42 @@ fn blank_pages_are_not_sent_to_ocr_when_image_signals_are_known() {
         .collect::<Vec<_>>();
     assert_eq!(needs_ocr, vec![false, false, true, false]);
     assert_eq!(audit.pages[2].classifier.image_coverage, Some(0.97));
+}
+
+#[test]
+fn code_read_from_pixels_needs_symbol_review_not_another_ocr_pass() {
+    let text =
+        "Every chapter contains demonstrations with different possible outcomes and explanations.";
+    let pages = vec![prose_page(0, text), prose_page(1, text)];
+    let signals = [
+        oximd_core::PageSignals::default(),
+        oximd_core::PageSignals {
+            ocr_listing: true,
+            ..Default::default()
+        },
+    ];
+    let audit = build_document_audit_records_with_images(&pages, &[11.0; 2], None, &signals);
+    assert!(!audit.ocr_recommended);
+    assert_eq!(
+        audit.pages_requiring_attention,
+        [2],
+        "{:?}",
+        audit.pages[0].warnings
+    );
+    assert!(audit.warnings.iter().any(|w| w.code == "ocr_code_review"));
+    assert!(
+        audit.pages[1]
+            .warnings
+            .iter()
+            .any(|w| w.code == "ocr_code_review" && w.page == Some(2))
+    );
+    let options = oximd_core::Options {
+        strict_quality: true,
+        ..Default::default()
+    };
+    assert!(strict_quality_error(Some(&audit), &options).is_some());
+    let markdown = prepend_extraction_quality_notice("body", &audit, &options);
+    assert!(markdown.contains("OCR") && markdown.contains("2") && markdown.ends_with("body"));
 }
 
 #[test]

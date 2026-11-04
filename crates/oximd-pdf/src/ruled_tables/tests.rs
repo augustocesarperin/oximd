@@ -121,6 +121,94 @@ fn grid_pieces(rows: &[[&'static str; 4]], top: f64) -> Vec<TextPiece<'static>> 
 }
 
 #[test]
+fn a_partial_rule_keeps_the_shared_heading_with_both_columns() {
+    let hs = [
+        ruling(40., 40., 200.),
+        ruling(58., 40., 200.),
+        ruling(68., 40., 200.),
+        ruling(78., 40., 200.),
+    ];
+    let mut vs = [
+        ruling(40., 40., 78.),
+        ruling(100., 40., 78.),
+        ruling(150., 49., 78.),
+        ruling(200., 40., 78.),
+    ];
+    let pieces = [
+        sized("Total", (132., 40., 148., 47.), 7.),
+        sized("score", (152., 40., 168., 47.), 7.),
+        sized("Zone", (45., 50., 68., 57.), 7.),
+        sized("Early", (107., 50., 138., 57.), 7.),
+        sized("Late", (160., 50., 186., 57.), 7.),
+        sized("East", (45., 60., 68., 67.), 7.),
+        sized("12", (110., 60., 120., 67.), 7.),
+        sized("18", (155., 60., 165., 67.), 7.),
+        sized("West", (45., 70., 68., 77.), 7.),
+        sized("22", (110., 70., 120., 77.), 7.),
+        sized("30", (155., 70., 165., 77.), 7.),
+    ];
+    let table = table_from_grid(&hs, &vs, &pieces).unwrap();
+    assert_eq!(
+        table.cells[0],
+        ["Zone", "Total score Early", "Total score Late"]
+    );
+    assert_eq!(table.cells[2], ["West", "22", "30"]);
+    vs[2].start = 40.;
+    let separate = table_from_grid(&hs, &vs, &pieces).unwrap();
+    assert_eq!(separate.cells[0], ["Zone", "Total Early", "score Late"]);
+}
+
+#[test]
+fn a_dense_grid_can_be_half_the_size_of_the_adjoining_column() {
+    let mut lines = Vec::new();
+    for y in [40., 52., 58., 64., 70., 76., 82.] {
+        lines.push(Segment {
+            from: (40., -y),
+            to: (200., -y),
+        });
+    }
+    for x in [40., 90., 130., 170., 200.] {
+        let y = if x == 170. { 46. } else { 40. };
+        lines.push(Segment {
+            from: (x, -y),
+            to: (x, -82.),
+        });
+    }
+    let mut pieces = vec![sized("Scores", (144., 40., 161., 45.), 5.)];
+    let data = [
+        ["Area", "Sites", "First", "Last"],
+        ["Valley", "40", "36", "38"],
+        ["Ridge", "27", "25", "26"],
+        ["Plain", "18", "16", "17"],
+        ["Hills", "41", "35", "39"],
+        ["Total", "126", "", ""],
+    ];
+    for (i, row) in data.into_iter().enumerate() {
+        let y = 46.5 + 6. * i as f64;
+        for (cell, x) in row.into_iter().zip([44., 94., 134., 174.]) {
+            if !cell.is_empty() {
+                pieces.push(sized(cell, (x, y, x + 16., y + 5.), 5.));
+            }
+        }
+    }
+    for i in 0..8 {
+        pieces.push(piece(
+            "The other column is filled by the text of the report.",
+            220.,
+            45. + 12. * i as f64,
+        ));
+    }
+    let tables = detect_in(&lines, 0., None, &pieces, None);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[1], data[1]);
+    assert_eq!(tables[0].cells[5], data[5]);
+    for p in pieces.iter_mut().filter(|p| p.bbox.0 < 200.) {
+        p.size = 3.;
+    }
+    assert!(detect_in(&lines, 0., None, &pieces, None).is_empty());
+}
+
+#[test]
 fn rows_aligned_in_columns_without_rules_are_a_table() {
     let pieces = with_prose_below(grid_pieces(
         &[
@@ -339,6 +427,23 @@ fn figures_centred_under_each_other_open_a_column_close_to_the_labels() {
 }
 
 #[test]
+fn a_wide_title_can_share_the_axis_of_a_numeric_column() {
+    let mut pieces = vec![piece("A", 50., 40.), piece("Days", 75., 40.)];
+    for (y, value) in [(54., "2"), (68., "14"), (82., "9"), (96., "37")] {
+        pieces.push(piece("1000", 50., y));
+        pieces.push(piece(value, 85. - value.len() as f64 * 2.5, y));
+    }
+    let rows = text_rows(pieces.iter().collect());
+    assert_eq!(column_gutters(&rows, 10.), Some(vec![72.5]));
+    pieces[1] = piece("D", 75., 40.);
+    let rows = text_rows(pieces.iter().collect());
+    assert_eq!(column_gutters(&rows, 10.), None);
+    pieces.push(piece("ays", 79.8, 40.));
+    let rows = text_rows(pieces.iter().collect());
+    assert_eq!(column_gutters(&rows, 10.), Some(vec![72.5]));
+}
+
+#[test]
 fn a_title_set_between_the_names_and_the_figures_opens_no_column() {
     let mut pieces = vec![
         piece("Rank", 40.0, 46.0),
@@ -450,6 +555,39 @@ fn a_table_between_rules_takes_its_columns_from_the_gutters() {
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].cells[0], ["Name", "Size", "Count"]);
     assert_eq!(tables[0].cells[3], ["gamma", "8", "1"]);
+}
+
+#[test]
+fn a_spanning_group_label_does_not_merge_the_value_columns() {
+    let rules = [
+        ruling(100.0, 50.0, 350.0),
+        ruling(115.0, 50.0, 350.0),
+        ruling(155.0, 50.0, 350.0),
+        ruling(202.0, 50.0, 350.0),
+    ];
+    let mut pieces = grid_pieces(
+        &[
+            ["Method", "Steps", "Width", "Gain"],
+            ["Alpha", "2000", "10", "0.3%"],
+            ["Beta", "1000", "20", "1.1%"],
+            ["Gamma", "500", "10", "1.4%"],
+        ],
+        102.,
+    );
+    pieces.push(piece("Evaluation with shorter sequences", 50., 158.));
+    for (y, label) in [(172., "Delta"), (186., "Epsilon")] {
+        for (text, x) in [(label, 50.), ("200", 120.), ("8", 190.), ("2.4%", 260.)] {
+            pieces.push(piece(text, x, y));
+        }
+    }
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[0], ["Method", "Steps", "Width", "Gain"]);
+    assert_eq!(
+        tables[0].cells[4],
+        ["Evaluation with shorter sequences", "", "", ""]
+    );
+    assert_eq!(tables[0].cells[6], ["Epsilon", "200", "8", "2.4%"]);
 }
 
 #[test]

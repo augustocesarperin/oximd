@@ -64,6 +64,7 @@ pub struct FontStyle {
     pub italic: bool,
     pub monospace: bool,
     pub math: bool,
+    pub picture: bool,
     pub family: u64,
 }
 
@@ -234,6 +235,7 @@ impl Font {
         }
         match encoded {
             Some(ch) => expand_ligatures(ch.to_string()),
+            None if self.style.picture => String::new(),
             None if code < FIRST_PRINTABLE_CODE
                 && matches!(
                     self.kind,
@@ -702,6 +704,8 @@ mod tests {
             ("angbracketleft", '\u{27E8}'),
             ("lessmuch", '\u{226A}'),
             ("similarequal", '\u{2243}'),
+            ("vextendsingle", '|'),
+            ("vextenddouble", '‖'),
             ("bardbl", '\u{2016}'),
             ("latticetop", '\u{22A4}'),
             ("follows", '\u{227B}'),
@@ -946,6 +950,19 @@ mod tests {
 
         assert_eq!(text(&[0x0C, 0x61, 0x6C, 0x6E], b"\x0Cnal"), "final");
         assert_eq!(text(&[0x1C, 0x61, 0x6C, 0x6E], b"\x1Cnal"), "final");
+    }
+
+    #[test]
+    fn only_unmapped_arcs_in_a_picture_font_are_decorative() {
+        let doc = Document::with_version("1.5");
+        let mut dict = lopdf::Dictionary::new();
+        dict.set("Subtype", Object::Name(b"Type1".to_vec()));
+        dict.set("BaseFont", Object::Name(b"ABCDEF+LCIRCLE10".to_vec()));
+        let font = build_font(&doc, &dict);
+        assert_eq!(font.decoded_glyph(4, None), "");
+        assert_eq!(font.decoded_glyph(4, Some('K')), "K");
+        dict.set("BaseFont", Object::Name(b"ABCDEF+CMR10".to_vec()));
+        assert_eq!(build_font(&doc, &dict).decoded_glyph(4, None), "�");
     }
 
     #[test]

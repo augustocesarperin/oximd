@@ -36,10 +36,10 @@ pub use self::finalize::{
     repair_plain_text_for_structured_output,
 };
 pub use code_detection::{
-    CodeLineSignals, code_line_signals, line_monospace_ratio, looks_like_c_family_code_line,
-    looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
-    looks_like_shell_command_signal, quotes_code_inline, set_in_code_font,
-    take_in_notation_beside_code,
+    CodeLineSignals, code_line_signals, is_web_reference, line_monospace_ratio,
+    looks_like_c_family_code_line, looks_like_c_preprocessor_line,
+    looks_like_code_continuation_line, looks_like_shebang_line, looks_like_shell_command_signal,
+    quotes_code_inline, set_in_code_font, take_in_notation_beside_code,
 };
 pub use code_language::label_code_fences;
 pub use document::{Block, render_blocks};
@@ -133,6 +133,16 @@ static CODE_KEYWORD_RE: LazyLock<Regex> = LazyLock::new(|| {
 pub fn starts_with_code_keyword(line: &str) -> bool {
     if !CODE_KEYWORD_RE.is_match(line) {
         return false;
+    }
+    if let Some(rest) = line.strip_prefix("for") {
+        let rest = rest.trim_start();
+        return rest.starts_with('(')
+            || rest.contains('{')
+            || rest.contains(":=")
+            || rest.contains(" in ") && (rest.trim_end().ends_with(':') || rest.contains("; do"))
+            || rest.split_once('=').is_some_and(|(binding, _)| {
+                !binding.trim().is_empty() && !binding.trim().contains(char::is_whitespace)
+            });
     }
     let tokens = line.split_whitespace().count();
     let calls_something = line

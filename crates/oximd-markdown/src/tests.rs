@@ -731,6 +731,33 @@ fn a_word_split_across_a_blank_line_is_rejoined() {
 }
 
 #[test]
+fn a_year_can_close_an_author_reference_but_does_not_extend_a_closed_sentence() {
+    let vocab = Vocabulary::default();
+    assert_eq!(
+        join_paragraph_continuation(
+            "A different interpretation (Ramos et al.",
+            "2022; Ruiz 2024) explains why.",
+            &vocab
+        )
+        .as_deref(),
+        Some("A different interpretation (Ramos et al. 2022; Ruiz 2024) explains why.")
+    );
+    for (a, b) in [
+        ("Ramos et al.", "2022; Ruiz 2024) explains why."),
+        (
+            "A different interpretation (Ramos et al.",
+            "2022 marks the next step.",
+        ),
+        (
+            "A different interpretation (Ramos et al.",
+            "123) example list",
+        ),
+    ] {
+        assert_eq!(join_paragraph_continuation(a, b, &vocab), None);
+    }
+}
+
+#[test]
 fn a_word_hyphenated_across_a_page_break_is_rejoined_when_the_book_uses_it_whole() {
     let vocabulary = Vocabulary::of_lines(["Consequently, the figure shows it."]);
     assert_eq!(
@@ -1043,6 +1070,28 @@ fn notation_set_in_the_text_font_is_no_code_by_itself() {
     .map(|text| line_of_fonts(&[(text, false)]));
     let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
     assert!(!rendered.join("\n").contains("```"), "{rendered:?}");
+}
+
+#[test]
+fn the_address_in_a_reference_is_a_link_not_a_listing() {
+    let line = line_of_fonts(&[
+        ("Manual. ", false),
+        ("https://docs.example/", true),
+        ("data/reference.html?name=alpha#part", true),
+        (". Read today.", false),
+    ]);
+    assert!(quotes_code_inline(&line));
+    let md = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &[line], None);
+    assert_eq!(
+        md[0],
+        "Manual. <https://docs.example/data/reference.html?name=alpha#part>. Read today."
+    );
+    for source in [
+        "curl https://host.test/foo",
+        "url = \"https://host.test/foo\"",
+    ] {
+        assert!(!quotes_code_inline(&line_of_fonts(&[(source, true)])));
+    }
 }
 
 #[test]
@@ -2288,6 +2337,51 @@ fn math_line(parts: &[(&str, f64, bool, f64)]) -> StructuredLineRecord {
         spans,
         ..Default::default()
     }
+}
+
+#[test]
+fn the_variable_sets_the_baseline_even_next_to_a_larger_label() {
+    let line = math_line(&[
+        ("Panel ", 11.0, false, 100.0),
+        ("Score ", 7.0, false, 99.0),
+        ("z", 7.0, true, 99.0),
+        ("2", 4.5, false, 99.9),
+    ]);
+    assert_eq!(render_structured_line_record(&line), "Panel Score $z_{2}$");
+}
+
+#[test]
+fn math_baseline_is_not_a_long_index_or_an_oversized_delimiter() {
+    let line = math_line(&[
+        ("(", 19.0, true, 106.0),
+        ("x", 10.0, true, 100.0),
+        ("weekday", 7.0, false, 102.0),
+        (")", 19.0, true, 106.0),
+        (" = ", 10.0, false, 100.0),
+        ("z", 10.0, true, 100.0),
+    ]);
+    assert_eq!(display_tex(&line).as_deref(), Some("(x_{weekday})=z"));
+}
+
+#[test]
+fn math_scripts_keep_their_own_indices_and_do_not_swallow_siblings() {
+    let line = math_line(&[
+        ("Y", 10.0, true, 100.0),
+        ("(", 7.0, true, 95.0),
+        ("N", 7.0, true, 103.0),
+        ("u", 7.0, true, 95.0),
+        ("j", 5.0, true, 104.0),
+        ("i", 5.0, true, 96.1),
+        (")", 7.0, true, 95.0),
+        (" = ", 10.0, false, 100.0),
+        ("G", 10.0, true, 100.0),
+        ("σ", 7.0, true, 101.2),
+        ("r", 5.0, true, 102.2),
+    ]);
+    assert_eq!(
+        display_tex(&line).as_deref(),
+        Some("Y_{N_{j}}^{(u_{i})}=G_{\\sigma_{r}}")
+    );
 }
 
 #[test]
@@ -3604,6 +3698,29 @@ fn heading_markup_is_escaped_once_through_finalize() {
         finalized.contains(r"# Chapter 2 \| Quotes [draft] \<= 5"),
         "{finalized}"
     );
+}
+
+#[test]
+fn a_preposition_is_not_a_loop_header() {
+    for text in [
+        "for our data.",
+        "for primitive actions (steps). The score s =",
+        "for an evaluation on hardware are as follows:",
+        "for use in production.",
+    ] {
+        assert!(!code_line_signals(text, 0.0).is_code, "{text}");
+    }
+    for text in [
+        "for i in range(n):",
+        "for (int i=0; i<n; i++)",
+        "for x in xs {",
+        "for i := range keys {",
+        "for f in *.md; do",
+        "for k, v in table.items():",
+        "for (;;) {",
+    ] {
+        assert!(code_line_signals(text, 0.0).is_code, "{text}");
+    }
 }
 
 #[test]

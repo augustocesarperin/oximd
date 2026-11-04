@@ -46,7 +46,7 @@ pub struct RegionFinder {
 
 impl RegionFinder {
     pub fn built_in() -> Result<Self, Error> {
-        rten::thread_pool().run(Self::load)
+        crate::load_model(Self::load)
     }
 
     fn load() -> Result<Self, Error> {

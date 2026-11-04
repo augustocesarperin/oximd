@@ -28,12 +28,7 @@ pub(super) fn mark_edges_seen_on_pages(
     if pages.len() > SHORT_DOCUMENT_PAGES {
         return;
     }
-    let wanted: Vec<(usize, Bbox)> = signals
-        .iter()
-        .enumerate()
-        .filter_map(|(at, signals)| Some((at, signals.sheet?)))
-        .filter(|&(at, sheet)| pages.get(at).is_some_and(|page| worth_a_look(page, sheet)))
-        .collect();
+    let wanted = pages_to_inspect(pages, signals);
     if wanted.is_empty() {
         return;
     }
@@ -90,12 +85,12 @@ fn edges_on_sheet(
     )
 }
 
-fn mark_edges_seen(
-    page: &mut [StructuredBlockRecord],
-    edges: &[Bbox],
+fn matching_edges(
+    page: &[StructuredBlockRecord],
     sheet: Bbox,
     title: Option<f64>,
-) {
+    recognized: impl Fn(&StructuredBlockRecord) -> bool,
+) -> Vec<bool> {
     let band = (sheet.3 - sheet.1) * EDGE_BAND_SHARE;
     let is_title = |block: &StructuredBlockRecord| {
         title.is_some_and(|size| largest_size(block) >= size)
@@ -103,20 +98,73 @@ fn mark_edges_seen(
     };
     let seen: Vec<bool> = page
         .iter()
-        .map(|block| may_be_an_edge(block) && !is_title(block) && seen_whole(block, edges))
+        .map(|block| may_be_an_edge(block) && !is_title(block) && recognized(block))
         .collect();
-    let marked: Vec<usize> = (0..page.len())
-        .filter(|&at| seen[at] && stands_at_an_edge(page, at, sheet, &seen))
-        .collect();
-    for at in marked {
-        page[at].semantic_role = Some(PAGE_EDGE_ROLE.to_string());
+    (0..page.len())
+        .map(|at| seen[at] && stands_at_an_edge(page, at, sheet, &seen))
+        .collect()
+}
+
+fn mark_edges_seen(
+    page: &mut [StructuredBlockRecord],
+    edges: &[Bbox],
+    sheet: Bbox,
+    title: Option<f64>,
+) {
+    let marked = matching_edges(page, sheet, title, |block| seen_whole(block, edges));
+    for (block, mark) in page.iter_mut().zip(marked) {
+        if mark {
+            block.semantic_role = Some(PAGE_EDGE_ROLE.to_string());
+        }
     }
 }
 
-fn worth_a_look(page: &[StructuredBlockRecord], sheet: Bbox) -> bool {
-    let unseen = vec![false; page.len()];
-    (0..page.len())
-        .any(|at| may_be_an_edge(&page[at]) && stands_at_an_edge(page, at, sheet, &unseen))
+/// Skip rendering a page when every potential edge is entirely within
+/// the reach of non-removable text on enough pages. Even a perfect match
+/// there would be restored by settle_page_edges and cannot change the
+/// margin decision on another page.
+fn pages_to_inspect(
+    pages: &[Vec<StructuredBlockRecord>],
+    signals: &[PageSignals],
+) -> Vec<(usize, Bbox)> {
+    let mut frames = Vec::new();
+    let mut candidates = Vec::new();
+    for (at, page) in pages.iter().enumerate() {
+        let Some(sheet) = signals.get(at).and_then(|s| s.sheet) else {
+            continue;
+        };
+        let title = (at == 0).then(|| title_size(page)).flatten();
+        let possible = matching_edges(page, sheet, title, |_| true);
+        let mut edges = Vec::new();
+        let mut top = f64::MAX;
+        let mut bottom = f64::MIN;
+        for (block, possible) in page.iter().zip(possible) {
+            let Some(bbox) = block.bbox else { continue };
+            if possible {
+                edges.push(bbox);
+            } else if block.semantic_role.is_none() {
+                top = top.min(bbox.1);
+                bottom = bottom.max(bbox.3);
+            }
+        }
+        frames.push((top, bottom));
+        if !edges.is_empty() {
+            candidates.push((at, sheet, edges));
+        }
+    }
+    let exceptions = pages.len() / super::page_furniture::PAGES_PER_FRAME_EXCEPTION;
+    let in_margin = |&(_, top, _, bottom): &Bbox| {
+        frames
+            .iter()
+            .filter(|&&(first, last)| first <= top && bottom <= last)
+            .count()
+            <= exceptions
+    };
+    candidates
+        .into_iter()
+        .filter(|(_, _, edges)| edges.iter().any(in_margin))
+        .map(|(at, sheet, _)| (at, sheet))
+        .collect()
 }
 
 fn may_be_an_edge(block: &StructuredBlockRecord) -> bool {
@@ -354,6 +402,71 @@ mod tests {
     }
 
     #[test]
+    fn only_margins_that_could_change_the_output_need_a_layout_model() {
+        let text = || {
+            block(
+                "A line of ordinary text that cannot be a running head.",
+                (70., 88., 530., 698.),
+            )
+        };
+        let page = |top: f64| vec![block("Section Two", (70., top, 160., top + 11.)), text()];
+        let mut pages = vec![
+            page(23.),
+            page(65.),
+            vec![block(
+                "This is the main text of the other page.",
+                (70., 52., 530., 700.),
+            )],
+        ];
+        let candidates = |pages: &[Vec<StructuredBlockRecord>]| {
+            let signals = vec![
+                PageSignals {
+                    sheet: Some(SHEET),
+                    ..Default::default()
+                };
+                pages.len()
+            ];
+            pages_to_inspect(pages, &signals)
+                .into_iter()
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(candidates(&pages), [0]);
+
+        pages.resize(10, vec![text()]);
+        assert_eq!(candidates(&pages), [0, 1]);
+        pages[9] = pages[2].clone();
+        assert_eq!(candidates(&pages), [0]);
+
+        pages[0][0].line_sizes = vec![20.];
+        pages[0][1].line_sizes = vec![10.];
+        assert!(candidates(&pages).is_empty());
+    }
+
+    #[test]
+    fn a_second_possible_header_does_not_define_the_text_frame() {
+        let pages = vec![
+            vec![
+                block("First part", (70., 36., 300., 47.)),
+                block("Second part", (70., 52., 300., 63.)),
+                block(
+                    "Most of this page is just ordinary prose.",
+                    (70., 105., 540., 692.)
+                ),
+            ];
+            3
+        ];
+        let signals = vec![
+            PageSignals {
+                sheet: Some(SHEET),
+                ..Default::default()
+            };
+            3
+        ];
+        assert_eq!(pages_to_inspect(&pages, &signals).len(), 3);
+    }
+
+    #[test]
     fn only_a_page_with_a_block_standing_at_an_edge_is_worth_a_look() {
         let body = block(
             "A converter reads the words a page draws.",
@@ -361,8 +474,15 @@ mod tests {
         );
         let number = block("27", (299.0, 750.0, 311.0, 761.0));
 
-        assert!(!worth_a_look(std::slice::from_ref(&body), SHEET));
-        assert!(worth_a_look(&[body, number], SHEET));
+        let signal = PageSignals {
+            sheet: Some(SHEET),
+            ..Default::default()
+        };
+        assert!(pages_to_inspect(&[vec![body.clone()]], std::slice::from_ref(&signal)).is_empty());
+        assert_eq!(
+            pages_to_inspect(&[vec![body, number]], &[signal]),
+            [(0, SHEET)]
+        );
     }
 
     #[test]

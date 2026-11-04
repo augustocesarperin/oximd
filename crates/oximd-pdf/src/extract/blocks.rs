@@ -19,6 +19,7 @@ pub(super) struct BuiltLine {
 #[derive(Default)]
 pub(super) struct BlockBuilder<'a> {
     pub(super) tags: Option<&'a std::collections::BTreeMap<u32, TaggedContent>>,
+    pub(super) link_targets: &'a [&'a str],
     pub(super) blocks: Vec<oximd_core::StructuredBlockRecord>,
     pub(super) lines: Vec<BuiltLine>,
     pub(super) prev_y: Option<f64>,
@@ -98,12 +99,34 @@ impl BlockBuilder<'_> {
         }
         let style = dominant_line_style(line_spans);
         let element = self.line_element(line_spans);
+        let Some((mut record, bbox)) = self.line_record(line_spans, style.size) else {
+            return;
+        };
+        if !self.index_entries {
+            if let (Some(previous), Some(prev_y)) = (self.lines.last_mut(), self.prev_y) {
+                if wrapped_links::continues(previous, &record, prev_y - y, self.link_targets) {
+                    let above = &mut previous.record;
+                    above.text.truncate(above.text.trim_end().len());
+                    above.text.push_str(record.text.trim_start());
+                    if let Some(last) = above.spans.last_mut() {
+                        last.text.truncate(last.text.trim_end().len());
+                    }
+                    if let Some(first) = record.spans.first_mut() {
+                        first
+                            .text
+                            .drain(..first.text.len() - first.text.trim_start().len());
+                    }
+                    above.spans.extend(record.spans);
+                    previous.bbox = bbox_union(previous.bbox, bbox);
+                    self.prev_y = Some(y);
+                    self.prev_style = Some(style);
+                    return;
+                }
+            }
+        }
         self.break_before(y, line_spans, style, element);
         self.prev_y = Some(y);
         self.prev_style = Some(style);
-        let Some((record, bbox)) = self.line_record(line_spans, style.size) else {
-            return;
-        };
         self.lines.push(BuiltLine {
             record,
             size: style.size,
@@ -529,7 +552,7 @@ fn first_word_width(line: &[&TextSpanOut]) -> f64 {
 const PLAIN_TEXT_MIN_LETTERS: usize = 2;
 const SIZE_CHANGE_SHARE: f64 = 0.15;
 
-fn sizes_differ(a: f64, b: f64) -> bool {
+pub(super) fn sizes_differ(a: f64, b: f64) -> bool {
     (a - b).abs() > a.min(b) * SIZE_CHANGE_SHARE
 }
 

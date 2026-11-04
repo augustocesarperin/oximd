@@ -4,6 +4,7 @@ pub(super) fn spans_to_blocks(
     spans: &[TextSpanOut],
     mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
     page_top: f64,
+    link_targets: &[&str],
 ) -> Vec<oximd_core::StructuredBlockRecord> {
     if spans.is_empty() {
         return Vec::new();
@@ -15,8 +16,13 @@ pub(super) fn spans_to_blocks(
                 && (span.x + span.size * 0.5 <= left || span.x - span.size * 0.5 >= right)
         })
     };
-    let mut ordered: Vec<&TextSpanOut> = spans.iter().filter(|span| !in_margin(span)).collect();
-    ordered.sort_by(|a, b| reading_order(a, b, mcid_order));
+    let mut ordered: Vec<_> = spans
+        .iter()
+        .filter(|span| !in_margin(span))
+        .map(|s| (s.y, s))
+        .collect();
+    let stacks = position_math(&mut ordered);
+    ordered.sort_unstable_by(|&a, &b| reading_order(a, b, mcid_order));
     let body = body_size(spans).unwrap_or(0.0);
     let PageRows {
         mut lines,
@@ -26,6 +32,7 @@ pub(super) fn spans_to_blocks(
     attach_script_marks(&mut lines, &mut staggered);
     for (_, line_spans) in &mut lines {
         line_spans.sort_by(|a, b| left_to_right(a, b));
+        limits::put_sign_first(line_spans, &stacks);
     }
     let side_titles = take_side_titles(&mut lines, &mut staggered, body);
 
@@ -33,6 +40,7 @@ pub(super) fn spans_to_blocks(
         page_top,
         prose_pitch_em: typical_prose_pitch_em(&lines),
         tags: mcid_order,
+        link_targets,
         ..BlockBuilder::default()
     };
     push_flow(&mut builder, &lines, &staggered, PAGE_COLUMNS, 0);
@@ -55,9 +63,117 @@ pub(super) fn spans_to_blocks(
     blocks
 }
 
+/// Most glyph origins are baselines. Math extension fonts instead place tall
+/// integrals at their top and build long delimiters from overlapping strokes.
+/// Use the neighbours' baseline for layout, leaving the positions used for
+/// subscripts and superscripts intact.
+fn position_math(ordered: &mut Vec<(f64, &TextSpanOut)>) -> Vec<limits::Stack> {
+    let mut stacks = Vec::new();
+    ordered.dedup_by(|next, prev| {
+        let (_, a) = *prev;
+        let (_, b) = *next;
+        if a.math
+            && b.math
+            && matches!(a.text.as_str(), "|" | "‖")
+            && a.text == b.text
+            && a.family == b.family
+            && a.size == b.size
+            && a.sideways.is_none()
+            && b.sideways.is_none()
+            && (a.x - b.x).abs() < a.size * 0.01
+            && (a.y - b.y).abs() < a.size * 0.8
+        {
+            if b.y < a.y {
+                *prev = *next;
+            }
+            return true;
+        }
+        false
+    });
+    for index in 0..ordered.len() {
+        let op = ordered[index].1;
+        if !op.math || op.sideways.is_some() {
+            continue;
+        }
+        if matches!(op.text.as_str(), "|" | "‖") {
+            let left = index.checked_sub(1).map(|i| ordered[i].1);
+            let right = ordered.get(index + 1).map(|&(_, span)| span);
+            let baseline = left
+                .map(|s| (s, op.x - span_end(s)))
+                .into_iter()
+                .chain(right.map(|s| (s, s.x - span_end(op))))
+                .filter(|(s, gap)| {
+                    s.size == op.size
+                        && gap.abs() <= op.size * SCRIPT_MAX_GAP_EM
+                        && (s.y - op.y).abs() <= op.size * SAME_BASELINE_EM
+                })
+                .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+            if let Some((neighbour, _)) = baseline {
+                ordered[index].0 = neighbour.y;
+            }
+            continue;
+        }
+        if matches!(
+            op.text.as_str(),
+            "∑" | "∏" | "⋃" | "⋂" | "⨁" | "⨂" | "⋁" | "⋀"
+        ) {
+            if let Some(stack) = limits::stack(ordered, index) {
+                stacks.push(stack);
+                continue;
+            }
+        } else if !matches!(op.text.as_str(), "∫" | "∮") {
+            continue;
+        }
+        if index == 0 {
+            continue;
+        }
+        let before = ordered[index - 1].1;
+        let size = op.size;
+        if (before.size - size).abs() > size * 0.1
+            || !(size * SAME_BASELINE_EM..=size * 2.).contains(&(op.y - before.y))
+            || !(-size * 0.1..=size).contains(&(op.x - span_end(before)))
+        {
+            continue;
+        }
+        let rest = &ordered[index + 1..];
+        let count = rest
+            .iter()
+            .take_while(|(_, s)| s.size <= size * SCRIPT_MAX_SIZE_RATIO)
+            .count();
+        let Some(&(_, after)) = rest.get(count) else {
+            continue;
+        };
+        if count == 0
+            || after.sideways.is_some()
+            || (after.y - before.y).abs() > size * 0.1
+            || (after.size - size).abs() > size * 0.1
+            || !(0.0..=size * 5.0).contains(&(after.x - span_end(op)))
+            || after.x
+                - rest[..count]
+                    .iter()
+                    .map(|(_, s)| span_end(s))
+                    .fold(span_end(op), f64::max)
+                > size * 2.
+        {
+            continue;
+        }
+        if rest[..count].iter().all(|(_, s)| {
+            s.sideways.is_none()
+                && s.x >= op.x
+                && span_end(s) <= after.x + size * 0.1
+                && (s.y - before.y).abs() <= size * 1.5
+        }) {
+            for (baseline, _) in &mut ordered[index..=index + count] {
+                *baseline = before.y;
+            }
+        }
+    }
+    stacks
+}
+
 fn reading_order(
-    a: &TextSpanOut,
-    b: &TextSpanOut,
+    (a_y, a): (f64, &TextSpanOut),
+    (b_y, b): (f64, &TextSpanOut),
     mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
 ) -> std::cmp::Ordering {
     if let Some(order) = mcid_order {
@@ -70,7 +186,7 @@ fn reading_order(
             _ => {}
         }
     }
-    compare_f64_desc(a.y, b.y).then_with(|| left_to_right(a, b))
+    compare_f64_desc(a_y, b_y).then_with(|| left_to_right(a, b))
 }
 
 fn left_to_right(a: &TextSpanOut, b: &TextSpanOut) -> std::cmp::Ordering {
@@ -83,16 +199,16 @@ struct PageRows<'s> {
     ornaments: Vec<&'s TextSpanOut>,
 }
 
-fn page_rows<'s>(ordered: Vec<&'s TextSpanOut>, body: f64) -> PageRows<'s> {
+fn page_rows<'s>(ordered: Vec<(f64, &'s TextSpanOut)>, body: f64) -> PageRows<'s> {
     let mut lines: Vec<(f64, Vec<&TextSpanOut>)> = Vec::new();
     let mut staggered: Vec<Option<f64>> = Vec::new();
     let mut ornaments: Vec<&TextSpanOut> = Vec::new();
-    for span in ordered {
+    for (baseline, span) in ordered {
         if let (Some((y, bucket)), Some(side_y)) = (lines.last_mut(), staggered.last_mut()) {
             let row_size = bucket.iter().map(|other| other.size).fold(0.0, f64::max);
             let display_glyph = is_display_glyph(span, row_size.max(body));
             if display_glyph
-                && (span.y - *y).abs() <= span.size * SAME_BASELINE_EM
+                && (baseline - *y).abs() <= span.size * SAME_BASELINE_EM
                 && overlaps_row(span, bucket, *y)
             {
                 ornaments.push(span);
@@ -103,7 +219,7 @@ fn page_rows<'s>(ordered: Vec<&'s TextSpanOut>, body: f64) -> PageRows<'s> {
             } else {
                 span.size * SAME_BASELINE_EM
             };
-            let on_baseline = |base: f64| (span.y - base).abs() <= tolerance;
+            let on_baseline = |base: f64| (baseline - base).abs() <= tolerance;
             let joins_side_row =
                 side_y.is_some_and(|side| on_baseline(side) && !overlaps_row(span, bucket, *y));
             if on_baseline(*y) || joins_side_row {
@@ -111,12 +227,12 @@ fn page_rows<'s>(ordered: Vec<&'s TextSpanOut>, body: f64) -> PageRows<'s> {
                 continue;
             }
             if side_y.is_none() && !display_glyph && beside_row(span, *y, bucket) {
-                *side_y = Some(span.y);
+                *side_y = Some(baseline);
                 bucket.push(span);
                 continue;
             }
         }
-        lines.push((span.y, vec![span]));
+        lines.push((baseline, vec![span]));
         staggered.push(None);
     }
     PageRows {
@@ -138,6 +254,11 @@ pub(super) fn push_flow(
     } else {
         Vec::new()
     };
+    if depth == 0 {
+        if let Some(page) = uninterrupted_columns(lines, &runs) {
+            runs = vec![page];
+        }
+    }
     if rules.inside_index {
         runs.retain(|run| run.index);
     }

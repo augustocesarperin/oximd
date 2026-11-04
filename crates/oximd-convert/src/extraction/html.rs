@@ -328,7 +328,43 @@ fn content_root(dom: &Dom) -> NodeId {
     only(&|el| el.name() == "main")
         .or_else(|| only(&|el| el.attr("role").is_some_and(|role| role.trim() == "main")))
         .or_else(|| only(&|el| el.name() == "article"))
+        .or_else(|| docbook_content(dom))
         .unwrap_or_else(|| body(dom))
+}
+
+/// A single DocBook chapter or reference entry between its navigation bars.
+/// A lone class name is not enough to discard any text outside the element.
+fn docbook_content(dom: &Dom) -> Option<NodeId> {
+    let has_class = |id: NodeId, name: &str| {
+        dom.element(id)
+            .is_some_and(|element| element.classes().any(|class| class == name))
+    };
+    let mut headers = dom
+        .elements_named(dom.document(), "div")
+        .filter(|&id| has_class(id, "navheader"));
+    let header = headers.next()?;
+    if headers.next().is_some() {
+        return None;
+    }
+    let mut parts = dom
+        .children(dom.parent(header)?)
+        .iter()
+        .copied()
+        .filter(|&id| dom.element(id).is_some());
+    if parts.next()? != header {
+        return None;
+    }
+    let content = parts.next()?;
+    let footer = parts.next()?;
+    (parts.next().is_none()
+        && has_class(footer, "navfooter")
+        && dom.element(content)?.classes().any(|c| {
+            matches!(
+                c,
+                "refentry" | "book" | "part" | "chapter" | "section" | "appendix" | "article"
+            )
+        }))
+    .then_some(content)
 }
 
 pub(crate) fn style_sources(dom: &Dom) -> Vec<String> {

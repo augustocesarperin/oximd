@@ -12,12 +12,21 @@ pub(super) fn vocabulary_of(pages: &[StructuredPageRecord]) -> Vocabulary {
             .flatten()
             .filter(|block| holds_words(block))
             .flat_map(|block| &block.lines)
+            .filter(|line| !is_formula(line))
             .map(|line| line.text.as_str()),
     )
 }
 
 fn holds_words(block: &StructuredBlockRecord) -> bool {
-    !matches!(block.semantic_role.as_deref(), Some("code" | "math"))
+    match block.semantic_role.as_deref() {
+        Some("code") => false,
+        Some("math") => block.lines.iter().any(is_formula),
+        _ => true,
+    }
+}
+
+fn is_formula(line: &StructuredLineRecord) -> bool {
+    line.math_kind.is_some() || line.math_tex.is_some()
 }
 
 fn ends_with_attached_hyphen(text: &str) -> bool {
@@ -66,6 +75,10 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
         }
         let mut index = 1;
         while index < block.lines.len() {
+            if is_formula(&block.lines[index - 1]) || is_formula(&block.lines[index]) {
+                index += 1;
+                continue;
+            }
             if let Some(cut) =
                 vocabulary.cut_word(&block.lines[index - 1].text, &block.lines[index].text)
             {
@@ -688,6 +701,27 @@ mod tests {
         assert_eq!(
             pages[0][0].table_grid.as_ref().unwrap()[0][0],
             "pre-\nand post-test"
+        );
+    }
+
+    #[test]
+    fn prose_between_display_equations_still_joins_its_broken_words() {
+        let mut block = paragraph(&[
+            "a-",
+            "b=1",
+            "The neighbouring sam-",
+            "ples are well separated.",
+            "x = y-",
+            "z",
+        ]);
+        block.semantic_role = Some("math".into());
+        for line in [0, 1, 4, 5] {
+            block.lines[line].math_kind = Some("display".into());
+            block.lines[line].math_tex = Some(block.lines[line].text.clone());
+        }
+        assert_eq!(
+            joined_text(vec![block]),
+            ["a-\nb=1\nThe neighbouring samples\nare well separated.\nx = y-\nz"]
         );
     }
 

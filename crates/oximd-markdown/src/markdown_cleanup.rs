@@ -518,14 +518,25 @@ pub fn join_paragraph_continuation(
         .chars()
         .last()
         .is_some_and(|ch| !is_full_stop(ch) && !matches!(ch, ':' | '\u{ff1b}' | '\u{ff1a}'));
-    (previous_open && current_starts_continuation || previous.ends_with(',')).then(|| {
-        let separator = if needs_space_between(previous, current) {
-            " "
-        } else {
-            ""
-        };
-        normalize_spaces(&format!("{previous}{separator}{current}"))
-    })
+    let continues_citation = current.split_at_checked(4).is_some_and(|(year, rest)| {
+        year.bytes().all(|ch| ch.is_ascii_digit())
+            && rest.starts_with([')', ';', ','])
+            && previous.rsplit_once('(').is_some_and(|(_, author)| {
+                !author.contains(')') && author.contains(char::is_alphabetic)
+            })
+            && rest
+                .split_once(')')
+                .is_some_and(|(tail, _)| !tail.contains('('))
+    });
+    (previous_open && current_starts_continuation || previous.ends_with(',') || continues_citation)
+        .then(|| {
+            let separator = if needs_space_between(previous, current) {
+                " "
+            } else {
+                ""
+            };
+            normalize_spaces(&format!("{previous}{separator}{current}"))
+        })
 }
 
 const CASELESS_CONTINUATION_MIN_CHARS: usize = 20;

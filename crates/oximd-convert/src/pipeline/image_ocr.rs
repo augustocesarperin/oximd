@@ -1,3 +1,5 @@
+mod listing;
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -13,11 +15,11 @@ const MIN_IMAGE_WORDS: usize = 6;
 const MAX_NATIVE_WORDS_OVER_IMAGE: usize = 3;
 const MAX_REPEATED_WORD_SHARE: f64 = 0.35;
 
-pub(super) const FIGURE_TEXT_ROLE: &str = "figure_text";
+pub(super) use oximd_core::FIGURE_TEXT_ROLE;
 
 pub(super) fn read_text_in_page_images(
     pages: &mut [StructuredPageRecord],
-    signals: &[PageSignals],
+    signals: &mut [PageSignals],
     skipped_pages: &[usize],
     input_pdf: &str,
     pdf_password: Option<&str>,
@@ -31,7 +33,7 @@ pub(super) fn read_text_in_page_images(
         dir,
         MIN_OCR_IMAGE_AREA,
     )?;
-    let images: Vec<_> = images
+    let mut images: Vec<_> = images
         .into_iter()
         .filter(|image| {
             !skipped_pages.contains(&image.page)
@@ -40,28 +42,59 @@ pub(super) fn read_text_in_page_images(
                 })
         })
         .collect();
+    images.sort_by(|a, b| {
+        a.page
+            .cmp(&b.page)
+            .then_with(|| a.bbox.1.total_cmp(&b.bbox.1))
+    });
     let mut paths: Vec<&Path> = images.iter().map(|image| image.path.as_path()).collect();
     paths.sort_unstable();
     paths.dedup();
     let reader = OcrOptions::of(options);
     let readings = on_threads(&paths, |path| {
         let pixels = image::open(path).ok()?.into_rgb8();
-        read_image(&pixels, 1.0, path, &reader).ok()
+        let reading = read_image(&pixels, 1.0, path, &reader).ok()?;
+        if reading.texts.len() < MIN_IMAGE_WORDS || !reads_as_words(&reading.texts) {
+            return None;
+        }
+        let source = reader.built_in_reader_will_do().then_some(&pixels);
+        let listing = listing::numbered(&reading, source);
+        Some((reading, listing))
     });
-    let reading_by_path: HashMap<&Path, ReadPage> = paths
+    let reading_by_path: HashMap<&Path, _> = paths
         .into_iter()
         .zip(readings)
         .filter_map(|(path, reading)| Some((path, reading?)))
         .collect();
     let mut read = 0;
-    for image in &images {
-        let Some(reading) = reading_by_path.get(image.path.as_path()) else {
+    let mut panels = images.iter().peekable();
+    while let Some(image) = panels.next() {
+        let Some((reading, numbered)) = reading_by_path.get(image.path.as_path()) else {
             continue;
         };
-        if reading.texts.len() < MIN_IMAGE_WORDS || !reads_as_words(&reading.texts) {
-            continue;
-        }
-        let blocks = lay_out_read_page(&placed(reading, image.bbox));
+        let blocks = if let Some(listing) = numbered.as_ref().filter(|l| l.independent) {
+            signals[image.page].ocr_listing = true;
+            let mut code = placed(&listing.rows, image.bbox);
+            let mut area = image.bbox;
+            while let Some(next) = panels.peek().filter(|p| p.page == image.page) {
+                let Some((_, Some(tail))) = reading_by_path.get(next.path.as_path()) else {
+                    break;
+                };
+                let Some(counter) = listing.first.checked_add(code.texts.len()) else {
+                    break;
+                };
+                if !tail.continues(counter, area, next.bbox) {
+                    break;
+                }
+                code.texts.extend(placed(&tail.rows, next.bbox).texts);
+                area = next.bbox;
+                panels.next();
+                read += 1;
+            }
+            vec![listing::code_block(code)]
+        } else {
+            lay_out_read_page(&placed(reading, image.bbox))
+        };
         let page = &mut pages[image.page];
         let at = page
             .iter()

@@ -677,7 +677,9 @@ impl StyleRun {
         };
         if !merged.is_empty() {
             let body = merged.trim();
-            parts.push(if code && !body.is_empty() {
+            parts.push(if code && crate::code_detection::is_address(body) {
+                StyledText::plain(escape_markdown_text(&merged))
+            } else if code && !body.is_empty() {
                 let (before, after) = outer_spaces(&merged);
                 StyledText::plain(if self.exact_spacing {
                     format!("{before}{}{after}", wrap_inline_code(body))

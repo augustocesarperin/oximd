@@ -113,7 +113,10 @@ fn link_page(
         return links;
     }
     for (index, (block, kind)) in page.iter().zip(kinds).enumerate() {
-        if !matches!(kind, BlockKind::Paragraph | BlockKind::List) {
+        if !matches!(
+            kind,
+            BlockKind::Paragraph | BlockKind::List | BlockKind::Caption
+        ) {
             continue;
         }
         for line in &block.lines {
@@ -174,7 +177,16 @@ fn spans_touch(left: &StructuredSpanRecord, right: &StructuredSpanRecord) -> boo
         && (right_box.0 - left_box.2).abs() <= left.size * WORD_SPLIT_MAX_GAP_RATIO
 }
 
-fn is_raised_mark(before: &StructuredSpanRecord, mark: &StructuredSpanRecord) -> bool {
+pub(super) fn is_raised_label(mark: &StructuredSpanRecord, body: &StructuredSpanRecord) -> bool {
+    let (Some(host), Some(raised)) = (body.bbox, mark.bbox) else {
+        return false;
+    };
+    mark.size <= body.size * MARK_MAX_SIZE_RATIO
+        && raised.3 <= host.3 - body.size * MARK_MIN_RISE_RATIO
+        && (host.0 - raised.2).abs() <= body.size * MARK_MAX_GAP_RATIO
+}
+
+pub(super) fn is_raised_mark(before: &StructuredSpanRecord, mark: &StructuredSpanRecord) -> bool {
     let (Some(host), Some(raised)) = (before.bbox, mark.bbox) else {
         return false;
     };

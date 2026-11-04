@@ -129,10 +129,35 @@ pub fn opening_division(text: &str) -> Option<Division> {
     (lettered || is_number(label)).then_some(division)
 }
 
+/// A label with an explicit separator names the caption itself, not a
+/// reference such as "Figure 2 shows ...".
+pub fn has_caption_label(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let Some(name) = words.next() else {
+        return false;
+    };
+    let Some(number) = words.next() else {
+        return false;
+    };
+    let separated = number.ends_with(['.', ':', '-', '–', '—'])
+        || matches!(words.next(), Some(":" | "-" | "–" | "—"));
+    if !separated {
+        return false;
+    }
+    let label = number.trim_end_matches(['.', ':', '-', '–', '—']);
+    let roman = !label.is_empty() && label.chars().all(|c| "IVXLC".contains(c));
+    if !is_number(label) && !roman {
+        return false;
+    }
+    let name = folded(name);
+    ENGLISH_CAPTIONS.contains(&name.as_str()) || NUMBERED_CAPTIONS.contains(&name.as_str())
+}
+
 pub fn opens_a_caption(text: &str) -> bool {
     opening_word(text).is_some_and(|(name, label)| {
         ENGLISH_CAPTIONS.contains(&name.as_str())
-            || (NUMBERED_CAPTIONS.contains(&name.as_str()) && is_number(label))
+            || (NUMBERED_CAPTIONS.contains(&name.as_str())
+                && (is_number(label) || has_caption_label(text)))
     })
 }
 

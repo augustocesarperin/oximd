@@ -16,7 +16,7 @@ const RUNNING_HEAD_SLOT_PAGE_SHARE: usize = 4;
 const RUNNING_HEAD_GAP_EM: f64 = 0.5;
 const PAGE_NUMBER_MAX_DIGITS: usize = 4;
 const NUMBERED_PAGES_MIN_SHARE: usize = 4;
-const PAGES_PER_FRAME_EXCEPTION: usize = 10;
+pub(super) const PAGES_PER_FRAME_EXCEPTION: usize = 10;
 const PAGE_NUMBER_STEPS: [u64; 2] = [1, 2];
 const CHAPTER_NUMBER_MIN_SIZE: f64 = 1.5;
 

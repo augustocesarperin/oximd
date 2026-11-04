@@ -458,6 +458,30 @@ fn leading_heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> 
     Some(HeadingCandidate { lines, joined_text })
 }
 
+fn has_hanging_number(block: &StructuredBlockRecord) -> bool {
+    let [first, next, third, ..] = block.lines.as_slice() else {
+        return false;
+    };
+    if numbered_heading_depth(&squeeze_spaces(&first.text)).is_none() {
+        return false;
+    }
+    let bounds = |line: &StructuredLineRecord| {
+        line.spans
+            .iter()
+            .filter_map(|span| span.bbox)
+            .reduce(oximd_core::bbox_union)
+    };
+    let (Some(a), Some(b), Some(c)) = (bounds(first), bounds(next), bounds(third)) else {
+        return false;
+    };
+    let size = b.3 - b.1;
+    size > 0.0
+        && b.0 - a.0 >= size
+        && (b.0 - c.0).abs() < size * 0.25
+        && (a.2 - b.2).abs() < size * 0.5
+        && (b.1 - a.3 - (c.1 - b.3)).abs() < size * 0.25
+}
+
 fn numbered_title_over_wrapped_prose(raw_lines: &[String]) -> Option<HeadingCandidate> {
     let mut lines = raw_lines
         .iter()
@@ -599,6 +623,9 @@ pub(super) fn normalize_leading_mixed_heading_block(
         })
         .or_else(|| numbered_title_over_wrapped_prose(block.raw_lines.as_slice()))?;
 
+    if has_hanging_number(block) {
+        return None;
+    }
     let avg_line_size =
         average_leading_heading_size(block, heading_candidate.lines.len(), page_body_size);
     let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
@@ -1210,6 +1237,89 @@ const TITLE_LARGER_THAN_BODY: f64 = 1.15;
 const TITLE_BOLD_SHARE: f64 = 0.8;
 const TITLE_SIZE_MATCH: f64 = 0.3;
 const TITLE_TOP_SHARE: f64 = 0.5;
+
+/// A cover can use the very same typewriter face as the listings inside.
+/// The largest display on a sparse cover can be confirmed by the same
+/// title printed again on the following title page, even with other line breaks.
+pub(in crate::pipeline) fn confirm_cover_title(
+    pages: &[StructuredPageRecord],
+    kinds: &mut [Vec<BlockSemantics>],
+    body_sizes: &[f64],
+) {
+    let Some(front) = pages.iter().position(|page| !page.is_empty()) else {
+        return;
+    };
+    let cover = &pages[front];
+    if cover
+        .iter()
+        .flat_map(|b| b.text.split_whitespace())
+        .take(TITLE_MAX_WORDS + 1)
+        .count()
+        > TITLE_MAX_WORDS
+    {
+        return;
+    }
+    let Some((at, block)) = cover
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| largest_size(a).total_cmp(&largest_size(b)))
+    else {
+        return;
+    };
+    let size = largest_size(block);
+    let title = squeeze_spaces(&block.text);
+    if !reads_like_a_title(&title)
+        || title.chars().filter(|c| c.is_alphabetic()).count() < TITLE_MIN_LETTERS
+        || size < body_sizes.get(front).copied().unwrap_or_default() * TITLE_LARGER_THAN_BODY
+        || cover
+            .iter()
+            .enumerate()
+            .any(|(i, b)| i != at && largest_size(b) >= size)
+        || !matches!(
+            kinds[front][at].kind,
+            BlockKind::Paragraph | BlockKind::Heading | BlockKind::Code
+        )
+        || kinds[front]
+            .iter()
+            .any(|s| matches!(s.heading_source, Some("tag" | "outline")))
+    {
+        return;
+    }
+    let Some((inner, repeated)) =
+        pages
+            .iter()
+            .enumerate()
+            .skip(front + 1)
+            .take(2)
+            .find_map(|(p, page)| {
+                let body = body_sizes.get(p).copied().unwrap_or_default();
+                page.iter()
+                    .take(2)
+                    .position(|b| {
+                        largest_size(b) > body
+                            && b.text.split_whitespace().eq(title.split_whitespace())
+                    })
+                    .map(|index| (p, index))
+            })
+    else {
+        return;
+    };
+    if kinds[inner][repeated].kind == BlockKind::Code {
+        kinds[inner][repeated] = BlockSemantics::default();
+    }
+    for other in &mut kinds[front] {
+        if other.kind == BlockKind::Heading {
+            *other = BlockSemantics::default();
+        }
+    }
+    kinds[front][at] = BlockSemantics {
+        kind: BlockKind::Heading,
+        heading_level: Some(1),
+        heading_text: Some(title),
+        heading_line_count: block.raw_lines.len(),
+        heading_source: Some("title"),
+    };
+}
 
 pub(in crate::pipeline) fn title_the_first_page(
     pages: &[StructuredPageRecord],

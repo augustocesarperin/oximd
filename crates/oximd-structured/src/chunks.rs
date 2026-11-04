@@ -235,9 +235,9 @@ impl RagReadiness {
             Self::LowReadiness => Some(
                 "Rerun with OCR or check the extracted text before indexing; it scored too low to embed.",
             ),
-            Self::NeedsOcrReview => {
-                Some("Review the OCR-recommended pages before treating the RAG corpus as complete.")
-            }
+            Self::NeedsOcrReview => Some(
+                "Check recognized text, especially code symbols, against the flagged pages before indexing.",
+            ),
             Self::PartiallyNeedsOcr => Some(
                 "Index only after reviewing the flagged pages or converting again with --ocr auto.",
             ),
@@ -347,8 +347,9 @@ fn rag_readiness(
         return RagReadiness::NeedsOcrReview;
     }
     match audited_readiness(document) {
-        Some(score) if score >= EMBED_READY_THRESHOLD => RagReadiness::Ready,
         Some(score) if score < EMBED_REFUSE_THRESHOLD => RagReadiness::LowReadiness,
+        _ if has_warning(oximd_core::OCR_CODE_REVIEW) => RagReadiness::NeedsOcrReview,
+        Some(score) if score >= EMBED_READY_THRESHOLD => RagReadiness::Ready,
         _ => RagReadiness::NeedsReview,
     }
 }
@@ -568,6 +569,11 @@ fn build_embed_gate(
         readiness,
         Some(RagReadiness::NeedsOcr | RagReadiness::PartiallyNeedsOcr)
     );
+    let review_code = document
+        .metadata
+        .audit
+        .as_ref()
+        .is_some_and(|audit| audit.has_ocr_code());
     let low_readiness = readiness_score < EMBED_REFUSE_THRESHOLD;
     let reason_codes = [
         (chunk_count == 0, "zero_chunks"),
@@ -579,8 +585,9 @@ fn build_embed_gate(
         ),
         (unusable, "unusable"),
         (needs_ocr, "needs_ocr"),
+        (review_code, oximd_core::OCR_CODE_REVIEW),
         (
-            readiness == Some(RagReadiness::NeedsOcrReview),
+            !review_code && readiness == Some(RagReadiness::NeedsOcrReview),
             "needs_ocr_review",
         ),
     ]
@@ -592,6 +599,7 @@ fn build_embed_gate(
     EmbedGateOut {
         readiness_score,
         ready_to_embed: !refuse_to_embed
+            && !review_code
             && readiness_score >= EMBED_READY_THRESHOLD
             && readiness.is_none_or(|readiness| readiness == RagReadiness::Ready),
         refuse_to_embed,
@@ -877,7 +885,7 @@ pub(super) fn block_text_for_chunk(block: &StructuredBlockOut) -> String {
         .join("\n")
 }
 
-pub(super) fn table_text_from_grid(grid: &[Vec<String>]) -> String {
+pub fn table_text_from_grid(grid: &[Vec<String>]) -> String {
     grid.iter()
         .map(|row| row.join(" | "))
         .collect::<Vec<_>>()

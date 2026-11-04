@@ -83,8 +83,17 @@ impl DrawnGlyph {
         let center = (self.start_x + self.end_x) / 2.0;
         let on_the_letter = (letter.start_x..letter.end_x).contains(&center)
             && (self.y - letter.y).abs() <= self.size * ACCENT_MAX_RISE_EM;
-        (on_the_letter && letter.ch.is_alphabetic() && !letter.math)
-            .then(|| accented(letter.ch, mark))
+        if !on_the_letter || !letter.ch.is_alphabetic() {
+            return None;
+        }
+        if letter.math {
+            return matches!(
+                mark,
+                '\u{302}' | '\u{303}' | '\u{304}' | '\u{307}' | '\u{308}'
+            )
+            .then(|| format!("{}{mark}", letter.ch));
+        }
+        Some(accented(letter.ch, mark))
     }
 }
 
@@ -159,6 +168,7 @@ pub(super) struct Interpreter<'a> {
     pub(super) render_mode: i32,
     pub(super) rise: f64,
     pub(super) spans: Vec<TextSpanOut>,
+    pub(super) plots: Vec<plots::Plot>,
     pub(super) graphics_stack: Vec<GraphicsState>,
     pub(super) ctm: [f64; 6],
     pub(super) marked_content: Vec<MarkedContent>,
@@ -214,6 +224,7 @@ impl<'a> Interpreter<'a> {
             render_mode: 0,
             rise: 0.0,
             spans: Vec::new(),
+            plots: Vec::new(),
             graphics_stack: Vec::new(),
             ctm: IDENTITY,
             marked_content: Vec::new(),
@@ -796,12 +807,20 @@ impl<'a> Interpreter<'a> {
         {
             self.ctm = multiply_matrix(self.ctm, matrix);
         }
+        let start = self.spans.len();
+        let mut ends = Vec::new();
         for op in &form.operations {
             if self.form_operations >= MAX_FORM_OPERATIONS {
                 break;
             }
             self.form_operations += 1;
             let _ = self.handle(op);
+            if self.form_depth == 1 && op.operator == "ET" && ends.len() <= plots::MAX_LABELS {
+                ends.push(self.spans.len());
+            }
+        }
+        if let Some(plot) = plots::identify(&self.spans, start, &ends) {
+            self.plots.push(plot);
         }
         self.marked_content.truncate(marked);
         self.graphics_stack.truncate(depth + 1);

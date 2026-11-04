@@ -1,3 +1,5 @@
+mod rows;
+
 use std::panic::resume_unwind;
 use std::path::Path;
 use std::process::Command;
@@ -21,6 +23,10 @@ const IMAGES_AT_ONCE: usize = 4;
 const FINDER_SIDE: u32 = 960;
 const TESSERACT_MIN_CONFIDENCE: f64 = 30.0;
 const CAPITAL_HEIGHT_EM: f32 = 0.72;
+
+pub fn uses_external_reader(options: &oximd_core::Options) -> bool {
+    options.ocr_mode != "off" && !OcrOptions::of(options).built_in_reader_will_do()
+}
 
 pub(crate) struct OcrOptions<'a> {
     pub(crate) backend: &'a str,
@@ -106,7 +112,12 @@ pub(crate) fn read_image(
     options: &OcrOptions<'_>,
 ) -> Result<ReadPage, Error> {
     let lines = if options.built_in_reader_will_do() {
-        page_reader()?.read(pixels, FINDER_SIDE)?
+        let reader = page_reader()?;
+        let mut lines = reader.read(pixels, FINDER_SIDE)?;
+        rows::recover(&mut lines, pixels, |row| {
+            reader.read_line(row).ok().flatten()
+        });
+        lines
     } else {
         pixels
             .save_with_format(scratch, image::ImageFormat::Png)
@@ -148,8 +159,13 @@ pub(crate) fn read_code_glyph(bytes: &[u8]) -> Option<String> {
         image::RgbaImage::from_pixel(width + 2 * pad, height + 2 * pad, image::Rgba([255; 4]));
     image::imageops::overlay(&mut white, &glyph, i64::from(pad), i64::from(pad));
     let pixels = image::DynamicImage::from(white).into_rgb8();
-    let line = page_reader().ok()?.read_line(&pixels).ok()??;
-    (line.confidence >= 0.98).then(|| line.text())
+    let (text, confidence) = read_code_symbol(&pixels)?;
+    (confidence >= 0.98).then_some(text)
+}
+
+pub(crate) fn read_code_symbol(pixels: &RgbImage) -> Option<(String, f32)> {
+    let line = page_reader().ok()?.read_line(pixels).ok()??;
+    Some((line.text(), line.confidence))
 }
 
 fn page_reader() -> Result<&'static PageReader, Error> {

@@ -186,15 +186,14 @@ pub fn cache_clear_all(cache_dir: &Path) -> Result<(), Error> {
     Ok(cache::cache_clear_all(cache_dir)?)
 }
 
-pub fn build_fingerprint() -> String {
-    static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+pub fn build_fingerprint() -> Option<&'static str> {
+    static FINGERPRINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     FINGERPRINT
         .get_or_init(|| {
-            std::env::current_exe()
-                .and_then(|program| cache::hash_file_full(&program))
-                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string())
+            let program = std::env::current_exe().ok()?;
+            cache::hash_file_full(&program).ok()
         })
-        .clone()
+        .as_deref()
 }
 
 pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
@@ -440,7 +439,7 @@ mod tests {
         let program = std::env::current_exe().expect("test program");
 
         assert_eq!(
-            build_fingerprint(),
+            build_fingerprint().expect("fingerprint"),
             cache::hash_file_full(&program).expect("hash")
         );
         assert_eq!(build_fingerprint(), build_fingerprint());

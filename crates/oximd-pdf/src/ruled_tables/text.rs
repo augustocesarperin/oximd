@@ -140,16 +140,36 @@ pub(super) fn table_in(
     if rows[1..].iter().any(|row| is_numbered_caption(row, size)) {
         return None;
     }
-    let gutters = body_gutters(&rows, size).or_else(|| {
+    let runs: Vec<_> = rows.iter().map(|row| unbroken_runs(row, size)).collect();
+    let left = rows
+        .iter()
+        .flatten()
+        .filter(|p| is_visible(p))
+        .map(|p| p.bbox.0)
+        .fold(f64::MAX, f64::min);
+    let labels: Vec<_> = runs
+        .iter()
+        .map(|row| {
+            header_ruled_off
+                && row.len() == 1
+                && row[0].iter().any(|p| (p.bbox.0 - left).abs() <= SNAP)
+        })
+        .collect();
+    let gutters = grouped_value_gutters(&rows, &labels, size)
+        .into_iter()
+        .chain(body_gutters(&rows, size))
+        .max_by_key(Vec::len);
+    let gutters = gutters.or_else(|| {
         header_ruled_off
             .then(|| form_gutters(&rows, size))
             .flatten()
     })?;
-    let mut grid: Vec<Vec<String>> = rows
-        .iter()
-        .map(|row| {
+    let mut grid: Vec<Vec<String>> = runs
+        .into_iter()
+        .zip(labels)
+        .map(|(row, label)| {
             let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
-            for run in unbroken_runs(row, size) {
+            for run in row {
                 let left = run
                     .iter()
                     .map(|piece| piece.bbox.0)
@@ -158,8 +178,8 @@ pub(super) fn table_in(
                     .iter()
                     .map(|piece| piece.bbox.2)
                     .fold(f64::MIN, f64::max);
-                let middle = (left + right) / 2.0;
-                cells[gutters.partition_point(|&gutter| gutter < middle)].extend(run);
+                let anchor = if label { left } else { (left + right) / 2.0 };
+                cells[gutters.partition_point(|&gutter| gutter < anchor)].extend(run);
             }
             cells.into_iter().map(cell_text).collect()
         })
@@ -434,6 +454,25 @@ pub(super) fn form_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f6
         .then_some(gutters)
 }
 
+/// A group label spanning multiple columns is part of the output, but not
+/// evidence against the gutter shared by the rows of values.
+fn grouped_value_gutters(rows: &[Vec<&TextPiece>], labels: &[bool], size: f64) -> Option<Vec<f64>> {
+    let data = labels.iter().filter(|&&label| !label).count();
+    if data == rows.len()
+        || data < MIN_ALIGNED_ROWS
+        || (data as f64) < rows.len() as f64 * MIN_COMPLETE_ROW_SHARE
+    {
+        return None;
+    }
+    let values: Vec<_> = rows
+        .iter()
+        .zip(labels)
+        .filter(|(_, label)| !**label)
+        .map(|(row, _)| row.clone())
+        .collect();
+    column_gutters(&values, size)
+}
+
 pub(super) fn body_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f64>> {
     let mut best = column_gutters(rows, size);
     for header_rows in 1..=MAX_HEADER_ROWS.min(rows.len() - 1) {
@@ -466,7 +505,7 @@ pub(super) fn column_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<
     for &(start, end) in &spans[1..] {
         let gap = start - reach;
         let wide = gap >= size * MIN_GUTTER_EM;
-        if wide || gap >= size * MIN_ALIGNED_GUTTER_EM && starts_a_column(rows, start) {
+        if wide || gap >= size * MIN_ALIGNED_GUTTER_EM && starts_a_column(rows, start, size) {
             gutters.push((reach + start) / 2.0);
         }
         reach = reach.max(end);
@@ -474,21 +513,33 @@ pub(super) fn column_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<
     (!gutters.is_empty()).then_some(gutters)
 }
 
-pub(super) fn starts_a_column(rows: &[Vec<&TextPiece>], left: f64) -> bool {
-    let first_pieces: Vec<&TextPiece> = rows
+pub(super) fn starts_a_column(rows: &[Vec<&TextPiece>], left: f64, size: f64) -> bool {
+    let first_runs: Vec<(Bbox, bool)> = rows
         .iter()
         .filter_map(|row| {
-            row.iter()
+            let mut pieces: Vec<_> = row
+                .iter()
                 .copied()
-                .filter(|piece| is_visible(piece) && piece.bbox.0 >= left - SNAP)
-                .min_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0))
+                .filter(|p| is_visible(p) && p.bbox.0 >= left - SNAP)
+                .collect();
+            pieces.sort_unstable_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+            let (first, rest) = pieces.split_first()?;
+            if first.monospace {
+                return None;
+            }
+            let mut bounds = first.bbox;
+            for piece in rest {
+                if piece.bbox.0 - bounds.2 >= size * MIN_ALIGNED_GUTTER_EM {
+                    break;
+                }
+                bounds.2 = bounds.2.max(piece.bbox.2);
+            }
+            Some((bounds, is_numeric_cell(first.text.trim())))
         })
-        .filter(|piece| !piece.monospace)
         .collect();
-    let figures: Vec<Bbox> = first_pieces
+    let figures: Vec<_> = first_runs
         .iter()
-        .filter(|piece| is_numeric_cell(piece.text.trim()))
-        .map(|piece| piece.bbox)
+        .filter_map(|(bbox, numeric)| numeric.then_some(*bbox))
         .collect();
     let fills_enough_rows = |aligned: usize| {
         aligned >= MIN_ALIGNED_ROWS && aligned as f64 >= rows.len() as f64 * MIN_ALIGNED_ROW_SHARE
@@ -500,15 +551,18 @@ pub(super) fn starts_a_column(rows: &[Vec<&TextPiece>], left: f64) -> bool {
         let Some(&median) = edges.get(edges.len() / 2) else {
             return false;
         };
-        let aligned: Vec<&Bbox> = figures
+        let aligned = figures
             .iter()
             .filter(|&&figure| (edge(figure) - median).abs() <= SNAP)
-            .collect();
-        fills_enough_rows(aligned.len()) && aligned.iter().any(|figure| starts_here(figure.0))
+            .count();
+        fills_enough_rows(aligned)
+            && first_runs
+                .iter()
+                .any(|(bbox, _)| starts_here(bbox.0) && (edge(*bbox) - median).abs() <= SNAP)
     };
-    let starting_here = first_pieces
+    let starting_here = first_runs
         .iter()
-        .filter(|piece| starts_here(piece.bbox.0))
+        .filter(|(bbox, _)| starts_here(bbox.0))
         .count();
     fills_enough_rows(starting_here)
         || figures_share(|bbox| bbox.2)

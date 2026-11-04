@@ -29,6 +29,20 @@ pub fn reads_languages(codes: &str) -> bool {
         .all(|code| LANGUAGES.contains(&code.trim()))
 }
 
+/// While entering another Rayon pool a worker can start a second document
+/// and wait on the very OnceLock it is initializing. Hand off only the cold
+/// load so the calling worker cannot re-enter that critical section.
+fn load_model<T: Send + 'static>(load: fn() -> Result<T, Error>) -> Result<T, Error> {
+    let start = move || rten::thread_pool().run(load);
+    if rayon::current_thread_index().is_none() {
+        return start();
+    }
+    std::thread::Builder::new()
+        .spawn(start)?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 pub struct PageReader {
     finder: Model,
     reader: Model,
@@ -58,7 +72,7 @@ impl ReadLine {
 
 impl PageReader {
     pub fn built_in() -> Result<Self, Error> {
-        rten::thread_pool().run(Self::load)
+        load_model(Self::load)
     }
 
     fn load() -> Result<Self, Error> {

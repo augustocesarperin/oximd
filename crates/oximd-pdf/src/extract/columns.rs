@@ -90,6 +90,46 @@ pub(super) fn column_runs(
     runs
 }
 
+pub(super) fn uninterrupted_columns(lines: &[Row], runs: &[ColumnRun]) -> Option<ColumnRun> {
+    if runs.iter().any(|r| r.index) {
+        return None;
+    }
+    let run = runs.iter().max_by_key(|r| r.end - r.start)?;
+    if run.start == 0 && run.end == lines.len() {
+        return None;
+    }
+    let size = dominant_line_style(&lines[run.start].1).size;
+    let mut splits = Vec::with_capacity(lines.len());
+    let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut end, mut start) = (f64::NEG_INFINITY, f64::INFINITY);
+    for (_, spans) in lines {
+        let split = run.clear_split(spans)?;
+        for span in &spans[..split] {
+            x0 = x0.min(span.x);
+            end = end.max(span_end(span));
+        }
+        for span in &spans[split..] {
+            start = start.min(span.x);
+            x1 = x1.max(span_end(span));
+        }
+        if start - end < size {
+            return None;
+        }
+        splits.push(split);
+    }
+    let width = x1 - x0;
+    if width <= 0. || (end - x0).min(x1 - start) <= width * MARGIN_MAX_SHARE {
+        return None;
+    }
+    Some(ColumnRun {
+        start: 0,
+        end: lines.len(),
+        splits,
+        gutter: run.gutter,
+        index: false,
+    })
+}
+
 pub(super) struct ColumnRun {
     pub(super) start: usize,
     pub(super) end: usize,
@@ -125,30 +165,37 @@ impl ColumnRun {
         if staggered[line].is_some()
             || spans.iter().all(|span| span.text.trim().is_empty())
             || (lines[neighbour].0 - y).abs() > size * COLUMN_MAX_LINE_GAP_EM
-            || self.crosses_gutter(spans)
             || continues_a_wide_line
         {
             return None;
         }
+        self.clear_split(spans)
+    }
+
+    fn clear_split(&self, spans: &[&TextSpanOut]) -> Option<usize> {
         let split = spans.partition_point(|span| span.x < self.gutter);
+        if split == 0 {
+            return Some(0);
+        }
         let left_end = spans[..split]
             .iter()
             .map(|span| span_end(span))
             .fold(f64::NEG_INFINITY, f64::max);
-        let gap_clear = spans
-            .get(split)
-            .is_none_or(|right| split == 0 || right.x - left_end >= size * GUTTER_MIN_EM);
-        gap_clear.then_some(split)
+        if left_end > self.gutter {
+            return None;
+        }
+        if let Some(right) = spans.get(split) {
+            let size = spans[split - 1].size.max(right.size);
+            if right.x - left_end < size * GUTTER_MIN_EM {
+                return None;
+            }
+        }
+        Some(split)
     }
 
     pub(super) fn with_line_above(&self, spans: &[&TextSpanOut]) -> Option<Self> {
-        let split = spans.partition_point(|span| span.x < self.gutter);
-        let clean = split > 0
-            && split < spans.len()
-            && spans[..split]
-                .iter()
-                .all(|span| span_end(span) <= self.gutter);
-        clean.then(|| Self {
+        let split = self.clear_split(spans)?;
+        (split > 0 && split < spans.len()).then(|| Self {
             start: self.start - 1,
             end: self.end,
             splits: std::iter::once(split)

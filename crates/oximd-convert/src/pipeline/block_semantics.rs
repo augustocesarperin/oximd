@@ -31,6 +31,91 @@ impl BlockSemantics {
     }
 }
 
+pub(super) fn separate_caption_lines(page: &mut StructuredPageRecord) {
+    let mut split = false;
+    for index in (0..page.len()).rev() {
+        let block = &page[index];
+        if block.lines.len() < 2
+            || block.raw_lines.len() != block.lines.len()
+            || block.table_grid.is_some()
+            || !matches!(block.semantic_role.as_deref(), None | Some("paragraph"))
+            || !oximd_core::has_caption_label(&block.text)
+        {
+            continue;
+        }
+        let line_box = |line: &StructuredLineRecord| {
+            line.spans
+                .iter()
+                .filter_map(|s| s.bbox)
+                .reduce(oximd_core::bbox_union)
+        };
+        let cut = block.lines.windows(2).take(4).position(|pair| {
+            let Some((a, b)) = line_box(&pair[0]).zip(line_box(&pair[1])) else {
+                return false;
+            };
+            let gap = b.1 - a.3;
+            let height = (a.3 - a.1).min(b.3 - b.1);
+            let center_shift = (a.0 + a.2 - b.0 - b.2).abs() / 2.;
+            let width_shift = (a.2 - a.0 - b.2 + b.0).abs();
+            height > 0.
+                && gap >= height * 0.45
+                && (center_shift > height || width_shift > height * 2.)
+        });
+        if let Some(at) = cut {
+            let rest = page[index].split_off_lines(at + 1);
+            page.insert(index + 1, rest);
+            split = true;
+        }
+    }
+    for index in (1..page.len()).rev() {
+        if finishes_caption(&page[index - 1], &page[index]) {
+            let last = page.remove(index);
+            let caption = &mut page[index - 1];
+            caption.bbox = caption
+                .bbox
+                .zip(last.bbox)
+                .map(|(a, b)| oximd_core::bbox_union(a, b));
+            caption.raw_lines.extend(last.raw_lines);
+            caption.lines.extend(last.lines);
+            caption.line_sizes.extend(last.line_sizes);
+            caption.text = caption.raw_lines.join("\n");
+            split = true;
+        }
+    }
+    if split {
+        for (i, block) in page.iter_mut().enumerate() {
+            block.index = i;
+        }
+    }
+}
+
+fn finishes_caption(caption: &StructuredBlockRecord, last: &StructuredBlockRecord) -> bool {
+    if !caption.text.trim_end().ends_with(':')
+        || !oximd_core::has_caption_label(&caption.text)
+        || caption.lines.len() >= 4
+        || last.lines.len() != 1
+        || last.raw_lines.len() != 1
+        || last.text.trim().is_empty()
+        || last.table_grid.is_some()
+        || !matches!(last.semantic_role.as_deref(), None | Some("paragraph"))
+        || is_table_footnote_candidate(&last.text)
+        || oximd_core::has_caption_label(&last.text)
+    {
+        return false;
+    }
+    let Some((a, b)) = caption.bbox.zip(last.bbox) else {
+        return false;
+    };
+    let size = b.3 - b.1;
+    let gap = b.1 - a.3;
+    size > 0.0
+        && gap >= 0.0
+        && gap < size
+        && (a.0 + a.2 - b.0 - b.2).abs() < size
+        && b.2 - b.0 < a.2 - a.0
+        && (average_positive_line_size(&caption.line_sizes, 0.) - size).abs() < size * 0.15
+}
+
 fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
     let normalized = squeeze_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 320 || raw_lines.len() > 4 {
@@ -43,7 +128,9 @@ fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
         return false;
     }
     let word_count = normalized.split_whitespace().count();
-    (3..=48).contains(&word_count) && STRUCT_CAPTION_RE.is_match(normalized.as_str())
+    (3..=48).contains(&word_count)
+        && (STRUCT_CAPTION_RE.is_match(normalized.as_str())
+            || oximd_core::has_caption_label(&normalized))
 }
 
 fn looks_footnote_block(
@@ -329,6 +416,26 @@ pub(in crate::pipeline) fn annotate_table_related_semantics(
     }
 
     for table_index in 0..page.len() {
+        if table_index > 0
+            && page_semantics[table_index - 1].kind == BlockKind::Caption
+            && matches!(
+                page_semantics[table_index].kind,
+                BlockKind::Heading | BlockKind::Paragraph
+            )
+        {
+            let caption = &page[table_index - 1];
+            let credit = &page[table_index];
+            if is_table_footnote_candidate(&credit.text)
+                && blocks_are_near(caption, credit)
+                && average_positive_line_size(&credit.line_sizes, 0.0)
+                    <= average_positive_line_size(&caption.line_sizes, 0.0)
+            {
+                set_auxiliary_table_semantics(
+                    &mut page_semantics[table_index],
+                    BlockKind::Footnote,
+                );
+            }
+        }
         if !block_has_structural_table(&page[table_index]) {
             continue;
         }

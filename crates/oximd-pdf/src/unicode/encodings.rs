@@ -344,7 +344,7 @@ pub(super) fn tex_extension_glyph(name: &str) -> Option<char> {
         .map(|&(_, ch)| ch)
 }
 
-const TEX_GLYPHS: [(&str, char); 73] = [
+const TEX_GLYPHS: [(&str, char); 75] = [
     ("prime", '\u{2032}'),
     ("negationslash", '\u{0338}'),
     ("mapstochar", '\u{21A6}'),
@@ -364,6 +364,8 @@ const TEX_GLYPHS: [(&str, char); 73] = [
     ("ceilingleft", '\u{2308}'),
     ("ceilingright", '\u{2309}'),
     ("bardbl", '\u{2016}'),
+    ("vextendsingle", '|'),
+    ("vextenddouble", '‖'),
     ("lessmuch", '\u{226A}'),
     ("greatermuch", '\u{226B}'),
     ("similarequal", '\u{2243}'),

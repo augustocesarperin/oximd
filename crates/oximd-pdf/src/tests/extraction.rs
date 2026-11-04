@@ -274,6 +274,15 @@ fn an_accent_over_a_letter_without_a_composed_form_keeps_its_mark() {
 }
 
 #[test]
+fn a_math_hat_stays_with_the_variable_and_not_its_comma() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td (\x88) Tj -0.7 0 Td /F7 10 Tf (p,) Tj 12 0 Td /F1 10 Tf (\x88) Tj -0.7 0 Td /F7 10 Tf (q) Tj ET",
+    ));
+    assert!(text.contains("p\u{302},"), "{text}");
+    assert!(text.ends_with("q\u{302}"), "{text}");
+}
+
+#[test]
 fn a_slash_or_a_bar_drawn_over_a_sign_reads_as_one_sign_with_it() {
     let mut widths = vec![Object::Integer(500); 30];
     widths[54 - 33] = Object::Integer(0);
@@ -382,6 +391,61 @@ fn audit_snapshot_control_visible_text() {
         text_of(extract_stream(b"BT /F1 12 Tf 40 700 Td (baseline) Tj ET")),
         "baseline"
     );
+}
+
+#[test]
+fn wrapped_urls_use_the_annotation_as_evidence_not_replacement_text() {
+    let annotation = |target: &str| {
+        Object::Dictionary(dictionary! {
+            "Subtype" => "Link",
+            "A" => dictionary! {"S" => "URI", "URI" => Object::string_literal(target)},
+        })
+    };
+    let rows = extract_stream_with_page_boxes(
+        b"BT /F1 12 Tf 70 700 Td (Read https://docs.test/ref) Tj 0 -14 Td (erence. Details follow.) Tj ET
+          BT /F1 12 Tf 70 650 Td (Try https://example.test/a) Tj 0 -14 Td (different result.) Tj ET",
+        1,
+        vec![("MediaBox", rect([0,0,612,792])), ("Annots", vec![
+            annotation("https://docs.test/reference"),
+            annotation("https://example.test/advertising"),
+        ])],
+        vec![],
+    );
+    let lines: Vec<_> = rows[0].iter().flat_map(|b| &b.lines).collect();
+    assert_eq!(
+        lines[0].text,
+        "Read https://docs.test/reference. Details follow."
+    );
+    assert_eq!(lines[0].spans.len(), 2);
+    assert_eq!(lines[1].text, "Try https://example.test/a");
+    assert_eq!(lines[2].text, "different result.");
+}
+
+#[test]
+fn wrapped_urls_keep_a_continuous_typewriter_run_in_prose() {
+    let rows = extract_stream(
+        b"BT /F1 12 Tf 70 710 Td (See the manual at ) Tj /F3 12 Tf (https:) Tj
+          12 -14 Td (//example.org/manual/) Tj 0 -14 Td (ref.html) Tj /F1 12 Tf (. More.) Tj ET
+          BT /F3 12 Tf 70 620 Td (curl https://host.test/) Tj 0 -14 Td (echo next) Tj ET
+          BT /F1 12 Tf 70 570 Td (A complete URL: ) Tj /F3 12 Tf (https://example.org/) Tj
+          /F1 12 Tf 0 -14 Td (Continue here.) Tj ET",
+    );
+    let lines: Vec<_> = rows[0]
+        .iter()
+        .flat_map(|b| &b.lines)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "See the manual at https://example.org/manual/ref.html. More.",
+            "curl https://host.test/",
+            "echo next",
+            "A complete URL: https://example.org/",
+            "Continue here.",
+        ]
+    );
+    assert!(rows[0].iter().all(|b| b.lines_in_step()));
 }
 
 #[test]
@@ -906,6 +970,45 @@ fn standard_14_font_without_widths_uses_builtin_metrics() {
 }
 
 #[test]
+fn a_title_word_space_aligned_with_the_gutter_does_not_split_the_title() {
+    let pages = extract_stream(
+        b"BT /F1 24 Tf 60 780 Td (A wide headline) Tj 188 0 Td (about science) Tj ET \
+          BT /F1 10 Tf \
+          40 690 Td (The left column opens with text and) Tj 235 0 Td (The right column opens with text and) Tj \
+          -235 -12 Td (continues with more text over here) Tj 235 0 Td (continues with more text over there) Tj \
+          -235 -12 Td (until the first paragraph is done.) Tj 235 0 Td (until the second paragraph is done.) Tj ET",
+    );
+    assert_eq!(pages[0][0].text, "A wide headline about science");
+}
+
+#[test]
+fn a_plot_beside_a_caption_does_not_break_the_page_gutter() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 740 Td (The left column opens with text and) Tj 235 0 Td (The right column opens with text and) Tj \
+          -235 -12 Td (continues with more text over here) Tj 235 0 Td (continues with more text over there) Tj \
+          -235 -12 Td (until the first paragraph is done.) Tj 235 0 Td (until the second paragraph is done.) Tj ET \
+          BT /F1 10 Tf 40 620 Td (Figure 1: The effects on the samples) Tj ET \
+          BT /F1 5 Tf 414 620 Td (Group A) Tj ET \
+          BT /F1 5 Tf 414 613 Td (Group B) Tj ET \
+          BT /F1 10 Tf 275 530 Td (Figure 2: The remainder) Tj ET",
+    );
+    let blocks = &pages[0];
+    let position = |part: &str| {
+        blocks
+            .iter()
+            .position(|block| block.text.contains(part))
+            .unwrap()
+    };
+    assert_eq!(
+        blocks[position("Figure 1:")].text,
+        "Figure 1: The effects on the samples"
+    );
+    assert!(position("Figure 1:") < position("right column"));
+    assert!(position("right column") < position("Group A"));
+}
+
+#[test]
 fn two_column_rows_become_column_blocks_in_reading_order() {
     let pages = extract_stream(
         b"BT /F1 12 Tf \
@@ -1157,6 +1260,138 @@ fn a_jump_to_another_column_inside_one_string_parts_the_cells() {
 fn a_letterspaced_title_stays_in_one_piece() {
     let title = spans_of(b"BT /F1 10 Tf 64 700 Td 6 Tc (CHAPTER) Tj ET");
     assert_eq!(title.len(), 1, "{title:?}");
+}
+
+#[test]
+fn an_operator_with_a_long_index_at_its_side_stays_inline() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 50 700 Td (y=) Tj \
+          1 0 0 1 62 707 Tm /Span << /ActualText <FEFF2211> >> BDC (xx) Tj EMC \
+          /F7 7 Tf 1 0 0 1 72 697 Tm (i=first) Tj \
+          /F7 10 Tf 1 0 0 1 98 700 Tm (f) Tj ET",
+    );
+    let lines: Vec<_> = pages[0].iter().flat_map(|b| &b.lines).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "{:?}",
+        lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+    );
+    assert_eq!(lines[0].text.replace(' ', ""), "y=∑i=firstf");
+}
+
+#[test]
+fn tx_math_extension_delimiters_keep_their_math_font() {
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {"Font"=> dictionary! {"F1" => dictionary! {
+                "Type"=>"Font", "Subtype"=>"Type1","BaseFont"=>"ABCDEF+txexs",
+                "FirstChar"=>0,"LastChar"=>255, "Widths"=>vec![Object::Integer(500); 256],
+            }}}
+        },
+        b"BT /F1 10 Tf 42 700 Td /Span << /ActualText <FEFF2A01> >> BDC (x) Tj EMC ET",
+    );
+    assert!(pages[0][0].lines[0].spans[0].is_math);
+}
+
+#[test]
+fn limits_and_tall_parentheses_stay_on_the_operator_line() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 52 718 Td (Separate paragraph above.) Tj ET \
+          BT /F7 10 Tf 50 700 Td (y=) Tj \
+          1 0 0 1 62 717 Tm (\\() Tj \
+          /F7 7 Tf 1 0 0 1 68 712 Tm (n) Tj \
+          /F7 10 Tf 1 0 0 1 68 710 Tm /Span << /ActualText <FEFF2211> >> BDC (xx) Tj EMC \
+          /F7 7 Tf 1 0 0 1 68 689 Tm (i=1) Tj \
+          /F7 10 Tf 1 0 0 1 79 700 Tm (x) Tj \
+          1 0 0 1 85 717 Tm (\\)) Tj \
+          1 0 0 1 92 700 Tm (+z) Tj ET \
+          BT /F1 10 Tf 50 675 Td (Following sentence.) Tj ET",
+    );
+    let lines: Vec<_> = pages[0].iter().flat_map(|b| &b.lines).collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "{:?}",
+        lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+    );
+    let formula = lines[1].text.replace(' ', "");
+    assert!(
+        formula.starts_with("y=(∑") && formula.ends_with("x)+z"),
+        "{formula}"
+    );
+    assert!(
+        formula.contains('n') && formula.contains("i=1"),
+        "{formula}"
+    );
+}
+
+#[test]
+fn a_tall_integral_and_its_limits_follow_their_expression() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 50 700 Td (A=) Tj \
+          1 0 0 1 62 713 Tm /Span << /ActualText <FEFF222B> >> BDC (x) Tj EMC \
+          /F7 7 Tf 1 0 0 1 71 710 Tm (b) Tj \
+          1 0 0 1 67 692 Tm (a) Tj \
+          /F7 10 Tf 1 0 0 1 77 700 Tm (f) Tj 5 0 Td (dx) Tj ET \
+          BT /F1 10 Tf 50 684 Td (The next line stays separate.) Tj ET",
+    );
+    let lines = pages[0].iter().flat_map(|b| &b.lines).collect::<Vec<_>>();
+    assert_eq!(
+        lines.len(),
+        2,
+        "{:?}",
+        lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+    );
+    assert_eq!(lines[0].text.replace(' ', ""), "A=∫abfdx");
+    let scripts = lines[0]
+        .spans
+        .iter()
+        .filter(|s| s.size == 7.)
+        .collect::<Vec<_>>();
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts[0].bbox.unwrap().3 > scripts[1].bbox.unwrap().3);
+    assert_eq!(lines[1].text, "The next line stays separate.");
+}
+
+#[test]
+fn stacked_math_bar_segments_read_as_one_delimiter_but_not_in_a_listing() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 48 708 Td (|) Tj 0 -6 Td (|) Tj \
+          5 -2 Td (x) Tj 5 8 Td (|) Tj 0 -6 Td (|) Tj ET \
+          BT /F3 10 Tf 48 650 Td (|) Tj 0 -6 Td (|) Tj ET",
+    );
+    let text = text_of(pages);
+    assert_eq!(text.matches('|').count(), 4, "{text}");
+    assert!(text.replace(' ', "").contains("|x|"), "{text}");
+}
+
+#[test]
+fn math_bars_do_not_migrate_to_the_neighbouring_column() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 30 703 Td (Printed at left.) Tj ET \
+          BT /F7 10 Tf 310 700 Td (A=) Tj 12 8 Td (|) Tj 0 -6 Td (|) Tj \
+          5 -2 Td (x) Tj 5 8 Td (|) Tj 0 -6 Td (|) Tj 5 -2 Td (,) Tj ET",
+    );
+    let lines: Vec<_> = pages[0].iter().flat_map(|block| &block.raw_lines).collect();
+    assert!(
+        lines.iter().any(|l| l.replace(' ', "").contains("A=|x|,")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn raised_scripts_beside_bars_do_not_detach_the_delimiters() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 310 700 Td (A=) Tj 12 8 Td (|) Tj 0 -6 Td (|) Tj \
+          5 -2 Td (x) Tj /F7 7 Tf 5 5 Td (2) Tj /F7 10 Tf 4 3 Td (|) Tj \
+          0 -6 Td (|) Tj 5 -2 Td (,) Tj ET",
+    );
+    let lines: Vec<_> = pages[0].iter().flat_map(|block| &block.raw_lines).collect();
+    assert!(
+        lines.iter().any(|l| l.replace(' ', "").contains("A=|x2|,")),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -2632,6 +2867,74 @@ fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
     }
 }
 
+fn labelled_axes_form() -> Stream {
+    Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => rect([0, 0, 230, 180]),
+            "Resources" => dictionary! { "Font" => dictionary! { "F9" => helvetica() } },
+        },
+        b"40 30 150 120 re S \
+          BT /F9 10 Tf 42 16 Td (10) Tj 11 4 Td /F9 7 Tf (1) Tj ET \
+          BT /F9 10 Tf 108 16 Td (10) Tj 11 4 Td /F9 7 Tf (2) Tj ET \
+          BT /F9 10 Tf 174 16 Td (10) Tj 11 4 Td /F9 7 Tf (3) Tj ET \
+          BT /F9 10 Tf 94 3 Td (Time) Tj ET \
+          BT /F9 10 Tf 22 30 Td (20) Tj ET \
+          BT /F9 10 Tf 22 90 Td (40) Tj ET \
+          BT /F9 10 Tf 22 148 Td (60) Tj ET \
+          BT /F9 10 Tf 0 1 -1 0 12 56 Tm (Volume) Tj ET \
+          BT /F9 12 Tf 48 166 Td (Recorded samples) Tj ET \
+          BT /F9 10 Tf 154 120 Td (Control) Tj ET"
+            .to_vec(),
+    )
+}
+
+#[test]
+fn plot_labels_are_not_recreated_outside_the_crop() {
+    let pages = extract_page_with_resources(
+        |doc| dictionary! { "XObject" => dictionary! { "Plot" => doc.add_object(labelled_axes_form()) } },
+        b"q 1 0 0 1 500 490 cm /Plot Do Q",
+    );
+    assert!(
+        pages[0]
+            .iter()
+            .all(|b| b.semantic_role.as_deref() != Some("figure_text"))
+    );
+    let text = text_of(pages);
+    assert!(!text.contains("Control"));
+    assert!(text.contains("Time"));
+}
+
+#[test]
+fn a_plots_axes_keep_their_ticks_and_do_not_interrupt_the_body() {
+    let form = labelled_axes_form();
+    let pages = extract_page_with_resources(
+        |doc| dictionary! { "Font" => dictionary! { "F9" => helvetica() }, "XObject" => dictionary! { "Plot" => doc.add_object(form) } },
+        b"q 1 0 0 1 58 490 cm /Plot Do Q \
+          BT /F9 11 Tf 55 462 Td (Figure 1: Volume over time) Tj ET \
+          BT /F9 11 Tf 55 426 Td (This paragraph continues after the chart.) Tj ET",
+    );
+    let blocks = &pages[0];
+    let plot = blocks
+        .iter()
+        .position(|b| b.semantic_role.as_deref() == Some("figure_text"))
+        .expect("plot labels");
+    assert!(
+        blocks[plot].text.contains("Time: 10¹, 10², 10³"),
+        "{:?}",
+        blocks[plot].text
+    );
+    assert!(blocks[plot].text.contains("Volume: 20, 40, 60"));
+    assert!(blocks[plot].text.contains("Recorded samples"));
+    assert!(blocks[plot].text.contains("Control"));
+    assert!(blocks[plot + 1].text.starts_with("Figure 1:"));
+    assert_eq!(
+        blocks.last().unwrap().text,
+        "This paragraph continues after the chart."
+    );
+    assert!(blocks.iter().all(|b| b.lines_in_step()));
+}
+
 #[test]
 fn form_xobject_uses_its_own_fonts_and_matrix() {
     let form = Stream::new(
@@ -3319,6 +3622,35 @@ fn a_raised_number_just_before_its_affiliation_is_part_of_the_line() {
         text.contains("2 North Campus") && text.contains("3 South Campus"),
         "{text}"
     );
+}
+
+#[test]
+fn numbered_proportional_code_is_identified_by_the_nested_body() {
+    let page = extract_stream(
+        b"BT /F1 6 Tf 30 700 Td (1) Tj 0 -10 Td (2) Tj 0 -10 Td (3) Tj 0 -10 Td (4) Tj 0 -10 Td (5) Tj ET \
+          BT /F1 9 Tf 50 700 Td (module Test {) Tj 10 -10 Td (scope {) Tj 10 -10 Td (use pkg.part;) Tj \
+          -10 -10 Td (}) Tj -10 -10 Td (}) Tj ET"
+    );
+    assert_eq!(page[0].len(), 1);
+    assert_eq!(page[0][0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(
+        page[0][0].raw_lines,
+        ["module Test {", "scope {", "use pkg.part;", "}", "}"]
+    );
+}
+
+#[test]
+fn small_sequential_numbers_beside_prose_do_not_imply_code() {
+    let page = extract_stream(
+        b"BT /F1 6 Tf 30 700 Td (1) Tj 0 -10 Td (2) Tj 0 -10 Td (3) Tj ET \
+          BT /F1 9 Tf 50 700 Td (The first term.) Tj 10 -10 Td (The second term.) Tj -10 -10 Td (The third term.) Tj ET"
+    );
+    assert!(
+        page[0]
+            .iter()
+            .all(|block| block.semantic_role.as_deref() != Some("code"))
+    );
+    assert!(text_of(page).contains("2 The second term."));
 }
 
 #[test]

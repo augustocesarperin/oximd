@@ -60,9 +60,13 @@ pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
     }
     paths.stroke();
     let area = (0.0, 0.0, page.width, page.height);
-    let (blocks, _) = blocks_with_tables(&spans, None, &paths, page.height, Some(area));
+    let (blocks, _) = blocks_with_tables(&spans, None, &paths, page.height, Some(area), &[]);
     let tables = detect_tables_on_page(&blocks);
-    apply_tables_to_page(&blocks, &tables)
+    if tables.is_empty() {
+        blocks
+    } else {
+        apply_tables_to_page(&blocks, &tables)
+    }
 }
 
 #[cfg(test)]

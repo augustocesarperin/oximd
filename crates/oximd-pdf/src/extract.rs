@@ -22,11 +22,14 @@ mod code_font;
 mod columns;
 mod flow;
 mod interpreter;
+mod limits;
 mod numbered_listings;
 mod page_edges;
+mod plots;
 mod read_page;
 mod rows;
 mod span_repairs;
+mod wrapped_links;
 
 pub(crate) use blocks::WordGaps;
 #[cfg(test)]
@@ -254,6 +257,7 @@ fn extract_page(
             .collect(),
         ..image_signals(&interpreter, doc, page_id)
     };
+    let plots = plots::detach(&mut interpreter.spans, interpreter.plots, page_top);
     drop_overprinted_spans(&mut interpreter.spans);
     join_drop_caps(&mut interpreter.spans);
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
@@ -273,7 +277,9 @@ fn extract_page(
         &interpreter.paths,
         page_top,
         page_area,
+        &wrapped_links::targets(doc, page_id),
     );
+    plots::insert(&mut blocks, plots);
     if let Some(sheet) = page_area {
         mark_page_edges(&mut blocks, sheet);
     }
@@ -293,8 +299,9 @@ fn blocks_with_tables(
     paths: &PathCollector,
     page_top: f64,
     page_area: Option<Bbox>,
+    link_targets: &[&str],
 ) -> (Vec<oximd_core::StructuredBlockRecord>, Option<String>) {
-    let blocks = spans_to_blocks(spans, mcid_order, page_top);
+    let blocks = spans_to_blocks(spans, mcid_order, page_top, link_targets);
     let pieces: Vec<TextPiece> = spans
         .iter()
         .map(|span| TextPiece {
@@ -308,6 +315,7 @@ fn blocks_with_tables(
         ruled_tables::detect(paths, page_top, page_area, &pieces)
     }));
     match detected {
+        Ok(tables) if tables.is_empty() => (blocks, None),
         Ok(tables) => (crate::tables::apply_tables_to_page(&blocks, &tables), None),
         Err(payload) => (blocks, Some(panic_reason(&*payload))),
     }

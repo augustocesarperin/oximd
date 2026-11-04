@@ -205,6 +205,7 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
             style.monospace = true;
         }
         style.math = is_math_font_name(&bare);
+        style.picture = matches!(bare.as_str(), "lcircle10" | "lcirclew10");
         style.family = family_of(&bare);
     }
 
@@ -231,9 +232,9 @@ fn family_of(bare: &str) -> u64 {
 }
 
 pub(super) fn is_math_font_name(bare: &str) -> bool {
-    const MATH_FAMILIES: [&str; 12] = [
+    const MATH_FAMILIES: [&str; 13] = [
         "cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "eurm", "rsfs", "txmi", "txsy",
-        "pxmi",
+        "txex", "pxmi",
     ];
     MATH_FAMILIES.iter().any(|family| bare.starts_with(family)) || bare.contains("math")
 }

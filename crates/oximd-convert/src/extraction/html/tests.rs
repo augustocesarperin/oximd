@@ -354,6 +354,23 @@ fn notes_gathered_in_one_container_stay_separate() {
 }
 
 #[test]
+fn a_docbook_entry_bracketed_by_navigation_is_content_not_the_site_shell() {
+    let doc = r#"<div class="navheader"><table><tr><td>Back</td></tr></table></div>
+        <div class="refentry"><h2>Command</h2><pre>command --help</pre><p>What it does.</p></div>
+        <div class="navfooter"><p>Next</p></div>"#;
+    let page = format!("<p>Versions</p><div>{doc}</div><p>Send feedback.</p>");
+    let md = markdown(&page);
+    assert_eq!(
+        md,
+        "## Command\n\n```\ncommand --help\n```\n\nWhat it does."
+    );
+    let two = format!("<p>Both references</p><div>{doc}</div><div>{doc}</div>");
+    assert!(markdown(&two).contains("Both references"));
+    let article = markdown(r#"<p>First</p><div class="refentry"><p>Second</p></div>"#);
+    assert_eq!(article, "First\n\nSecond");
+}
+
+#[test]
 fn a_web_page_keeps_its_main_content() {
     let md = markdown(
         r##"<html><body><nav><h2>Shortcuts</h2></nav><header><p>Site banner</p></header>

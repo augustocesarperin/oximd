@@ -7,6 +7,7 @@ mod chunk_text;
 mod chunks;
 
 use self::chunk_text::*;
+pub use self::chunks::table_text_from_grid;
 use self::chunks::*;
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,

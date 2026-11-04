@@ -36,7 +36,9 @@ pub fn extract_tables_from_pages(
 pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable> {
     let mut rows: Vec<Row> = page
         .iter()
-        .filter(|block| block.table_grid.is_none())
+        .filter(|block| {
+            block.table_grid.is_none() && block.semantic_role.as_deref() != Some("code")
+        })
         .flat_map(|block| block.lines.iter())
         .filter_map(positioned_row)
         .collect();
@@ -255,6 +257,59 @@ fn contains(outer: Bbox, inner: Bbox) -> bool {
         && inner.3 <= outer.3 + 0.5
 }
 
+/// A baseline can cross a column boundary. Use the same positioned pieces the
+/// table detector read instead of copying the entire row into both outputs.
+fn table_fragments(
+    line: &StructuredLineRecord,
+    tables: &[NativeTable],
+    parts: &mut Vec<(Option<usize>, StructuredLineRecord)>,
+) {
+    let owner = |bbox| {
+        tables
+            .iter()
+            .position(|table| table.bbox.is_some_and(|region| contains(region, bbox)))
+    };
+    let whole = line_bbox(line).and_then(owner);
+    if whole.is_some()
+        || line.spans.len() < 2
+        || line.math_tex.is_some()
+        || line.math_kind.is_some()
+    {
+        parts.push((whole, line.clone()));
+        return;
+    }
+    let mut start = 0;
+    let mut current = line.spans[0].bbox.and_then(owner);
+    for at in 1..=line.spans.len() {
+        let next = line
+            .spans
+            .get(at)
+            .and_then(|span| span.bbox)
+            .and_then(owner);
+        if current == next && at < line.spans.len() {
+            continue;
+        }
+        if start == 0 && (at == line.spans.len() || !line.has_exact_positioned_text()) {
+            parts.push((whole, line.clone()));
+            return;
+        }
+        let spans = &line.spans[start..at];
+        let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+        if !text.trim().is_empty() {
+            parts.push((
+                current,
+                StructuredLineRecord {
+                    text: text.trim().to_owned(),
+                    spans: spans.to_vec(),
+                    ..Default::default()
+                },
+            ));
+        }
+        start = at;
+        current = next;
+    }
+}
+
 pub fn apply_tables_to_page(
     page: &[StructuredBlockRecord],
     tables: &[NativeTable],
@@ -264,25 +319,26 @@ pub fn apply_tables_to_page(
     }
     let mut out: Vec<StructuredBlockRecord> = Vec::new();
     let mut inserted: Vec<Option<usize>> = vec![None; tables.len()];
-    for input in page {
-        let block = input.clone();
-        if block.table_grid.is_some() || block.lines.is_empty() {
-            out.push(block);
+    let mut parts = Vec::new();
+    for block in page {
+        if block.table_grid.is_some()
+            || block.lines.is_empty()
+            || block.semantic_role.as_deref() == Some("code")
+        {
+            out.push(block.clone());
             continue;
         }
         let mut remaining = Vec::new();
         for line in &block.lines {
-            let table_index = line_bbox(line).and_then(|bbox| {
-                tables
-                    .iter()
-                    .position(|table| table.bbox.is_some_and(|region| contains(region, bbox)))
-            });
+            table_fragments(line, tables, &mut parts);
+        }
+        for (table_index, line) in parts.drain(..) {
             let Some(table_index) = table_index else {
-                remaining.push(line.clone());
+                remaining.push(line);
                 continue;
             };
-            append_text_run(&mut out, &block, &mut remaining);
             let output_index = *inserted[table_index].get_or_insert_with(|| {
+                append_text_run(&mut out, block, &mut remaining);
                 let table = &tables[table_index];
                 let raw_lines: Vec<_> = table.cells.iter().map(|row| row.join(" | ")).collect();
                 let index = out.len();
@@ -299,12 +355,12 @@ pub fn apply_tables_to_page(
                 });
                 index
             });
-            out[output_index].lines.push(line.clone());
             out[output_index]
                 .line_sizes
                 .push(line.spans.first().map_or(12.0, |span| span.size));
+            out[output_index].lines.push(line);
         }
-        append_text_run(&mut out, &block, &mut remaining);
+        append_text_run(&mut out, block, &mut remaining);
     }
     out.into_iter()
         .enumerate()
@@ -323,8 +379,13 @@ fn append_text_run(
     if lines.is_empty() {
         return;
     }
-    let mut block = source.clone();
-    block.lines = std::mem::take(lines);
+    let mut block = StructuredBlockRecord {
+        lines: std::mem::take(lines),
+        semantic_role: source.semantic_role.clone(),
+        table_type: source.table_type.clone(),
+        table_score: source.table_score,
+        ..Default::default()
+    };
     block.raw_lines = block.lines.iter().map(|line| line.text.clone()).collect();
     block.text = block.raw_lines.join("\n");
     block.line_sizes = block
@@ -334,4 +395,128 @@ fn append_text_run(
         .collect();
     block.bbox = block.lines.iter().filter_map(line_bbox).reduce(bbox_union);
     out.push(block);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oximd_core::StructuredSpanRecord;
+
+    fn line(y: f64, parts: &[(f64, &str)]) -> StructuredLineRecord {
+        StructuredLineRecord {
+            text: parts.iter().map(|(_, text)| *text).collect(),
+            spans: parts
+                .iter()
+                .map(|(x, text)| StructuredSpanRecord {
+                    text: text.to_string(),
+                    bbox: Some((*x, y, *x + 5. * text.trim_end().len() as f64, y + 10.)),
+                    size: 10.,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn table(x: f64, key: &str, value: &str) -> NativeTable {
+        NativeTable {
+            bbox: Some((x, 20., x + 150., 45.)),
+            cells: vec![
+                vec![key.into(), value.into()],
+                vec!["Test".into(), "41".into()],
+            ],
+            score: 1.,
+            table_type: "rule_bounded",
+        }
+    }
+
+    #[test]
+    fn table_spans_beside_prose_belong_only_to_their_table() {
+        let page = vec![StructuredBlockRecord {
+            lines: vec![
+                line(
+                    21.,
+                    &[(10., "The report "), (300., "Task "), (380., "Gain")],
+                ),
+                line(
+                    33.,
+                    &[(10., "continues here. "), (300., "Test "), (380., "41")],
+                ),
+            ],
+            ..Default::default()
+        }];
+        let out = apply_tables_to_page(&page, &[table(290., "Task", "Gain")]);
+        let tables: Vec<_> = out.iter().filter(|b| b.table_grid.is_some()).collect();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].lines[0].text, "Task Gain");
+        assert_eq!(tables[0].lines[1].text, "Test 41");
+        let prose = out
+            .iter()
+            .filter(|b| b.table_grid.is_none())
+            .collect::<Vec<_>>();
+        assert!(
+            prose
+                .iter()
+                .all(|b| b.bbox.unwrap().2 < 150. && b.lines_in_step())
+        );
+        let text = prose
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>().join(" "),
+            "The report continues here."
+        );
+    }
+
+    #[test]
+    fn a_box_around_an_explicit_listing_is_not_a_table() {
+        let page = vec![StructuredBlockRecord {
+            text: "let n = 41;\nlet m = 42;".into(),
+            lines: vec![
+                line(21., &[(10., "let n = "), (90., "41;")]),
+                line(33., &[(10., "let m = "), (90., "42;")]),
+            ],
+            semantic_role: Some("code".into()),
+            ..Default::default()
+        }];
+        let output = apply_tables_to_page(&page, &[table(0., "Item", "Value")]);
+        assert_eq!(output[0].semantic_role.as_deref(), Some("code"));
+        assert_eq!(output[0].text, page[0].text);
+        assert!(output[0].table_grid.is_none());
+    }
+
+    #[test]
+    fn adjacent_tables_can_share_both_physical_baselines() {
+        let page = vec![StructuredBlockRecord {
+            lines: vec![
+                line(
+                    21.,
+                    &[
+                        (10., "Item "),
+                        (90., "Price "),
+                        (300., "Task "),
+                        (380., "Gain"),
+                    ],
+                ),
+                line(
+                    33.,
+                    &[(10., "Test "), (90., "41 "), (300., "Test "), (380., "41")],
+                ),
+            ],
+            ..Default::default()
+        }];
+        let out = apply_tables_to_page(
+            &page,
+            &[table(0., "Item", "Price"), table(290., "Task", "Gain")],
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].lines[0].text, "Item Price");
+        assert_eq!(out[1].lines[0].text, "Task Gain");
+        assert!(
+            out.iter()
+                .all(|b| b.table_grid.is_some() && b.lines.len() == 2)
+        );
+    }
 }

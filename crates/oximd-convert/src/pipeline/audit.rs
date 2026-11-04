@@ -27,6 +27,15 @@ pub(super) fn audit_warning(
     }
 }
 
+fn ocr_listing_warning(page: Option<usize>) -> AuditWarning {
+    audit_warning(
+        oximd_core::OCR_CODE_REVIEW,
+        AuditSeverity::Warning,
+        "Code was read from an image. Verify symbols and indentation against the original before use.",
+        page,
+    )
+}
+
 fn grid_has_blank_body_cells(grid: &[Vec<String>]) -> bool {
     grid.iter()
         .skip(1)
@@ -300,6 +309,10 @@ impl PageFindings {
             || has_suspicious_spacing(page)
             || self.high_risk_table
             || self.table_search_failed
+            || page
+                .warnings
+                .iter()
+                .any(|w| w.code == oximd_core::OCR_CODE_REVIEW)
     }
 }
 
@@ -353,8 +366,11 @@ pub(super) fn build_document_audit_records_with_images(
         &counts,
         !pages_requiring_attention.is_empty(),
     );
-    let (warnings, recommendations) =
+    let (mut warnings, recommendations) =
         document_warnings(flags, text_layer_untrusted, needs_ocr, counts.spacing);
+    if page_images.iter().any(|signals| signals.ocr_listing) {
+        warnings.push(ocr_listing_warning(None));
+    }
     let furniture_blocks = pages
         .iter()
         .flatten()
@@ -547,9 +563,12 @@ fn audit_page(
         extraction_error,
         table_error,
         high_risk_table,
-        columns.reordered,
+        columns.multiple_bands,
         whitespace_fragmented,
     );
+    if signals.is_some_and(|s| s.ocr_listing) {
+        audit.warnings.push(ocr_listing_warning(Some(page_number)));
+    }
     PageFindings {
         audit,
         high_risk_table,
@@ -587,7 +606,7 @@ fn classifier_signals(
 
 struct ColumnFindings {
     has_columns: bool,
-    reordered: bool,
+    multiple_bands: bool,
     suspicious_reading_order: bool,
     explained: bool,
 }
@@ -600,16 +619,14 @@ impl ColumnFindings {
         high_risk_table: bool,
     ) -> Self {
         let layout_plan = column_plan(page);
-        let reordered = layout_plan
-            .as_ref()
-            .is_some_and(|plan| plan.reordered || plan.band_count > 1);
-        let reordered_columns = layout_plan.as_ref().is_some_and(|plan| plan.reordered);
+        let multiple_bands = layout_plan.as_ref().is_some_and(|plan| plan.band_count > 1);
+        let order_disagrees = layout_plan.as_ref().is_some_and(|plan| plan.reordered);
         let has_columns = layout_plan.as_ref().is_some_and(|plan| plan.has_columns);
         let suspicious_reading_order =
-            has_columns && !suspicious_tables && !reordered_columns && text_chars >= 900;
+            has_columns && !suspicious_tables && order_disagrees && text_chars >= 900;
         ColumnFindings {
             has_columns,
-            reordered,
+            multiple_bands,
             suspicious_reading_order,
             explained: has_columns && !suspicious_reading_order && !high_risk_table,
         }
@@ -656,11 +673,8 @@ impl TextShares {
 fn column_plan(page: &StructuredPageRecord) -> Option<TwoColumnPlan> {
     let block_layout = page
         .iter()
-        .filter_map(|block| {
-            block
-                .bbox
-                .map(|(x0, y0, x1, y1)| (block.index, x0, y0, x1, y1))
-        })
+        .enumerate()
+        .filter_map(|(index, block)| block.bbox.map(|(x0, y0, x1, y1)| (index, x0, y0, x1, y1)))
         .collect::<Vec<_>>();
     build_two_column_plan(block_layout.as_slice())
 }
@@ -714,7 +728,7 @@ fn page_warnings(
     extraction_error: Option<&str>,
     table_error: Option<&str>,
     high_risk_table: bool,
-    columns_reordered: bool,
+    multiple_bands: bool,
     whitespace_fragmented: bool,
 ) -> (Vec<AuditWarning>, Vec<String>) {
     let number = Some(page.page);
@@ -761,13 +775,11 @@ fn page_warnings(
         warnings.push(audit_warning(
             "reading_order_suspect",
             AuditSeverity::Warning,
-            "Block geometry suggests a multi-column or reordered layout that may not match natural reading order.",
+            "The block sequence disagrees with the reading order implied by the columns.",
             number,
         ));
-        if columns_reordered {
-            advise(
-                "Automatic column reordering was applied on this page; verify the resulting band/column sequence.",
-            );
+        if multiple_bands {
+            advise("Check the column sequence above and below full-width blocks.");
         } else {
             advise("Review this page for column ordering issues.");
         }

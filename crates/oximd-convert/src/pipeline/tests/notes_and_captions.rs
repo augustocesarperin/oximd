@@ -1,6 +1,115 @@
 use super::*;
 
 #[test]
+fn a_raised_mark_in_a_caption_still_points_to_the_note() {
+    let caption = spans_block(
+        0,
+        &[("Figura 1: Modelo", 10., false, 0.), ("2", 6., false, -3.)],
+        100.,
+    );
+    let note = multiline_block(
+        1,
+        vec![("2 See the earlier edition.", 8., false)],
+        Some((72., 560., 432., 570.)),
+    );
+    let md =
+        render_document_markdown_records(&[vec![caption, note]], &[10.], 4, 1.15, true, false, &[]);
+    assert!(
+        md.contains("Modelo[^2]") && md.contains("[^2]: See the earlier edition."),
+        "{md}"
+    );
+}
+
+#[test]
+fn numbered_captions_are_not_prose_or_references_to_a_figure() {
+    let page: Vec<_> = [
+        "Listagem 7: Índice por cidade",
+        "Figura 2.1 – Resultados do ensaio",
+        "Tabela III: Custos por setor",
+        "Table IV: Measurements in April",
+        "Figura 2 mostra os resultados do ensaio.",
+        "Table of contents",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(idx, text)| multiline_block(idx, vec![(text, 10., false)], None))
+    .collect();
+    let plan = structured_plan_from_records(&[page], &[10.], 4, 1.15, true, &[]);
+    for (i, block) in plan[0].iter().enumerate() {
+        assert_eq!(
+            block.kind == BlockKind::Caption,
+            i < 4,
+            "item {i}: {:?}",
+            block.kind
+        );
+    }
+}
+
+#[test]
+fn a_layout_break_separates_the_caption_from_the_next_paragraph() {
+    let mut mixed = multiline_block(
+        0,
+        vec![
+            ("Listagem 7: Consulta de dados", 10., false),
+            ("por cidade", 10., false),
+            (
+                "O primeiro passo consiste em localizar os registros.",
+                10.,
+                false,
+            ),
+            ("O segundo consiste em somar os valores.", 10., false),
+        ],
+        Some((40., 40., 290., 92.)),
+    );
+    for (line, bounds) in mixed.lines.iter_mut().zip([
+        (80., 40., 250., 50.),
+        (140., 51., 190., 61.),
+        (50., 68., 290., 78.),
+        (40., 80., 290., 90.),
+    ]) {
+        line.spans[0].bbox = Some(bounds);
+    }
+    let (md, json, _) = compile_extracted_document_outputs(
+        vec![vec![mixed]],
+        &Options {
+            export_json: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let blocks = doc["pages"][0]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2, "{md}");
+    assert_eq!(blocks[0]["kind"], "caption");
+    assert_eq!(blocks[1]["kind"], "paragraph");
+    assert!(
+        md.contains("*Listagem 7: Consulta de dados por cidade*\n\nO primeiro passo"),
+        "{md}"
+    );
+}
+
+#[test]
+fn an_unpunctuated_table_caption_does_not_swallow_the_next_column() {
+    let page = vec![
+        multiline_block(
+            0,
+            vec![("Table 3: Costs for each area", 10., false)],
+            Some((190., 130., 400., 140.)),
+        ),
+        multiline_block(
+            1,
+            vec![("which otherwise would be more expensive.", 10., false)],
+            Some((50., 168., 285., 178.)),
+        ),
+    ];
+    let md = render_document_markdown_records(&[page], &[10.], 4, 1.15, true, false, &[]);
+    assert!(
+        md.contains("*Table 3: Costs for each area*\n\nwhich otherwise"),
+        "{md}"
+    );
+}
+
+#[test]
 fn two_cited_notes_do_not_interrupt_a_listing_at_a_page_turn() {
     let mut body = spans_block(
         0,
@@ -391,6 +500,78 @@ fn a_sentence_that_cites_an_example_is_not_its_caption() {
         markdown.contains("*Example 4-18. Two examples using tidy_text from Example 4-17*"),
         "{markdown}"
     );
+}
+
+#[test]
+fn a_figure_number_in_a_sentence_does_not_continue_a_nearby_listing() {
+    assert!(oximd_markdown::looks_like_code_continuation_line(
+        "item.value"
+    ));
+    assert!(oximd_markdown::looks_like_code_continuation_line("pair.0"));
+    assert!(!oximd_markdown::looks_like_code_continuation_line(
+        "Figure 1.2."
+    ));
+    let prose = multiline_block(
+        0,
+        vec![
+            ("A diagram of the program and its results", 11.0, false),
+            ("can be found in the next part of", 11.0, false),
+            ("Figure 1.2.", 11.0, false),
+        ],
+        None,
+    );
+    let code = block_from_lines(
+        1,
+        vec![
+            styled_line(&[("int main(void) {", true)]),
+            styled_line(&[("return 0;", true)]),
+            styled_line(&[("}", true)]),
+        ],
+    );
+    let prepared = annotate_pre_repair_semantic_roles(vec![vec![prose, code]]);
+    assert_ne!(prepared[0][0].semantic_role.as_deref(), Some("code"));
+}
+
+#[test]
+fn a_centered_caption_can_end_in_a_separate_line_before_its_credit() {
+    let caption = spans_block(0, &[("Figure 5 – Example file:", 10., false, 0.)], 140.);
+    let mut tail = spans_block(1, &[("example.c", 10., false, 0.)], 154.);
+    tail.bbox = Some((158., 144., 203., 154.));
+    tail.lines[0].spans[0].bbox = tail.bbox;
+    let source = spans_block(2, &[("Source: original drawing", 10., false, 0.)], 177.);
+    let mut page = vec![caption, tail, source];
+    super::super::block_semantics::separate_caption_lines(&mut page);
+    assert_eq!(page.len(), 2);
+    assert!(page[0].text.ends_with("example.c"));
+    assert_eq!(page[1].index, 1);
+    let plan = structured_plan_from_records(&[page], &[8.0], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Caption);
+    assert_eq!(plan[0][1].kind, BlockKind::Footnote);
+}
+
+#[test]
+fn a_source_under_a_figure_is_a_credit_not_a_section_title() {
+    let page = vec![
+        multiline_block(
+            0,
+            vec![("Figura 2.1 – Estrutura das redes", 8.0, false)],
+            Some((90., 300., 360., 308.)),
+        ),
+        multiline_block(
+            1,
+            vec![("Fonte: pesquisa de campo", 8.0, false)],
+            Some((120., 315., 330., 323.)),
+        ),
+        multiline_block(
+            2,
+            vec![("Source: Examples", 16.0, true)],
+            Some((90., 450., 350., 469.)),
+        ),
+    ];
+    let plan = structured_plan_from_records(&[page], &[6.5], 4, 1.15, true, &[]);
+    assert_eq!(plan[0][0].kind, BlockKind::Caption);
+    assert_eq!(plan[0][1].kind, BlockKind::Footnote);
+    assert_eq!(plan[0][2].kind, BlockKind::Heading);
 }
 
 #[test]

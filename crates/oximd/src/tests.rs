@@ -34,6 +34,35 @@ fn a_conversion_with_a_password_never_uses_the_cache() {
 }
 
 #[test]
+fn an_unidentified_build_cannot_reuse_other_builds_markdown() {
+    let options = Options::default();
+    assert!(options_cache_hash(&options, None).is_none());
+    assert_ne!(
+        options_cache_hash(&options, Some("old")),
+        options_cache_hash(&options, Some("new"))
+    );
+}
+
+#[test]
+fn changing_external_ocr_models_cannot_leave_stale_markdown() {
+    let args = base_args();
+    let mut options = Options {
+        ocr_backend: "tesseract".into(),
+        ocr_mode: "auto".into(),
+        ..Options::default()
+    };
+    assert!(!cache_allowed(&args, &options));
+    options.ocr_mode = "off".into();
+    assert!(cache_allowed(&args, &options));
+    options.ocr_mode = "auto".into();
+    options.ocr_backend = "auto".into();
+    options.ocr_language = Some("por+eng".into());
+    assert!(cache_allowed(&args, &options));
+    options.ocr_language = Some("jpn".into());
+    assert!(!cache_allowed(&args, &options));
+}
+
+#[test]
 fn strict_gates_judge_markup_by_its_own_text() {
     let dir = temp_output_dir("oximd_strict_markup");
     let page = |name: &str, text: &str| {
@@ -210,6 +239,35 @@ fn build_cli_options_ai_rag_enables_text_sidecars_without_images() {
 }
 
 #[test]
+fn rag_chunks_write_only_markdown_and_retrieval_data_by_default() {
+    let input = fixture_path("dummy.pdf");
+    let dir = temp_output_dir("oximd_cli_rag_chunks");
+    let args = Args::try_parse_from(["oximd", "--rag-chunks", "--no-cache"]).unwrap();
+    let options = build_cli_options(&args).unwrap();
+    assert!(options.ai_rag && options.export_chunks);
+    assert_eq!(options.content_mode, "llm");
+    let output = dir.join("dummy.md");
+    convert_one(&input, &output, &options, &args, &dir.join("cache")).unwrap();
+    assert!(output.exists());
+    let chunks = fs::read_to_string(dir.join("dummy.chunks.json")).unwrap();
+    assert!(chunks.contains("\"schema_version\":\"oximd.ai_rag.v2\""));
+    assert!(!dir.join("dummy.structured.json").exists());
+    assert!(!dir.join("dummy.audit.json").exists());
+    let extra = Args::try_parse_from([
+        "oximd",
+        "--rag-chunks",
+        "--export-audit",
+        "--content-mode",
+        "smart",
+    ])
+    .unwrap();
+    let options = build_cli_options(&extra).unwrap();
+    assert!(options.export_audit && !options.export_json);
+    assert_eq!(options.content_mode, "smart");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn build_cli_options_ai_rag_preserves_explicit_image_export() {
     let args = Args {
         export_images: true,
@@ -321,8 +379,8 @@ fn options_cache_hash_changes_when_page_breaks_toggle() {
     variant.insert_page_breaks = true;
 
     assert_ne!(
-        options_cache_hash(&base).expect("base hash"),
-        options_cache_hash(&variant).expect("variant hash")
+        options_cache_hash(&base, build_fingerprint()).expect("base hash"),
+        options_cache_hash(&variant, build_fingerprint()).expect("variant hash")
     );
 }
 
@@ -387,7 +445,7 @@ fn a_cached_conversion_is_served_until_the_options_change() {
     let output = dir.join("dummy.md");
     let args = base_args();
     let options = build_cli_options(&args).expect("options");
-    let hash = options_cache_hash(&options).expect("hash");
+    let hash = options_cache_hash(&options, build_fingerprint()).expect("hash");
     cache_store_markdown(
         &cache,
         &input,
@@ -467,15 +525,21 @@ fn a_missing_input_is_reported_as_not_found() {
 #[test]
 fn the_cache_key_names_the_build_that_made_the_entry() {
     let options = build_cli_options(&base_args()).expect("options");
-    let hash = options_cache_hash(&options).expect("hash");
+    let hash = options_cache_hash(&options, build_fingerprint()).expect("hash");
 
-    assert!(hash.starts_with(&build_fingerprint()), "{hash}");
+    assert!(
+        hash.starts_with(build_fingerprint().expect("build hash")),
+        "{hash}"
+    );
     assert_ne!(
         hash,
-        options_cache_hash(&Options {
-            insert_page_breaks: true,
-            ..options.clone()
-        })
+        options_cache_hash(
+            &Options {
+                insert_page_breaks: true,
+                ..options.clone()
+            },
+            build_fingerprint()
+        )
         .expect("hash")
     );
 }

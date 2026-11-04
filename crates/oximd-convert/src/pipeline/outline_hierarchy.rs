@@ -66,6 +66,10 @@ pub(super) fn join_labels_to_outline_titles(
         else {
             continue;
         };
+        if join_wrapped_title(page, &entry.title) {
+            joined += 1;
+            continue;
+        }
         let Some((label, separator)) = label_of_title(&entry.title) else {
             joined += usize::from(join_chapter_label(page, &entry.title));
             continue;
@@ -88,6 +92,58 @@ pub(super) fn join_labels_to_outline_titles(
         joined += 1;
     }
     joined
+}
+
+/// Join stacked lines only when the bookmark confirms the entire printed
+/// string, punctuation included. A matching prefix in another column is not enough.
+fn join_wrapped_title(page: &mut StructuredPageRecord, title: &str) -> bool {
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    let key = compact(title);
+    if key.chars().count() < MIN_TITLE_KEY_CHARS {
+        return false;
+    }
+    for at in 0..page.len().saturating_sub(1) {
+        let first = &page[at];
+        let size = largest_line(first);
+        if !may_be_part_of_a_title(first) || size <= 0. || first.bbox.is_none() {
+            continue;
+        }
+        let mut printed = compact(&first.text);
+        if printed.is_empty() || printed.len() >= key.len() || !key.starts_with(&printed) {
+            continue;
+        }
+        let mut lines = first.raw_lines.len();
+        for next in at + 1..(at + MAX_TITLE_LINES).min(page.len()) {
+            let part = &page[next];
+            lines += part.raw_lines.len();
+            let (Some(a), Some(b)) = (page[next - 1].bbox, part.bbox) else {
+                break;
+            };
+            if lines > MAX_TITLE_LINES
+                || !may_be_part_of_a_title(part)
+                || (largest_line(part) - size).abs() > size * 0.1
+                || b.0 >= a.2
+                || b.2 <= a.0
+                || b.1 <= a.1
+                || b.1 - a.3 > size
+            {
+                break;
+            }
+            printed.extend(part.text.split_whitespace());
+            if printed == key {
+                for _ in at..next {
+                    let following = page.remove(at + 1);
+                    append_title(&mut page[at], following, "");
+                }
+                renumber(page);
+                return true;
+            }
+            if !key.starts_with(&printed) {
+                break;
+            }
+        }
+    }
+    false
 }
 
 fn join_chapter_label(page: &mut StructuredPageRecord, title: &str) -> bool {
@@ -314,14 +370,20 @@ fn printed_title(text: &str, bookmark: &str) -> String {
     {
         return printed;
     }
-    let mut rest = printed.as_str();
-    for word in &words {
-        let Some(after) = rest.trim_start().strip_prefix(word) else {
-            return printed;
-        };
-        rest = after;
+    let mut proposed = words.iter();
+    for token in printed.split_whitespace() {
+        let mut rest = token;
+        while !rest.is_empty() {
+            let Some(after) = proposed.next().and_then(|word| rest.strip_prefix(word)) else {
+                return printed;
+            };
+            if !after.is_empty() && !token.chars().all(char::is_alphabetic) {
+                return printed;
+            }
+            rest = after;
+        }
     }
-    if rest.is_empty() {
+    if proposed.next().is_none() {
         words.join(" ")
     } else {
         printed
@@ -485,6 +547,44 @@ mod tests {
 
     fn paragraph() -> BlockSemantics {
         BlockSemantics::of_kind(BlockKind::Paragraph)
+    }
+
+    #[test]
+    fn a_bookmark_can_confirm_a_title_wrapped_across_blocks() {
+        let mut first = block("3.2 Bounds for the");
+        first.bbox = Some((20., 50., 175., 60.));
+        let mut second = block("Next Iteration");
+        second.bbox = Some((40., 62., 155., 72.));
+        let mut pages = vec![vec![
+            first.clone(),
+            second.clone(),
+            block("We now show why."),
+        ]];
+        let outline = [entry("3.2 Bounds for the Next Iteration", 2)];
+        assert_eq!(join_labels_to_outline_titles(&mut pages, &outline), 1);
+        assert_eq!(pages[0].len(), 2);
+        assert_eq!(pages[0][0].bbox, Some((20., 50., 175., 72.)));
+        let mut semantics = vec![vec![paragraph(), paragraph()]];
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            1
+        );
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("3.2 Bounds for the Next Iteration")
+        );
+
+        second.bbox = Some((220., 50., 335., 60.));
+        assert_eq!(
+            join_labels_to_outline_titles(&mut [vec![first.clone(), second.clone()]], &outline),
+            0
+        );
+        second.bbox = Some((40., 62., 155., 72.));
+        second.semantic_role = Some("code".into());
+        assert_eq!(
+            join_labels_to_outline_titles(&mut [vec![first, second]], &outline),
+            0
+        );
     }
 
     #[test]

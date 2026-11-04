@@ -1,6 +1,108 @@
 use super::*;
 
 #[test]
+fn two_cited_notes_do_not_interrupt_a_listing_at_a_page_turn() {
+    let mut body = spans_block(
+        0,
+        &[
+            ("A note about the input.", 11.0, false, 0.0),
+            ("2", 6.0, false, -3.0),
+            (" Another one about the output.", 11.0, false, 0.0),
+            ("3", 6.0, false, -3.0),
+        ],
+        100.0,
+    );
+    body.line_sizes[0] = 11.0;
+    let code = |at, text, bottom| {
+        let bbox = (120.0, bottom - 10.0, 370.0, bottom);
+        let mut code = monospace_block(at, vec![text], Some(bbox));
+        code.lines[0].spans[0].bbox = Some(bbox);
+        code.semantic_role = Some("code".into());
+        code
+    };
+    let notes = multiline_block(
+        2,
+        vec![
+            ("2. The input comes from the sensor.", 8.0, false),
+            (
+                "3. The output is buffered until the connection closes",
+                8.0,
+                false,
+            ),
+            (
+                "and can be read after the final record is written.",
+                8.0,
+                false,
+            ),
+            (
+                "In this example the stream has only one record.",
+                8.0,
+                false,
+            ),
+            ("A later example handles multiple records.", 8.0, false),
+        ],
+        Some((120.0, 570.0, 420.0, 635.0)),
+    );
+    let pages = vec![
+        vec![
+            multiline_block(
+                0,
+                vec![("Input and Output", 18.0, true)],
+                Some((120.0, 40.0, 360.0, 58.0)),
+            ),
+            body,
+            multiline_block(
+                1,
+                vec![
+                    (
+                        "The next program reads one record at a time from the input stream.",
+                        11.0,
+                        false,
+                    ),
+                    (
+                        "A separate function is responsible for sending the final result.",
+                        11.0,
+                        false,
+                    ),
+                    (
+                        "The default implementation writes to a path in the current directory.",
+                        11.0,
+                        false,
+                    ),
+                    (
+                        "The program begins by importing the standard tools for working with paths.",
+                        11.0,
+                        false,
+                    ),
+                ],
+                Some((120.0, 145.0, 470.0, 200.0)),
+            ),
+            code(1, "import pathlib", 515.0),
+            notes,
+        ],
+        vec![code(0, "print(pathlib.Path.cwd())", 70.0)],
+    ];
+    let options = Options::default();
+    let prepared = prepare_document_records(pages, &options).unwrap();
+    let out =
+        compile_prepared_document_outputs(prepared, &options, false, &[], false, None).unwrap();
+    let md = out.markdown;
+    assert!(
+        md.contains("import pathlib\nprint(pathlib.Path.cwd())"),
+        "{md}"
+    );
+    assert!(
+        md.contains("input.[^2]") && md.contains("output.[^3]"),
+        "{md}"
+    );
+    assert!(
+        md.contains("[^2]: The input") && md.contains("[^3]: The output"),
+        "{md}"
+    );
+    assert_eq!(md.matches("multiple records.").count(), 1);
+}
+
+#[test]
 fn a_long_note_below_the_body_text_is_a_footnote() {
     let note_line = "a long remark in small type that keeps going across the page width";
     let page = vec![

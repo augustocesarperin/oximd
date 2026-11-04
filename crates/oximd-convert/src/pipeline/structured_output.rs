@@ -375,6 +375,7 @@ pub(super) fn build_structured_block_output_records(
     page_index: usize,
     block: &StructuredBlockRecord,
     plan_item: &PlannedBlock,
+    indents: &[usize],
 ) -> Result<StructuredBlockOut, Error> {
     let PlannedBlock {
         kind,
@@ -392,6 +393,11 @@ pub(super) fn build_structured_block_output_records(
         .iter()
         .map(|line| line_output(line, *kind))
         .collect();
+    for (line, &indent) in line_outputs.iter_mut().zip(indents) {
+        if indent > 0 && !line.text.is_empty() {
+            line.text.insert_str(0, &" ".repeat(indent));
+        }
+    }
 
     let mut export_text = if line_outputs.is_empty() {
         block.text.clone()
@@ -627,10 +633,10 @@ pub(super) fn compile_structured_document_records(
         routing_profile,
         page_routing,
         plan,
+        assembly,
         audit,
     } = request;
-    let page_outputs =
-        structured_page_outputs(pages, page_body_sizes, plan, options.insert_page_breaks)?;
+    let page_outputs = structured_page_outputs(pages, page_body_sizes, plan, assembly)?;
     let page_router = audit.page_router.clone();
 
     Ok(CompiledStructuredArtifacts {
@@ -660,8 +666,10 @@ fn structured_page_outputs(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
     plan: &DocumentPlan,
-    page_breaks: bool,
+    assembly: &PageAssembly<'_>,
 ) -> Result<Vec<StructuredPageOut>, Error> {
+    let mut indents = Vec::new();
+    let mut offset = 0;
     let mut page_outputs: Vec<StructuredPageOut> = Vec::new();
     for (page_index, page) in pages.iter().enumerate() {
         let body_size = body_size_at(page_body_sizes, page_index);
@@ -673,7 +681,20 @@ fn structured_page_outputs(
                 continue;
             };
 
-            let block = build_structured_block_output_records(page_index, block, plan_item)?;
+            let block_indents = if plan_item.kind == BlockKind::Code {
+                let turn = &assembly.turns[page_index];
+                if turn.taken != Some(item_index) {
+                    indents = oximd_markdown::listing_indents(turn.lines(item_index, block));
+                    offset = 0;
+                }
+                let start = offset;
+                offset += block.lines.len();
+                &indents[start..offset]
+            } else {
+                &[][..]
+            };
+            let block =
+                build_structured_block_output_records(page_index, block, plan_item, block_indents)?;
             blocks.push(block);
         }
 
@@ -684,7 +705,7 @@ fn structured_page_outputs(
             blocks,
         });
     }
-    join_structured_continuations(&mut page_outputs, page_breaks);
+    join_structured_continuations(&mut page_outputs, assembly.page_breaks);
     for page in &mut page_outputs {
         page.text = page
             .blocks
@@ -779,25 +800,12 @@ fn append_joined_line(out: &mut String, first: &mut bool, line: &str) {
 pub(super) fn render_planned_markdown(
     pages: &[StructuredPageRecord],
     plan: &DocumentPlan,
-    assembly: PageAssembly<'_>,
+    assembly: &PageAssembly<'_>,
 ) -> String {
-    let kinds: Vec<Vec<BlockKind>> = (0..pages.len())
-        .map(|page_index| {
-            plan.get(page_index)
-                .map(|items| items.iter().map(|item| item.kind).collect())
-                .unwrap_or_default()
-        })
-        .collect();
-    let note_links = find_note_links(pages, &kinds);
-    let turns = if assembly.page_breaks {
-        pages.iter().map(|_| ListingTurn::default()).collect()
-    } else {
-        listings_over_page_breaks(pages, &kinds)
-    };
-
+    let note_links = find_note_links(pages, &assembly.kinds);
     let mut rendered_pages: Vec<Vec<RenderedBlock>> = pages
         .par_iter()
-        .zip(&turns)
+        .zip(&assembly.turns)
         .enumerate()
         .map(|(page_index, (page, turn))| render_page_blocks(page, plan.get(page_index), turn))
         .collect();
@@ -835,15 +843,9 @@ fn render_page_blocks(
         } else {
             None
         };
-        let whole_listing = turn
-            .continued
-            .as_ref()
-            .filter(|(listing, _)| *listing == item_index)
-            .map(|(_, rest)| [block.lines.as_slice(), rest].concat());
         let render_lines = heading_override
             .as_deref()
-            .or(whole_listing.as_deref())
-            .unwrap_or(block.lines.as_slice());
+            .unwrap_or_else(|| turn.lines(item_index, block));
         let reconciled_lines = if heading_override.is_none() {
             reconcile_structured_lines_for_render(render_lines, plan_item.kind)
         } else {
@@ -951,8 +953,35 @@ fn has_readable_text(text: &str) -> bool {
 }
 
 pub(super) struct PageAssembly<'a> {
-    pub(super) page_breaks: bool,
-    pub(super) images: &'a [Vec<ExportedImage>],
+    page_breaks: bool,
+    images: &'a [Vec<ExportedImage>],
+    kinds: Vec<Vec<BlockKind>>,
+    turns: Vec<ListingTurn>,
+}
+
+impl<'a> PageAssembly<'a> {
+    pub(super) fn new(
+        pages: &[StructuredPageRecord],
+        plan: &DocumentPlan,
+        page_breaks: bool,
+        images: &'a [Vec<ExportedImage>],
+    ) -> Self {
+        let kinds: Vec<Vec<BlockKind>> = plan
+            .iter()
+            .map(|items| items.iter().map(|item| item.kind).collect())
+            .collect();
+        let turns = if page_breaks {
+            pages.iter().map(|_| ListingTurn::default()).collect()
+        } else {
+            listings_over_page_breaks(pages, &kinds)
+        };
+        Self {
+            page_breaks,
+            images,
+            kinds,
+            turns,
+        }
+    }
 }
 
 fn place_images(blocks: &mut Vec<RenderedBlock>, images: &[ExportedImage]) {

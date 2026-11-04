@@ -15,8 +15,7 @@ const LITTLE_TEXT_CONFIDENCE: f64 = 0.60;
 
 pub(super) fn structured_document_from_blocks(
     source: impl IntoIterator<Item = Block>,
-    profile: &str,
-    ocr_backend: &str,
+    options: &oximd_core::Options,
 ) -> StructuredDocumentOut {
     let mut sections = Vec::new();
     let mut blocks = Vec::new();
@@ -38,9 +37,9 @@ pub(super) fn structured_document_from_blocks(
             page_count: 1,
             header: None,
             footer: None,
-            profile: profile.to_string(),
-            ocr_mode: "off".to_string(),
-            ocr_backend: ocr_backend.to_string(),
+            profile: options.profile.clone(),
+            ocr_mode: options.ocr_mode.clone(),
+            ocr_backend: options.ocr_backend.clone(),
             preview_only: false,
             audit: Some(audit),
             document_routing: None,
@@ -67,6 +66,16 @@ fn audit_markup_text(text: &str) -> DocumentAudit {
     }
     let mut warnings: Vec<AuditWarning> = Vec::new();
     let mut recommendations = Vec::new();
+    let unread_code_image = text.contains("⟦image:");
+    if unread_code_image {
+        warnings.push(audit_warning(
+            "code_image_unread",
+            AuditSeverity::Warning,
+            "Code contains images with no usable text; their positions are marked in the output.",
+            None,
+        ));
+        recommendations.push("Check the marked code against the original images.".to_string());
+    }
     if suspicious_encoding {
         warnings.push(audit_warning(
             "document_encoding",
@@ -91,6 +100,7 @@ fn audit_markup_text(text: &str) -> DocumentAudit {
         confidence,
         pages_requiring_attention: if warnings.is_empty() { vec![] } else { vec![1] },
         suspicious_encoding,
+        ocr_recommended: unread_code_image,
         warnings,
         recommendations,
         pages: vec![PageAudit {
@@ -225,8 +235,33 @@ mod tests {
         <img alt='Figure' src='a.png'><h1>Patterns</h1><p>Pipelines chain stages.</p>";
 
     fn from_html(html: &str) -> StructuredDocumentOut {
-        let blocks = crate::extraction::html::page_blocks(html, false, "page.html", &mut |_| None);
-        structured_document_from_blocks(blocks, "quality", "auto")
+        let blocks =
+            crate::extraction::html::page_blocks(html, false, "page.html", &mut |_, _| None);
+        structured_document_from_blocks(blocks, &oximd_core::Options::default())
+    }
+
+    #[test]
+    fn unknown_code_images_are_reported_even_in_long_text() {
+        let source = format!(
+            "<p>{}</p><pre>f(<img src='a.png'>)</pre>",
+            "text ".repeat(300)
+        );
+        let doc = from_html(&source);
+        let audit = doc.metadata.audit.unwrap();
+        assert!(audit.ocr_recommended);
+        assert!(
+            audit
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "code_image_unread")
+        );
+        assert!(
+            !from_html("<pre>a<img alt='∪' src='union.png'>b</pre>")
+                .metadata
+                .audit
+                .unwrap()
+                .ocr_recommended
+        );
     }
 
     #[test]

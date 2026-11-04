@@ -95,6 +95,30 @@ impl PageReader {
         })
     }
 
+    pub fn read_line(&self, image: &RgbImage) -> Result<Option<ReadLine>, Error> {
+        let (width, height) = image.dimensions();
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let place = LineBox {
+            center: (width as f32 / 2.0, height as f32 / 2.0),
+            along: (1.0, 0.0),
+            length: width as f32,
+            height: height as f32,
+        };
+        let line = rten::thread_pool()
+            .run(|| read::look_at_line(&self.reader, &self.alphabet, image, &place))?;
+        let allowed = self.alphabet.allowed_on_page(&[&line.steps]);
+        let words = self
+            .alphabet
+            .words(&line.steps, allowed, line.step_length, place.length);
+        Ok((!words.is_empty()).then(|| ReadLine {
+            place,
+            words,
+            confidence: self.alphabet.confidence(&line.steps),
+        }))
+    }
+
     fn look(&self, image: &RgbImage, place: LineBox) -> Result<(LineBox, Glance, f32), Error> {
         let mut best: Option<(LineBox, Glance, f32)> = None;
         for place in place.ways_to_read() {
@@ -130,6 +154,19 @@ mod tests {
         let texts: Vec<String> = lines.iter().map(ReadLine::text).collect();
         assert_eq!(texts, ["A conversão não perde a ação: 2026"]);
         assert!(lines[0].confidence > 0.9);
+    }
+
+    #[test]
+    fn a_cropped_word_needs_no_page_detector() {
+        let image = image::load_from_memory(include_bytes!("../tests/line.png"))
+            .expect("png")
+            .crop_imm(445, 23, 81, 47)
+            .into_rgb8();
+        let reader = PageReader::built_in().expect("models");
+        let line = reader.read_line(&image).expect("read").expect("a word");
+        assert_eq!(line.text(), "ação");
+        assert!(line.confidence > 0.95);
+        assert!(reader.read_line(&RgbImage::new(0, 0)).unwrap().is_none());
     }
 
     #[test]

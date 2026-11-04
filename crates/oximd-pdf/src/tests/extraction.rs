@@ -3309,6 +3309,19 @@ fn a_table_with_a_wrapped_header_is_not_mistaken_for_columns() {
 }
 
 #[test]
+fn a_raised_number_just_before_its_affiliation_is_part_of_the_line() {
+    let pages = extract_stream(
+        b"BT /F1 7 Tf 80 704 Td (2) Tj /F1 10 Tf 4 -4 Td (North Campus) Tj \
+          /F1 7 Tf -4 -10 Td (3) Tj /F1 10 Tf 4 -4 Td (South Campus) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(
+        text.contains("2 North Campus") && text.contains("3 South Campus"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_numbered_listing_uses_the_gutter_to_recover_logical_lines() {
     let pages = extract_stream(
         b"BT /F1 6 Tf 43 700 Td (9) Tj -3 -24 Td (10) Tj 0 -12 Td (11) Tj 0 -12 Td (12) Tj ET \

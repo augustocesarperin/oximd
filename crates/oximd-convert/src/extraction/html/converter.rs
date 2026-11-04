@@ -331,7 +331,28 @@ impl<'d> Converter<'d, '_> {
         }
     }
 
-    pub(super) fn code_text(&self, id: NodeId, preserve: bool) -> String {
+    fn code_image(&mut self, el: &Element) -> Option<String> {
+        if let Some(alt) = el.attr("alt") {
+            if alt.trim().is_empty() {
+                return None;
+            }
+            if !self.page.generic_alts.contains(&text_key(alt)) {
+                return Some(alt.replace(['\r', '\n'], " "));
+            }
+        }
+        let src = el.attr("src").unwrap_or_default().trim();
+        if let Some(text) = (self.page.images)(src, ImageUse::Code) {
+            return Some(text);
+        }
+        let name = resource_path("", src)
+            .filter(|_| !is_inline_or_script(src))
+            .and_then(|path| path.rsplit('/').next().map(sanitize_asset_name))
+            .filter(|name| name.len() <= 96)
+            .unwrap_or_else(|| "unknown".to_string());
+        Some(format!("⟦image:{name}⟧"))
+    }
+
+    pub(super) fn code_text(&mut self, id: NodeId, preserve: bool) -> String {
         let dom = self.dom;
         let mut out = String::new();
         let mut space = false;
@@ -364,6 +385,15 @@ impl<'d> Converter<'d, '_> {
                     space = false;
                 }
                 NodeData::Element(el) if SKIPPED.contains(&el.name()) || is_hidden(el) => {}
+                NodeData::Element(el) if el.name() == "img" => {
+                    if let Some(text) = self.code_image(el) {
+                        if space && !out.is_empty() && !out.ends_with('\n') {
+                            out.push(' ');
+                        }
+                        out.push_str(&text);
+                        space = false;
+                    }
+                }
                 NodeData::Element(el) => {
                     let zero_size = self.is_zero_size(el, zero_size);
                     stack.extend(
@@ -559,7 +589,7 @@ impl<'d> Converter<'d, '_> {
         let raw_alt = alt.unwrap_or_default();
         let alt = raw_alt.replace(['[', ']'], " ");
         let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
-        let link = match (self.page.images)(src) {
+        let link = match (self.page.images)(src, ImageUse::Asset) {
             Some(link) => link,
             None if alt.is_empty()
                 || is_inline_or_script(src)

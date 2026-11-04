@@ -39,7 +39,7 @@ impl<'a> OcrOptions<'a> {
         }
     }
 
-    fn built_in_reader_will_do(&self) -> bool {
+    pub(crate) fn built_in_reader_will_do(&self) -> bool {
         self.backend != "tesseract" && self.language.is_none_or(reads_languages)
     }
 }
@@ -125,6 +125,31 @@ pub(crate) fn read_image(
         pixels.dimensions(),
         points_per_pixel,
     ))
+}
+
+pub(crate) const MAX_GLYPH_BYTES: u64 = 2 << 20;
+
+pub(crate) fn read_code_glyph(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MAX_GLYPH_BYTES {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(256);
+    limits.max_alloc = Some(8 << 20);
+    reader.limits(limits);
+    let glyph = reader.decode().ok()?.into_rgba8();
+    let (width, height) = glyph.dimensions();
+    let pad = (height / 10).max(1);
+    let mut white =
+        image::RgbaImage::from_pixel(width + 2 * pad, height + 2 * pad, image::Rgba([255; 4]));
+    image::imageops::overlay(&mut white, &glyph, i64::from(pad), i64::from(pad));
+    let pixels = image::DynamicImage::from(white).into_rgb8();
+    let line = page_reader().ok()?.read_line(&pixels).ok()??;
+    (line.confidence >= 0.98).then(|| line.text())
 }
 
 fn page_reader() -> Result<&'static PageReader, Error> {

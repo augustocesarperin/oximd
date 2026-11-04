@@ -206,6 +206,19 @@ pub(super) struct ListingTurn {
     pub(super) taken: Option<usize>,
 }
 
+impl ListingTurn {
+    pub(super) fn lines<'a>(
+        &'a self,
+        item: usize,
+        block: &'a StructuredBlockRecord,
+    ) -> &'a [StructuredLineRecord] {
+        self.continued
+            .as_ref()
+            .filter(|(index, _)| *index == item)
+            .map_or(&block.lines, |(_, lines)| lines.as_slice())
+    }
+}
+
 pub(super) fn listings_over_page_breaks(
     pages: &[StructuredPageRecord],
     kinds: &[Vec<BlockKind>],
@@ -261,6 +274,13 @@ pub(super) fn listings_over_page_breaks(
         move_lines(&mut lines, across, above_box.3 - below_box.1);
         turns[next].taken = Some(first);
         turns[page].continued = Some((last, lines));
+    }
+    for (page, turn) in pages.iter().zip(&mut turns) {
+        if let Some((start, rest)) = turn.continued.as_mut() {
+            let mut lines = page[*start].lines.clone();
+            lines.append(rest);
+            *rest = lines;
+        }
     }
     turns
 }
@@ -424,8 +444,8 @@ mod tests {
             .filter_map(|line| line.spans[0].bbox)
             .map(|(left, ..)| left)
             .collect();
-        assert_eq!(lefts, [74.0, 50.0]);
-        assert!(lines[0].spans[0].bbox.unwrap().1 >= 700.0);
+        assert_eq!(lefts, [50.0, 74.0, 50.0]);
+        assert!(lines[1].spans[0].bbox.unwrap().1 >= 700.0);
     }
 
     #[test]

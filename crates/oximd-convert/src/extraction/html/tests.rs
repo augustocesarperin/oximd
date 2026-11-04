@@ -17,7 +17,89 @@ fn a_page_with_one_section_keeps_its_heading_tags() {
 }
 
 fn markdown(source: &str) -> String {
-    oximd_markdown::render_blocks(&page_blocks(source, false, "page.html", &mut |_| None))
+    oximd_markdown::render_blocks(&page_blocks(source, false, "page.html", &mut |_, _| None))
+}
+
+#[test]
+fn code_images_only_request_a_reading_without_useful_alternate_text() {
+    let mut calls = Vec::new();
+    let source = concat!(
+        r#"<pre>print("<img src='a.jpg' alt='Image'>")</pre>"#,
+        r#"<code>sum = <img src='b.jpg' alt='Image'> + <img src='c.jpg' alt='Image'></code>"#,
+        r#"<pre><img src='d.jpg' alt='text'><img src='e.jpg' alt=''></pre>"#,
+    );
+    let blocks = page_blocks(source, false, "page.html", &mut |src, usage| {
+        assert_eq!(usage, ImageUse::Code);
+        calls.push(src.to_string());
+        match src {
+            "a.jpg" => Some("你好".to_string()),
+            "b.jpg" => Some("λ".to_string()),
+            _ => None,
+        }
+    });
+    let text = oximd_markdown::render_blocks(&blocks);
+    assert!(text.contains("print(\"你好\")"), "{text}");
+    assert!(text.contains("sum = λ + ⟦image:c.jpg⟧"), "{text}");
+    assert!(text.contains("text"), "{text}");
+    assert_eq!(calls, ["a.jpg", "b.jpg", "c.jpg"]);
+}
+
+#[test]
+fn the_same_code_image_is_read_only_once_across_chapters() {
+    let image = image::load_from_memory(include_bytes!("../../../../oximd-ocr/tests/line.png"))
+        .unwrap()
+        .crop_imm(445, 23, 81, 47);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let mut assets = Assets::new("out.md", false, true);
+    let first = assets.resolve("chapter", "../op.png", ImageUse::Code, |_| {
+        Some(bytes.into_inner())
+    });
+    assert_eq!(first.as_deref(), Some("ação"));
+    let next = assets.resolve("", "op.png", ImageUse::Code, |_| panic!("already read"));
+    assert_eq!(next, first);
+    for url in ["https://example.org/op.png", "//example.org/op.png"] {
+        assert_eq!(
+            assets.resolve("", url, ImageUse::Code, |_| panic!("remote")),
+            None
+        );
+    }
+}
+
+#[test]
+fn glyph_resolution_never_loads_when_disabled_and_caches_misses() {
+    let mut off = Assets::new("out.md", false, false);
+    assert_eq!(
+        off.resolve("", "a.jpg", ImageUse::Code, |_| panic!("disabled")),
+        None
+    );
+    let mut enabled = Assets::new("out.md", false, true);
+    assert_eq!(
+        enabled.resolve("", "a.jpg", ImageUse::Code, |_| Some(vec![1; 10])),
+        None
+    );
+    assert_eq!(
+        enabled.resolve("", "a.jpg", ImageUse::Code, |_| panic!("cached")),
+        None
+    );
+    assert_eq!(
+        enabled.resolve("", "a.jpg", ImageUse::Asset, |_| panic!("no export")),
+        None
+    );
+}
+
+#[test]
+fn image_glyphs_inside_code_do_not_vanish() {
+    let text = markdown(concat!(
+        r#"<pre>print("Olá, <span><img src="letters.png" alt="世界"/></span>")</pre>"#,
+        r#"<p>Use <code>x<img src="op.jpg" alt="≠"/>0</code> here.</p>"#,
+        r#"<pre>x<img src="blank.png" alt=""/>y<img src="unknown.png"/></pre>"#,
+        r#"<pre>z<img hidden src="hidden.png" alt="hidden"/></pre>"#,
+    ));
+    assert!(text.contains("print(\"Olá, 世界\")"), "{text}");
+    assert!(text.contains("x≠0"), "{text}");
+    assert!(text.contains("xy⟦image:unknown.png⟧"), "{text}");
+    assert!(!text.contains("hidden") && !text.contains("blank"));
 }
 
 #[test]

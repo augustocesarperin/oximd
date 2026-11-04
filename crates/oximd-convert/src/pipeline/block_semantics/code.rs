@@ -163,6 +163,7 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
             set_auxiliary_table_semantics(semantics, BlockKind::Table);
         }
         Some("code") => set_auxiliary_code_semantics(semantics),
+        Some("footnote") => *semantics = BlockSemantics::of_kind(BlockKind::Footnote),
         Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
             *semantics = BlockSemantics::default();
         }

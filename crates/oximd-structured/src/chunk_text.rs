@@ -4,13 +4,15 @@ use super::*;
 pub(crate) struct ChunkBudget {
     max_chars: usize,
     max_tokens: usize,
+    pub(super) rag: bool,
 }
 
 impl ChunkBudget {
-    pub(crate) fn new(max_chars: usize, max_tokens: usize) -> Self {
+    pub(crate) fn new(max_chars: usize, max_tokens: usize, rag: bool) -> Self {
         Self {
             max_chars,
             max_tokens,
+            rag,
         }
     }
 

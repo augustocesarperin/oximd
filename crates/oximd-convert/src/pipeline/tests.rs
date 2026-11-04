@@ -38,10 +38,7 @@ fn render_document_markdown_records(
     render_planned_markdown(
         pages,
         &plan,
-        PageAssembly {
-            page_breaks: insert_page_breaks,
-            images: &[],
-        },
+        &PageAssembly::new(pages, &plan, insert_page_breaks, &[]),
     )
 }
 

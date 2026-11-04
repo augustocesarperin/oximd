@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn exported_code_keeps_its_indent_after_a_page_turn() {
+    let listing = |top: f64, lines: &[(&str, f64)]| {
+        let bbox = Some((60.0, top, 250.0, top + lines.len() as f64 * 12.0));
+        let mut block = monospace_block(0, lines.iter().map(|(text, _)| *text).collect(), bbox);
+        block.semantic_role = Some("code".into());
+        for (at, line) in block.lines.iter_mut().enumerate() {
+            let left = lines[at].1;
+            let y = top + at as f64 * 12.0;
+            line.spans[0].bbox = Some((left, y, left + line.text.len() as f64 * 6.0, y + 10.0));
+        }
+        vec![block]
+    };
+    let pages = vec![
+        listing(680., &[("class Example:", 60.), ("value = 41", 84.)]),
+        listing(
+            70.,
+            &[("def answer(self):", 84.), ("return self.value + 1", 108.)],
+        ),
+    ];
+    let (md, json, _) = compile_extracted_document_outputs(
+        pages,
+        &Options {
+            export_json: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let expected = "    def answer(self):\n        return self.value + 1";
+    assert!(md.contains(expected), "{md}");
+    let export: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let next = &export["pages"][1]["blocks"][0];
+    assert_eq!(next["text"], expected);
+    assert_eq!(next["lines"][0]["text"], "    def answer(self):");
+}
+
+#[test]
+fn exported_code_keeps_the_same_indentation_as_markdown() {
+    use super::super::structured_output::{PlannedBlock, build_structured_block_output_records};
+    let mut block = monospace_block(0, vec!["def answer():", "return 42"], None);
+    for (at, line) in block.lines.iter_mut().enumerate() {
+        let left = 60.0 + at as f64 * 24.0;
+        let top = 70.0 + at as f64 * 12.0;
+        line.spans[0].bbox = Some((left, top, left + line.text.len() as f64 * 6.0, top + 10.0));
+    }
+    block.semantic_role = Some("code".into());
+    let plan = PlannedBlock {
+        kind: BlockKind::Code,
+        heading_level: None,
+        heading_text: None,
+        heading_line_count: 0,
+        section_path: vec![],
+        section_title: None,
+        section_level: None,
+        heading_source: None,
+    };
+    let output = build_structured_block_output_records(
+        0,
+        &block,
+        &plan,
+        &oximd_markdown::listing_indents(&block.lines),
+    )
+    .unwrap();
+    assert_eq!(output.text, "def answer():\n    return 42");
+    assert_eq!(output.lines[1].text, "    return 42");
+    let md = render_document_markdown_records(&[vec![block]], &[11.0], 4, 1.15, true, false, &[]);
+    assert!(md.contains(&output.text), "{md}");
+}
+
+#[test]
 fn markup_can_show_quality_warnings_without_writing_sidecars() {
     let dir = create_temp_dir("tp_markup_quality").unwrap();
     let input = dir.join("empty.html");
@@ -479,7 +548,7 @@ fn a_planned_heading_exports_its_heading_role() {
         ..Default::default()
     };
     let block_out =
-        super::super::build_structured_block_output_records(0, &block, &plan_item).unwrap();
+        super::super::build_structured_block_output_records(0, &block, &plan_item, &[]).unwrap();
     assert_eq!(block_out.kind, BlockKind::Heading);
     assert_eq!(block_out.semantic_role, Some("heading".to_string()));
 }
@@ -524,7 +593,7 @@ fn structured_output_keeps_block_line_and_span_boundaries_consistent() {
         heading_source: None,
     };
 
-    let output = build_structured_block_output_records(0, &block, &plan).unwrap();
+    let output = build_structured_block_output_records(0, &block, &plan, &[]).unwrap();
 
     assert_eq!(output.text, "Make new compilers compatible with old ones.");
     assert_eq!(output.lines[0].text, output.text);

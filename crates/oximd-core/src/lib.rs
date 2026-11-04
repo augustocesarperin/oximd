@@ -466,6 +466,29 @@ pub struct StructuredBlockRecord {
 }
 
 impl StructuredBlockRecord {
+    pub fn split_off_lines(&mut self, at: usize) -> Self {
+        let mut tail = Self {
+            index: self.index,
+            raw_lines: self.raw_lines.split_off(at),
+            line_sizes: self.line_sizes.split_off(at.min(self.line_sizes.len())),
+            lines: self.lines.split_off(at.min(self.lines.len())),
+            bbox: self.bbox,
+            semantic_role: self.semantic_role.take(),
+            ..Default::default()
+        };
+        for part in [&mut *self, &mut tail] {
+            part.text = part.raw_lines.join("\n");
+            part.bbox = part
+                .lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .filter_map(|span| span.bbox)
+                .reduce(bbox_union)
+                .or(part.bbox);
+        }
+        tail
+    }
+
     pub fn lines_in_step(&self) -> bool {
         if self.table_grid.is_some() {
             return true;
@@ -751,6 +774,8 @@ pub struct AiChunkDocumentOut {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiRagSourceOut {
     pub page_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer: Option<String>,
     pub profile: String,
     pub ocr_mode: String,
     pub ocr_backend: String,

@@ -18,7 +18,7 @@ mod converter;
 mod elements;
 mod inline;
 
-pub(crate) use assets::{Assets, normalize_path, parent_dir, resource_path};
+pub(crate) use assets::{Assets, ImageUse, normalize_path, parent_dir, resource_path};
 
 use assets::*;
 use converter::*;
@@ -49,7 +49,7 @@ pub(crate) struct Page<'p> {
     pub(crate) path: &'p str,
     pub(crate) web_page: bool,
     pub(crate) notes: &'p mut Notes,
-    pub(crate) images: &'p mut dyn FnMut(&str) -> Option<String>,
+    pub(crate) images: &'p mut dyn FnMut(&str, ImageUse) -> Option<String>,
     pub(crate) generic_alts: &'p HashSet<String>,
 }
 
@@ -79,13 +79,14 @@ pub fn convert_html_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
-    Ok(extract_html(input_path, output_md, export_images)?.markdown())
+    Ok(extract_html(input_path, output_md, export_images, false)?.markdown())
 }
 
 pub(crate) fn extract_html(
     input_path: &str,
     output_md: &str,
     export_images: bool,
+    read_glyphs: bool,
 ) -> Result<MarkupDocument, Error> {
     let raw = fs::read(input_path).map_err(|err| format!("Failed to read HTML file: {err}"))?;
     let source = decode_markup(&raw);
@@ -104,14 +105,11 @@ pub(crate) fn extract_html(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let mut assets = Assets::new(output_md, export_images);
-    let mut images = |reference: &str| {
-        if !assets.enabled() {
-            return None;
-        }
-        let file = resource_path("", reference)?;
-        let root = root.as_deref()?;
-        assets.save(&file, || read_within(root, &file))
+    let mut assets = Assets::new(output_md, export_images, read_glyphs);
+    let mut images = |reference: &str, usage| {
+        assets.resolve("", reference, usage, |file| {
+            read_within(root.as_deref()?, file, usage)
+        })
     };
     let blocks = page_blocks(&source, xhtml, &name, &mut images);
     if blocks.is_empty() {
@@ -122,12 +120,18 @@ pub(crate) fn extract_html(
     })
 }
 
-fn read_within(root: &Path, file: &str) -> Option<Vec<u8>> {
+fn read_within(root: &Path, file: &str, usage: ImageUse) -> Option<Vec<u8>> {
     let target = fs::canonicalize(root.join(file)).ok()?;
-    target
-        .starts_with(root)
-        .then(|| fs::read(target).ok())
-        .flatten()
+    if !target.starts_with(root) {
+        return None;
+    }
+    if usage == ImageUse::Code {
+        let metadata = target.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > super::ocr::MAX_GLYPH_BYTES {
+            return None;
+        }
+    }
+    fs::read(target).ok()
 }
 
 const MIN_GENERIC_ALT_USES: usize = 3;
@@ -162,7 +166,7 @@ pub(crate) fn page_blocks(
     source: &str,
     xhtml: bool,
     path: &str,
-    images: &mut dyn FnMut(&str) -> Option<String>,
+    images: &mut dyn FnMut(&str, ImageUse) -> Option<String>,
 ) -> Vec<Block> {
     let dom = dom::parse(source, xhtml);
     let sources = style_sources(&dom);

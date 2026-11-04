@@ -41,7 +41,7 @@ impl Default for ChunkOptions {
 
 impl ChunkOptions {
     fn budget(&self) -> ChunkBudget {
-        ChunkBudget::new(self.max_chars, self.max_tokens)
+        ChunkBudget::new(self.max_chars, self.max_tokens, self.rag)
     }
 }
 
@@ -86,7 +86,11 @@ pub fn export_chunks_json(
 ) -> serde_json::Result<String> {
     let chunk_document = build_ai_chunk_document(document, options);
     if options.rag {
-        serde_json::to_string(&build_ai_rag_document(document, &chunk_document))
+        serde_json::to_string(&build_ai_rag_document(
+            document,
+            &chunk_document,
+            options.max_tokens,
+        ))
     } else {
         serde_json::to_string(&chunk_document)
     }

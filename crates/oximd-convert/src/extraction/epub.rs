@@ -79,13 +79,14 @@ pub fn convert_epub_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
-    Ok(extract_epub(input_path, output_md, export_images)?.markdown())
+    Ok(extract_epub(input_path, output_md, export_images, false)?.markdown())
 }
 
 pub(crate) fn extract_epub(
     input_path: &str,
     output_md: &str,
     export_images: bool,
+    read_glyphs: bool,
 ) -> Result<MarkupDocument, Error> {
     let mut doc = open_epub(input_path)?;
     let spine: Vec<String> = doc.spine.iter().map(|item| item.idref.clone()).collect();
@@ -96,7 +97,7 @@ pub(crate) fn extract_epub(
     let style = book_style(&mut doc);
     let mut titles = HashMap::new();
     toc_titles(&doc.toc, 1, &mut titles);
-    let mut assets = Assets::new(output_md, export_images);
+    let mut assets = Assets::new(output_md, export_images, read_glyphs);
     let mut notes = Notes::default();
     let (book_title, front) = front_matter(&doc);
     let mut book = MarkupDocument::default();
@@ -119,14 +120,10 @@ pub(crate) fn extract_epub(
         let mut chapter_style = style.clone();
         chapter_style.extend(inline.iter().map(String::as_str));
         let dir = html::parent_dir(path).to_string();
-        let mut images = |reference: &str| {
-            if !assets.enabled() {
-                return None;
-            }
-            let file = html::resource_path(&dir, reference)?;
-            assets.save(&file, || {
-                doc.get_resource_by_path(&file)
-                    .or_else(|| image_by_name(&mut doc, &file))
+        let mut images = |reference: &str, usage| {
+            assets.resolve(&dir, reference, usage, |file| {
+                doc.get_resource_by_path(file)
+                    .or_else(|| image_by_name(&mut doc, file))
             })
         };
         let mut blocks = html::convert(

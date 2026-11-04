@@ -30,7 +30,7 @@ use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_
 use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
 use markdown_readability::polish_markdown_for_ai_readability;
 
-pub use self::block_rendering::render_structured_payload_markdown;
+pub use self::block_rendering::{listing_indents, render_structured_payload_markdown};
 pub use self::finalize::{
     FinalizeMarkdownOptions, finalize_markdown_output, finalize_markdown_output_with_options,
     repair_plain_text_for_structured_output,

@@ -218,7 +218,12 @@ impl BlockBuilder<'_> {
         let mut last_end: Option<f64> = None;
         for span in line_spans {
             if let Some(end) = last_end {
-                if word_gaps.separates(span.x - end, &text, &span.text) {
+                let raised_label = spans.len() == 1
+                    && line_spans[0].size <= span.size * SCRIPT_MAX_SIZE_RATIO
+                    && line_spans[0].y > span.y
+                    && text.bytes().all(|ch| ch.is_ascii_digit())
+                    && span.text.starts_with(char::is_alphabetic);
+                if raised_label || word_gaps.separates(span.x - end, &text, &span.text) {
                     text.push(' ');
                     if let Some(previous) = spans.last_mut() {
                         previous.text.push(' ');

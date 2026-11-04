@@ -239,6 +239,7 @@ struct StructuredCompileRequest<'a> {
     routing_profile: DocumentRoutingProfileOut,
     page_routing: Vec<PageRoutingProfileOut>,
     plan: &'a DocumentPlan,
+    assembly: &'a PageAssembly<'a>,
     audit: DocumentAudit,
 }
 
@@ -295,8 +296,7 @@ fn write_markup_outputs(
     }
     let document = markup_structure::structured_document_from_blocks(
         source.chapters.into_iter().flatten(),
-        options.profile.as_str(),
-        options.ocr_backend.as_str(),
+        options,
     );
     let audit = document.metadata.audit.as_ref();
     if let Some((path, audit)) = request
@@ -332,11 +332,16 @@ fn write_markup_outputs(
 }
 
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
+    let read_glyphs = || {
+        matches!(request.options.ocr_mode.as_str(), "auto" | "force")
+            && crate::extraction::ocr::OcrOptions::of(&request.options).built_in_reader_will_do()
+    };
     if crate::extraction::epub::file_looks_like_epub(request.input_pdf.as_str()) {
         let source = crate::extraction::epub::extract_epub(
             request.input_pdf.as_str(),
             request.paths.output_md.as_str(),
             request.options.export_images,
+            read_glyphs(),
         )?;
         return write_markup_outputs(source, request);
     }
@@ -346,6 +351,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
             request.input_pdf.as_str(),
             request.paths.output_md.as_str(),
             request.options.export_images,
+            read_glyphs(),
         )?;
         return write_markup_outputs(source, request);
     }
@@ -731,6 +737,9 @@ fn compile_prepared_document_outputs(
         prose_column_demotions += demote_mirrored_diagram_table_blocks(processed.as_mut_slice());
         normalize_structural_table_metadata_in_place(processed.as_mut_slice());
     }
+    for page in &mut processed {
+        footnote_links::separate_cited_notes(page);
+    }
     log_phase_timing("compile.table_cleanup", phase);
     check_lines_in_step(&processed, "table cleanup");
     let phase = Instant::now();
@@ -740,14 +749,13 @@ fn compile_prepared_document_outputs(
         HeadingRules::of(options),
         pdf_outline,
     );
-    let markdown = render_planned_markdown(
+    let assembly = PageAssembly::new(
         &processed,
         &plan,
-        PageAssembly {
-            page_breaks: options.insert_page_breaks,
-            images: prepared.exported_images.as_slice(),
-        },
+        options.insert_page_breaks,
+        &prepared.exported_images,
     );
+    let markdown = render_planned_markdown(&processed, &plan, &assembly);
     log_phase_timing("compile.render_markdown", phase);
     let markdown = finalize_pdf_markdown(&markdown, options, large_document_scale);
     let phase = Instant::now();
@@ -802,6 +810,7 @@ fn compile_prepared_document_outputs(
     let page_routing = classify_page_routing_records(processed.as_slice(), Some(&audit));
     let artifacts = compile_structured_document_records(StructuredCompileRequest {
         pages: processed.as_slice(),
+        assembly: &assembly,
         page_body_sizes: prepared.body_sizes.as_slice(),
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),
@@ -917,6 +926,12 @@ pub fn inspect_layout_path(
     let page_routing = classify_page_routing_records(prepared.transformed.as_slice(), Some(&audit));
     let artifacts = compile_structured_document_records(StructuredCompileRequest {
         pages: prepared.transformed.as_slice(),
+        assembly: &PageAssembly::new(
+            &prepared.transformed,
+            &plan,
+            options.insert_page_breaks,
+            &[],
+        ),
         page_body_sizes: prepared.body_sizes.as_slice(),
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),

@@ -118,7 +118,7 @@ struct Args {
     /// Largest chunk, in characters
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
     chunk_max_chars: usize,
-    /// Largest chunk, in estimated tokens
+    /// Largest chunk in tokens (o200k_base for --ai-rag, estimated otherwise; 0 disables)
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
     chunk_max_tokens: usize,
     /// Keep small neighbouring chunks apart

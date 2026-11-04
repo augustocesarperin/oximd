@@ -1,5 +1,7 @@
 use super::*;
 
+mod rag_budget;
+
 const MIN_PROSE_CHUNK_TOKENS: usize = 100;
 const MIN_CODE_CHUNK_TOKENS: usize = 48;
 const CHUNK_SEPARATOR: &str = "\n\n";
@@ -252,6 +254,7 @@ impl RagReadiness {
 pub(super) fn build_ai_rag_document(
     document: &StructuredDocumentOut,
     chunk_document: &AiChunkDocumentOut,
+    max_tokens: usize,
 ) -> AiRagDocumentOut {
     let warnings: Vec<String> = document
         .metadata
@@ -262,11 +265,7 @@ pub(super) fn build_ai_rag_document(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let chunks: Vec<AiRagChunkOut> = chunk_document
-        .chunks
-        .iter()
-        .map(build_ai_rag_chunk)
-        .collect();
+    let chunks = rag_budget::rag_chunks(&chunk_document.chunks, max_tokens);
     let readiness = rag_readiness(document, &warnings, chunks.len());
     let embed_gate = build_embed_gate(document, chunks.len(), Some(readiness));
 
@@ -275,6 +274,7 @@ pub(super) fn build_ai_rag_document(
         document_type: "ai_rag_chunks".to_string(),
         source: AiRagSourceOut {
             page_count: document.metadata.page_count,
+            tokenizer: Some(rag_budget::ENCODING.to_string()),
             profile: document.metadata.profile.clone(),
             ocr_mode: document.metadata.ocr_mode.clone(),
             ocr_backend: document.metadata.ocr_backend.clone(),
@@ -361,37 +361,6 @@ fn audited_readiness(document: &StructuredDocumentOut) -> Option<f64> {
             audit.confidence
         }
     })
-}
-
-fn build_ai_rag_chunk(chunk: &AiChunkOut) -> AiRagChunkOut {
-    let section_path = compact_section_path(&chunk.heading_path);
-    let context = build_ai_rag_context(chunk.kind, &section_path);
-    let source = if chunk.kind == ChunkKind::Code {
-        &chunk.markdown
-    } else {
-        &chunk.text
-    };
-    let answer_text = clean_ai_rag_text(chunk.kind, &section_path, source);
-    let dense_text = build_ai_rag_dense_text(context.as_deref(), &answer_text);
-
-    AiRagChunkOut {
-        chunk_id: chunk.chunk_id.clone(),
-        kind: chunk.kind,
-        block_ids: chunk.block_ids.clone(),
-        section_path,
-        context,
-        page_start: chunk.page_start,
-        page_end: chunk.page_end,
-        answer_token_estimate: estimate_token_count(&answer_text),
-        dense_token_estimate: estimate_token_count(&dense_text),
-        answer_text,
-        dense_text,
-        heading_source: chunk.heading_source.clone(),
-        region: chunk.region.clone(),
-        bbox: chunk.bbox.clone(),
-        confidence: chunk.confidence,
-        warnings: chunk.warnings.clone(),
-    }
 }
 
 fn continues_run(last: &BlockChunkPiece, next: &BlockChunkPiece) -> bool {
@@ -731,6 +700,13 @@ fn can_fold(first: &AiChunkOut, second: &AiChunkOut, budget: ChunkBudget) -> boo
 }
 
 fn fits_together(first: &AiChunkOut, second: &AiChunkOut, budget: ChunkBudget) -> bool {
+    if budget.rag
+        && (first.kind == ChunkKind::Table
+            || second.kind == ChunkKind::Table
+            || (first.kind == ChunkKind::Code) != (second.kind == ChunkKind::Code))
+    {
+        return false;
+    }
     budget.admits(TextSize::of(&first.text).joined(CHUNK_SEPARATOR, TextSize::of(&second.text)))
 }
 
@@ -867,18 +843,6 @@ fn compact_section_path(path: &[String]) -> Vec<String> {
     compact
 }
 
-fn build_ai_rag_context(kind: ChunkKind, section_path: &[String]) -> Option<String> {
-    let section =
-        (!section_path.is_empty()).then(|| format!("Section: {}", section_path.join(" > ")));
-    let content = (kind != ChunkKind::SectionText).then(|| format!("Content type: {kind}"));
-    let parts: Vec<String> = section.into_iter().chain(content).collect();
-    (!parts.is_empty()).then(|| parts.join(". "))
-}
-
-fn build_ai_rag_dense_text(context: Option<&str>, answer_text: &str) -> String {
-    joined(context.unwrap_or_default(), answer_text.trim())
-}
-
 pub(super) fn block_group_kind(block: &StructuredBlockOut) -> ChunkKind {
     match block.kind {
         BlockKind::List => ChunkKind::List,
@@ -896,7 +860,11 @@ pub(super) fn block_text_for_chunk(block: &StructuredBlockOut) -> String {
     if let Some(table) = block.table.as_ref() {
         return table_text_from_grid(&table.grid);
     }
-    let text = block.text.trim();
+    let text = if block.kind == BlockKind::Code {
+        block.text.trim_matches(['\r', '\n'])
+    } else {
+        block.text.trim()
+    };
     if !text.is_empty() {
         return text.to_string();
     }

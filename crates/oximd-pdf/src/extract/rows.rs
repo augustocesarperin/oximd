@@ -257,7 +257,7 @@ pub(super) fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], s
     let mark_chars: usize = marks.iter().map(|span| visible_chars(span)).sum();
     let gap = size * SCRIPT_MAX_GAP_EM;
     let is_script = |span: &TextSpanOut| span.size <= size * SCRIPT_MAX_SIZE_RATIO;
-    let (mut reach, _) = side_extent(marks);
+    let (mut reach, right) = side_extent(marks);
     while let Some(script) = host
         .iter()
         .find(|span| is_script(span) && span.x < reach && (reach - span_end(span)).abs() <= gap)
@@ -270,7 +270,22 @@ pub(super) fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], s
         .filter(|span| !is_script(span) && distance(span) <= gap)
         .min_by(|a, b| compare_f64_asc(distance(a), distance(b)))
     else {
-        return false;
+        return (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
+            && marks.iter().all(|span| {
+                span.sideways.is_none()
+                    && is_script(span)
+                    && span.text.trim().bytes().all(|ch| ch.is_ascii_digit())
+            })
+            && host
+                .iter()
+                .min_by(|a, b| compare_f64_asc(a.x, b.x))
+                .is_some_and(|word| {
+                    let rise = (marks[0].y - word.y) / size;
+                    !is_script(word)
+                        && (right - word.x).abs() <= gap
+                        && (0.0..=SUPERSCRIPT_MAX_RISE_EM).contains(&rise)
+                        && word.text.trim_start().starts_with(char::is_alphabetic)
+                });
     };
     let rise = (marks[0].y - base.y) / size;
     (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)

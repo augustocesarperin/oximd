@@ -969,7 +969,7 @@ fn export_structured_document_respects_token_budget() {
     assert!(block_ids.contains(&"p1-b2"));
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("chunk text");
-        assert!(ChunkBudget::new(4096, 4).fits(text));
+        assert!(ChunkBudget::new(4096, 4, false).fits(text));
     }
 }
 
@@ -1033,7 +1033,7 @@ fn export_structured_document_splits_single_oversized_block() {
     assert!(chunks.len() >= 2);
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("chunk text");
-        assert!(ChunkBudget::new(18, 4).fits(text));
+        assert!(ChunkBudget::new(18, 4, false).fits(text));
         assert_eq!(chunk["block_ids"][0].as_str(), Some("p1-b1"));
     }
 }
@@ -1522,6 +1522,228 @@ fn an_overlong_sentence_is_split_to_fit_the_budget() {
     for chunk in &chunks {
         assert!(chunk["token_estimate"].as_u64().unwrap() <= 20, "{chunk}");
     }
+}
+
+#[test]
+fn rag_uses_real_token_counts_even_with_no_limit() {
+    let text = "ação e avaliação (x² ≤ 7) — 世界";
+    let chunks = chunks_of(
+        &document_of(vec![paragraph("p1-b1", 1, &["Estimativas"], text)]),
+        &ChunkOptions {
+            rag: true,
+            max_tokens: 0,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0]["answer_token_estimate"], 12);
+    assert_eq!(chunks[0]["dense_token_estimate"], 18);
+}
+
+#[test]
+fn rag_flags_impossible_limits_rather_than_corrupting_a_character() {
+    let chunks = chunks_of(
+        &document_of(vec![paragraph("p1-b1", 1, &[], "🍀")]),
+        &ChunkOptions {
+            rag: true,
+            max_tokens: 1,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0]["answer_text"], "🍀");
+    assert_eq!(chunks[0]["dense_token_estimate"], 2);
+    assert_eq!(chunks[0]["warnings"][0], "token_budget_below_one_character");
+}
+
+#[test]
+fn rag_tables_repeat_the_header_but_not_any_data_row() {
+    let rows: &[&[&str]] = &[
+        &["Field", "Value"],
+        &["A", "一二三四五六七八九"],
+        &["B", "一二三四五六七八九"],
+        &["C", "一二三四五六七八九"],
+    ];
+    let chunks = chunks_of(
+        &document_of(vec![table_at("p1-t1", 1, [10., 20., 50., 80.], rows)]),
+        &ChunkOptions {
+            rag: true,
+            max_tokens: 20,
+            ..Default::default()
+        },
+    );
+    let mut lines = Vec::new();
+    assert!(chunks.len() > 1);
+    for chunk in &chunks {
+        let mut body = chunk["answer_text"].as_str().unwrap().lines();
+        assert_eq!(body.next(), Some("Field | Value"));
+        assert!(chunk["dense_token_estimate"].as_u64().unwrap() <= 20);
+        lines.extend(body);
+    }
+    assert_eq!(
+        lines,
+        rows[1..]
+            .iter()
+            .map(|row| row.join(" | "))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn rag_avoids_a_one_token_tail_when_splitting_a_long_unbroken_word() {
+    let body = "星".repeat(81);
+    let chunks = chunks_of(
+        &document_of(vec![paragraph("p1-b1", 1, &[], &body)]),
+        &ChunkOptions {
+            rag: true,
+            max_tokens: 80,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks.len(), 2);
+    for chunk in chunks {
+        assert!(
+            chunk["answer_token_estimate"].as_u64().unwrap() >= 40,
+            "{chunk}"
+        );
+    }
+}
+
+#[test]
+fn rag_embeds_only_the_nearest_section_once_and_keeps_the_full_path() {
+    let path = &["Title of the entire volume", "Examples", "Repetition"];
+    let document = document_of(vec![
+        heading("p1-b1", path),
+        paragraph("p1-b2", 1, path, "Repeat once."),
+    ]);
+    let chunks = chunks_of(
+        &document,
+        &ChunkOptions {
+            rag: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0]["section_path"], serde_json::json!(path));
+    assert_eq!(
+        chunks[0]["dense_text"],
+        "Section: Repetition\n\nRepeat once."
+    );
+    let standalone = chunks_of(
+        &document_of(vec![heading("p1-b1", path)]),
+        &ChunkOptions {
+            rag: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(standalone[0]["dense_text"], "Repetition");
+}
+
+#[test]
+fn rag_never_flattens_short_code_into_a_paragraph() {
+    let mut code = paragraph("p1-b2", 1, &["Examples"], "if ready:\n    read()");
+    code.kind = BlockKind::Code;
+    let doc = document_of(vec![
+        paragraph("p1-b1", 1, &["Examples"], "An example follows."),
+        code,
+        paragraph("p1-b3", 1, &["Examples"], "This function reads a record."),
+    ]);
+    let chunks = chunks_of(
+        &doc,
+        &ChunkOptions {
+            rag: true,
+            ..Default::default()
+        },
+    );
+    let listing = chunks
+        .iter()
+        .find(|chunk| chunk["kind"] == "code")
+        .expect("code");
+    assert_eq!(listing["answer_text"], "```\nif ready:\n    read()\n```");
+    assert_eq!(listing["block_ids"], serde_json::json!(["p1-b2"]));
+}
+
+#[test]
+fn rag_keeps_distinct_table_headers_with_their_own_rows() {
+    let bbox = [12., 20., 50., 80.];
+    let doc = document_of(vec![
+        table_at("p1-t1", 1, bbox, &[&["Town", "Area"], &["A", "12"]]),
+        table_at("p1-t2", 1, bbox, &[&["River", "Volume"], &["B", "25"]]),
+    ]);
+    let chunks = chunks_of(
+        &doc,
+        &ChunkOptions {
+            rag: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0]["answer_text"], "Town | Area\nA | 12");
+    assert_eq!(chunks[1]["answer_text"], "River | Volume\nB | 25");
+}
+
+#[test]
+fn rag_budget_covers_context_fences_and_indented_source() {
+    let mut code = paragraph("p1-b1", 1, &["Readers", "Examples"], "");
+    code.kind = BlockKind::Code;
+    let source = (0..23)
+        .map(|n| format!("    print(λ_{n}, 'áé世界')"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.text = source.clone();
+    let chunks = chunks_of(
+        &document_of(vec![code]),
+        &ChunkOptions {
+            rag: true,
+            max_tokens: 48,
+            ..Default::default()
+        },
+    );
+    assert!(chunks.len() > 1);
+    let mut recovered = Vec::new();
+    for (i, chunk) in chunks.iter().enumerate() {
+        assert_eq!(chunk["chunk_id"], format!("chunk-{:04}", i + 1));
+        assert_eq!(chunk["block_ids"][0], "p1-b1");
+        assert!(chunk["dense_token_estimate"].as_u64().unwrap() <= 48);
+        let answer = chunk["answer_text"].as_str().unwrap();
+        recovered.push(
+            answer
+                .strip_prefix("```\n")
+                .unwrap()
+                .strip_suffix("\n```")
+                .unwrap(),
+        );
+    }
+    assert_eq!(recovered.join("\n"), source);
+}
+
+#[test]
+fn rag_budget_handles_an_unbroken_multilingual_run_without_losing_characters() {
+    let text = "中文字符🌳ação".repeat(36);
+    let doc = document_of(vec![paragraph(
+        "p1-b1",
+        1,
+        &["A very long section title that still belongs in the path"],
+        &text,
+    )]);
+    let chunks = chunks_of(
+        &doc,
+        &ChunkOptions {
+            max_tokens: 17,
+            rag: true,
+            ..Default::default()
+        },
+    );
+    let mut joined = String::new();
+    for chunk in chunks {
+        assert!(
+            chunk["dense_token_estimate"].as_u64().unwrap() <= 17,
+            "{chunk}"
+        );
+        assert_eq!(chunk["section_path"].as_array().unwrap().len(), 1);
+        joined.push_str(chunk["answer_text"].as_str().unwrap());
+    }
+    assert_eq!(joined, text);
 }
 
 #[test]

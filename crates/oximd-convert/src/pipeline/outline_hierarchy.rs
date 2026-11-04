@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    Bbox, BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
+    BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
 };
 use oximd_pdf::PdfOutlineEntry;
 
@@ -204,10 +204,8 @@ pub(super) fn split_blocks_at_outline_titles(
         }) else {
             continue;
         };
-        let body = page.remove(position);
-        let (title, body) = split_block_lines(body, title_lines);
-        page.insert(position, body);
-        page.insert(position, title);
+        let body = page[position].split_off_lines(title_lines);
+        page.insert(position + 1, body);
         for (index, block) in page.iter_mut().enumerate() {
             block.index = index;
         }
@@ -242,46 +240,6 @@ fn leading_title_lines(block: &StructuredBlockRecord, keys: &[String]) -> Option
         }
     }
     None
-}
-
-fn split_block_lines(
-    mut body: StructuredBlockRecord,
-    at: usize,
-) -> (StructuredBlockRecord, StructuredBlockRecord) {
-    let drain = |items: usize| at.min(items);
-    let raw_lines: Vec<String> = body.raw_lines.drain(..at).collect();
-    let line_sizes = body
-        .line_sizes
-        .drain(..drain(body.line_sizes.len()))
-        .collect();
-    let lines = body.lines.drain(..drain(body.lines.len())).collect();
-    let mut title = StructuredBlockRecord {
-        index: body.index,
-        text: raw_lines.join(
-            "
-",
-        ),
-        raw_lines,
-        line_sizes,
-        lines,
-        bbox: body.bbox,
-        ..Default::default()
-    };
-    body.text = body.raw_lines.join(
-        "
-",
-    );
-    title.bbox = lines_bbox(&title).or(title.bbox);
-    body.bbox = lines_bbox(&body).or(body.bbox);
-    (title, body)
-}
-
-fn lines_bbox(block: &StructuredBlockRecord) -> Option<Bbox> {
-    block
-        .lines
-        .iter()
-        .flat_map(|line| line.spans.iter().filter_map(|span| span.bbox))
-        .reduce(bbox_union)
 }
 
 fn demote(semantics: &mut BlockSemantics) {
@@ -336,13 +294,38 @@ pub(super) fn apply_pdf_outline_heading_levels(
         };
         block_semantics.kind = BlockKind::Heading;
         block_semantics.heading_level = Some(entry.level.clamp(1, 6));
-        block_semantics.heading_text =
-            Some(block.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        block_semantics.heading_text = Some(printed_title(&block.text, &entry.title));
         block_semantics.heading_line_count = block.raw_lines.len().max(1);
         block_semantics.heading_source = Some("outline");
         applied += 1;
     }
     applied
+}
+
+/// Accept missing spaces from a bookmark only if every printed character and
+/// existing word boundary survives, and the bookmark is not letter-spaced.
+fn printed_title(text: &str, bookmark: &str) -> String {
+    let printed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = bookmark.split_whitespace().collect::<Vec<_>>();
+    if words.len() <= printed.split_whitespace().count()
+        || words
+            .windows(2)
+            .any(|pair| pair.iter().all(|word| word.chars().count() == 1))
+    {
+        return printed;
+    }
+    let mut rest = printed.as_str();
+    for word in &words {
+        let Some(after) = rest.trim_start().strip_prefix(word) else {
+            return printed;
+        };
+        rest = after;
+    }
+    if rest.is_empty() {
+        words.join(" ")
+    } else {
+        printed
+    }
 }
 
 fn block_title_keys(block: &StructuredBlockRecord) -> Vec<String> {
@@ -502,6 +485,30 @@ mod tests {
 
     fn paragraph() -> BlockSemantics {
         BlockSemantics::of_kind(BlockKind::Paragraph)
+    }
+
+    #[test]
+    fn a_matching_bookmark_can_restore_missing_word_boundaries_only() {
+        for (printed, bookmark, expected) in [
+            (
+                "1.2 Nameof the File",
+                "1.2 Name of\u{a0}the File",
+                "1.2 Name of the File",
+            ),
+            (
+                "1.2 Name of the File",
+                "1.2 Nameof the File",
+                "1.2 Name of the File",
+            ),
+            ("2.2 Re-entry", "2.2 Re Entry", "2.2 Re-entry"),
+            ("2.3 Use HTTP", "2.3 Use H T T P", "2.3 Use HTTP"),
+        ] {
+            let pages = vec![vec![block(printed)]];
+            let mut kinds = vec![vec![paragraph()]];
+            let n = apply_pdf_outline_heading_levels(&pages, &mut kinds, &[entry(bookmark, 2)]);
+            assert_eq!(n, 1);
+            assert_eq!(kinds[0][0].heading_text.as_deref(), Some(expected));
+        }
     }
 
     #[test]

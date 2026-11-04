@@ -623,7 +623,7 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
     Some(out)
 }
 
-fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
+pub fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
     let mut indents = vec![0; lines.len()];
     let written = lines.iter().filter(|line| !line.text.trim().is_empty());
     let numbered = written

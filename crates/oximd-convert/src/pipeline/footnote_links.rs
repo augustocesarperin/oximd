@@ -20,6 +20,70 @@ pub(super) struct PageNoteLinks {
     notes: HashMap<usize, (String, String)>,
 }
 
+/// A series of small numbered paragraphs can be a list. Split it as notes only
+/// when their labels occur as raised marks in the larger text above.
+pub(super) fn separate_cited_notes(page: &mut StructuredPageRecord) {
+    let mut groups = Vec::new();
+    for (index, block) in page.iter().enumerate() {
+        if block.raw_lines.len() < 2
+            || block.table_grid.is_some()
+            || matches!(
+                block.semantic_role.as_deref(),
+                Some("code" | "math" | "furniture")
+            )
+            || note_number(&block.raw_lines[0]).is_none()
+        {
+            continue;
+        }
+        let Some((_, top, _, _)) = block.bbox else {
+            continue;
+        };
+        let Some(&size) = block.line_sizes.first() else {
+            continue;
+        };
+        let labels: Vec<_> = block
+            .raw_lines
+            .iter()
+            .enumerate()
+            .filter_map(|(at, line)| Some((at, note_number(line)?)))
+            .collect();
+        if labels.len() < 2 {
+            continue;
+        }
+        let cited: HashSet<_> = page[..index]
+            .iter()
+            .flat_map(|other| &other.lines)
+            .flat_map(|line| line.spans.windows(2))
+            .filter(|pair| {
+                pair[0].size > size
+                    && pair[0].bbox.is_some_and(|b| b.3 < top)
+                    && is_raised_mark(&pair[0], &pair[1])
+            })
+            .map(|pair| pair[1].text.trim())
+            .collect();
+        if labels.iter().all(|(_, label)| cited.contains(label)) {
+            groups.push((
+                index,
+                labels.into_iter().map(|(at, _)| at).collect::<Vec<_>>(),
+            ));
+        }
+    }
+    if groups.is_empty() {
+        return;
+    }
+    for (index, starts) in groups.into_iter().rev() {
+        for at in starts.into_iter().skip(1).rev() {
+            let mut tail = page[index].split_off_lines(at);
+            tail.semantic_role = Some("footnote".into());
+            page.insert(index + 1, tail);
+        }
+        page[index].semantic_role = Some("footnote".into());
+    }
+    for (index, block) in page.iter_mut().enumerate() {
+        block.index = index;
+    }
+}
+
 pub(super) fn find_note_links(
     pages: &[StructuredPageRecord],
     kinds: &[Vec<BlockKind>],
@@ -37,7 +101,7 @@ fn link_page(
     kinds: &[BlockKind],
     used_labels: &mut HashMap<String, usize>,
 ) -> PageNoteLinks {
-    let notes: HashMap<String, usize> = page
+    let notes: HashMap<&str, usize> = page
         .iter()
         .zip(kinds)
         .enumerate()
@@ -55,7 +119,7 @@ fn link_page(
         for line in &block.lines {
             for (at, pair) in line.spans.windows(2).enumerate() {
                 let (before, mark) = (&pair[0], &pair[1]);
-                let number = mark.text.as_str();
+                let number = mark.text.trim();
                 let Some(&note) = notes.get(number) else {
                     continue;
                 };
@@ -82,11 +146,12 @@ fn link_page(
     links
 }
 
-fn note_number(text: &str) -> Option<String> {
+fn note_number(text: &str) -> Option<&str> {
     let mut words = text.split_whitespace();
     let (number, word) = (words.next()?, words.next()?);
+    let number = number.strip_suffix('.').unwrap_or(number);
     let numbered = (1..=3).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
-    (numbered && word.starts_with(char::is_alphabetic)).then(|| number.to_string())
+    (numbered && word.starts_with(char::is_alphabetic)).then_some(number)
 }
 
 fn attached_word(before: &StructuredSpanRecord) -> Option<&str> {
@@ -193,9 +258,8 @@ pub(super) fn rewritten_note(lines: &[String], number: &str, label: &str) -> Opt
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let body = text
-        .strip_prefix(number)
-        .filter(|rest| rest.starts_with(' '))?;
+    let rest = text.strip_prefix(number)?;
+    let body = rest.strip_prefix('.').unwrap_or(rest).strip_prefix(' ')?;
     Some(vec![
         format!("[^{label}]: {}", body.trim_start()),
         String::new(),

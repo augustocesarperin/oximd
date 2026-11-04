@@ -1,14 +1,22 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageUse {
+    Asset,
+    Code,
+}
+
 pub(crate) struct Assets {
     pub(super) dir: PathBuf,
     pub(super) dir_name: String,
-    pub(super) enabled: bool,
+    enabled: bool,
+    read_glyphs: bool,
+    glyphs: HashMap<String, Option<String>>,
     pub(super) written: HashMap<String, String>,
 }
 
 impl Assets {
-    pub(crate) fn new(output_md: &str, enabled: bool) -> Self {
+    pub(crate) fn new(output_md: &str, enabled: bool, read_glyphs: bool) -> Self {
         let output = Path::new(output_md);
         let stem = output
             .file_stem()
@@ -23,19 +31,39 @@ impl Assets {
             dir,
             dir_name,
             enabled,
+            read_glyphs,
+            glyphs: HashMap::new(),
             written: HashMap::new(),
         }
     }
 
-    pub(crate) fn enabled(&self) -> bool {
-        self.enabled
+    pub(crate) fn resolve(
+        &mut self,
+        dir: &str,
+        reference: &str,
+        usage: ImageUse,
+        load: impl FnOnce(&str) -> Option<Vec<u8>>,
+    ) -> Option<String> {
+        match usage {
+            ImageUse::Asset if self.enabled => {
+                let key = resource_path(dir, reference)?;
+                self.save(&key, || load(&key))
+            }
+            ImageUse::Code if self.read_glyphs => {
+                let key = resource_path(dir, reference)?;
+                self.glyphs
+                    .entry(key)
+                    .or_insert_with_key(|file| {
+                        let bytes = load(file)?;
+                        crate::extraction::ocr::read_code_glyph(&bytes)
+                    })
+                    .clone()
+            }
+            _ => None,
+        }
     }
 
-    pub(crate) fn save(
-        &mut self,
-        key: &str,
-        load: impl FnOnce() -> Option<Vec<u8>>,
-    ) -> Option<String> {
+    fn save(&mut self, key: &str, load: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
         if let Some(link) = self.written.get(key) {
             return Some(link.clone());
         }

@@ -49,7 +49,7 @@ lines hold the rows of its grid.
 ## 1. Extraction (`oximd-pdf`)
 
 The interpreter runs each page's content stream and decodes glyphs through ToUnicode maps, the
-Adobe Glyph List, the built-in encoding of Type 1 programs, the standard 14 metrics and the tables
+Adobe Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of Type 1 programs, the standard 14 metrics and the tables
 of the Symbol, Wingdings and Webdings fonts. Glyphs become spans, spans become lines by baseline
 and gap, lines become blocks by leading and indentation. Ruled tables are read from the drawn
 rules, tagged PDFs lend their structure, and bookmarks become the outline.

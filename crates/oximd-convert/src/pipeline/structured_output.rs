@@ -21,7 +21,7 @@ use super::block_semantics::{
     is_compact_toc_list_block, looks_like_false_heading_payload, normalize_document_heading_levels,
     normalize_page_semantics_for_document_context, page_document_context,
     promote_repeated_heading_style, promote_standalone_bold_titles, rank_sections_under_the_title,
-    title_a_document_without_headings,
+    title_a_document_without_headings, title_the_first_page,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
 use super::listings::{ListingTurn, listings_over_page_breaks};
@@ -29,9 +29,7 @@ use super::markdown_finalization::{
     compact_non_whitespace, rebuild_structured_line_text_from_spans,
     should_insert_space_between_structured_span_text,
 };
-use super::page_router::{
-    append_force_page_unresolved_reasons, ensure_page_router_audit, page_router_force_unresolved,
-};
+use super::page_router::{append_force_page_unresolved_reasons, page_router_force_unresolved};
 use super::structural_toc::structured_block_is_toc_heading;
 use super::text_frame::TextFrame;
 use super::text_normalization::squeeze_spaces;
@@ -272,6 +270,7 @@ fn settle_document_semantics(
     promote_standalone_bold_titles(pages, all_page_semantics, page_contexts);
     demote_chart_label_headings(pages, all_page_semantics);
     demote_callout_labels(pages, all_page_semantics);
+    title_the_first_page(pages, all_page_semantics);
     title_a_document_without_headings(pages, all_page_semantics);
     normalize_document_heading_levels(all_page_semantics, page_contexts);
     let outline_applied_count =
@@ -624,32 +623,15 @@ pub(super) fn compile_structured_document_records(
         page_body_sizes,
         header,
         footer,
-        profile,
-        ocr_mode,
-        ocr_backend,
-        preview_only,
+        options,
         routing_profile,
         page_routing,
-        headings,
+        plan,
         audit,
-        pdf_outline,
     } = request;
-    let (plan, outline_applied) =
-        structured_plan_from_records_with_flags(pages, page_body_sizes, headings, pdf_outline);
-
-    let page_outputs = structured_page_outputs(pages, page_body_sizes, &plan)?;
-    let furniture_blocks = page_outputs
-        .iter()
-        .flat_map(|page| page.blocks.iter())
-        .filter(|block| {
-            block.region.as_deref() == Some("furniture") || block.kind == BlockKind::Furniture
-        })
-        .count();
-    let mut audit = audit;
-    if let Some(audit) = audit.as_mut() {
-        finish_document_audit(audit, furniture_blocks, outline_applied, ocr_mode);
-    }
-    let page_router = audit.as_ref().and_then(|a| a.page_router.clone());
+    let page_outputs =
+        structured_page_outputs(pages, page_body_sizes, plan, options.insert_page_breaks)?;
+    let page_router = audit.page_router.clone();
 
     Ok(CompiledStructuredArtifacts {
         document: StructuredDocumentOut {
@@ -657,11 +639,11 @@ pub(super) fn compile_structured_document_records(
                 page_count: page_outputs.len(),
                 header: header.map(str::to_string),
                 footer: footer.map(str::to_string),
-                profile: profile.to_string(),
-                ocr_mode: ocr_mode.to_string(),
-                ocr_backend: ocr_backend.to_string(),
-                preview_only,
-                audit,
+                profile: options.profile.clone(),
+                ocr_mode: options.ocr_mode.clone(),
+                ocr_backend: options.ocr_backend.clone(),
+                preview_only: options.preview_only,
+                audit: Some(audit),
                 document_routing: Some(routing_profile),
                 table_of_contents: build_document_outline_from_structured_pages(
                     page_outputs.as_slice(),
@@ -678,6 +660,7 @@ fn structured_page_outputs(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
     plan: &DocumentPlan,
+    page_breaks: bool,
 ) -> Result<Vec<StructuredPageOut>, Error> {
     let mut page_outputs: Vec<StructuredPageOut> = Vec::new();
     for (page_index, page) in pages.iter().enumerate() {
@@ -701,7 +684,7 @@ fn structured_page_outputs(
             blocks,
         });
     }
-    join_structured_continuations(&mut page_outputs);
+    join_structured_continuations(&mut page_outputs, page_breaks);
     for page in &mut page_outputs {
         page.text = page
             .blocks
@@ -713,28 +696,32 @@ fn structured_page_outputs(
     Ok(page_outputs)
 }
 
-fn finish_document_audit(
+pub(super) fn finish_document_audit(
     audit: &mut DocumentAudit,
-    furniture_blocks: usize,
+    plan: &DocumentPlan,
     outline_applied: bool,
     ocr_mode: &str,
 ) {
-    audit.furniture_blocks = furniture_blocks;
-    audit.outline_applied = outline_applied || audit.outline_applied;
-    ensure_page_router_audit(audit);
+    audit.furniture_blocks = plan
+        .iter()
+        .flatten()
+        .filter(|block| block.kind == BlockKind::Furniture)
+        .count();
+    audit.outline_applied = outline_applied;
     let mode = ocr_mode.to_ascii_lowercase();
     if (mode == "off" || mode == "skip") && page_router_force_unresolved(audit, false) {
         append_force_page_unresolved_reasons(audit);
-        audit.readiness_score = compute_readiness_score(audit);
     }
+    super::normalize_document_audit_confidence(audit);
+    audit.readiness_score = compute_readiness_score(audit);
 }
 
-fn join_structured_continuations(pages: &mut [StructuredPageOut]) {
+fn join_structured_continuations(pages: &mut [StructuredPageOut], page_breaks: bool) {
     let mut rendered: Vec<Vec<RenderedBlock>> = pages
         .iter()
         .map(|page| page.blocks.iter().map(reading_block).collect())
         .collect();
-    join_paragraph_continuations(&mut rendered);
+    join_paragraph_continuations(&mut rendered, page_breaks);
     for (page, rendered) in pages.iter_mut().zip(rendered) {
         for (block, rendered) in page.blocks.iter_mut().zip(rendered) {
             if matches!(
@@ -789,16 +776,11 @@ fn append_joined_line(out: &mut String, first: &mut bool, line: &str) {
     out.push_str(line);
 }
 
-pub(super) fn render_document_markdown_records_with_flags(
+pub(super) fn render_planned_markdown(
     pages: &[StructuredPageRecord],
-    page_body_sizes: &[f64],
-    headings: HeadingRules,
-    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+    plan: &DocumentPlan,
     assembly: PageAssembly<'_>,
-) -> (String, bool) {
-    let (plan, outline_applied) =
-        structured_plan_from_records_with_flags(pages, page_body_sizes, headings, pdf_outline);
-
+) -> String {
     let kinds: Vec<Vec<BlockKind>> = (0..pages.len())
         .map(|page_index| {
             plan.get(page_index)
@@ -822,15 +804,12 @@ pub(super) fn render_document_markdown_records_with_flags(
     for (page_blocks, links) in rendered_pages.iter_mut().zip(&note_links) {
         link_page_notes(page_blocks, links);
     }
-    join_paragraph_continuations(&mut rendered_pages);
+    join_paragraph_continuations(&mut rendered_pages, assembly.page_breaks);
     for (page_blocks, page_images) in rendered_pages.iter_mut().zip(assembly.images) {
         place_images(page_blocks, page_images);
     }
 
-    (
-        join_rendered_pages(rendered_pages, assembly.page_breaks),
-        outline_applied,
-    )
+    join_rendered_pages(rendered_pages, assembly.page_breaks)
 }
 
 fn render_page_blocks(
@@ -1196,7 +1175,7 @@ fn is_short_item(marker: &str, body: &str) -> bool {
 
 const OPEN_ITEM_MIN_CHARS: usize = 35;
 
-fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
+fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>], page_breaks: bool) {
     let placed: Vec<Vec<(Bbox, usize)>> = pages
         .iter()
         .map(|blocks| {
@@ -1241,6 +1220,9 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>]) {
         .collect();
     let mut waiting: Vec<(usize, usize)> = Vec::new();
     for (slot, &(page, index)) in positions.iter().enumerate() {
+        if page_breaks && waiting.last().is_some_and(|&(from, _)| from != page) {
+            waiting.clear();
+        }
         let at_page_edge = [slot.wrapping_sub(1), slot + 1]
             .into_iter()
             .any(|neighbour| {
@@ -1418,7 +1400,7 @@ mod tests {
             block(BlockKind::Paragraph, &["stacked blocks of attention.", ""]),
         ]];
 
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
 
         assert_eq!(
             markdown(&pages),
@@ -1480,7 +1462,7 @@ mod tests {
             ),
         ];
 
-        join_structured_continuations(&mut pages);
+        join_structured_continuations(&mut pages, false);
 
         assert_eq!(
             pages[0].blocks[0].text,
@@ -1503,7 +1485,7 @@ mod tests {
                 &["most recent entries in memory.", ""],
             )],
         ];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(
             markdown(&pages),
             [
@@ -1532,7 +1514,7 @@ mod tests {
                 &["most recent entries in memory.", ""],
             )],
         ];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(
             markdown(&pages),
             [
@@ -1564,7 +1546,7 @@ mod tests {
             ],
             vec![sized("it drops the oldest.", 11.0)],
         ];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(
             markdown(&pages),
             [
@@ -1583,7 +1565,7 @@ mod tests {
             vec![title, sized("The cache keeps the", 11.0), sized("27", 18.0)],
             vec![sized("most recent entries in memory.", 11.0)],
         ];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(
             markdown(&pages)[1],
             "The cache keeps the most recent entries in memory."
@@ -1596,7 +1578,7 @@ mod tests {
             sized("which would look like the smaller number", 11.0),
             sized("ten", 7.0),
         ]];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(
             markdown(&pages),
             ["which would look like the smaller number ten"]
@@ -1611,7 +1593,7 @@ mod tests {
             sized("that asks for one of them finds", 12.1),
             sized("it there without a second call.", 9.4),
         ]];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(markdown(&pages).len(), 1);
     }
 
@@ -1676,7 +1658,7 @@ mod tests {
             ),
         ]];
 
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
 
         let text = markdown(&pages);
         assert!(text[0].ends_with("careful testing and review before anyone writes code."));
@@ -1708,7 +1690,7 @@ mod tests {
             ),
         ]];
 
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
 
         assert_eq!(
             markdown(&pages),
@@ -1745,7 +1727,7 @@ mod tests {
             ),
         ]];
 
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
 
         assert_eq!(
             markdown(&pages),
@@ -1777,7 +1759,7 @@ mod tests {
             ],
         )];
 
-        join_structured_continuations(&mut pages);
+        join_structured_continuations(&mut pages, false);
 
         assert_eq!(
             pages[0].blocks[0].text,
@@ -1798,7 +1780,7 @@ mod tests {
                     &["server, the row is checked twice.", ""],
                 )],
             ];
-            join_paragraph_continuations(&mut pages);
+            join_paragraph_continuations(&mut pages, false);
             assert_eq!(
                 markdown(&pages),
                 [format!("{item} server, the row is checked twice.")]
@@ -1819,7 +1801,7 @@ mod tests {
                 vec![block(BlockKind::Paragraph, &[item, ""])],
                 vec![block(BlockKind::Paragraph, &[next, ""])],
             ];
-            join_paragraph_continuations(&mut pages);
+            join_paragraph_continuations(&mut pages, false);
             assert_eq!(markdown(&pages), [item, next]);
         }
     }
@@ -1834,7 +1816,7 @@ mod tests {
             block(BlockKind::Code, &["```", "run(server)", "```", ""]),
             block(BlockKind::Paragraph, &["then it stops.", ""]),
         ]];
-        join_paragraph_continuations(&mut pages);
+        join_paragraph_continuations(&mut pages, false);
         assert_eq!(
             markdown(&pages),
             [

@@ -42,11 +42,10 @@ pub(in crate::pipeline) fn is_index_page(page: &[StructuredBlockRecord]) -> bool
 }
 
 pub(in crate::pipeline) fn assemble_document_page_fragments(
-    pages: &[StructuredPageRecord],
+    pages: StructuredDocumentRecord,
 ) -> StructuredDocumentRecord {
     pages
-        .par_iter()
-        .cloned()
+        .into_par_iter()
         .map(assemble_adjacent_page_fragments)
         .collect()
 }
@@ -61,22 +60,19 @@ pub(in crate::pipeline) fn assemble_adjacent_page_fragments(
     let index_page = is_index_page(&page);
 
     let mut merged = Vec::with_capacity(page.len());
-    let mut index = 0usize;
-
-    while index < page.len() {
-        let mut current = page[index].clone();
-        while index + 1 < page.len() {
+    let mut blocks = page.into_iter().peekable();
+    while let Some(mut current) = blocks.next() {
+        while let Some(next) = blocks.peek() {
             if index_page && (closes_an_index_entry(&current) || heads_an_index_group(&current)) {
                 break;
             }
-            let Some(kind) = classify_adjacent_fragment_merge(&current, &page[index + 1]) else {
+            let Some(kind) = classify_adjacent_fragment_merge(&current, next) else {
                 break;
             };
-            current = merge_adjacent_plain_blocks(&current, &page[index + 1], kind);
-            index += 1;
+            current = merge_adjacent_plain_blocks(&current, next, kind);
+            blocks.next();
         }
         merged.push(current);
-        index += 1;
     }
 
     reindex_page_blocks(merged)

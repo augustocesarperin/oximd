@@ -151,7 +151,12 @@ fn table_line<'a>(cells: impl Iterator<Item = &'a str>) -> String {
     for cell in cells {
         line.push(' ');
         if !cell.is_empty() {
-            line.push_str(cell);
+            for ch in cell.chars() {
+                if ch == '|' {
+                    line.push('\\');
+                }
+                line.push(ch);
+            }
             line.push(' ');
         }
         line.push('|');

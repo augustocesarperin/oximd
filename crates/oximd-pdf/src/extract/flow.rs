@@ -181,6 +181,15 @@ pub(super) fn push_flow(
             index = run.end;
             continue;
         }
+        let end = runs.peek().map_or(lines.len(), |run| run.start);
+        if !builder.index_entries {
+            if let Some(count) =
+                numbered_listings::push_listing(builder, &lines[index..end], &staggered[index..end])
+            {
+                index += count;
+                continue;
+            }
+        }
         let (y, line_spans) = &lines[index];
         match staggered[index] {
             Some(side_y) => {

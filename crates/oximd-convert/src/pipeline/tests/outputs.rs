@@ -1,6 +1,284 @@
 use super::*;
 
 #[test]
+fn markup_can_show_quality_warnings_without_writing_sidecars() {
+    let dir = create_temp_dir("tp_markup_quality").unwrap();
+    let input = dir.join("empty.html");
+    let output = dir.join("empty.md");
+    fs::write(&input, "<p>Not loaded.</p>").unwrap();
+    let md = crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
+        Options {
+            quality_notice: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(md, fs::read_to_string(&output).unwrap());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(md.starts_with("> [!WARNING]\n"), "{md}");
+    assert!(md.ends_with("Not loaded."), "{md}");
+}
+
+#[test]
+fn markup_cleans_prose_without_rewriting_examples_or_link_targets() {
+    let dir = create_temp_dir("tp_prose").unwrap();
+    let input = dir.join("page.html");
+    let output = dir.join("page.md");
+    fs::write(
+        &input,
+        r#"<p>Use __init__ and <code>arg\_name</code> with ze&#8203;ro&#65279;.</p>
+        <p>Colors: ❍ Red ❍ Green</p>
+        <p><a href="https://example.org/_abc">Read</a></p>
+        <p>Click here to view code image</p>
+        <p><code>Click here to view code image</code></p>
+        <pre><code class="language-c"># include &lt;stdint.h&gt;</code></pre>
+        <pre>Click here to view code image
+❍ example
+;tracemov eax, 8</pre>"#,
+    )
+    .unwrap();
+    let md = crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
+        Options {
+            export_json: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.with_extension("structured.json")).unwrap())
+            .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    for result in [md.as_str(), doc["pages"][0]["text"].as_str().unwrap()] {
+        assert!(
+            result.contains("Use `__init__` and `arg\\_name` with zero."),
+            "{result}"
+        );
+        assert!(result.contains("- Red\n- Green"), "{result}");
+        assert!(
+            result.contains("[Read](https://example.org/_abc)"),
+            "{result}"
+        );
+        assert_eq!(
+            result.matches("Click here to view code image").count(),
+            2,
+            "{result}"
+        );
+        assert!(result.contains("#include <stdint.h>"), "{result}");
+        assert!(result.contains("❍ example\n;tracemov eax, 8"), "{result}");
+    }
+}
+
+#[test]
+fn markup_exports_keep_the_structure_of_the_source_not_the_syntax_of_its_examples() {
+    let dir = create_temp_dir("tp_markup").unwrap();
+    let input = dir.join("article.html");
+    let output = dir.join("article.md");
+    fs::write(
+        &input,
+        r##"<h1>Examples</h1><p>Compute <code>x ** 2</code>:</p>
+        <ul><li>First</li><li>Second</li></ul>
+        <table><tr><th>Key</th><th>Value</th></tr>
+        <tr><td>A|B</td><td>3</td></tr><tr><td>-</td><td>-</td></tr></table>
+        <pre>```js
+alert(1);
+```
+# Not a title</pre>
+        <h2>Next section</h2><p>More text.</p>
+        <aside role="doc-footnote" id="a">One.</aside><aside role="doc-footnote" id="b">Two.</aside>"##,
+    )
+    .unwrap();
+    let md = crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
+        Options {
+            export_json: true,
+            export_chunks: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let read = |suffix: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(output.with_extension(suffix)).unwrap()).unwrap()
+    };
+    let document = read("structured.json");
+    let chunks = read("chunks.json");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(md.contains("| A\\|B | 3 |"), "{md}");
+    let blocks = document["pages"][0]["blocks"].as_array().unwrap();
+    let kinds: Vec<_> = blocks
+        .iter()
+        .map(|block| block["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "heading",
+            "paragraph",
+            "list",
+            "table",
+            "code",
+            "heading",
+            "paragraph",
+            "footnote",
+            "footnote"
+        ]
+    );
+    assert_eq!(blocks[1]["text"], "Compute `x ** 2`:");
+    assert_eq!(
+        blocks[3]["table"]["grid"],
+        serde_json::json!([["Key", "Value"], ["A|B", "3"], ["-", "-"]])
+    );
+    assert_eq!(blocks[4]["text"], "```js\nalert(1);\n```\n# Not a title");
+    assert_eq!(
+        blocks[6]["section_path"],
+        serde_json::json!(["Examples", "Next section"])
+    );
+    assert!(chunks["chunks"].as_array().unwrap().iter().any(|chunk| {
+        chunk["text"].as_str().unwrap().contains("More text.")
+            && chunk["heading_path"] == blocks[6]["section_path"]
+    }));
+}
+
+#[test]
+fn page_breaks_keep_each_half_of_a_sentence_on_its_own_page() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let pdf = pdf_of_pages(&[
+        vec![
+            text(Font::HelveticaBold, 22.0, 65.0, 70.0, "Book"),
+            text(
+                Font::Helvetica,
+                12.0,
+                65.0,
+                140.0,
+                "The total energy of our sample depends on the",
+            ),
+        ],
+        vec![
+            text(
+                Font::Helvetica,
+                12.0,
+                65.0,
+                140.0,
+                "material used and the temperature of the chamber.",
+            ),
+            text(
+                Font::Helvetica,
+                12.0,
+                65.0,
+                200.0,
+                "Let us see the implications of that.",
+            ),
+        ],
+    ]);
+    let md = markdown_of_pdf(
+        &pdf,
+        Options {
+            insert_page_breaks: true,
+            ..Options::default()
+        },
+    );
+    let (first, second) = md.split_once("---").unwrap();
+    assert!(first.trim_end().ends_with("depends on the"), "{md}");
+    assert!(second.trim_start().starts_with("material used"), "{md}");
+    let joined = markdown_of_pdf(&pdf, Options::default());
+    assert!(joined.contains("depends on the material used"), "{joined}");
+}
+
+#[test]
+fn coverage_measures_the_markdown_that_is_actually_saved() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let dir = create_temp_dir("tp_coverage").unwrap();
+    let input = dir.join("example.pdf");
+    let output = dir.join("example.md");
+    let words = [
+        "Guide",
+        "Click here to view code image",
+        "The next example returns the full result.",
+    ];
+    let pdf = pdf_of_pages(&[vec![
+        text(Font::HelveticaBold, 22.0, 70.0, 70.0, words[0]),
+        text(Font::Helvetica, 12.0, 70.0, 130.0, words[1]),
+        text(Font::Helvetica, 12.0, 70.0, 200.0, words[2]),
+    ]]);
+    fs::write(&input, pdf).unwrap();
+    let md = crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
+        Options {
+            export_audit: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let audit: DocumentAudit =
+        serde_json::from_slice(&fs::read(output.with_extension("audit.json")).unwrap()).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let expected =
+        text_coverage::measure_text_coverage(&[words.map(str::to_string).to_vec()], &[], &md);
+    assert_eq!(audit.text_coverage, expected);
+}
+
+#[test]
+fn the_embed_gate_uses_the_final_audited_confidence() {
+    let records = extract_native_document_bundle_from_pdf_path(
+        &fixture_path("table-numeric-misaligned.pdf"),
+        None,
+        false,
+    )
+    .unwrap();
+    let outputs = compile_extracted_document_outputs_for_request(
+        records,
+        &Options {
+            export_chunks: true,
+            ..Options::default()
+        },
+        true,
+    )
+    .unwrap();
+    let audit = outputs.audit.unwrap();
+    let chunks: serde_json::Value = serde_json::from_str(&outputs.chunks_text.unwrap()).unwrap();
+    assert_eq!(
+        audit.readiness_score,
+        oximd_core::compute_readiness_score(&audit)
+    );
+    assert_eq!(
+        chunks["embed_gate"]["readiness_score"],
+        audit.readiness_score
+    );
+    assert_eq!(chunks["embed_gate"]["ready_to_embed"], false);
+}
+
+#[test]
+fn a_single_requested_export_does_not_build_the_other() {
+    for json in [true, false] {
+        let records =
+            extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None, false)
+                .unwrap();
+        let outputs = compile_extracted_document_outputs_for_request(
+            records,
+            &Options {
+                export_json: json,
+                export_chunks: !json,
+                ..Options::default()
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(outputs.json_text.is_some(), json);
+        assert_eq!(outputs.chunks_text.is_some(), !json);
+    }
+}
+
+#[test]
 fn strict_quality_blocks_untrustworthy_markdown() {
     let audit = DocumentAudit {
         confidence: 0.52,

@@ -27,21 +27,22 @@ fn render_document_markdown_records(
     insert_page_breaks: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
 ) -> String {
-    render_document_markdown_records_with_flags(
+    let plan = structured_plan_from_records(
         pages,
         page_body_sizes,
-        HeadingRules {
-            max_levels: max_heading_levels,
-            size_ratio: heading_size_ratio,
-            caps_to_headings,
-        },
+        max_heading_levels,
+        heading_size_ratio,
+        caps_to_headings,
         pdf_outline,
+    );
+    render_planned_markdown(
+        pages,
+        &plan,
         PageAssembly {
             page_breaks: insert_page_breaks,
             images: &[],
         },
     )
-    .0
 }
 
 fn build_document_audit_records(

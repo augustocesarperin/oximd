@@ -154,6 +154,9 @@ pub struct CodeLineSignals {
 
 pub fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
     let stripped = line.trim();
+    if super::is_email_line(stripped) {
+        return CodeLineSignals::default();
+    }
     let marks = CodeMarks::of(stripped);
     let structural = marks.structural();
     let prose = CodeLineSignals {

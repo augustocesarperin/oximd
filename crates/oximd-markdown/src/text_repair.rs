@@ -787,17 +787,21 @@ fn nested_emphasis(parts: &[StyledText]) -> String {
 }
 
 pub(crate) fn is_plain_line_record(line: &StructuredLineRecord) -> bool {
-    if line.math_kind.is_some() || line.math_tex.is_some() || line.spans.len() != 1 {
+    if line.math_kind.is_some() || line.math_tex.is_some() {
         return false;
     }
-    let span = &line.spans[0];
-    !span.bold && !span.italic && line.text.trim() == span.text.trim()
+    match line.spans.as_slice() {
+        [] => line.text.trim().bytes().all(|ch| ch.is_ascii_digit()),
+        [span] => !span.bold && !span.italic && line.text.trim() == span.text.trim(),
+        _ => false,
+    }
 }
 
 pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -> String {
     let trimmed = text.trim();
     let stray_quote = STRAY_QUOTE_RE.is_match(trimmed) && !trimmed.starts_with("```");
-    if trimmed.is_empty() || is_footer_noise(trimmed) || stray_quote {
+    let footer = is_footer_noise(trimmed) && !trimmed.bytes().all(|ch| ch.is_ascii_digit());
+    if trimmed.is_empty() || footer || stray_quote {
         return String::new();
     }
     let para = if kind == BlockKind::List {

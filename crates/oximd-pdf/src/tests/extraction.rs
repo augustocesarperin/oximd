@@ -999,6 +999,24 @@ fn a_bold_run_in_title_that_wraps_stays_in_its_paragraph() {
 }
 
 #[test]
+fn a_word_broken_at_a_hyphen_keeps_its_two_lines_in_one_paragraph() {
+    let pages = extract_stream(
+        b"BT /F2 12 Tf 40 700 Td (The authors set the claim of their study in) Tj ET \
+          BT /F2 12 Tf 40 686 Td (bold type to give it a little more empha-) Tj ET \
+          BT /F2 12 Tf 40 672 Td (sis.) Tj /F1 12 Tf ( Then the plain text goes on as before.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "The authors set the claim of their study in\n\
+             bold type to give it a little more empha-\n\
+             sis. Then the plain text goes on as before."
+        ]
+    );
+}
+
+#[test]
 fn a_bold_label_above_a_lettered_list_item_stays_apart() {
     let pages = extract_stream(
         b"BT /F2 12 Tf 40 700 Td (Trash) Tj ET \
@@ -1661,6 +1679,30 @@ fn a_sidebar_set_a_little_lower_keeps_its_own_lines() {
 }
 
 #[test]
+fn aligned_single_spaces_in_a_fixed_pitch_listing_are_not_a_gutter() {
+    let page = |offset: usize| {
+        let stream = format!(
+            "BT /F1 6 Tf 28 710 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj ET \
+             BT /F3 10 Tf \
+             40 710 Td (Read all three inputs) Tj {offset} 0 Td (in the same order.) Tj \
+             -{offset} -12 Td (Keep all three values) Tj {offset} 0 Td (in the same array.) Tj \
+             -{offset} -12 Td (Send all three values) Tj {offset} 0 Td (to the next stage.) Tj ET"
+        );
+        text_of(extract_stream(stream.as_bytes()))
+    };
+    let together = page(132);
+    assert!(
+        together.contains("Read all three inputs in the same order."),
+        "{together}"
+    );
+    let apart = page(162);
+    assert!(
+        apart.find("Send all").unwrap() < apart.find("in the same order.").unwrap(),
+        "{apart}"
+    );
+}
+
+#[test]
 fn a_narrow_gutter_still_separates_columns() {
     let pages = extract_stream(
         b"BT /F1 10 Tf \
@@ -2231,6 +2273,18 @@ fn whole_words_set_close_by_justification_keep_their_spaces() {
           [(The)-170 (discipline)-170 (of)-170 (data)-170 (abstraction)] TJ ET",
     );
     assert_eq!(text_of(pages), "The discipline of data abstraction");
+}
+
+#[test]
+fn kerned_citations_keep_the_narrow_spaces_between_names_and_years() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td \
+          [(2001;)-195(Taylor)40(,)-195(V)25(ale,)-195(and)-196(Morris)-195(2007.)-195(We)-195(now)-196(see)] TJ ET",
+    );
+    assert_eq!(
+        text_of(pages),
+        "2001; Taylor, Vale, and Morris 2007. We now see"
+    );
 }
 
 #[test]
@@ -3252,6 +3306,47 @@ fn a_table_with_a_wrapped_header_is_not_mistaken_for_columns() {
     );
     let text = text_of(pages);
     assert!(text.contains("2013 6% 8%"), "{text}");
+}
+
+#[test]
+fn a_numbered_listing_uses_the_gutter_to_recover_logical_lines() {
+    let pages = extract_stream(
+        b"BT /F1 6 Tf 43 700 Td (9) Tj -3 -24 Td (10) Tj 0 -12 Td (11) Tj 0 -12 Td (12) Tj ET \
+          BT /F3 10 Tf 60 700 Td (def sum_values\\(first,) Tj \
+          0 -12 Td /F1 6 Tf /Span << /ActualText <FEFF21AA> >> BDC (x) Tj EMC \
+          /F3 10 Tf 12 0 Td (second\\):) Tj \
+          12 -12 Td (return first + second) Tj \
+          -24 -24 Td (print\\(sum_values\\(2, 3\\)\\)) Tj ET \
+          BT /F1 10 Tf 40 626 Td (The output is five.) Tj ET",
+    );
+    let page = &pages[0];
+    assert_eq!(
+        page[0].raw_lines,
+        [
+            "def sum_values(first, second):",
+            "return first + second",
+            "",
+            "print(sum_values(2, 3))",
+        ]
+    );
+    assert_eq!(page[0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(page[0].lines[1].spans[0].bbox.unwrap().0, 84.0);
+    assert_eq!(page[1].text, "The output is five.");
+}
+
+#[test]
+fn ordinary_numbers_beside_fixed_pitch_values_are_not_line_numbers() {
+    for numbers in [
+        "(1) Tj 0 -12 Td (5) Tj 0 -12 Td (6) Tj",
+        "(1) Tj 0 -12 Td (2) Tj",
+    ] {
+        let stream = format!(
+            "BT /F1 6 Tf 40 700 Td {numbers} ET \
+             BT /F3 10 Tf 60 700 Td (first) Tj 0 -12 Td (second) Tj 0 -12 Td (third) Tj ET"
+        );
+        let text = text_of(extract_stream(stream.as_bytes()));
+        assert!(text.contains("1 first"), "{text}");
+    }
 }
 
 #[test]

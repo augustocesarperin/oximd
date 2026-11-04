@@ -199,6 +199,11 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
         return BlockSemantics::default();
     }
     if is_furniture_like(text) {
+        let body_value = text.trim().bytes().all(|c| c.is_ascii_digit())
+            && avg_line_size >= page_body_size * oximd_core::SCRIPT_MAX_SIZE_RATIO;
+        if body_value {
+            return BlockSemantics::default();
+        }
         return BlockSemantics::of_kind(BlockKind::Furniture);
     }
     let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
@@ -700,6 +705,105 @@ mod tests {
         assert_eq!(semantics[0][4].kind, BlockKind::Paragraph);
     }
 
+    fn styled(lines: &[&str], bold: bool, size: f64) -> StructuredBlockRecord {
+        let mut styled = block(&[lines.join(" ").as_str()], bold, 2.0);
+        styled.text = lines.join("\n");
+        styled.raw_lines = lines.iter().map(|line| line.to_string()).collect();
+        styled.line_sizes = vec![size; lines.len()];
+        for span in &mut styled.lines[0].spans {
+            span.size = size;
+        }
+        styled
+    }
+
+    #[test]
+    fn a_bold_line_over_the_byline_and_the_text_titles_the_paper() {
+        let text = [BODY; 4].join(" ");
+        let pages = vec![vec![
+            styled(&["SHARED ROUTES AND", "THEIR COSTS"], true, 10.0),
+            styled(&["JANE ROE AND JOHN DOE"], false, 8.0),
+            styled(&[text.as_str()], false, 10.0),
+        ]];
+        let byline = BlockSemantics {
+            kind: BlockKind::Heading,
+            heading_level: Some(1),
+            heading_text: Some("JANE ROE AND JOHN DOE".to_string()),
+            heading_line_count: 1,
+            heading_source: Some("style"),
+        };
+        let mut semantics = vec![vec![paragraph(), byline, paragraph()]];
+
+        title_the_first_page(&pages, &mut semantics);
+
+        assert_eq!(semantics[0][0].kind, BlockKind::Heading);
+        assert_eq!(semantics[0][0].heading_level, Some(1));
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("SHARED ROUTES AND THEIR COSTS")
+        );
+        assert_eq!(semantics[0][1].kind, BlockKind::Paragraph);
+        assert_eq!(semantics[0][2].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn a_title_the_page_broke_over_two_blocks_reads_whole() {
+        let text = [BODY; 4].join(" ");
+        let mut stamp = styled(&["arXiv:0000.0000v1 [gr-qc] 1 Jan 2000"], false, 20.0);
+        stamp.semantic_role = Some("furniture".to_string());
+        let pages = vec![vec![
+            styled(&["Testing Gravity in the Strong Field with"], true, 14.0),
+            stamp,
+            styled(&["Observations of Black Holes"], true, 14.0),
+            styled(&["Jane Roe"], false, 10.0),
+            styled(&[text.as_str()], false, 10.0),
+        ]];
+        let mut semantics = vec![vec![paragraph(); 5]];
+
+        title_the_first_page(&pages, &mut semantics);
+
+        assert_eq!(
+            semantics[0][0].heading_text.as_deref(),
+            Some("Testing Gravity in the Strong Field with Observations of Black Holes")
+        );
+        assert_eq!(semantics[0][1].kind, BlockKind::Paragraph);
+        assert_eq!(semantics[0][2].kind, BlockKind::Furniture);
+        assert_eq!(semantics[0][3].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn a_title_over_an_abstract_set_line_by_line_is_found() {
+        let mut blocks = vec![
+            styled(&["Shared Routes and Their Costs"], true, 14.0),
+            styled(&["Jane Roe"], false, 10.0),
+            styled(&["Abstract"], false, 12.0),
+        ];
+        blocks.extend((0..4).map(|_| styled(&[BODY], false, 10.0)));
+        let pages = vec![blocks];
+        let mut semantics = vec![vec![paragraph(); 7]];
+
+        title_the_first_page(&pages, &mut semantics);
+
+        assert_eq!(semantics[0][0].kind, BlockKind::Heading);
+        assert_eq!(semantics[0][2].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn a_page_without_running_text_takes_no_title_from_its_head() {
+        let pages = vec![vec![
+            styled(&["Annual Figures"], true, 14.0),
+            styled(&[BODY], false, 10.0),
+        ]];
+        let mut semantics = vec![vec![paragraph(); 2]];
+
+        title_the_first_page(&pages, &mut semantics);
+
+        assert!(
+            semantics[0]
+                .iter()
+                .all(|semantics| semantics.kind == BlockKind::Paragraph)
+        );
+    }
+
     #[test]
     fn a_document_without_headings_gets_its_title_line_as_one() {
         let pages = vec![vec![
@@ -871,7 +975,7 @@ mod tests {
     #[test]
     fn a_listing_with_blank_lines_stays_one_block() {
         let block = listing(&["void reset(int *n)", "{", "", "    *n = 0;", "}"]);
-        let split = split_mixed_code_prose_block(&block, true);
+        let split = split_mixed_code_prose_block(block.clone(), true);
         assert_eq!(split.len(), 1);
         assert_eq!(split[0].raw_lines, block.raw_lines);
     }
@@ -930,7 +1034,7 @@ mod tests {
                 (" rather than an owned one.", false),
             ],
         ]);
-        assert_eq!(split_mixed_code_prose_block(&block, true).len(), 1);
+        assert_eq!(split_mixed_code_prose_block(block, true).len(), 1);
     }
 
     #[test]
@@ -944,7 +1048,7 @@ mod tests {
             ],
             &[("}", true)],
         ]);
-        let split = split_mixed_code_prose_block(&block, true);
+        let split = split_mixed_code_prose_block(block, true);
         assert_eq!(split.len(), 2, "{split:?}");
         assert!(
             split[1]
@@ -976,7 +1080,7 @@ mod tests {
                 false,
             )],
         ]);
-        let split = split_mixed_code_prose_block(&block, true);
+        let split = split_mixed_code_prose_block(block, true);
         assert!(
             split[0]
                 .raw_lines
@@ -997,7 +1101,7 @@ mod tests {
                 false,
             )],
         ]);
-        assert_eq!(split_mixed_code_prose_block(&block, false).len(), 1);
+        assert_eq!(split_mixed_code_prose_block(block, false).len(), 1);
     }
 
     #[test]
@@ -1011,7 +1115,7 @@ mod tests {
                 false,
             )],
         ]);
-        let split = split_mixed_code_prose_block(&block, false);
+        let split = split_mixed_code_prose_block(block, false);
         assert_eq!(split.len(), 2, "{split:?}");
         assert_eq!(split[0].raw_lines, ["int main(void) {", "return 0;", "}"]);
     }
@@ -1019,7 +1123,7 @@ mod tests {
     #[test]
     fn a_plain_word_line_in_the_listing_font_stays_with_the_listing() {
         let block = listing(&["static void", "reset(int *n)", "{", "    *n = 0;", "}"]);
-        assert_eq!(split_mixed_code_prose_block(&block, false).len(), 1);
+        assert_eq!(split_mixed_code_prose_block(block, false).len(), 1);
     }
 
     #[test]

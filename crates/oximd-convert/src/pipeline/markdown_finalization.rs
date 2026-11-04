@@ -73,20 +73,103 @@ pub(super) fn apply_format_independent_cleanups(markdown: &str) -> String {
     tighten_spaced_includes_in_code(out.as_str())
 }
 
+pub(super) fn clean_markup_prose(blocks: &mut Vec<oximd_markdown::Block>) {
+    use oximd_markdown::Block;
+    blocks.retain_mut(|block| match block {
+        Block::Paragraph(text) | Block::Term(text) | Block::Heading { text, .. } => {
+            clean_markup_inline(text);
+            !text.trim().is_empty()
+        }
+        Block::Quote(inner) | Block::Detail(inner) => {
+            clean_markup_prose(inner);
+            !inner.is_empty()
+        }
+        Block::List { items, .. } => {
+            items.retain_mut(|item| {
+                clean_markup_prose(item);
+                !item.is_empty()
+            });
+            !items.is_empty()
+        }
+        Block::Table(rows) => {
+            rows.iter_mut().flatten().for_each(clean_markup_inline);
+            true
+        }
+        Block::Note { text, .. } => {
+            clean_markup_inline(text);
+            true
+        }
+        Block::Code { language, text, .. } => {
+            if matches!(
+                language.as_deref(),
+                None | Some("c" | "cpp" | "c++" | "objc")
+            ) && text.contains("# include <")
+            {
+                *text = text
+                    .lines()
+                    .map(tighten_include)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            true
+        }
+        Block::Rule => true,
+    });
+}
+
+fn clean_markup_inline(text: &mut String) {
+    if text.contains("Click here to view code") && !text.contains('`') {
+        *text = strip_click_here_code_links(text);
+    }
+    if !text.contains("\\_") && !text.contains("\\*") {
+        return;
+    }
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`+").unwrap());
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut fence = 0;
+    for ticks in TICKS.find_iter(text) {
+        if fence == 0 {
+            if text[..ticks.start()].ends_with('\\') {
+                continue;
+            }
+            out.push_str(&render_escaped_identifiers_as_inline_code(
+                &text[start..ticks.start()],
+            ));
+            start = ticks.start();
+            fence = ticks.len();
+        } else if ticks.len() == fence {
+            out.push_str(&text[start..ticks.end()]);
+            start = ticks.end();
+            fence = 0;
+        }
+    }
+    if fence == 0 {
+        out.push_str(&render_escaped_identifiers_as_inline_code(&text[start..]));
+    } else {
+        out.push_str(&text[start..]);
+    }
+    *text = out;
+}
+
 pub(super) fn strip_click_here_code_links(markdown: &str) -> String {
     if !markdown.contains("Click here to view code") {
         return markdown.to_string();
     }
     let mut out = String::with_capacity(markdown.len());
+    let mut fences = CodeFences::default();
     for line in markdown.split_inclusive('\n') {
         let (content, newline) = split_line_ending(line);
-        if !CLICK_HERE_CODE_LINK_RE.is_match(content) {
+        if fences.classify(content).is_code() || !CLICK_HERE_CODE_LINK_RE.is_match(content) {
             out.push_str(line);
             continue;
         }
         let cleaned = CLICK_HERE_CODE_LINK_RE.replace_all(content, " ");
         let cleaned = cleaned.trim();
-        if cleaned.is_empty() {
+        if cleaned
+            .chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '*' | '#' | '_' | '-'))
+        {
             continue;
         }
         out.push_str(cleaned);
@@ -220,13 +303,20 @@ fn names_a_pointer(ident: &str, rest: &str) -> bool {
             .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '(')
 }
 
+fn tighten_include(line: &str) -> String {
+    if line.trim_start().starts_with("# include <") {
+        line.replacen("# include <", "#include <", 1)
+    } else {
+        line.to_string()
+    }
+}
+
 pub(super) fn tighten_spaced_includes_in_code(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut fences = CodeFences::default();
     for line in markdown.split_inclusive('\n') {
-        if fences.classify(line) == FenceLine::Code && line.trim_start().starts_with("# include <")
-        {
-            out.push_str(&line.replacen("# include <", "#include <", 1));
+        if fences.classify(line) == FenceLine::Code && line.contains("# include <") {
+            out.push_str(&tighten_include(line));
         } else {
             out.push_str(line);
         }
@@ -604,6 +694,13 @@ mod format_independent_cleanup_tests {
         );
         assert!(out.contains("Intro text."), "prose kept: {out}");
         assert!(out.contains("let x = 1;"), "code kept: {out}");
+    }
+
+    #[test]
+    fn code_examples_may_contain_the_publishers_link_text() {
+        let code = "````md\n```\nClick here to view code image\n```\n````\n";
+        let md = format!("**Click here to view code image**\n{code}");
+        assert_eq!(clean(&md), code);
     }
 
     #[test]

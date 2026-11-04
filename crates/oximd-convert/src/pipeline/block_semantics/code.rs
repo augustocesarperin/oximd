@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use oximd_markdown::{CodeLineSignals, code_line_signals, take_in_notation_beside_code};
@@ -25,6 +26,7 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
         .iter()
         .map(|block| {
             crate::pipeline::image_ocr::is_figure_text(block)
+                || oximd_markdown::is_email_line(&block.text)
                 || set_in_prose_font(block, code_font_known)
         })
         .collect();
@@ -106,10 +108,9 @@ fn set_auxiliary_code_semantics(semantics: &mut BlockSemantics) {
     semantics.heading_source = None;
 }
 
-#[derive(Clone)]
-struct PreRepairLineSource {
-    raw: String,
-    line: StructuredLineRecord,
+struct PreRepairLineSource<'a> {
+    raw: &'a str,
+    line: Cow<'a, StructuredLineRecord>,
     size: f64,
 }
 
@@ -127,11 +128,11 @@ struct PreRepairLineClassification {
 }
 
 pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles(
-    pages: &[StructuredPageRecord],
+    pages: StructuredDocumentRecord,
 ) -> Vec<StructuredPageRecord> {
-    let code_font_known = document_sets_code_in_monospace(pages);
+    let code_font_known = document_sets_code_in_monospace(&pages);
     pages
-        .par_iter()
+        .into_par_iter()
         .map(|page| {
             let mut split_page = Vec::with_capacity(page.len());
             for block in page {
@@ -224,7 +225,36 @@ pub(in crate::pipeline) fn set_in_prose_font(
     code_font_known: bool,
 ) -> bool {
     let (monospace, total) = monospace_char_counts(block);
-    code_font_known && total > 0 && (monospace as f64) < total as f64 * PROSE_MAX_MONOSPACE_RATIO
+    code_font_known
+        && total > 0
+        && ((monospace as f64) < total as f64 * PROSE_MAX_MONOSPACE_RATIO
+            || is_a_sentence_quoting_code(block))
+}
+
+fn is_a_sentence_quoting_code(block: &StructuredBlockRecord) -> bool {
+    let mut spans = block
+        .lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| !span.text.trim().is_empty());
+    let (Some(first), Some(last)) = (spans.next(), spans.next_back()) else {
+        return false;
+    };
+    let opens = first.text.trim_start().starts_with(char::is_alphabetic);
+    let closes = last
+        .text
+        .trim_end()
+        .trim_end_matches(['.', ',', ':', ';', '!', '?'])
+        .ends_with(char::is_alphabetic);
+    !first.is_monospace
+        && !last.is_monospace
+        && opens
+        && closes
+        && block
+            .lines
+            .iter()
+            .filter(|line| line.spans.iter().any(|span| !span.text.trim().is_empty()))
+            .all(oximd_markdown::quotes_code_inline)
 }
 
 fn annotate_pre_repair_page_semantic_roles(page: &mut StructuredPageRecord, code_font_known: bool) {
@@ -254,22 +284,23 @@ fn block_has_math_semantic_role(block: &StructuredBlockRecord) -> bool {
 }
 
 pub(super) fn split_mixed_code_prose_block(
-    block: &StructuredBlockRecord,
+    block: StructuredBlockRecord,
     code_font_known: bool,
 ) -> Vec<StructuredBlockRecord> {
-    if block_has_structural_table(block)
-        || block_has_math_semantic_role(block)
+    if block_has_structural_table(&block)
+        || block_has_math_semantic_role(&block)
+        || (block.lines.len() <= 1 && block.raw_lines.len() <= 1 && !block.text.contains('\n'))
         || matches!(
             block.semantic_role.as_deref(),
             Some("code" | "table" | "math")
         )
     {
-        return vec![block.clone()];
+        return vec![block];
     }
 
-    let sources = pre_repair_line_sources(block);
+    let sources = pre_repair_line_sources(&block);
     if sources.len() < 2 {
-        return vec![block.clone()];
+        return vec![block];
     }
 
     let evidence = if code_font_known {
@@ -295,7 +326,7 @@ pub(super) fn split_mixed_code_prose_block(
         classification.role == PreRepairLineRole::Code && classification.anchor
     });
     if code_lines == 0 || prose_lines == 0 || !has_code_anchor {
-        return vec![block.clone()];
+        return vec![block];
     }
 
     let mut split = Vec::new();
@@ -307,7 +338,7 @@ pub(super) fn split_mixed_code_prose_block(
             continue;
         }
         split.extend(build_pre_repair_split_block(
-            block,
+            &block,
             &sources[run_start..index],
             run_role,
         ));
@@ -315,44 +346,29 @@ pub(super) fn split_mixed_code_prose_block(
         run_role = next_role;
     }
     split.extend(build_pre_repair_split_block(
-        block,
+        &block,
         &sources[run_start..],
         run_role,
     ));
 
-    if split.len() <= 1 {
-        vec![block.clone()]
-    } else {
-        split
-    }
+    if split.len() <= 1 { vec![block] } else { split }
 }
 
-fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSource> {
+fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSource<'_>> {
     let fallback_size = average_positive_line_size(block.line_sizes.as_slice(), 11.0);
-    if !block.lines.is_empty() && block.lines.len() == block.raw_lines.len() {
-        return block
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| PreRepairLineSource {
-                raw: block.raw_lines[index].clone(),
-                line: line.clone(),
-                size: block
-                    .line_sizes
-                    .get(index)
-                    .copied()
-                    .unwrap_or(fallback_size),
-            })
-            .collect();
-    }
     if block.lines.len() > 1 {
+        let aligned = block.lines.len() == block.raw_lines.len();
         return block
             .lines
             .iter()
             .enumerate()
             .map(|(index, line)| PreRepairLineSource {
-                raw: line.text.clone(),
-                line: line.clone(),
+                raw: if aligned {
+                    &block.raw_lines[index]
+                } else {
+                    &line.text
+                },
+                line: Cow::Borrowed(line),
                 size: block
                     .line_sizes
                     .get(index)
@@ -362,10 +378,10 @@ fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSo
             .collect();
     }
 
-    let raw_lines: Vec<String> = if block.raw_lines.len() > 1 {
-        block.raw_lines.clone()
+    let raw_lines: Vec<&str> = if block.raw_lines.len() > 1 {
+        block.raw_lines.iter().map(String::as_str).collect()
     } else {
-        block.text.lines().map(str::to_string).collect()
+        block.text.lines().collect()
     };
     raw_lines
         .into_iter()
@@ -377,10 +393,10 @@ fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSo
                 .copied()
                 .unwrap_or(fallback_size);
             PreRepairLineSource {
-                line: StructuredLineRecord {
-                    text: raw.clone(),
+                line: Cow::Owned(StructuredLineRecord {
+                    text: raw.to_string(),
                     spans: vec![StructuredSpanRecord {
-                        text: raw.clone(),
+                        text: raw.to_string(),
                         size,
                         bold: false,
                         italic: false,
@@ -389,7 +405,7 @@ fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSo
                         bbox: None,
                     }],
                     ..Default::default()
-                },
+                }),
                 raw,
                 size,
             }
@@ -415,9 +431,10 @@ fn classify_pre_repair_lines(
         .map(|source| oximd_markdown::line_monospace_ratio(&source.line))
         .collect();
     let in_prose_font = |source: &PreRepairLineSource, ratio: f64| {
-        evidence != CodeFontEvidence::None
-            && (ratio < PROSE_MAX_MONOSPACE_RATIO
-                || oximd_markdown::quotes_code_inline(&source.line))
+        oximd_markdown::is_email_line(source.raw)
+            || evidence != CodeFontEvidence::None
+                && (ratio < PROSE_MAX_MONOSPACE_RATIO
+                    || oximd_markdown::quotes_code_inline(&source.line))
     };
     let mut signals: Vec<CodeLineSignals> = sources
         .iter()
@@ -426,7 +443,7 @@ fn classify_pre_repair_lines(
             if source.raw.trim().is_empty() || in_prose_font(source, ratio) {
                 CodeLineSignals::default()
             } else {
-                code_line_signals(source.raw.as_str(), ratio)
+                code_line_signals(source.raw, ratio)
             }
         })
         .collect();
@@ -524,12 +541,15 @@ fn build_pre_repair_split_block(
         .iter()
         .rposition(|source| !source.raw.trim().is_empty())?;
     let sources = &sources[first..=last];
-    let raw_lines: Vec<String> = sources.iter().map(|source| source.raw.clone()).collect();
+    let raw_lines: Vec<String> = sources
+        .iter()
+        .map(|source| source.raw.to_string())
+        .collect();
     let lines: Vec<StructuredLineRecord> = sources
         .iter()
         .map(|source| {
-            let mut line = source.line.clone();
-            line.text = source.raw.clone();
+            let mut line = source.line.as_ref().clone();
+            source.raw.clone_into(&mut line.text);
             line
         })
         .collect();

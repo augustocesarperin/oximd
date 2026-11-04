@@ -2,6 +2,38 @@ use super::*;
 use oximd_markdown::code_line_signals;
 
 #[test]
+fn author_emails_are_text_even_in_math_and_listing_fonts() {
+    let contacts = [
+        "{105, 206, 307, team}@lab.example",
+        "{a_b,cd,ef,gh}@dept.example",
+        "a.b@lab.example, team+papers@dept.example",
+    ];
+    let mut page = vec![spans_block(0, &[(contacts[0], 10.0, true, 0.0)], 125.0)];
+    for address in &contacts[1..] {
+        page.push(monospace_block(page.len(), vec![address], None));
+    }
+    let source = "let mail = \"user@lab.example\";";
+    page.push(monospace_block(3, vec![source], None));
+    let mut pages = annotate_math_document_records(vec![page]);
+    let page = &mut pages[0];
+    let mut kinds = vec![BlockSemantics::default(); page.len()];
+    annotate_code_related_semantics(page, &mut kinds, true);
+    for (index, address) in contacts.iter().enumerate() {
+        assert_eq!(page[index].lines[0].math_kind, None, "{address}");
+        assert_eq!(kinds[index].kind, BlockKind::Paragraph, "{address}");
+        let lines = oximd_markdown::render_structured_payload_markdown(
+            kinds[index].kind,
+            None,
+            0,
+            &page[index].lines,
+            None,
+        );
+        assert_eq!(lines[0], *address);
+    }
+    assert_eq!(kinds[3].kind, BlockKind::Code);
+}
+
+#[test]
 fn preprocessor_and_shebang_lines_are_code_and_not_headings() {
     let flags = |line: &str| {
         let code = code_line_signals(line, 0.0);
@@ -45,7 +77,7 @@ fn a_short_block_that_is_mostly_math_becomes_display_math() {
         ],
         340.0,
     );
-    let annotated = annotate_math_document_records(&[vec![equation, prose]]);
+    let annotated = annotate_math_document_records(vec![vec![equation, prose]]);
     let line = &annotated[0][0].lines[0];
     assert_eq!(line.math_kind.as_deref(), Some("display"));
     assert_eq!(line.math_tex.as_deref(), Some("F(x)=x^{2}"));
@@ -93,7 +125,7 @@ fn block_of_lines(lines: &[&[(&str, f64, bool)]]) -> StructuredBlockRecord {
 }
 
 fn math_kinds(block: StructuredBlockRecord) -> Vec<Option<String>> {
-    annotate_math_document_records(&[vec![block]])[0][0]
+    annotate_math_document_records(vec![vec![block]])[0][0]
         .lines
         .iter()
         .map(|line| line.math_kind.clone())
@@ -299,7 +331,7 @@ fn a_lone_line_set_in_the_code_font_is_code() {
     ));
     page.push(prose_block(9));
 
-    let pages = annotate_pre_repair_semantic_roles(&[page]);
+    let pages = annotate_pre_repair_semantic_roles(vec![page]);
     let role_of = |text: &str| {
         pages[0]
             .iter()
@@ -312,6 +344,103 @@ fn a_lone_line_set_in_the_code_font_is_code() {
         Some("code")
     );
     assert_ne!(role_of(prose).as_deref(), Some("code"));
+}
+
+#[test]
+fn a_sentence_quoting_code_between_two_listings_is_not_code() {
+    let prose = "Each report gathers the totals of a quarter and lays them out in a table of rows.";
+    let listing = [
+        "report := Report{",
+        "    Quarter: \"spring\",",
+        "    Totals: map[string]int{\"north\": 12, \"south\": 30},",
+        "    Notes: []string{",
+        "        \"late figures from the south office\",",
+        "        \"north office closed for a week\",",
+        "    },",
+        "}",
+    ];
+    let output = [
+        "Render report (main.Report):",
+        "report.Quarter = \"spring\"",
+        "report.Totals[\"north\"] = 12",
+        "report.Totals[\"south\"] = 30",
+    ];
+    let mono_block = |index, lines: &[&str]| {
+        block_from_lines(
+            index,
+            lines
+                .iter()
+                .map(|line| styled_line(&[(line, true)]))
+                .collect(),
+        )
+    };
+    let sentence = "The call Render(\"quarterly\", report) prints:";
+    let mut page: Vec<StructuredBlockRecord> = (0..6)
+        .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
+        .collect();
+    page.push(mono_block(6, &listing));
+    page.push(block_from_lines(
+        7,
+        vec![styled_line(&[
+            ("The call ", false),
+            ("Render(\"quarterly\", report) ", true),
+            ("prints:", false),
+        ])],
+    ));
+    page.push(mono_block(8, &output));
+    page.extend((9..13).map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])])));
+
+    let pages = annotate_pre_repair_semantic_roles(vec![page]);
+    let role_of = |text: &str| {
+        pages[0]
+            .iter()
+            .find(|block| block.text == text)
+            .and_then(|block| block.semantic_role.clone())
+    };
+    assert_ne!(role_of(sentence).as_deref(), Some("code"));
+    assert_eq!(role_of(&output.join("\n")).as_deref(), Some("code"));
+}
+
+#[test]
+fn a_row_that_opens_with_code_between_two_listings_stays_code() {
+    let prose = "Each report gathers the totals of a quarter and lays them out in a table of rows.";
+    let listing = [
+        "report := Report{",
+        "    Quarter: \"spring\",",
+        "    Totals: map[string]int{\"north\": 12, \"south\": 30},",
+        "}",
+    ];
+    let mono_block = |index, lines: &[&str]| {
+        block_from_lines(
+            index,
+            lines
+                .iter()
+                .map(|line| styled_line(&[(line, true)]))
+                .collect(),
+        )
+    };
+    let row = "Lookup finds the entry kept for a key table.Get(key)";
+    let mut page: Vec<StructuredBlockRecord> = (0..6)
+        .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
+        .collect();
+    page.push(mono_block(6, &listing));
+    page.push(block_from_lines(
+        7,
+        vec![styled_line(&[
+            ("Lookup", true),
+            (" finds the entry kept for a key ", false),
+            ("table.Get(key)", true),
+        ])],
+    ));
+    page.push(mono_block(8, &listing));
+    page.extend((9..13).map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])])));
+
+    let pages = annotate_pre_repair_semantic_roles(vec![page]);
+    let role = pages[0]
+        .iter()
+        .find(|block| block.text == row)
+        .and_then(|block| block.semantic_role.clone());
+    assert_eq!(role.as_deref(), Some("code"));
 }
 
 #[test]
@@ -343,7 +472,7 @@ fn console_output_set_in_the_code_font_stays_one_listing() {
         ),
     );
 
-    let pages = annotate_pre_repair_semantic_roles(&[page]);
+    let pages = annotate_pre_repair_semantic_roles(vec![page]);
     let listings: Vec<&StructuredBlockRecord> = pages[0]
         .iter()
         .filter(|block| block.text.contains("cargo run") || block.text.contains("Downloaded"))
@@ -372,7 +501,7 @@ fn prose_lines_with_inline_code_stay_in_their_paragraph() {
         ]),
         styled_line(&[("callers may keep any handles it returns.", false)]),
     ];
-    let pages = annotate_pre_repair_semantic_roles(&[vec![block_from_lines(0, lines)]]);
+    let pages = annotate_pre_repair_semantic_roles(vec![vec![block_from_lines(0, lines)]]);
     assert_eq!(pages[0].len(), 1);
     assert_ne!(pages[0][0].semantic_role.as_deref(), Some("code"));
 }

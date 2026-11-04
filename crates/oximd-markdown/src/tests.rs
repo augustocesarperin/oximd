@@ -2,6 +2,24 @@ use super::*;
 use oximd_core::StructuredSpanRecord;
 
 #[test]
+fn a_literal_pipe_is_escaped_only_when_writing_the_table() {
+    let rows = vec![vec!["Key".to_string()], vec!["A|B".to_string()]];
+    assert_eq!(
+        render_blocks(&[Block::Table(rows)]),
+        "| Key |\n| --- |\n| A\\|B |"
+    );
+}
+
+#[test]
+fn prose_retains_numbers_and_horizontal_rules() {
+    use super::text_repair::normalize_simple_rendered_line_text as normalize;
+    for value in ["2024", "150", "-----"] {
+        assert_eq!(normalize(value, BlockKind::Paragraph), value);
+    }
+    assert_eq!(normalize("-", BlockKind::Paragraph), "");
+}
+
+#[test]
 fn ai_structure_compaction_keeps_code_whitespace() {
     let code = "```rust\nlet text = r#\"trailing spaces  \n\n\n    indented\"#;\n```";
     let input = format!("# Heading\n\n- First item\n\n- Second item\n\n{code}");
@@ -385,6 +403,98 @@ fn figure_labels_far_apart_are_not_reindented() {
         render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
     assert!(
         rendered.contains("y = f(x) for each x {\n0.00005\n0.00003"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_label_set_smaller_beside_a_listing_does_not_move_its_margin() {
+    let mut lines = positioned_code(&[
+        ("src/greet", 60.0, 90.0),
+        ("fn main() {", 72.0, 100.0),
+        ("greet();", 96.0, 112.0),
+        ("}", 72.0, 124.0),
+    ]);
+    for span in &mut lines[0].spans {
+        span.size = 9.0;
+    }
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains("src/greet\nfn main() {\n    greet();\n}"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn larger_signs_inside_a_listing_line_keep_its_indent() {
+    let span = |text: &str, x: f64, top: f64, size: f64| StructuredSpanRecord {
+        text: text.to_string(),
+        size,
+        bold: false,
+        italic: false,
+        is_monospace: true,
+        is_math: false,
+        bbox: Some((x, top, x + 6.0 * text.chars().count() as f64, top + size)),
+    };
+    let line = |spans: Vec<StructuredSpanRecord>| StructuredLineRecord {
+        text: spans.iter().map(|span| span.text.as_str()).collect(),
+        spans,
+        ..Default::default()
+    };
+    let lines = vec![
+        line(vec![span("(define (twice f)", 72.0, 100.0, 10.0)]),
+        line(vec![
+            span("(join ", 84.0, 112.0, 10.0),
+            span("\u{27E8}??\u{27E9}", 120.0, 112.0, 12.0),
+            span(" f))", 144.0, 112.0, 10.0),
+        ]),
+        line(vec![span("(define (thrice f)", 72.0, 124.0, 10.0)]),
+        line(vec![
+            span("(join ", 84.0, 136.0, 10.0),
+            span("\u{27E8}??\u{27E9}", 120.0, 136.0, 12.0),
+            span(" f f))", 144.0, 136.0, 10.0),
+        ]),
+    ];
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains("(define (twice f)\n  (join \u{27E8}??\u{27E9} f))\n(define (thrice f)"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn spaces_that_open_a_listing_line_count_where_it_starts() {
+    let span = |text: &str, x: f64, top: f64| StructuredSpanRecord {
+        text: text.to_string(),
+        size: 10.0,
+        bold: false,
+        italic: false,
+        is_monospace: true,
+        is_math: false,
+        bbox: Some((x, top, x + 6.0 * text.chars().count() as f64, top + 10.0)),
+    };
+    let line = |spans: Vec<StructuredSpanRecord>| StructuredLineRecord {
+        text: spans.iter().map(|span| span.text.as_str()).collect(),
+        spans,
+        ..Default::default()
+    };
+    let lines = vec![
+        line(vec![
+            span("  ", 54.0, 100.0),
+            span("let sizes = [1, 2,", 66.0, 100.0),
+        ]),
+        line(vec![span("3, 4];", 66.0, 112.0)]),
+        line(vec![
+            span("  ", 54.0, 124.0),
+            span("let total = 10;", 66.0, 124.0),
+        ]),
+    ];
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(
+        rendered.contains("  let sizes = [1, 2,\n  3, 4];\n  let total = 10;"),
         "{rendered}"
     );
 }
@@ -1680,6 +1790,25 @@ fn render_structured_payload_skips_furniture_like_blocks() {
     }];
     let rendered = render_structured_payload_markdown(BlockKind::Furniture, None, 0, &lines, None);
     assert!(rendered.is_empty());
+}
+
+#[test]
+fn an_index_next_to_display_math_is_not_a_paragraph() {
+    let mut lines = [
+        styled_line(&[("2", false)]),
+        StructuredLineRecord {
+            text: "x = y".to_string(),
+            math_kind: Some("display".to_string()),
+            math_tex: Some("x = y".to_string()),
+            ..Default::default()
+        },
+    ];
+    let rendered = render_structured_payload_markdown(BlockKind::Math, None, 0, &lines, None);
+    assert_eq!(rendered, ["$$x = y$$", ""]);
+    lines[0].spans.clear();
+    let value =
+        render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines[..1], None);
+    assert_eq!(value, ["2", ""]);
 }
 
 #[test]

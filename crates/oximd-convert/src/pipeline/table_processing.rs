@@ -19,37 +19,31 @@ pub(crate) fn median_size(values: Vec<f64>) -> f64 {
 }
 
 pub(super) fn apply_basic_table_heuristics(
-    pages: &[StructuredPageRecord],
+    pages: StructuredDocumentRecord,
 ) -> StructuredDocumentRecord {
-    let writes_in_monospace = document_writes_in_monospace(pages);
+    let writes_in_monospace = document_writes_in_monospace(&pages);
     pages
-        .par_iter()
-        .map(|page| apply_basic_table_heuristics_to_page(page.as_slice(), writes_in_monospace))
+        .into_par_iter()
+        .map(|page| apply_basic_table_heuristics_to_page(page, writes_in_monospace))
         .collect()
 }
 
 pub(super) fn apply_basic_table_heuristics_to_page(
-    page: &[StructuredBlockRecord],
+    mut page: StructuredPageRecord,
     writes_in_monospace: bool,
 ) -> StructuredPageRecord {
-    if !page_may_need_basic_table_heuristics(page) {
-        return page.to_vec();
+    if !page_may_need_basic_table_heuristics(&page) {
+        return page;
     }
 
-    let mut line_table_patches: Vec<(usize, Vec<Vec<String>>)> = Vec::new();
-    for (index, block) in page.iter().enumerate() {
+    for block in &mut page {
         if let Some(grid) = detect_line_table_grid(block, writes_in_monospace) {
-            line_table_patches.push((index, grid));
+            block.table_grid = Some(grid);
+            block.table_type = Some("gap".to_string());
+            block.table_score = block.table_score.max(0.58);
         }
     }
-
-    let line_ready_storage = if line_table_patches.is_empty() {
-        None
-    } else {
-        Some(apply_line_table_patches(page, line_table_patches))
-    };
-    let line_ready = line_ready_storage.as_deref().unwrap_or(page);
-    normalize_structural_table_metadata_for_page(reindex_page_blocks(line_ready.to_vec()))
+    normalize_structural_table_metadata_for_page(reindex_page_blocks(page))
 }
 
 fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool {
@@ -90,22 +84,6 @@ fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool 
     multiline_tableish_blocks > 0
         || (positioned_blocks >= 6 && numeric_blocks >= 2)
         || (short_positioned_blocks >= 6 && numeric_blocks >= 1)
-}
-
-fn apply_line_table_patches(
-    page: &[StructuredBlockRecord],
-    patches: Vec<(usize, Vec<Vec<String>>)>,
-) -> StructuredPageRecord {
-    let mut updated = page.to_vec();
-    for (index, grid) in patches {
-        let Some(block) = updated.get_mut(index) else {
-            continue;
-        };
-        block.table_grid = Some(grid);
-        block.table_type = Some("gap".to_string());
-        block.table_score = block.table_score.max(0.58);
-    }
-    updated
 }
 
 pub(super) fn detect_line_table_grid(
@@ -714,7 +692,8 @@ pub(super) fn looks_like_numeric_or_code_cell(token: &str) -> bool {
 pub(crate) fn benchmark_apply_basic_table_heuristics(
     page: &[StructuredBlockRecord],
 ) -> (usize, usize) {
-    let writes_in_monospace = document_writes_in_monospace(&[page.to_vec()]);
+    let page = page.to_vec();
+    let writes_in_monospace = document_writes_in_monospace(std::slice::from_ref(&page));
     let page = apply_basic_table_heuristics_to_page(page, writes_in_monospace);
     let table_blocks = page
         .iter()

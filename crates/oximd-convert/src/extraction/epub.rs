@@ -6,11 +6,12 @@ use std::path::Path;
 use epub::doc::{EpubDoc, NavPoint};
 use oximd_core::Error;
 
+use super::MarkupDocument;
 use super::charset::decode_markup;
 use super::css::Stylesheet;
 use super::dom;
 use super::html::{self, Assets, Notes, Page};
-use oximd_markdown::{Block, render_blocks};
+use oximd_markdown::Block;
 
 const MAX_TOC_DEPTH: usize = 16;
 const MAX_UNPACKED_ENTRY: u64 = 256 << 20;
@@ -78,6 +79,14 @@ pub fn convert_epub_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
+    Ok(extract_epub(input_path, output_md, export_images)?.markdown())
+}
+
+pub(crate) fn extract_epub(
+    input_path: &str,
+    output_md: &str,
+    export_images: bool,
+) -> Result<MarkupDocument, Error> {
     let mut doc = open_epub(input_path)?;
     let spine: Vec<String> = doc.spine.iter().map(|item| item.idref.clone()).collect();
     if spine.is_empty() {
@@ -90,9 +99,8 @@ pub fn convert_epub_to_markdown(
     let mut assets = Assets::new(output_md, export_images);
     let mut notes = Notes::default();
     let (book_title, front) = front_matter(&doc);
-    let mut markdown = String::new();
+    let mut book = MarkupDocument::default();
     let mut first_heading: Option<String> = None;
-    let mut chapters = 0usize;
 
     let documents = markup_documents(&doc, spine);
     let generic_alts = html::generic_alt_texts(
@@ -145,22 +153,20 @@ pub fn convert_epub_to_markdown(
                 _ => None,
             });
         }
-        markdown.push_str(&render_blocks(&blocks));
-        markdown.push_str("\n\n");
-        chapters += 1;
+        book.chapters.push(blocks);
     }
 
-    if chapters == 0 {
+    if book.chapters.is_empty() {
         return Err("EPUB spine contained no convertible XHTML chapters.".into());
     }
     let titled_by_the_book = book_title
         .as_deref()
         .zip(first_heading.as_deref())
         .is_some_and(|(title, heading)| same_title(title, heading));
-    if !titled_by_the_book {
-        markdown.insert_str(0, &front);
+    if !titled_by_the_book && !front.is_empty() {
+        book.chapters.insert(0, front);
     }
-    Ok(markdown.trim_end().to_string())
+    Ok(book)
 }
 
 fn open_epub(input_path: &str) -> Result<EpubDoc<io::BufReader<File>>, Error> {
@@ -221,19 +227,22 @@ fn parse_chapter<R: Read + Seek>(doc: &mut EpubDoc<R>, id: &str) -> Option<dom::
         .map(|(content, _)| dom::parse(&decode_markup(&content), true))
 }
 
-fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> (Option<String>, String) {
+fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> (Option<String>, Vec<Block>) {
     let field = |name: &str| {
         doc.mdata(name)
             .map(|item| item.value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
     let Some(title) = field("title") else {
-        return (None, String::new());
+        return (None, Vec::new());
     };
-    let front = match field("creator") {
-        Some(author) => format!("# {title}\n\n*{author}*\n\n"),
-        None => format!("# {title}\n\n"),
-    };
+    let mut front = vec![Block::Heading {
+        level: 1,
+        text: title.clone(),
+    }];
+    if let Some(author) = field("creator") {
+        front.push(Block::Paragraph(format!("*{author}*")));
+    }
     (Some(title), front)
 }
 

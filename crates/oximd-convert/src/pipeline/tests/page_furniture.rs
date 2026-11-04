@@ -232,6 +232,35 @@ fn a_title_repeated_in_the_side_margin_page_after_page_is_page_furniture() {
 }
 
 #[test]
+fn numeric_values_in_the_body_survive_but_the_page_number_does_not() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let pdf = pdf_of_pages(&[vec![
+        text(Font::HelveticaBold, 22.0, 65.0, 70.0, "Annual report"),
+        text(Font::Helvetica, 12.0, 65.0, 130.0, "Income for the year"),
+        text(Font::HelveticaBold, 22.0, 65.0, 220.0, "2024"),
+        text(Font::Helvetica, 12.0, 65.0, 320.0, "Baseline year"),
+        text(Font::Helvetica, 12.0, 65.0, 370.0, "2020"),
+        text(Font::Helvetica, 6.0, 200.0, 410.0, "23"),
+        text(Font::Helvetica, 12.0, 65.0, 480.0, "Target sales:"),
+        text(Font::Helvetica, 12.0, 65.0, 540.0, "150"),
+        text(
+            Font::Helvetica,
+            12.0,
+            65.0,
+            620.0,
+            "Results are provisional.",
+        ),
+        text(Font::Helvetica, 9.0, 300.0, 752.0, "37"),
+    ]]);
+    let md = markdown_of_pdf(&pdf, Options::default());
+    for value in ["2024", "2020", "150"] {
+        assert!(md.contains(value), "{md}");
+    }
+    assert!(!md.contains("37"), "{md}");
+    assert!(!md.lines().any(|line| line.trim() == "23"), "{md}");
+}
+
+#[test]
 fn turning_off_header_and_footer_removal_keeps_the_running_head() {
     let pdf = pdf_with_a_running_head_and_page_numbers(6);
 

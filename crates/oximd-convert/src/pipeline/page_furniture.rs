@@ -193,7 +193,7 @@ impl RepeatRules {
     ) -> Option<FurnitureReach> {
         match band {
             PageBand::Body => {
-                return (seen.len() >= self.body_repeats).then_some(FurnitureReach::Everywhere);
+                return steady_height(seen, self.body_repeats);
             }
             PageBand::Mark => {
                 return steady_height(seen, (self.pages / 2).max(BODY_FURNITURE_MIN_PAGES));
@@ -204,7 +204,7 @@ impl RepeatRules {
             }
             PageBand::Top | PageBand::Bottom => {}
         }
-        let steady = steady_height(seen, RUNNING_HEAD_MIN_PAGES);
+        let steady = steady_height(seen, RUNNING_HEAD_MIN_PAGES.max(seen.len().div_ceil(2)));
         if let Some(FurnitureReach::AtHeight { top, tolerance }) = steady {
             slots.push(RunningHeadSlot {
                 band,
@@ -214,7 +214,7 @@ impl RepeatRules {
                 pages: seen.len(),
             });
         }
-        if seen.len() >= self.everywhere {
+        if seen.len() >= self.everywhere && steady.is_some() {
             return Some(FurnitureReach::Everywhere);
         }
         steady
@@ -401,33 +401,48 @@ pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageReco
         let Some(geometry) = page_band_geometry(page) else {
             continue;
         };
-        let index_parts: Vec<bool> = (0..page.len())
-            .map(|at| is_part_of_an_index_entry(page, at))
-            .collect();
-        for (block, index_part) in page.iter_mut().zip(index_parts) {
-            if block.semantic_role.as_deref() == Some("furniture") {
+        for at in 0..page.len() {
+            let block = &page[at];
+            if block.semantic_role.as_deref() == Some("furniture")
+                || block.table_grid.is_some()
+                || !looks_standalone_page_number_block(block)
+                || is_part_of_an_index_entry(page, at)
+            {
                 continue;
             }
-            if index_part || !looks_standalone_page_number_block(block) {
+            let Some((x0, y0, x1, y1)) = block.bbox else {
+                continue;
+            };
+            let in_band = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
+            let size = average_positive_line_size(&block.line_sizes, geometry.median_size);
+            if size >= geometry.median_size * CHAPTER_NUMBER_MIN_SIZE {
                 continue;
             }
-            if let Some((_, y0, _, y1)) = block.bbox {
-                let in_band = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
-                let lone_letter = block.text.trim().chars().count() == 1
-                    && block.text.trim().chars().all(char::is_alphabetic);
-                let display_size = block
-                    .line_sizes
-                    .iter()
-                    .any(|size| *size >= geometry.median_size * CHAPTER_NUMBER_MIN_SIZE);
-                if display_size || !in_band && (block.raw_lines.len() > 1 || lone_letter) {
+            if !in_band {
+                let text = block.text.trim();
+                if block.raw_lines.len() > 1 || !text.contains(|ch: char| ch.is_ascii_digit()) {
+                    continue;
+                }
+                let body_value = size >= geometry.median_size * oximd_core::SCRIPT_MAX_SIZE_RATIO
+                    && text.bytes().all(|ch| ch.is_ascii_digit());
+                if body_value && !inside_another_block(page, at, (x0 + x1) / 2.0, (y0 + y1) / 2.0) {
                     continue;
                 }
             }
-            mark_block_furniture(block);
+            mark_block_furniture(&mut page[at]);
             marked += 1;
         }
     }
     marked
+}
+
+fn inside_another_block(page: &[StructuredBlockRecord], at: usize, x: f64, y: f64) -> bool {
+    page.iter().enumerate().any(|(other, block)| {
+        other != at
+            && block
+                .bbox
+                .is_some_and(|(x0, y0, x1, y1)| x0 < x && x < x1 && y0 < y && y < y1)
+    })
 }
 
 pub(in crate::pipeline) fn is_part_of_an_index_entry(
@@ -575,7 +590,10 @@ fn furniture_candidate(
         return None;
     }
 
-    let key = normalize_furniture_text(text);
+    let key = match band {
+        PageBand::Top | PageBand::Bottom => normalize_furniture_text(text),
+        _ => squeeze_spaces(text).to_lowercase(),
+    };
     Some(FurnitureCandidate {
         key: (band, key),
         top: y0,
@@ -585,7 +603,9 @@ fn furniture_candidate(
 }
 
 fn numbers_in(text: &str) -> Vec<u64> {
-    text.split(|ch: char| !ch.is_ascii_digit())
+    text.split_whitespace()
+        .filter(|word| !word.contains("://"))
+        .flat_map(|word| word.split(|ch: char| !ch.is_ascii_digit()))
         .filter_map(|digits| digits.parse().ok())
         .collect()
 }
@@ -597,11 +617,12 @@ fn is_numbered_series(seen: &[(usize, f64, f64)], numbers: &[Vec<u64>]) -> bool 
     if width == 0 || numbers.len() != seen.len() || numbers.iter().any(|row| row.len() != width) {
         return false;
     }
-    (0..width).all(|position| {
-        let values: Vec<u64> = numbers.iter().map(|row| row[position]).collect();
-        let distinct: HashSet<u64> = values.iter().copied().collect();
-        distinct.len() == values.len() && !follows_the_pages(seen, &values)
-    })
+    let distinct: HashSet<&[u64]> = numbers.iter().map(Vec::as_slice).collect();
+    distinct.len() == numbers.len()
+        && (0..width).all(|position| {
+            let values: Vec<u64> = numbers.iter().map(|row| row[position]).collect();
+            !follows_the_pages(seen, &values)
+        })
 }
 
 fn follows_the_pages(seen: &[(usize, f64, f64)], values: &[u64]) -> bool {
@@ -909,13 +930,14 @@ mod running_head_tests {
                 false,
             ),
             line_block("A small 14", 300.0, 12.0, false),
-            line_block("14", 400.0, 12.0, false),
+            line_block("150", 400.0, 12.0, false),
             line_block(
                 "The rest of the page runs on in plain prose.",
                 700.0,
                 12.0,
                 false,
             ),
+            line_block("14", 760.0, 12.0, false),
         ];
         mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
         let furniture: Vec<&str> = page
@@ -924,6 +946,21 @@ mod running_head_tests {
             .map(|block| block.text.as_str())
             .collect();
         assert_eq!(furniture, vec!["14"]);
+    }
+
+    #[test]
+    fn detached_subscripts_do_not_turn_into_footnotes() {
+        let mut page = body_page();
+        for text in ["1", "0 0 0"] {
+            let mut script = line_block(text, 320.0, 7.0, false);
+            script.semantic_role = Some("footnote".to_string());
+            page.push(script);
+        }
+        page.push(line_block("2024", 480.0, 10.0, false));
+        mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
+        assert_eq!(page[2].semantic_role.as_deref(), Some("furniture"));
+        assert_eq!(page[3].semantic_role.as_deref(), Some("furniture"));
+        assert_eq!(page[4].semantic_role, None);
     }
 
     #[test]
@@ -1109,6 +1146,64 @@ mod running_head_tests {
         let marked = roles(&pages);
         assert!(marked.iter().step_by(2).all(|marked| *marked));
         assert!(!marked.iter().skip(1).step_by(2).any(|marked| *marked));
+    }
+
+    #[test]
+    fn a_changing_link_does_not_make_a_repeated_footer_a_series_of_titles() {
+        let mut pages: Vec<_> = (0..16)
+            .map(|index| {
+                let footer = format!("Press 2024 https://example.org/book/{}", 3 * index);
+                let mut page = body_page();
+                page.push(line_block(&footer, 765.0, 8.0, false));
+                page
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.last().unwrap().semantic_role.as_deref() == Some("furniture"))
+        );
+    }
+
+    #[test]
+    fn a_year_in_every_title_does_not_hide_a_numbered_series() {
+        let mut pages: Vec<_> = (0..16)
+            .map(|index| {
+                let title = format!("Experiment {} in 2024", 7 * index + 1);
+                page(line_block(&title, 40.0, 10.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
+    }
+
+    #[test]
+    fn numbered_captions_in_the_body_are_not_running_heads() {
+        let mut pages: Vec<_> = (0..16)
+            .map(|index| {
+                let caption = format!("Figura 4.{} – Medidas da amostra {}", index + 1, index / 2);
+                page(line_block(&caption, 400.0, 10.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
+    }
+
+    #[test]
+    fn repeated_text_that_moves_with_the_body_stays_in_place() {
+        let mut pages: Vec<_> = (0..16)
+            .map(|index| {
+                page(line_block(
+                    "Measurements taken at the end of the trial.",
+                    200.0 + index as f64 * 20.0,
+                    10.0,
+                    false,
+                ))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert!(roles(&pages).iter().all(|marked| !*marked));
     }
 
     #[test]

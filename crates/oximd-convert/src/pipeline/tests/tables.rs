@@ -30,7 +30,7 @@ fn line_detected_tables_are_marked_with_table_semantic_role() {
         0.0,
     )];
 
-    let transformed = apply_basic_table_heuristics(&[page]);
+    let transformed = apply_basic_table_heuristics(vec![page]);
     let table = transformed[0]
         .iter()
         .find(|block| block.table_grid.is_some())

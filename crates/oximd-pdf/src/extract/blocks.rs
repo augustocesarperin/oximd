@@ -5,7 +5,7 @@ pub(super) const SMALL_CAPS_MIN_RATIO: f64 = 1.15;
 pub(super) const SMALL_CAPS_MIN_LETTERS: usize = 4;
 pub(super) const TRACKED_WORD_GAP_EM: f64 = 0.12;
 pub(super) const MIN_LETTER_GAPS: usize = 3;
-pub(super) const WHOLE_WORD_LETTERS: usize = 3;
+pub(super) const WHOLE_WORD_CHARS: usize = 3;
 pub(super) const MIN_CLOSE_WORD_GAPS: usize = 2;
 #[derive(Clone)]
 pub(super) struct BuiltLine {
@@ -145,7 +145,13 @@ impl BlockBuilder<'_> {
             }
             _ => false,
         };
-        let opens_with_a_label = label_end(line_spans).is_some()
+        let finishes_a_word = !style.monospace
+            && self
+                .lines
+                .last()
+                .is_some_and(|line| finishes_a_broken_word(line, line_spans));
+        let opens_with_a_label = !finishes_a_word
+            && label_end(line_spans).is_some()
             && !self
                 .lines
                 .last()
@@ -163,6 +169,7 @@ impl BlockBuilder<'_> {
             .is_some_and(|line| continues_run_in(&line.record, line_spans));
         let wraps = wraps_in_plain_text(&self.lines, line_spans);
         let style_changed = !wraps
+            && !finishes_a_word
             && self.prev_style.is_some_and(|previous| {
                 let both_code = previous.monospace && style.monospace;
                 sizes_differ(previous.size, style.size)
@@ -193,7 +200,7 @@ impl BlockBuilder<'_> {
         }
     }
 
-    fn line_record(
+    pub(super) fn line_record(
         &self,
         line_spans: &[&TextSpanOut],
         size: f64,
@@ -385,6 +392,32 @@ fn ends_in_an_open_bold_run(line: &oximd_core::StructuredLineRecord) -> bool {
         && line.text.split_whitespace().count() >= RUN_IN_MIN_WORDS
 }
 
+fn finishes_a_broken_word(above: &BuiltLine, line: &[&TextSpanOut]) -> bool {
+    let broken = above
+        .record
+        .text
+        .trim_end()
+        .strip_suffix(['-', '\u{2010}', '\u{00AD}'])
+        .and_then(|rest| rest.chars().next_back())
+        .is_some_and(char::is_lowercase);
+    let left = line
+        .iter()
+        .filter(|span| !span.text.trim().is_empty())
+        .map(|span| span.x)
+        .fold(f64::INFINITY, f64::min);
+    let under = left <= above.bbox.0 + above.size
+        && left >= above.bbox.0 - FIRST_LINE_INDENT_EM * above.size;
+    broken
+        && under
+        && line
+            .iter()
+            .flat_map(|span| span.text.chars())
+            .find(|ch| !ch.is_whitespace())
+            .is_some_and(char::is_lowercase)
+}
+
+const FIRST_LINE_INDENT_EM: f64 = 3.0;
+
 fn label_end(spans: &[&TextSpanOut]) -> Option<usize> {
     let opening = spans
         .iter()
@@ -564,16 +597,20 @@ pub(super) fn opens_like_a_list_item(text: &str) -> bool {
     (1..=3).contains(&digits) && text[digits..].starts_with(['.', ')'])
 }
 
-fn draws_word_by_word<'a>(pieces: impl IntoIterator<Item = &'a str>) -> bool {
-    let (mut count, mut letters) = (0, 0);
-    for piece in pieces {
+fn draws_word_by_word<'a>(pieces: impl IntoIterator<Item = &'a str>, gaps: &[f64]) -> bool {
+    let (mut words, mut chars) = (0, 0);
+    let mut has_letters = false;
+    for (at, piece) in pieces.into_iter().enumerate() {
         if piece.contains(char::is_whitespace) {
             return false;
         }
-        count += 1;
-        letters += piece.chars().filter(|ch| ch.is_alphabetic()).count();
+        if at == 0 || gaps.get(at - 1).is_none_or(|gap| *gap > 0.0) {
+            words += 1;
+        }
+        has_letters |= piece.chars().any(char::is_alphabetic);
+        chars += piece.chars().filter(|ch| ch.is_alphanumeric()).count();
     }
-    letters >= count * WHOLE_WORD_LETTERS
+    has_letters && chars >= words * WHOLE_WORD_CHARS
 }
 
 fn sets_words_close(size: f64, gaps: &[f64]) -> bool {
@@ -608,7 +645,7 @@ impl WordGaps {
         let letter_gap = if tight.len() >= MIN_LETTER_GAPS {
             Some(tight[tight.len() / 2])
         } else {
-            (sets_words_close(size, &gaps) && draws_word_by_word(pieces)).then_some(0.0)
+            (sets_words_close(size, &gaps) && draws_word_by_word(pieces, &gaps)).then_some(0.0)
         };
         Self { size, letter_gap }
     }

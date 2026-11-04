@@ -61,6 +61,16 @@ pub static STRUCT_ISBN_RE: LazyLock<Regex> = LazyLock::new(|| {
 pub static STRUCT_URLISH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:https?://|www\.|[\w.+-]+@[\w.-]+\.\w+)").unwrap());
 
+pub fn is_email_line(text: &str) -> bool {
+    static EMAILS: LazyLock<Regex> = LazyLock::new(|| {
+        let user = r"[\w.%+-]+";
+        let address =
+            format!(r"(?:{user}|\{{\s*{user}(?:\s*,\s*{user})+\s*\}})@(?:[\w-]+\.)+[a-zA-Z]{{2,}}");
+        Regex::new(&format!(r"^{address}(?:\s*[,;]\s*{address})*$")).unwrap()
+    });
+    text.contains('@') && EMAILS.is_match(text.trim())
+}
+
 pub static STRUCT_PRICE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:US|CAN|EUR|GBP|R\$)?\s*[$€£]\s*\d").unwrap());
 

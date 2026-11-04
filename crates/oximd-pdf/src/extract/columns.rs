@@ -228,12 +228,27 @@ pub(super) fn is_prose_split(
     offset: bool,
 ) -> bool {
     let (left, right) = spans.split_at(split);
+    if let (Some(before), Some(after)) = (left.last(), right.first()) {
+        if one_listing_space(before, after) {
+            return false;
+        }
+    }
     let all_monospace = |side: &[&TextSpanOut]| side.iter().all(|span| span.monospace);
     let fills = |side: &[&TextSpanOut]| {
         let (x0, x1) = side_extent(side);
         word_count(side, size) >= prose_words_for(x1 - x0, size, offset)
     };
     fills(left) && fills(right) && !(all_monospace(left) && all_monospace(right))
+}
+
+fn one_listing_space(before: &TextSpanOut, after: &TextSpanOut) -> bool {
+    if !before.monospace || !after.monospace || before.family != after.family {
+        return false;
+    }
+    let cells = before.text.chars().count() + after.text.chars().count();
+    let ink = (span_end(before) - before.x) + (span_end(after) - after.x);
+    let gap = after.x - span_end(before);
+    cells > 0 && ink > 0.0 && (gap * cells as f64 / ink).round() <= 1.0
 }
 
 pub(super) fn prose_words_for(measure: f64, size: f64, offset: bool) -> usize {

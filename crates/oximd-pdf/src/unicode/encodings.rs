@@ -122,6 +122,12 @@ pub(crate) fn decode_pdf_text_string(doc: &Document, bytes: &[u8]) -> String {
         .collect()
 }
 
+/// A Type 3 font may name its glyphs as it likes. When most of its names read as no character, the
+/// names are its own and none of them is read: its codes keep the base encoding, as the fonts that
+/// TeX output is drawn in keep the codes of their letters, and the codes it gives a name of their own
+/// are given back. A name given to many codes only fills the codes the font does not draw. A code
+/// named `.notdef` draws no glyph and reads as none, but where the base encoding puts the space:
+/// there it spaces the words, as MuPDF reads it.
 pub(super) fn apply_differences(
     enc_dict: &lopdf::Dictionary,
     encoding: &mut [Option<char>; 256],
@@ -153,6 +159,9 @@ pub(super) fn apply_differences(
         .count();
     let its_own = may_name_its_own_glyphs && unread * 2 > named.len();
     for &(code, name, glyph) in &named {
+        if notdef(name) && encoding[code] == Some(' ') {
+            continue;
+        }
         if !its_own || notdef(name) {
             encoding[code] = glyph;
         }
@@ -274,6 +283,9 @@ pub(super) fn glyph_name_to_char(name: &str) -> Option<char> {
     if let Some(ch) = tex_extension_glyph(name)
         .or_else(|| standard_glyph(name))
         .or_else(|| tex_glyph(name))
+        .or_else(|| tex_glyph_list().get(name).copied())
+        .or_else(|| named_in_words(name))
+        .or_else(|| callout_number(name))
     {
         return Some(ch);
     }
@@ -420,6 +432,112 @@ pub(super) fn standard_glyph(name: &str) -> Option<char> {
         return Some('-');
     }
     adobe_glyph_list().get(name).copied()
+}
+
+fn tex_glyph_list() -> &'static FxHashMap<&'static str, char> {
+    static LIST: OnceLock<FxHashMap<&'static str, char>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        include_str!("../../data/texglyphlist.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| {
+                let (name, codes) = line.split_once(';')?;
+                let first = codes.split(',').next()?;
+                let ch = u32::from_str_radix(first, 16)
+                    .ok()
+                    .and_then(char::from_u32)?;
+                Some((name, ch))
+            })
+            .collect()
+    })
+}
+
+/// The names the Mathematica fonts give their glyphs, in words that open with capitals: a number
+/// after the name for a larger size, `Cap` or `Script` before a letter, `L` or `R` before a
+/// bracket, a way before `Arrow`, and otherwise the words of an Adobe name, as `Equal` for `equal`.
+fn named_in_words(name: &str) -> Option<char> {
+    if !name.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+        return None;
+    }
+    let name = name.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    if name.len() < 3 {
+        return None;
+    }
+    if let Some(letter) = name.strip_prefix("Cap") {
+        return standard_glyph(letter).filter(|ch| ch.is_uppercase());
+    }
+    if let Some(letter) = name.strip_prefix("Script") {
+        let mut chars = letter.chars();
+        return match (chars.next(), chars.next()) {
+            (Some(ch), None) if ch.is_ascii_alphabetic() => {
+                Some(oximd_core::MathAlphabet::Script.letter(ch))
+            }
+            _ => None,
+        };
+    }
+    let brackets = |name: &str| {
+        BRACKETS_IN_WORDS
+            .iter()
+            .find(|(word, ..)| *word == name)
+            .map(|&(_, left, right)| (left, right))
+    };
+    if let Some((left, _)) = name.strip_prefix('L').and_then(brackets) {
+        return Some(left);
+    }
+    if let Some((_, right)) = name.strip_prefix('R').and_then(brackets) {
+        return Some(right);
+    }
+    if let Some(way) = name.strip_suffix("Arrow") {
+        let adobe = match way {
+            "LeftRight" => "arrowboth".to_string(),
+            "UpDown" => "arrowupdn".to_string(),
+            _ => format!("arrow{}", way.to_ascii_lowercase()),
+        };
+        return standard_glyph(&adobe);
+    }
+    if let Some(&(_, ch)) = SHAPES_IN_WORDS.iter().find(|(word, _)| *word == name) {
+        return Some(ch);
+    }
+    let words = name.to_ascii_lowercase();
+    standard_glyph(&words)
+        .or_else(|| tex_glyph(&words))
+        .or_else(|| tex_glyph_list().get(words.as_str()).copied())
+}
+
+const BRACKETS_IN_WORDS: [(&str, char, char); 7] = [
+    ("Paren", '(', ')'),
+    ("Bracket", '[', ']'),
+    ("Brace", '{', '}'),
+    ("AngleBracket", '\u{27E8}', '\u{27E9}'),
+    ("DoubleBracket", '\u{27E6}', '\u{27E7}'),
+    ("Floor", '\u{230A}', '\u{230B}'),
+    ("Ceiling", '\u{2308}', '\u{2309}'),
+];
+
+const SHAPES_IN_WORDS: [(&str, char); 6] = [
+    ("SolidCircle", '\u{25CF}'),
+    ("EmptyCircle", '\u{25CB}'),
+    ("SolidSquare", '\u{25A0}'),
+    ("EmptySquare", '\u{25A1}'),
+    ("SolidDiamond", '\u{25C6}'),
+    ("EmptyDiamond", '\u{25C7}'),
+];
+
+/// The numbers that mark the lines of a listing, as the fonts of callouts name them: a number word
+/// and `inv` for a white numeral on a black disc, `circle` and a number for one in a ring.
+fn callout_number(name: &str) -> Option<char> {
+    const WORDS: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    if let Some(word) = name.strip_suffix("inv") {
+        let at = WORDS.iter().position(|number| *number == word)?;
+        return char::from_u32(0x2776 + at as u32);
+    }
+    let number: u32 = name.strip_prefix("circle")?.parse().ok()?;
+    (1..=20)
+        .contains(&number)
+        .then(|| char::from_u32(0x2460 + number - 1))
+        .flatten()
 }
 
 pub(super) fn adobe_glyph_list() -> &'static FxHashMap<&'static str, char> {

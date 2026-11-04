@@ -786,7 +786,7 @@ fn compact_positioned_table_blocks_do_not_promote_two_column_prose() {
         ),
     ];
 
-    let processed = apply_basic_table_heuristics_to_page(page.as_slice(), false);
+    let processed = apply_basic_table_heuristics_to_page(page, false);
 
     assert_eq!(processed.len(), 6);
     assert!(processed.iter().all(|block| block.table_grid.is_none()));
@@ -863,7 +863,7 @@ fn semantic_two_column_table_blocks_do_not_promote_parallel_prose_columns() {
         ),
     ];
 
-    let processed = apply_basic_table_heuristics_to_page(page.as_slice(), false);
+    let processed = apply_basic_table_heuristics_to_page(page, false);
 
     assert_eq!(processed.len(), 8);
     assert!(processed.iter().all(|block| block.table_grid.is_none()));

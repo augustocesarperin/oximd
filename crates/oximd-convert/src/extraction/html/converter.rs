@@ -187,9 +187,20 @@ impl<'d> Converter<'d, '_> {
 
     pub(super) fn flush(&mut self) {
         let text = self.inline.take();
-        if !text.is_empty() {
+        let mut start = 0;
+        if !text.contains('`') && !text.contains("](") {
+            for (at, _) in text.match_indices(['❍', '❏', '❑', '▪', '⁃', '◘']) {
+                if text[..at].ends_with(char::is_whitespace) && bullet_item(&text[at..]).is_some() {
+                    self.blocks.push(Block::Paragraph(escape_line_starts(
+                        text[start..at].trim_end(),
+                    )));
+                    start = at;
+                }
+            }
+        }
+        if start < text.len() {
             self.blocks
-                .push(Block::Paragraph(escape_line_starts(&text)));
+                .push(Block::Paragraph(escape_line_starts(&text[start..])));
         }
     }
 
@@ -414,7 +425,8 @@ impl<'d> Converter<'d, '_> {
         let referenced_anchor = el
             .attr("id")
             .is_some_and(|anchor| self.page.notes.labels.contains_key(&self.key(anchor)));
-        let back = self.page.notes.markers.contains(key)
+        let earlier = self.page.notes.markers.get(key).copied();
+        let back = earlier.is_some()
             || referenced_anchor
             || el
                 .attr("role")
@@ -423,8 +435,8 @@ impl<'d> Converter<'d, '_> {
             return;
         }
         if key.contains('#') && self.is_note_reference(id, el) {
-            let label = self.page.notes.label(key);
-            self.mark_reference(id, el);
+            let label = earlier.unwrap_or_else(|| self.page.notes.label(key));
+            self.mark_reference(id, el, label);
             self.inline.push_atom(&format!("[^{label}]"));
             return;
         }
@@ -458,7 +470,7 @@ impl<'d> Converter<'d, '_> {
         typed || raised
     }
 
-    pub(super) fn mark_reference(&mut self, id: NodeId, el: &Element) {
+    pub(super) fn mark_reference(&mut self, id: NodeId, el: &Element, label: usize) {
         let dom = self.dom;
         let parent = dom
             .parent(id)
@@ -469,7 +481,7 @@ impl<'d> Converter<'d, '_> {
             .flatten()
         {
             let key = self.key(value);
-            self.page.notes.markers.insert(key);
+            self.page.notes.markers.entry(key).or_insert(label);
         }
     }
 
@@ -767,8 +779,7 @@ impl<'d> Converter<'d, '_> {
                     Some(el) => self.sized_as(el, |this| this.inline_of(cell)),
                     None => self.inline_of(cell),
                 }
-                .take()
-                .replace('|', "\\|");
+                .take();
                 for _ in 0..across {
                     let column = cells.len();
                     if covered.len() <= column {
@@ -807,31 +818,30 @@ impl<'d> Converter<'d, '_> {
         if is_note(el) {
             let referenced = own
                 .into_iter()
-                .chain(self.leading_ids(id))
+                .chain(self.leading_ids(id, true))
                 .map(|value| self.key(value))
                 .find(|key| self.page.notes.labels.contains_key(key));
             let key = referenced.unwrap_or_else(|| {
-                own.or_else(|| self.leading_ids(id).next()).map_or_else(
-                    || format!("{}##{id}", self.page.path),
-                    |value| self.key(value),
-                )
+                own.or_else(|| self.leading_ids(id, true).next())
+                    .map_or_else(
+                        || format!("{}##{id}", self.page.path),
+                        |value| self.key(value),
+                    )
             });
             return Some(self.page.notes.label(&key));
         }
+        let label = own
+            .into_iter()
+            .chain(self.leading_ids(id, false))
+            .find_map(|anchor| self.page.notes.labels.get(&self.key(anchor)).copied())?;
         let dom = self.dom;
         let holds_notes = dom
             .descendants(id)
-            .skip(1)
             .any(|node| dom.element(node).is_some_and(is_note));
-        if holds_notes {
-            return None;
-        }
-        let anchor = own.or_else(|| self.leading_ids(id).next())?;
-        let key = self.key(anchor);
-        self.page.notes.labels.get(&key).copied()
+        (!holds_notes).then_some(label)
     }
 
-    pub(super) fn leading_ids(&self, id: NodeId) -> impl Iterator<Item = &'d str> + 'd {
+    fn leading_ids(&self, id: NodeId, inside_note: bool) -> impl Iterator<Item = &'d str> + 'd {
         let dom = self.dom;
         dom.descendants(id)
             .take(LEADING_ID_NODES)
@@ -839,6 +849,7 @@ impl<'d> Converter<'d, '_> {
                 !matches!(dom.data(node), NodeData::Text(text) if !text.trim().is_empty())
             })
             .filter_map(move |node| dom.element(node))
+            .take_while(move |el| inside_note || !is_block(el.name()))
             .filter_map(|el| el.attr("id").map(str::trim).filter(|value| !value.is_empty()))
     }
 

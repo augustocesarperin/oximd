@@ -5,8 +5,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use oximd_core::{Error, is_bullet_glyph};
-use oximd_markdown::{Block, render_blocks};
+use oximd_markdown::Block;
 
+use super::MarkupDocument;
 use super::charset::decode_markup;
 use super::css::{FontSize, Stylesheet, font_size_of};
 use super::dom::{self, Dom, Element, NodeData, NodeId};
@@ -33,7 +34,7 @@ const SKIPPED: [&str; 25] = [
 #[derive(Default)]
 pub(crate) struct Notes {
     labels: HashMap<String, usize>,
-    markers: HashSet<String>,
+    markers: HashMap<String, usize>,
 }
 
 impl Notes {
@@ -78,6 +79,14 @@ pub fn convert_html_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
+    Ok(extract_html(input_path, output_md, export_images)?.markdown())
+}
+
+pub(crate) fn extract_html(
+    input_path: &str,
+    output_md: &str,
+    export_images: bool,
+) -> Result<MarkupDocument, Error> {
     let raw = fs::read(input_path).map_err(|err| format!("Failed to read HTML file: {err}"))?;
     let source = decode_markup(&raw);
     let path = Path::new(input_path);
@@ -104,11 +113,13 @@ pub fn convert_html_to_markdown(
         let root = root.as_deref()?;
         assets.save(&file, || read_within(root, &file))
     };
-    let markdown = page_markdown(&source, xhtml, &name, &mut images);
-    if markdown.trim().is_empty() {
+    let blocks = page_blocks(&source, xhtml, &name, &mut images);
+    if blocks.is_empty() {
         return Err("HTML document contained no convertible content.".into());
     }
-    Ok(markdown)
+    Ok(MarkupDocument {
+        chapters: vec![blocks],
+    })
 }
 
 fn read_within(root: &Path, file: &str) -> Option<Vec<u8>> {
@@ -147,12 +158,12 @@ fn text_key(text: &str) -> String {
         .to_lowercase()
 }
 
-fn page_markdown(
+pub(crate) fn page_blocks(
     source: &str,
     xhtml: bool,
     path: &str,
     images: &mut dyn FnMut(&str) -> Option<String>,
-) -> String {
+) -> Vec<Block> {
     let dom = dom::parse(source, xhtml);
     let sources = style_sources(&dom);
     let style = Stylesheet::parse(sources.iter().map(String::as_str));
@@ -167,7 +178,7 @@ fn page_markdown(
         generic_alts: &generic_alts,
     };
     let content = dom.children(content_root(&dom));
-    render_blocks(&convert_groups(&dom, [&title_nodes(&dom), content], page))
+    convert_groups(&dom, [&title_nodes(&dom), content], page)
 }
 
 fn title_nodes(dom: &Dom) -> Vec<NodeId> {
@@ -265,13 +276,13 @@ fn lists_from_bullet_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
         };
         match (item, out.last_mut()) {
             (Some(body), Some(Block::List { items, .. })) if open => {
-                items.push(vec![Block::Paragraph(body)]);
+                items.push(vec![Block::Paragraph(body.to_string())]);
             }
             (Some(body), _) => {
                 out.push(Block::List {
                     ordered: false,
                     start: 1,
-                    items: vec![vec![Block::Paragraph(body)]],
+                    items: vec![vec![Block::Paragraph(body.to_string())]],
                 });
                 open = true;
             }
@@ -284,13 +295,14 @@ fn lists_from_bullet_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
     out
 }
 
-fn bullet_item(text: &str) -> Option<String> {
+fn bullet_item(text: &str) -> Option<&str> {
     let mut chars = text.chars();
     let glyph = chars.next()?;
     let rest = chars.as_str();
-    (is_bullet_glyph(glyph) && rest.starts_with(char::is_whitespace))
-        .then(|| rest.trim_start().to_string())
-        .filter(|body| !body.is_empty())
+    ((is_bullet_glyph(glyph) || matches!(glyph, '❍' | '❏' | '❑' | '▸' | '◘'))
+        && rest.starts_with(char::is_whitespace))
+    .then(|| rest.trim_start())
+    .filter(|body| !body.is_empty())
 }
 
 pub(crate) fn body(dom: &Dom) -> NodeId {

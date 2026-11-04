@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 
 pub fn render_structured_payload_markdown(
@@ -37,6 +39,12 @@ fn render_payload_lines(
 
     if kind == BlockKind::Footnote {
         return render_footnote_block(lines);
+    }
+
+    if let (BlockKind::Paragraph, [line]) = (kind, lines) {
+        if is_email_line(&line.text) {
+            return vec![line.text.trim().to_string(), String::new()];
+        }
     }
 
     if kind == BlockKind::Code {
@@ -632,7 +640,12 @@ fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
     let Some(advance) = monospace_advance(lines) else {
         return indents;
     };
-    let origins: Vec<(usize, f64, f64)> = lines
+    let listing_size = size_of_most_characters(lines);
+    let own_size = |size: f64| {
+        listing_size
+            .is_some_and(|listing| (size - listing).abs() <= listing * LISTING_SIZE_TOLERANCE)
+    };
+    let origins: Vec<(usize, f64, f64, Option<f64>)> = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| !line.text.trim().is_empty() && line_monospace_ratio(line) >= 0.5)
@@ -640,7 +653,14 @@ fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
             let boxes = line.spans.iter().filter_map(|span| span.bbox);
             let left = boxes.clone().map(|bbox| bbox.0).reduce(f64::min)?;
             let top = boxes.map(|bbox| bbox.1).reduce(f64::min)?;
-            Some((index, left, top))
+            let own_left = line
+                .spans
+                .iter()
+                .filter(|span| !span.text.is_empty() && own_size(span.size))
+                .filter_map(|span| span.bbox)
+                .map(|bbox| bbox.0)
+                .reduce(f64::min);
+            Some((index, left, top, own_left))
         })
         .collect();
     let page_turns = origins
@@ -655,10 +675,14 @@ fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
                 .iter()
                 .filter(|(index, ..)| (segment[0]..segment[1]).contains(index))
         };
-        let Some(margin) = members().map(|&(_, left, _)| left).reduce(f64::min) else {
+        let Some(margin) = members()
+            .filter_map(|&(.., own_left)| own_left)
+            .reduce(f64::min)
+            .or_else(|| members().map(|&(_, left, ..)| left).reduce(f64::min))
+        else {
             continue;
         };
-        for &(index, left, _) in members() {
+        for &(index, left, ..) in members() {
             let indent = ((left - margin) / advance).round() as usize;
             indents[index] = if indent > MAX_LISTING_INDENT {
                 0
@@ -671,6 +695,23 @@ fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
 }
 
 const MAX_LISTING_INDENT: usize = 40;
+
+fn size_of_most_characters(lines: &[StructuredLineRecord]) -> Option<f64> {
+    let mut chars_at: BTreeMap<i64, usize> = BTreeMap::new();
+    for span in lines.iter().flat_map(|line| &line.spans) {
+        let chars = span.text.chars().filter(|ch| !ch.is_whitespace()).count();
+        if chars > 0 {
+            *chars_at
+                .entry((span.size * 10.0).round() as i64)
+                .or_default() += chars;
+        }
+    }
+    chars_at
+        .into_iter()
+        .max_by_key(|&(_, chars)| chars)
+        .map(|(tenths, _)| tenths as f64 / 10.0)
+}
+const LISTING_SIZE_TOLERANCE: f64 = 0.05;
 
 fn monospace_advance(lines: &[StructuredLineRecord]) -> Option<f64> {
     let mut advances: Vec<f64> = lines

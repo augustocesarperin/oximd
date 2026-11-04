@@ -17,7 +17,7 @@ fn a_page_with_one_section_keeps_its_heading_tags() {
 }
 
 fn markdown(source: &str) -> String {
-    page_markdown(source, false, "page.html", &mut |_| None)
+    oximd_markdown::render_blocks(&page_blocks(source, false, "page.html", &mut |_| None))
 }
 
 #[test]
@@ -43,6 +43,12 @@ fn a_note_that_opens_with_a_page_marker_keeps_the_label_of_its_reference() {
         markdown(html),
         "Tools by Don Roberts[^1].\n\n[^1]: Roberts, Don. An Automated Refactoring Tool."
     );
+}
+
+#[test]
+fn a_flat_list_is_split_into_items_but_a_code_example_is_not() {
+    let html = "<p>Pick: ❍ Tea ❍ Coffee</p><p><code>❍ Water ❍ Milk</code></p>";
+    assert_eq!(markdown(html), "Pick:\n- Tea\n- Coffee\n\n`❍ Water ❍ Milk`");
 }
 
 #[test]
@@ -233,6 +239,27 @@ fn a_note_found_through_the_anchor_inside_it_keeps_its_number() {
         md,
         "A claim.[^1] Another.[^2]\n\n[^1]: First note.\n[^2]: Second note."
     );
+}
+
+#[test]
+fn untyped_notes_do_not_turn_their_whole_section_into_one_note() {
+    let md = markdown(
+        r##"<p>First<sup><a href="#n1">1</a></sup> and second<sup><a href="#n2">2</a></sup>.</p>
+            <section><p id="n1">One.</p><p id="n2">Two.</p><p>After the notes.</p></section>"##,
+    );
+    assert_eq!(
+        md,
+        "First[^1] and second[^2].\n\n[^1]: One.\n[^2]: Two.\n\nAfter the notes."
+    );
+}
+
+#[test]
+fn a_reference_to_an_earlier_note_marker_reuses_its_definition() {
+    let md = markdown(
+        r##"<p>First<sup><a id="r1" href="#n1">1</a></sup> again<sup><a href="#r1">1</a></sup>.</p>
+            <aside role="doc-footnote" id="n1"><a href="#r1">Back</a> A note.</aside>"##,
+    );
+    assert_eq!(md, "First[^1] again[^1].\n\n[^1]: A note.");
 }
 
 #[test]

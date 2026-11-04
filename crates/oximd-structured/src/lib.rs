@@ -64,20 +64,32 @@ pub fn export_structured_document(
     document: &StructuredDocumentOut,
     options: &ChunkOptions,
 ) -> serde_json::Result<StructuredExport> {
-    let json = serde_json::to_string(&StructuredJson {
+    Ok(StructuredExport {
+        json: export_document_json(document)?,
+        chunks: export_chunks_json(document, options)?,
+    })
+}
+
+pub fn export_document_json(document: &StructuredDocumentOut) -> serde_json::Result<String> {
+    serde_json::to_string(&StructuredJson {
         schema_version: STRUCTURED_DOCUMENT_SCHEMA_VERSION,
         document_type: "structured_document",
         metadata: &document.metadata,
         document_node: ast::build_document_ast(document),
         pages: &document.pages,
-    })?;
+    })
+}
+
+pub fn export_chunks_json(
+    document: &StructuredDocumentOut,
+    options: &ChunkOptions,
+) -> serde_json::Result<String> {
     let chunk_document = build_ai_chunk_document(document, options);
-    let chunks = if options.rag {
+    if options.rag {
         serde_json::to_string(&build_ai_rag_document(document, &chunk_document))
     } else {
         serde_json::to_string(&chunk_document)
-    }?;
-    Ok(StructuredExport { json, chunks })
+    }
 }
 
 const SAME_STYLE_SIZE_RATIO: f64 = 1.05;

@@ -22,6 +22,7 @@ mod code_font;
 mod columns;
 mod flow;
 mod interpreter;
+mod numbered_listings;
 mod page_edges;
 mod read_page;
 mod rows;

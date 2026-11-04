@@ -18,7 +18,7 @@ use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_p
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
 use oximd_markdown::{NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE};
-use oximd_structured::{ChunkOptions, StructuredExport, export_structured_document};
+use oximd_structured::{ChunkOptions, export_chunks_json, export_document_json};
 use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
 use rayon::prelude::*;
 use regex::Regex;
@@ -43,9 +43,9 @@ use self::quality_notice::{
 use self::reading_order::*;
 use self::structural_toc::*;
 use self::structured_output::{
-    HeadingRules, PageAssembly, compile_structured_document_records,
-    estimate_body_sizes_from_structured_document_records,
-    render_document_markdown_records_with_flags,
+    DocumentPlan, HeadingRules, PageAssembly, compile_structured_document_records,
+    estimate_body_sizes_from_structured_document_records, finish_document_audit,
+    render_planned_markdown, structured_plan_from_records_with_flags,
 };
 use self::table_processing::*;
 use self::text_normalization::{
@@ -98,8 +98,8 @@ use self::math::is_explicit_math_line;
 use self::quality_notice::extraction_quality_notice_signals;
 #[cfg(test)]
 use self::structured_output::{
-    DocumentPlan, PlannedBlock, build_document_outline_from_structured_pages,
-    build_structured_block_output_records, structured_plan_from_records_with_flags,
+    PlannedBlock, build_document_outline_from_structured_pages,
+    build_structured_block_output_records,
 };
 pub(crate) use self::text_normalization::squeeze_spaces;
 pub(crate) use table_processing::{benchmark_apply_basic_table_heuristics, median_size};
@@ -228,7 +228,6 @@ struct CompiledDocumentOutputs {
     chunks_text: Option<String>,
     audit_text: Option<String>,
     audit: Option<DocumentAudit>,
-    large_document_scale: bool,
 }
 
 struct StructuredCompileRequest<'a> {
@@ -236,27 +235,66 @@ struct StructuredCompileRequest<'a> {
     page_body_sizes: &'a [f64],
     header: Option<&'a str>,
     footer: Option<&'a str>,
-    profile: &'a str,
-    ocr_mode: &'a str,
-    ocr_backend: &'a str,
-    preview_only: bool,
+    options: &'a oximd_core::Options,
     routing_profile: DocumentRoutingProfileOut,
     page_routing: Vec<PageRoutingProfileOut>,
-    headings: HeadingRules,
-    audit: Option<DocumentAudit>,
-    pdf_outline: &'a [oximd_pdf::PdfOutlineEntry],
+    plan: &'a DocumentPlan,
+    audit: DocumentAudit,
 }
 
-fn write_markup_outputs(markdown: &str, request: &ConvertRequest) -> Result<String, Error> {
+struct Sidecars {
+    json: Option<String>,
+    chunks: Option<String>,
+}
+
+fn export_sidecars(
+    document: &oximd_core::StructuredDocumentOut,
+    options: &oximd_core::Options,
+) -> Result<Sidecars, Error> {
+    let chunks = if options.export_chunks || options.strict_embed {
+        let text = export_chunks_json(
+            document,
+            &ChunkOptions {
+                max_chars: options.chunk_max_chars,
+                max_tokens: options.chunk_max_tokens,
+                rag: options.ai_rag,
+                merge_peers: options.chunk_merge_peers,
+            },
+        )
+        .map_err(|err| err.to_string())?;
+        if let Some(error) = strict_embed_error(&text, options) {
+            return Err(error.into());
+        }
+        options.export_chunks.then_some(text)
+    } else {
+        None
+    };
+    let json = options
+        .export_json
+        .then(|| export_document_json(document))
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    Ok(Sidecars { json, chunks })
+}
+
+fn write_markup_outputs(
+    mut source: crate::extraction::MarkupDocument,
+    request: &ConvertRequest,
+) -> Result<String, Error> {
     let options = &request.options;
-    let markdown = apply_format_independent_cleanups(markdown);
-    let write_markdown = || fs::write(request.paths.output_md.as_str(), markdown.as_bytes());
-    if !should_compile_sidecar_analysis(options) && !options.strict_quality {
-        write_markdown()?;
+    for chapter in &mut source.chapters {
+        clean_markup_prose(chapter);
+    }
+    let mut markdown = source.markdown();
+    if !should_compile_sidecar_analysis(options)
+        && !options.strict_quality
+        && !options.quality_notice
+    {
+        fs::write(&request.paths.output_md, &markdown)?;
         return Ok(markdown);
     }
-    let document = markup_structure::structured_document_from_markdown(
-        &markdown,
+    let document = markup_structure::structured_document_from_blocks(
+        source.chapters.into_iter().flatten(),
         options.profile.as_str(),
         options.ocr_backend.as_str(),
     );
@@ -273,34 +311,21 @@ fn write_markup_outputs(markdown: &str, request: &ConvertRequest) -> Result<Stri
     if let Some(error) = strict_quality_error(audit, options) {
         return Err(error.into());
     }
-    let StructuredExport { json, chunks } = export_structured_document(
-        &document,
-        &ChunkOptions {
-            max_chars: options.chunk_max_chars,
-            max_tokens: options.chunk_max_tokens,
-            rag: options.ai_rag,
-            merge_peers: options.chunk_merge_peers,
-        },
-    )
-    .map_err(|err| err.to_string())?;
-    if let Some(error) = strict_embed_error(&chunks, options) {
-        return Err(error.into());
-    }
-    write_markdown()?;
-    if let Some(path) = request
-        .paths
-        .output_json
-        .as_deref()
-        .filter(|_| options.export_json)
+    if let Some(audit) = audit.filter(|audit| options.quality_notice && !audit.warnings.is_empty())
     {
+        let mut notice = String::from("> [!WARNING]\n");
+        for warning in &audit.warnings {
+            notice.push_str(&format!("> {}\n", warning.message));
+        }
+        notice.push('\n');
+        markdown.insert_str(0, &notice);
+    }
+    let Sidecars { json, chunks } = export_sidecars(&document, options)?;
+    fs::write(&request.paths.output_md, &markdown)?;
+    if let (Some(path), Some(json)) = (&request.paths.output_json, json) {
         fs::write(path, json)?;
     }
-    if let Some(path) = request
-        .paths
-        .output_chunks
-        .as_deref()
-        .filter(|_| options.export_chunks)
-    {
+    if let (Some(path), Some(chunks)) = (&request.paths.output_chunks, chunks) {
         fs::write(path, chunks)?;
     }
     Ok(markdown)
@@ -308,21 +333,21 @@ fn write_markup_outputs(markdown: &str, request: &ConvertRequest) -> Result<Stri
 
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     if crate::extraction::epub::file_looks_like_epub(request.input_pdf.as_str()) {
-        let markdown = crate::extraction::epub::convert_epub_to_markdown(
+        let source = crate::extraction::epub::extract_epub(
             request.input_pdf.as_str(),
             request.paths.output_md.as_str(),
             request.options.export_images,
         )?;
-        return write_markup_outputs(&markdown, request);
+        return write_markup_outputs(source, request);
     }
 
     if crate::extraction::html::file_looks_like_html(request.input_pdf.as_str()) {
-        let markdown = crate::extraction::html::convert_html_to_markdown(
+        let source = crate::extraction::html::extract_html(
             request.input_pdf.as_str(),
             request.paths.output_md.as_str(),
             request.options.export_images,
         )?;
-        return write_markup_outputs(&markdown, request);
+        return write_markup_outputs(source, request);
     }
 
     let output_json = if request.options.export_json {
@@ -605,15 +630,15 @@ fn prepare_document_records(
     transformed = reorder_structured_document_for_reading(transformed);
     broken_items::rejoin_items_drawn_in_pieces(transformed.as_mut_slice());
     chapter_lists::list_chapters_named_in_a_row(transformed.as_mut_slice());
-    transformed = apply_basic_table_heuristics(transformed.as_slice());
+    transformed = apply_basic_table_heuristics(transformed);
     log_phase_timing("prepare.tables", phase);
     check_lines_in_step(&transformed, "table heuristics");
     let phase = Instant::now();
-    transformed = annotate_math_document_records(transformed.as_slice());
+    transformed = annotate_math_document_records(transformed);
     transformed = reorder_structured_document_for_reading(transformed);
-    transformed = assemble_document_page_fragments(transformed.as_slice());
+    transformed = assemble_document_page_fragments(transformed);
     transformed = reorder_structured_document_for_reading(transformed);
-    transformed = annotate_pre_repair_semantic_roles(transformed.as_slice());
+    transformed = annotate_pre_repair_semantic_roles(transformed);
     listings::rejoin_listings_split_at_blank_lines(transformed.as_mut_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
     dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
@@ -674,13 +699,18 @@ fn compile_prepared_document_outputs(
 ) -> Result<CompiledDocumentOutputs, Error> {
     let large_document_scale = prepared.large_document_scale;
     let mut prose_column_demotions = prepared.prose_column_demotions;
-    let phase = Instant::now();
-    let routing_profile = classify_document_routing_records(
-        prepared.transformed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        HeadingRules::of(options),
-    );
-    log_phase_timing("compile.routing", phase);
+    let needs_structure = include_structured
+        && (options.export_json || options.export_chunks || options.strict_embed);
+    let routing_profile = needs_structure.then(|| {
+        let phase = Instant::now();
+        let routing = classify_document_routing_records(
+            &prepared.transformed,
+            &prepared.body_sizes,
+            HeadingRules::of(options),
+        );
+        log_phase_timing("compile.routing", phase);
+        routing
+    });
     let phase = Instant::now();
     let processed = apply_structured_pre_render_processors(
         prepared.transformed.as_slice(),
@@ -704,17 +734,22 @@ fn compile_prepared_document_outputs(
     log_phase_timing("compile.table_cleanup", phase);
     check_lines_in_step(&processed, "table cleanup");
     let phase = Instant::now();
-    let (markdown, outline_applied) = render_document_markdown_records_with_flags(
-        processed.as_slice(),
-        prepared.body_sizes.as_slice(),
+    let (plan, outline_applied) = structured_plan_from_records_with_flags(
+        &processed,
+        &prepared.body_sizes,
         HeadingRules::of(options),
         pdf_outline,
+    );
+    let markdown = render_planned_markdown(
+        &processed,
+        &plan,
         PageAssembly {
             page_breaks: options.insert_page_breaks,
             images: prepared.exported_images.as_slice(),
         },
     );
     log_phase_timing("compile.render_markdown", phase);
+    let markdown = finalize_pdf_markdown(&markdown, options, large_document_scale);
     let phase = Instant::now();
     for &page in &left_out {
         processed[page] = std::mem::take(&mut prepared.transformed[page]);
@@ -736,7 +771,6 @@ fn compile_prepared_document_outputs(
         large_document_scale,
         Some(markdown.as_str()),
     );
-    audit.outline_applied = outline_applied;
     audit.struct_tree_used = struct_tree_used;
     let furniture: Vec<&str> = [prepared.header.as_deref(), prepared.footer.as_deref()]
         .into_iter()
@@ -749,73 +783,44 @@ fn compile_prepared_document_outputs(
     ) {
         text_coverage::apply_text_coverage(&mut audit, coverage);
     }
-    normalize_document_audit_confidence(&mut audit);
+    finish_document_audit(&mut audit, &plan, outline_applied, &options.ocr_mode);
     log_phase_timing("compile.audit", phase);
-    if !include_structured {
-        return Ok(CompiledDocumentOutputs {
-            markdown,
-            json_text: None,
-            chunks_text: None,
-            audit_text: None,
-            audit: Some(audit),
-            large_document_scale,
-        });
-    }
-
-    let audit_text = if options.export_audit {
+    let audit_text = if include_structured && options.export_audit {
         Some(serialize_document_audit_json(&audit)?)
     } else {
         None
     };
-    if !options.export_json && !options.export_chunks && !options.strict_embed {
+    let Some(routing_profile) = routing_profile else {
         return Ok(CompiledDocumentOutputs {
             markdown,
             json_text: None,
             chunks_text: None,
             audit_text,
             audit: Some(audit),
-            large_document_scale,
         });
-    }
+    };
     let page_routing = classify_page_routing_records(processed.as_slice(), Some(&audit));
     let artifacts = compile_structured_document_records(StructuredCompileRequest {
         pages: processed.as_slice(),
         page_body_sizes: prepared.body_sizes.as_slice(),
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),
-        profile: options.profile.as_str(),
-        ocr_mode: options.ocr_mode.as_str(),
-        ocr_backend: options.ocr_backend.as_str(),
-        preview_only: options.preview_only,
+        options,
         routing_profile,
         page_routing,
-        headings: HeadingRules::of(options),
-        audit: Some(audit.clone()),
-        pdf_outline,
+        plan: &plan,
+        audit: audit.clone(),
     })?;
-    let StructuredExport {
+    let Sidecars {
         json: json_text,
         chunks: chunks_text,
-    } = export_structured_document(
-        &artifacts.document,
-        &ChunkOptions {
-            max_chars: options.chunk_max_chars,
-            max_tokens: options.chunk_max_tokens,
-            rag: options.ai_rag,
-            merge_peers: options.chunk_merge_peers,
-        },
-    )
-    .map_err(|err| err.to_string())?;
-    if let Some(error) = strict_embed_error(chunks_text.as_str(), options) {
-        return Err(error.into());
-    }
+    } = export_sidecars(&artifacts.document, options)?;
     Ok(CompiledDocumentOutputs {
         markdown,
-        json_text: Some(json_text),
-        chunks_text: Some(chunks_text),
+        json_text,
+        chunks_text,
         audit_text,
         audit: Some(audit),
-        large_document_scale,
     })
 }
 
@@ -897,28 +902,29 @@ pub fn inspect_layout_path(
         None,
         &document.page_signals,
     );
-    normalize_document_audit_confidence(&mut audit);
+    let (plan, outline_applied) = structured_plan_from_records_with_flags(
+        &prepared.transformed,
+        &prepared.body_sizes,
+        HeadingRules::of(options),
+        &document.outline,
+    );
+    finish_document_audit(&mut audit, &plan, outline_applied, &options.ocr_mode);
     let routing_profile = classify_document_routing_records(
         prepared.transformed.as_slice(),
         prepared.body_sizes.as_slice(),
         HeadingRules::of(options),
     );
     let page_routing = classify_page_routing_records(prepared.transformed.as_slice(), Some(&audit));
-    let pdf_outline = document.outline;
     let artifacts = compile_structured_document_records(StructuredCompileRequest {
         pages: prepared.transformed.as_slice(),
         page_body_sizes: prepared.body_sizes.as_slice(),
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),
-        profile: options.profile.as_str(),
-        ocr_mode: options.ocr_mode.as_str(),
-        ocr_backend: options.ocr_backend.as_str(),
-        preview_only: options.preview_only,
+        options,
         routing_profile,
         page_routing: page_routing.clone(),
-        headings: HeadingRules::of(options),
-        audit: Some(audit.clone()),
-        pdf_outline: pdf_outline.as_slice(),
+        plan: &plan,
+        audit: audit.clone(),
     })?;
 
     let pages = artifacts
@@ -1072,22 +1078,14 @@ fn compile_pdf_document_outputs_from_path_to_files(
     write_outputs(paths, options, outputs)
 }
 
-fn write_outputs(
-    paths: ConvertPathsBorrowed<'_>,
+fn finalize_pdf_markdown(
+    markdown: &str,
     options: &oximd_core::Options,
-    outputs: CompiledDocumentOutputs,
-) -> Result<String, Error> {
-    let CompiledDocumentOutputs {
-        markdown,
-        json_text,
-        chunks_text,
-        audit_text,
-        audit,
-        large_document_scale,
-    } = outputs;
+    large_document_scale: bool,
+) -> String {
     let phase = Instant::now();
-    let mut finalized = finalize_markdown_output_with_options(
-        &markdown,
+    let finalized = finalize_markdown_output_with_options(
+        markdown,
         options.defragment_short,
         options.orphan_max_len,
         finalize_options_for_routing_profile_scaled(
@@ -1096,12 +1094,25 @@ fn write_outputs(
         ),
     );
     log_phase_timing("finalize.render_crate", phase);
-    finalized = apply_format_independent_cleanups(finalized.as_str());
-
-    finalized = finalized.trim().to_string();
+    let finalized = apply_format_independent_cleanups(&finalized);
     let phase = Instant::now();
-    finalized = oximd_markdown::label_code_fences(&finalized);
+    let finalized = oximd_markdown::label_code_fences(finalized.trim());
     log_phase_timing("finalize.label_code_fences", phase);
+    finalized
+}
+
+fn write_outputs(
+    paths: ConvertPathsBorrowed<'_>,
+    options: &oximd_core::Options,
+    outputs: CompiledDocumentOutputs,
+) -> Result<String, Error> {
+    let CompiledDocumentOutputs {
+        markdown: mut finalized,
+        json_text,
+        chunks_text,
+        audit_text,
+        audit,
+    } = outputs;
     let notice = audit
         .as_ref()
         .filter(|audit| options.quality_notice || has_blocking_ocr_need(audit));

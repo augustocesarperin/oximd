@@ -280,9 +280,6 @@ pub(super) fn is_isolated_front_matter_page_marker_line(line: &str) -> bool {
     if body.is_empty() || body.contains(char::is_whitespace) {
         return false;
     }
-    if body.chars().all(|ch| ch.is_ascii_digit()) {
-        return body.chars().count() <= 4;
-    }
     body.chars().count() >= 2 && is_page_roman_numeral(body.as_str())
 }
 

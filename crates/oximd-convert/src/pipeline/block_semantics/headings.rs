@@ -1203,6 +1203,189 @@ pub(in crate::pipeline) fn title_a_document_without_headings(
     }
 }
 
+const TITLE_MAX_LINES: usize = 5;
+const TITLE_MAX_WORDS: usize = 40;
+const TITLE_MIN_LETTERS: usize = 4;
+const TITLE_LARGER_THAN_BODY: f64 = 1.15;
+const TITLE_BOLD_SHARE: f64 = 0.8;
+const TITLE_SIZE_MATCH: f64 = 0.3;
+const TITLE_TOP_SHARE: f64 = 0.5;
+
+pub(in crate::pipeline) fn title_the_first_page(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+) {
+    let Some(page_index) = pages
+        .iter()
+        .position(|page| page.iter().any(|block| !block.text.trim().is_empty()))
+    else {
+        return;
+    };
+    let (page, semantics) = (&pages[page_index], &mut all_page_semantics[page_index]);
+    let Some((_, _, body_size)) = page_edges(page) else {
+        return;
+    };
+    let furniture = |index: usize| {
+        semantics[index].kind == BlockKind::Furniture
+            || page[index].semantic_role.as_deref() == Some("furniture")
+    };
+    let mut front = Vec::new();
+    for (index, block) in page.iter().enumerate() {
+        let text = squeeze_spaces(&block.text);
+        if text.is_empty() || furniture(index) {
+            continue;
+        }
+        if opens_the_text(&text, semantics[index].kind) {
+            break;
+        }
+        front.push(index);
+    }
+    let (top, bottom) = (0..page.len())
+        .filter(|&index| !furniture(index))
+        .filter_map(|index| page[index].bbox)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(top, bottom), bbox| {
+            (top.min(bbox.1), bottom.max(bbox.3))
+        });
+    let heads_the_page = |block: &StructuredBlockRecord| {
+        block
+            .bbox
+            .is_some_and(|bbox| bbox.1 <= top + (bottom - top) * TITLE_TOP_SHARE)
+    };
+    let mut title: Option<(usize, f64)> = None;
+    for (at, &index) in front.iter().enumerate() {
+        let block = &page[index];
+        let size = largest_size(block);
+        let lines = block
+            .raw_lines
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let letters = block.text.chars().filter(|ch| ch.is_alphabetic()).count();
+        let set_apart =
+            bold_share(block) >= TITLE_BOLD_SHARE || size >= body_size * TITLE_LARGER_THAN_BODY;
+        let fits = matches!(
+            semantics[index].kind,
+            BlockKind::Paragraph | BlockKind::Heading
+        ) && (1..=TITLE_MAX_LINES).contains(&lines)
+            && letters >= TITLE_MIN_LETTERS
+            && size >= body_size * SMALLER_THAN_BODY
+            && set_apart
+            && heads_the_page(block);
+        if fits && title.is_none_or(|(_, largest)| size > largest + TITLE_SIZE_MATCH) {
+            title = Some((at, size));
+        }
+    }
+    let Some((at, size)) = title else {
+        return;
+    };
+    let index = front[at];
+    let bold = bold_share(&page[index]) >= TITLE_BOLD_SHARE;
+    let mut parts = vec![index];
+    for &next in &front[at + 1..] {
+        let block = &page[next];
+        let lines: usize = parts
+            .iter()
+            .chain([&next])
+            .map(|&part| page[part].raw_lines.len())
+            .sum();
+        let words: usize = parts
+            .iter()
+            .chain([&next])
+            .map(|&part| page[part].text.split_whitespace().count())
+            .sum();
+        let alike = (largest_size(block) - size).abs() <= TITLE_SIZE_MATCH
+            && (bold_share(block) >= TITLE_BOLD_SHARE) == bold;
+        let before = &page[parts[parts.len() - 1]];
+        if !alike
+            || lines > TITLE_MAX_LINES
+            || words > TITLE_MAX_WORDS
+            || !reads_unfinished(&before.text)
+        {
+            break;
+        }
+        parts.push(next);
+    }
+    let last = parts[parts.len() - 1];
+    let running: usize = page
+        .iter()
+        .zip(semantics.iter())
+        .skip(last + 1)
+        .filter(|(_, semantics)| semantics.kind == BlockKind::Paragraph)
+        .map(|(block, _)| block.text.split_whitespace().count())
+        .sum();
+    if running < TITLE_MAX_WORDS {
+        return;
+    }
+    let heading_text = parts
+        .iter()
+        .map(|&part| squeeze_spaces(&page[part].text))
+        .collect::<Vec<_>>()
+        .join(" ");
+    semantics[index] = BlockSemantics {
+        kind: BlockKind::Heading,
+        heading_level: Some(1),
+        heading_text: Some(heading_text),
+        heading_line_count: page[index].raw_lines.len(),
+        heading_source: Some("title"),
+    };
+    for &part in &parts[1..] {
+        semantics[part] = BlockSemantics::of_kind(BlockKind::Furniture);
+    }
+    for &other in front.iter().filter(|&&other| other > last) {
+        let block = &page[other];
+        let (letters, upper) = caps_counts_lines(&block.raw_lines);
+        if semantics[other].kind == BlockKind::Heading
+            && largest_size(block) < body_size * SMALLER_THAN_BODY
+            && capitals_look_like_a_heading(letters, upper)
+            && block.text.split_whitespace().count() > 1
+        {
+            semantics[other] = BlockSemantics::default();
+        }
+    }
+}
+
+const TEXT_OPENERS: [&str; 5] = [
+    "abstract",
+    "summary",
+    "introduction",
+    "keywords",
+    "contents",
+];
+
+fn opens_the_text(text: &str, kind: BlockKind) -> bool {
+    let words = text.split_whitespace().count();
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let label = first.trim_end_matches(['.', ':']);
+    let run_in = label.len() < first.len() || words == 1;
+    words > TITLE_MAX_WORDS
+        || kind == BlockKind::Heading && opens_with_section_number(text)
+        || run_in && TEXT_OPENERS.contains(&label.to_lowercase().as_str())
+}
+
+fn bold_share(block: &StructuredBlockRecord) -> f64 {
+    let (bold, all) = block.lines.iter().flat_map(|line| &line.spans).fold(
+        (0usize, 0usize),
+        |(bold, all), span| {
+            let letters = span.text.chars().filter(|ch| ch.is_alphabetic()).count();
+            (bold + if span.bold { letters } else { 0 }, all + letters)
+        },
+    );
+    if all == 0 {
+        0.0
+    } else {
+        bold as f64 / all as f64
+    }
+}
+
+fn reads_unfinished(text: &str) -> bool {
+    let text = text.trim_end();
+    text.ends_with([',', ';', ':', '-', '\u{2013}', '\u{2014}'])
+        || text
+            .split_whitespace()
+            .last()
+            .is_some_and(|word| word.starts_with(char::is_lowercase))
+}
+
 const FALLBACK_LOOKAHEAD_BLOCKS: usize = 4;
 const FALLBACK_MAX_LINES: usize = 2;
 const FALLBACK_NUMBERED_MAX_CHARS: usize = 100;

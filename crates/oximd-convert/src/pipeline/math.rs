@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord, StructuredPageRecord};
+use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord};
 use oximd_document::detect_math_signal;
 use oximd_markdown::code_line_signals;
 use rayon::prelude::*;
@@ -143,14 +143,13 @@ fn is_delimited_display_math(text: &str) -> bool {
 }
 
 pub(super) fn annotate_math_document_records(
-    pages: &[StructuredPageRecord],
+    pages: StructuredDocumentRecord,
 ) -> StructuredDocumentRecord {
     pages
-        .par_iter()
-        .map(|page| {
-            let mut page = page.clone();
+        .into_par_iter()
+        .map(|mut page| {
             for block in &mut page {
-                if block.table_grid.is_some() {
+                if block.table_grid.is_some() || oximd_markdown::is_email_line(&block.text) {
                     continue;
                 }
                 if is_display_math_block(block) {

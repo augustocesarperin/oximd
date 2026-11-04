@@ -603,6 +603,44 @@ mod tests {
     }
 
     #[test]
+    fn glyph_names_of_tex_mathematica_and_callout_fonts_resolve() {
+        assert_eq!(glyph_name_to_char("planckover2pi1"), Some('\u{210F}'));
+        assert_eq!(glyph_name_to_char("supersetnoteql"), Some('\u{228B}'));
+        assert_eq!(glyph_name_to_char("LParen1"), Some('('));
+        assert_eq!(glyph_name_to_char("RBracket1"), Some(']'));
+        assert_eq!(glyph_name_to_char("RAngleBracket1"), Some('\u{27E9}'));
+        assert_eq!(glyph_name_to_char("CapPhi"), Some('\u{03A6}'));
+        assert_eq!(glyph_name_to_char("Equal"), Some('='));
+        assert_eq!(glyph_name_to_char("PlusMinus"), Some('\u{00B1}'));
+        assert_eq!(glyph_name_to_char("Slash1"), Some('/'));
+        assert_eq!(glyph_name_to_char("UpArrow"), Some('\u{2191}'));
+        assert_eq!(glyph_name_to_char("ScriptF"), Some('\u{2131}'));
+        assert_eq!(glyph_name_to_char("SolidCircle"), Some('\u{25CF}'));
+        assert_eq!(glyph_name_to_char("oneinv"), Some('\u{2776}'));
+        assert_eq!(glyph_name_to_char("circle6"), Some('\u{2465}'));
+        assert_eq!(glyph_name_to_char("G51"), None);
+        assert_eq!(glyph_name_to_char("BD"), None);
+    }
+
+    #[test]
+    fn a_code_named_notdef_where_the_space_stands_still_spaces_the_words() {
+        let mut encoding = winansi_base();
+        let mut differences = lopdf::Dictionary::new();
+        differences.set(
+            "Differences",
+            vec![
+                lopdf::Object::Integer(32),
+                lopdf::Object::Name(b".notdef".to_vec()),
+                lopdf::Object::Integer(65),
+                lopdf::Object::Name(b".notdef".to_vec()),
+            ],
+        );
+        apply_differences(&differences, &mut encoding, false);
+        assert_eq!(encoding[32], Some(' '));
+        assert_eq!(encoding[65], None);
+    }
+
+    #[test]
     fn winansi_decodes_ascii_and_specials() {
         let t = winansi_base();
         assert_eq!(t[b'A' as usize], Some('A'));

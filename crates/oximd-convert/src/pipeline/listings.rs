@@ -10,6 +10,7 @@ const BLANK_LINE_STEPS: RangeInclusive<f64> = 1.3..=2.7;
 const STEP_TOLERANCE: f64 = 0.15;
 const SIZE_TOLERANCE: f64 = 0.15;
 const DEFAULT_PITCH_EM: f64 = 1.2;
+const SPREAD_SHARE: f64 = 0.25;
 
 #[derive(Clone, Copy)]
 struct PlacedLine {
@@ -25,7 +26,7 @@ impl PlacedLine {
 
 struct ListingRhythm {
     pitch_em: f64,
-    blank_step: f64,
+    blank_steps: RangeInclusive<f64>,
 }
 
 impl ListingRhythm {
@@ -34,7 +35,7 @@ impl ListingRhythm {
         let pitches = listings().flat_map(|block| pitches_em(&placed_lines(block)));
         let mut rhythm = Self {
             pitch_em: median(pitches.collect()).unwrap_or(DEFAULT_PITCH_EM),
-            blank_step: 2.0,
+            blank_steps: 2.0..=2.0,
         };
         let within = listings().flat_map(|block| {
             let lines = placed_lines(block);
@@ -54,8 +55,19 @@ impl ListingRhythm {
                 *seen.entry((steps * 10.0).round() as i64).or_default() += 1;
             }
         }
-        if let Some((tenths, _)) = seen.into_iter().max_by_key(|&(_, times)| times) {
-            rhythm.blank_step = tenths as f64 / 10.0;
+        if let Some((&mode, &times)) = seen.iter().max_by_key(|&(_, times)| *times) {
+            let common = |tenths: i64| {
+                seen.get(&tenths)
+                    .is_some_and(|&count| count as f64 >= times as f64 * SPREAD_SHARE)
+            };
+            let (mut low, mut high) = (mode, mode);
+            while common(low - 1) {
+                low -= 1;
+            }
+            while common(high + 1) {
+                high += 1;
+            }
+            rhythm.blank_steps = low as f64 / 10.0..=high as f64 / 10.0;
         }
         rhythm
     }
@@ -83,10 +95,11 @@ impl ListingRhythm {
     }
 
     fn blank_lines_in(&self, steps: f64) -> Option<usize> {
-        [(1.0, 0), (self.blank_step, 1), (2.0, 1), (3.0, 2)]
+        let (low, high) = (*self.blank_steps.start(), *self.blank_steps.end());
+        [(1.0, 1.0, 0), (low, high, 1), (2.0, 2.0, 1), (3.0, 3.0, 2)]
             .into_iter()
-            .find(|(wanted, _)| (steps - wanted).abs() <= STEP_TOLERANCE)
-            .map(|(_, blank)| blank)
+            .find(|&(low, high, _)| steps >= low - STEP_TOLERANCE && steps <= high + STEP_TOLERANCE)
+            .map(|(.., blank)| blank)
     }
 }
 
@@ -361,6 +374,15 @@ mod tests {
         rejoin_listings_split_at_blank_lines(&mut whole_lines);
         let blocks: Vec<usize> = whole_lines.iter().map(Vec::len).collect();
         assert_eq!(blocks, [1, 1, 2]);
+    }
+
+    #[test]
+    fn a_listing_is_joined_over_blank_lines_its_pages_stretch_apart() {
+        let mut pages: Vec<StructuredPageRecord> =
+            [16.8, 18.0, 19.2, 20.4, 21.6].map(two_routines).into();
+        rejoin_listings_split_at_blank_lines(&mut pages);
+        let blocks: Vec<usize> = pages.iter().map(Vec::len).collect();
+        assert_eq!(blocks, [1, 1, 1, 1, 1]);
     }
 
     #[test]

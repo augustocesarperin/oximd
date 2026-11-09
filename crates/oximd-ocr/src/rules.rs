@@ -96,7 +96,19 @@ fn strokes(
                         stroke.last = last;
                     }
                     stroke.lane = lane;
-                    stroke.ink += last - first + 1;
+                    let width = last - first + 1;
+                    let seam = lane > 0
+                        && lane + 1 < lanes
+                        && (first..=last)
+                            .filter(|&x| {
+                                let adjacent = light_at(lane - 1, x).max(light_at(lane + 1, x));
+                                u16::from(light_at(lane, x)) >= u16::from(adjacent) + INK_CONTRAST
+                            })
+                            .count()
+                            > width / 2;
+                    if !seam {
+                        stroke.ink += width;
+                    }
                 }
                 None => open.push(Stroke {
                     first,
@@ -146,6 +158,21 @@ mod tests {
     }
 
     #[test]
+    fn double_grid_rules_survive_a_single_antialiased_seam() {
+        let table = RgbImage::from_fn(1800, 600, |x, y| {
+            let offset = (x % 450).min(y % 100);
+            Rgb([match offset {
+                0 | 1 | 3 | 4 => 0,
+                2 => 192,
+                _ => 255,
+            }; 3])
+        });
+        let rules = find_rules(&table);
+        assert_eq!(rules.iter().filter(|r| r.2 - r.0 > 1700.0).count(), 6);
+        assert_eq!(rules.iter().filter(|r| r.3 - r.1 > 500.0).count(), 4);
+    }
+
+    #[test]
     fn a_line_tilted_by_the_scanner_stays_one_line() {
         let rules = find_rules(&sheet(|x, y| {
             (100..900).contains(&x) && y == 500 + (x - 100) / 100
@@ -161,7 +188,8 @@ mod tests {
         let rules = find_rules(&sheet(|x, y| {
             let block = (100..500).contains(&x) && (100..200).contains(&y);
             let letter = (600..612).contains(&x) && (100..102).contains(&y);
-            block || letter
+            let thick_bar = (600..950).contains(&x) && (300..303).contains(&y);
+            block || letter || thick_bar
         }));
 
         assert_eq!(rules, []);

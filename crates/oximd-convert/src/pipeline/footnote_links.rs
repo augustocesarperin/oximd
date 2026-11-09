@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use oximd_core::{BlockKind, StructuredPageRecord, StructuredSpanRecord};
+use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord};
 
 const MARK_MAX_SIZE_RATIO: f64 = 0.8;
 const MARK_MIN_RISE_RATIO: f64 = 0.15;
@@ -18,6 +18,75 @@ struct NoteMark {
 pub(super) struct PageNoteLinks {
     marks: HashMap<usize, Vec<NoteMark>>,
     notes: HashMap<usize, (String, String)>,
+}
+
+fn raised_citations_above(
+    blocks: &[StructuredBlockRecord],
+    top: f64,
+    size: f64,
+) -> impl Iterator<Item = &str> {
+    blocks
+        .iter()
+        .flat_map(|other| &other.lines)
+        .flat_map(|line| line.spans.windows(2))
+        .filter(move |pair| {
+            pair[0].size > size
+                && pair[0].bbox.is_some_and(|b| b.3 < top)
+                && is_raised_mark(&pair[0], &pair[1])
+        })
+        .map(|pair| pair[1].text.trim())
+}
+
+pub(super) fn reattach_note_labels(page: &mut StructuredPageRecord) {
+    let mut joins = Vec::new();
+    for (index, pair) in page.windows(2).enumerate() {
+        let (label, note) = (&pair[0], &pair[1]);
+        let number = label.text.trim();
+        if !(1..=3).contains(&number.len())
+            || !number.bytes().all(|b| b.is_ascii_digit())
+            || label.table_grid.is_some()
+            || note.table_grid.is_some()
+            || note.raw_lines.is_empty()
+            || !note.text.starts_with(char::is_alphabetic)
+        {
+            continue;
+        }
+        let Some(mark) = label.lines.first().and_then(|l| l.spans.first()) else {
+            continue;
+        };
+        let Some(body) = note.lines.first().and_then(|l| l.spans.first()) else {
+            continue;
+        };
+        let (Some(raised), Some(host)) = (mark.bbox, body.bbox) else {
+            continue;
+        };
+        if !is_raised_label(mark, body) || raised.3 <= host.1 || mark.text.trim() != number {
+            continue;
+        }
+        if raised_citations_above(&page[..index], host.1, body.size).any(|n| n == number) {
+            joins.push(index);
+        }
+    }
+    if joins.is_empty() {
+        return;
+    }
+    for index in joins.into_iter().rev() {
+        let label = page.remove(index);
+        let note = &mut page[index];
+        let mut mark = label.lines[0].spans[0].clone();
+        mark.text = format!("{} ", label.text.trim());
+        note.raw_lines[0].insert_str(0, &mark.text);
+        note.lines[0].text.insert_str(0, &mark.text);
+        note.text.insert_str(0, &mark.text);
+        note.lines[0].spans.insert(0, mark);
+        if let (Some(a), Some(b)) = (label.bbox, note.bbox) {
+            note.bbox = Some(oximd_core::bbox_union(a, b));
+        }
+        note.semantic_role = Some("footnote".into());
+    }
+    for (index, block) in page.iter_mut().enumerate() {
+        block.index = index;
+    }
 }
 
 /// A series of small numbered paragraphs can be a list. Split it as notes only
@@ -50,17 +119,7 @@ pub(super) fn separate_cited_notes(page: &mut StructuredPageRecord) {
         if labels.len() < 2 {
             continue;
         }
-        let cited: HashSet<_> = page[..index]
-            .iter()
-            .flat_map(|other| &other.lines)
-            .flat_map(|line| line.spans.windows(2))
-            .filter(|pair| {
-                pair[0].size > size
-                    && pair[0].bbox.is_some_and(|b| b.3 < top)
-                    && is_raised_mark(&pair[0], &pair[1])
-            })
-            .map(|pair| pair[1].text.trim())
-            .collect();
+        let cited: HashSet<_> = raised_citations_above(&page[..index], top, size).collect();
         if labels.iter().all(|(_, label)| cited.contains(label)) {
             groups.push((
                 index,

@@ -5,7 +5,7 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use image::RgbImage;
-use oximd_core::Error;
+use oximd_core::{Bbox, Error};
 
 const POINTS_PER_INCH: f32 = 72.0;
 const MAX_SIDE: f32 = 4096.0;
@@ -18,6 +18,39 @@ pub struct PageImages {
 pub struct PageImage {
     pub pixels: RgbImage,
     pub points_per_pixel: f64,
+}
+
+impl PageImage {
+    pub fn crop(&self, sheet: Bbox, bbox: Bbox) -> Option<RgbImage> {
+        let (w, h) = self.pixels.dimensions();
+        let x = |v: f64| (((v - sheet.0) / self.points_per_pixel).round() as u32).min(w);
+        let y = |v: f64| (((v - sheet.1) / self.points_per_pixel).round() as u32).min(h);
+        let (left, top, right, bottom) = (x(bbox.0), y(bbox.1), x(bbox.2), y(bbox.3));
+        (right > left && bottom > top).then(|| {
+            image::imageops::crop_imm(&self.pixels, left, top, right - left, bottom - top)
+                .to_image()
+        })
+    }
+}
+
+#[test]
+fn crop_uses_the_pdf_origin_and_clips_to_the_sheet() {
+    let page = PageImage {
+        pixels: RgbImage::new(50, 60),
+        points_per_pixel: 0.5,
+    };
+    let sheet = (110., 0., 135., 30.);
+    assert_eq!(
+        page.crop(sheet, (115., 1., 120., 4.)).unwrap().dimensions(),
+        (10, 6)
+    );
+    assert_eq!(
+        page.crop(sheet, (105., 28., 115., 40.))
+            .unwrap()
+            .dimensions(),
+        (10, 4)
+    );
+    assert!(page.crop(sheet, (50., 0., 55., 10.)).is_none());
 }
 
 impl PageImages {

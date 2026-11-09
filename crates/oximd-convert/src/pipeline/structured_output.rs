@@ -435,6 +435,7 @@ pub(super) fn build_structured_block_output_records(
 
     Ok(StructuredBlockOut {
         id: format!("p{}-b{}", page_index + 1, block.index + 1),
+        continuation_sources: Vec::new(),
         page: page_index + 1,
         block: block.index + 1,
         kind: *kind,
@@ -758,18 +759,24 @@ fn join_structured_continuations(pages: &mut [StructuredPageOut], page_breaks: b
         .iter()
         .map(|page| page.blocks.iter().map(reading_block).collect())
         .collect();
-    join_paragraph_continuations(&mut rendered, page_breaks);
+    join_with_sources(&mut rendered, page_breaks, |(to, at), (from, index)| {
+        let source = oximd_core::ContinuationSource {
+            page: pages[from].page,
+            block_id: pages[from].blocks[index].id.clone(),
+        };
+        pages[to].blocks[at].continuation_sources.push(source);
+    });
     for (page, rendered) in pages.iter_mut().zip(rendered) {
         for (block, rendered) in page.blocks.iter_mut().zip(rendered) {
             if matches!(
                 block.kind,
-                BlockKind::Paragraph | BlockKind::Caption | BlockKind::Footnote
+                BlockKind::Paragraph | BlockKind::List | BlockKind::Caption | BlockKind::Footnote
             ) {
                 block.text = rendered
                     .lines
                     .iter()
                     .filter(|line| !line.is_empty())
-                    .cloned()
+                    .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join("\n");
             }
@@ -789,7 +796,9 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
         _ => vec![block.text.clone(), String::new()],
     };
     let reading_kind = match block.kind {
-        BlockKind::Paragraph | BlockKind::Caption | BlockKind::Footnote => block.kind,
+        BlockKind::Paragraph | BlockKind::List | BlockKind::Caption | BlockKind::Footnote => {
+            block.kind
+        }
         _ => BlockKind::Table,
     };
     RenderedBlock {
@@ -1252,6 +1261,14 @@ fn is_short_item(marker: &str, body: &str) -> bool {
 const OPEN_ITEM_MIN_CHARS: usize = 35;
 
 fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>], page_breaks: bool) {
+    join_with_sources(pages, page_breaks, |_, _| {});
+}
+
+fn join_with_sources(
+    pages: &mut [Vec<RenderedBlock>],
+    page_breaks: bool,
+    mut on_join: impl FnMut((usize, usize), (usize, usize)),
+) {
     let placed: Vec<Vec<(Bbox, usize)>> = pages
         .iter()
         .map(|blocks| {
@@ -1341,13 +1358,18 @@ fn join_paragraph_continuations(pages: &mut [Vec<RenderedBlock>], page_breaks: b
             .collect();
         if let Some(opening) = block.opening_line() {
             let tail = block.lines[opening].clone();
-            let joined = waiting.iter().rev().any(|&(target_page, target_index)| {
-                let (block, earlier) = (&pages[page][index], &pages[target_page][target_index]);
-                !block.is_a_note_to(earlier)
-                    && !earlier.is_a_note_to(block)
-                    && pages[target_page][target_index].take_continuation(&tail, &vocabulary)
-            });
-            if joined {
+            let joined = waiting
+                .iter()
+                .rev()
+                .copied()
+                .find(|&(target_page, target_index)| {
+                    let (block, earlier) = (&pages[page][index], &pages[target_page][target_index]);
+                    !block.is_a_note_to(earlier)
+                        && !earlier.is_a_note_to(block)
+                        && pages[target_page][target_index].take_continuation(&tail, &vocabulary)
+                });
+            if let Some(target) = joined {
+                on_join(target, (page, index));
                 let block = &mut pages[page][index];
                 block.lines.drain(..=opening);
                 if block.lines.iter().all(String::is_empty) {
@@ -1550,6 +1572,7 @@ mod tests {
     fn out_block(page: usize, kind: BlockKind, text: &str) -> StructuredBlockOut {
         StructuredBlockOut {
             id: format!("p{page}-{text}"),
+            continuation_sources: Vec::new(),
             page,
             block: 1,
             kind,
@@ -1605,6 +1628,10 @@ mod tests {
             "The cache keeps the most recent entries in memory."
         );
         assert_eq!(pages[1].blocks[1].text, "");
+        let sources = &pages[0].blocks[0].continuation_sources;
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].page, 2);
+        assert_eq!(sources[0].block_id, pages[1].blocks[1].id);
         assert_eq!(pages[1].blocks[2].text, "Eviction");
         assert_eq!(pages[1].blocks[0].text, "Chapter 2 Caching 41");
     }
@@ -1930,6 +1957,36 @@ mod tests {
         );
         assert_eq!(pages[0].blocks[1].text, "KEY POINT");
         assert_eq!(pages[0].blocks[2].text, "");
+    }
+
+    #[test]
+    fn a_structured_list_takes_its_continuation_but_not_the_next_item() {
+        let item = "3) For the next step, the reader sends the\nremaining data to the remote";
+        let tail = "server for validation.";
+        let mut pages = vec![
+            out_page(
+                1,
+                vec![
+                    out_block(1, BlockKind::List, item),
+                    out_block(1, BlockKind::Footnote, "3 Source reference"),
+                ],
+            ),
+            out_page(
+                2,
+                vec![
+                    out_block(2, BlockKind::Paragraph, tail),
+                    out_block(2, BlockKind::List, "4) Check the reply."),
+                ],
+            ),
+        ];
+        join_structured_continuations(&mut pages, true);
+        assert_eq!(pages[0].blocks[0].text, item);
+        assert_eq!(pages[1].blocks[0].text, tail);
+        join_structured_continuations(&mut pages, false);
+        assert_eq!(pages[0].blocks[0].text, format!("{item} {tail}"));
+        assert_eq!(pages[0].blocks[1].text, "3 Source reference");
+        assert_eq!(pages[1].blocks[0].text, "");
+        assert_eq!(pages[1].blocks[1].text, "4) Check the reply.");
     }
 
     #[test]

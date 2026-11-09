@@ -30,6 +30,24 @@ pub(super) struct BlockBuilder<'a> {
     pub(super) index_entries: bool,
 }
 
+#[test]
+fn an_empty_half_of_a_staggered_line_does_not_end_a_block() {
+    let mut builder = BlockBuilder::default();
+    builder.lines.push(BuiltLine {
+        record: oximd_core::StructuredLineRecord {
+            text: "f(x) =".into(),
+            ..Default::default()
+        },
+        size: 10.0,
+        bbox: (20.0, 50.0, 64.0, 60.0),
+        monospace: false,
+        element: None,
+    });
+    builder.push_line(55.0, &[]);
+    assert!(builder.blocks.is_empty());
+    assert_eq!(builder.lines[0].record.text, "f(x) =");
+}
+
 fn in_logical_order(
     spans: &[oximd_core::StructuredSpanRecord],
 ) -> (String, Vec<oximd_core::StructuredSpanRecord>) {
@@ -96,6 +114,26 @@ impl BlockBuilder<'_> {
                 self.flush();
             }
             return;
+        }
+        let code;
+        let mut line_spans = line_spans;
+        if line_spans.iter().any(|span| span.callout) {
+            code = line_spans
+                .iter()
+                .copied()
+                .filter(|span| !span.callout)
+                .collect::<Vec<_>>();
+            if code.iter().all(|s| s.text.trim().is_empty()) {
+                if self.prev_style.is_some_and(|s| s.monospace)
+                    && self
+                        .prev_y
+                        .is_some_and(|previous| (previous - y).abs() <= line_spans[0].size * 1.8)
+                {
+                    return;
+                }
+            } else if code.iter().all(|s| s.monospace || s.text.trim().is_empty()) {
+                line_spans = &code;
+            }
         }
         let style = dominant_line_style(line_spans);
         let element = self.line_element(line_spans);
@@ -268,6 +306,11 @@ impl BlockBuilder<'_> {
             });
         }
         let bbox = bbox?;
+        if text.contains('⁄') {
+            for (span, source) in spans.iter_mut().zip(line_spans) {
+                span.is_math = fractions::math_token(source);
+            }
+        }
         if reads_right_to_left(&text) {
             (text, spans) = in_logical_order(&spans);
         }

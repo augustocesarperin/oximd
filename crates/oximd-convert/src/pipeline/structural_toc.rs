@@ -14,16 +14,19 @@ pub(super) fn should_preserve_book_context_for_content_mode(content_mode: &str) 
     matches!(content_mode.trim(), "preserve" | "smart")
 }
 
-pub(super) fn apply_structured_pre_render_processors(
-    pages: &[StructuredPageRecord],
+pub(super) fn prepare_render_pages(
+    pages: &mut [StructuredPageRecord],
+    signals: &[oximd_core::PageSignals],
+    outline: &[oximd_pdf::PdfOutlineEntry],
     preserve_toc: bool,
-) -> StructuredDocumentRecord {
-    let mut processed = pages.to_vec();
-    if !preserve_toc {
-        navigation_pages::clear_navigation_pages(&mut processed);
-    }
-    normalize_remaining_toc_records(&mut processed);
-    processed
+) -> Vec<(usize, StructuredPageRecord)> {
+    let omitted = if preserve_toc {
+        Vec::new()
+    } else {
+        navigation_pages::take_navigation_pages(pages, signals, outline)
+    };
+    normalize_remaining_toc_records(pages);
+    omitted
 }
 
 pub(super) fn structural_text_has_substantial_prose(text: &str) -> bool {
@@ -493,7 +496,7 @@ fn is_dot_like(ch: char) -> bool {
     matches!(ch, '.' | '•' | '․' | '‥' | '…')
 }
 
-fn extract_toc_entry_parts(text: &str) -> Option<(String, String)> {
+pub(super) fn extract_toc_entry_parts(text: &str) -> Option<(String, String)> {
     let trimmed = text.trim();
     if trimmed.chars().filter(|ch| is_dot_like(*ch)).count() < 3 {
         return None;

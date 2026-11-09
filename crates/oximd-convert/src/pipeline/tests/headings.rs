@@ -257,6 +257,7 @@ fn build_document_outline_collects_heading_blocks() {
                 section_level: Some(1),
                 semantic_role: None,
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: Some("body".to_string()),
             },
             StructuredBlockOut {
@@ -275,6 +276,7 @@ fn build_document_outline_collects_heading_blocks() {
                 section_level: Some(1),
                 semantic_role: None,
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: Some("body".to_string()),
             },
         ],

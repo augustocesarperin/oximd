@@ -598,6 +598,7 @@ impl<'a> Interpreter<'a> {
         let layout = self.lay_out_glyphs(font, glyphs);
         let start_matrix = self.text_matrix;
         self.text_matrix = translate_x(start_matrix, layout.advance);
+        let has_replacement = actual_text.is_some();
         let mut text = actual_text.unwrap_or_else(|| join_signs_drawn_over(layout.text));
         if text.is_empty() {
             return;
@@ -632,6 +633,8 @@ impl<'a> Interpreter<'a> {
         let seq = self.span_seq;
         self.span_seq += 1;
         self.spans.push(TextSpanOut {
+            callout: matches!(text.trim().chars().next(), Some('❶'..='❿'))
+                && self.fonts.draws_annotations(font),
             text,
             x,
             y,
@@ -647,6 +650,11 @@ impl<'a> Interpreter<'a> {
             monospace: self.sets_monospace(font),
             math: style.math,
             family: style.family,
+            unmapped_subset: if has_replacement {
+                None
+            } else {
+                style.unmapped_subset
+            },
             invisible: self.draws_invisibly(),
             mcid: self.current_mcid(),
             seq,

@@ -266,7 +266,29 @@ pub fn display_tex(line: &StructuredLineRecord) -> Option<String> {
     }
     let base = main_baseline(&line.spans);
     let roles: Vec<Role> = line.spans.iter().map(|span| role(span, base)).collect();
+    if line.text.contains('⁄')
+        && line.spans.iter().zip(&roles).any(|(span, role)| {
+            *role == Role::Text
+                && !is_named_operator(span)
+                && span
+                    .text
+                    .chars()
+                    .filter(|c| c.is_alphabetic())
+                    .nth(1)
+                    .is_some()
+        })
+    {
+        return None;
+    }
     Some(compact_tex(&tagged(formula_body(&line.spans, &roles))))
+}
+
+fn is_named_operator(span: &StructuredSpanRecord) -> bool {
+    !span.italic
+        && matches!(
+            span.text.trim(),
+            "ln" | "log" | "exp" | "sin" | "cos" | "tan" | "sinh" | "cosh" | "tanh"
+        )
 }
 
 fn compact_tex(body: &str) -> String {
@@ -317,7 +339,16 @@ fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     let mut index = 0;
     while index < spans.len() {
         if !matches!(roles[index], Role::Raised | Role::Lowered) {
-            body.push_str(&latex(&spans[index].text));
+            let span = &spans[index];
+            if let Some((top, bottom)) = fraction_parts(span) {
+                body.push_str(&format!("\\frac{{{}}}{{{}}}", latex(top), latex(bottom)));
+            } else if is_named_operator(span) {
+                body.push('\\');
+                body.push_str(span.text.trim());
+                body.push(' ');
+            } else {
+                body.push_str(&latex(&span.text));
+            }
             index += 1;
             continue;
         }
@@ -337,6 +368,15 @@ fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
         }
     }
     body.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn fraction_parts(span: &StructuredSpanRecord) -> Option<(&str, &str)> {
+    if !span.is_math {
+        return None;
+    }
+    let (a, b) = span.text.trim().split_once('⁄')?;
+    let atom = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '∂');
+    (atom(a) && atom(b)).then_some((a, b))
 }
 
 /// A superscript and a subscript can overlap in x. Read each independently,
@@ -588,6 +628,35 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::latex;
+
+    #[test]
+    fn a_stacked_operator_stays_with_its_operand() {
+        let mut line = super::StructuredLineRecord {
+            text: "𝑑⁄𝑑𝑡 𝑦=𝑎/𝑏".into(),
+            spans: ["𝑑⁄𝑑𝑡 ", "𝑦", "=𝑎/𝑏"]
+                .map(|text| super::StructuredSpanRecord {
+                    is_math: true,
+                    text: text.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::display_tex(&line).as_deref(),
+            Some("\\frac{d}{dt}y=a/b")
+        );
+        line.text.push_str(" for all t");
+        line.spans.push(super::StructuredSpanRecord {
+            text: " for all t".into(),
+            ..Default::default()
+        });
+        assert!(super::display_tex(&line).is_none());
+        assert_eq!(
+            super::with_inline_math(&line).unwrap().text,
+            "$\\frac{d}{dt}y=a/b$ for all t"
+        );
+    }
 
     #[test]
     fn a_combining_hat_modifies_one_variable_even_before_a_comma() {

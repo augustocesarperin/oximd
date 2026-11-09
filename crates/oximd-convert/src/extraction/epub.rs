@@ -56,7 +56,8 @@ fn refuse_oversized_archive(input_path: &str, max_entry: u64, max_total: u64) ->
         let Ok(entry) = archive.by_index(index) else {
             continue;
         };
-        let unpacked = io::copy(&mut entry.take(max_entry + 1), &mut io::sink()).unwrap_or(0);
+        let unpacked = io::copy(&mut entry.take(max_entry + 1), &mut io::sink())
+            .map_err(|err| format!("Failed to unpack EPUB entry {index}: {err}"))?;
         total += unpacked;
         let limit = if unpacked > max_entry {
             Some(("one of its files", max_entry))
@@ -103,15 +104,17 @@ pub(crate) fn extract_epub(
     let mut book = MarkupDocument::default();
     let mut first_heading: Option<String> = None;
 
-    let documents = markup_documents(&doc, spine);
-    let generic_alts = html::generic_alt_texts(
-        documents
-            .iter()
-            .filter_map(|(_, id)| parse_chapter(&mut doc, id)),
-    );
-
-    for (path, id) in &documents {
-        let Some(page) = parse_chapter(&mut doc, id) else {
+    for id in spine {
+        let Some(item) = doc.resources.get(&id) else {
+            book.missing_chapters.push(id);
+            continue;
+        };
+        if !item.mime.contains("html") && !item.mime.contains("xml") {
+            continue;
+        }
+        let path = html::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
+        let Some(page) = parse_chapter(&mut doc, &id) else {
+            book.missing_chapters.push(path);
             continue;
         };
         let page = &page;
@@ -135,7 +138,6 @@ pub(crate) fn extract_epub(
                 web_page: false,
                 notes: &mut notes,
                 images: &mut images,
-                generic_alts: &generic_alts,
             },
         );
         if blocks.is_empty() {
@@ -178,18 +180,6 @@ fn open_epub(input_path: &str) -> Result<EpubDoc<io::BufReader<File>>, Error> {
             format!("Failed to open EPUB container: {detail}")
         }
     })?)
-}
-
-fn markup_documents<R: Read + Seek>(doc: &EpubDoc<R>, spine: Vec<String>) -> Vec<(String, String)> {
-    spine
-        .into_iter()
-        .filter_map(|id| {
-            let item = doc.resources.get(&id)?;
-            let markup = item.mime.contains("html") || item.mime.contains("xml");
-            let path = html::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
-            markup.then_some((path, id))
-        })
-        .collect()
 }
 
 fn head_with_contents_title(blocks: &mut Vec<Block>, (depth, title): &(usize, String)) {

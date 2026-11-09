@@ -1,6 +1,7 @@
 mod cmap;
 mod encodings;
 mod metrics;
+mod zapf;
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -36,10 +37,10 @@ impl FontCache {
         }
     }
 
-    fn build(&self, doc: &Document, dict: &lopdf::Dictionary) -> Arc<Font> {
+    fn build(&self, doc: &Document, dict: &lopdf::Dictionary) -> Font {
         let mut font = build_font(doc, dict);
         font.style.monospace |= self.code_family == Some(font.style.family);
-        Arc::new(font)
+        font
     }
 
     fn font(&self, doc: &Document, id: ObjectId) -> Option<Arc<Font>> {
@@ -52,9 +53,29 @@ impl FontCache {
             return Some(Arc::clone(font));
         }
         let dict = doc.get_object(id).ok().and_then(|o| o.as_dict().ok())?;
-        let font = self.build(doc, dict);
+        let mut font = self.build(doc, dict);
+        if font.to_unicode.is_none()
+            && matches!(
+                font.kind,
+                FontKind::Simple {
+                    declared_encoding: true,
+                    ..
+                }
+            )
+            && dict
+                .get(b"BaseFont")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name.get(6) == Some(&b'+'))
+            && !font.dingbats
+            && font.symbols.is_none()
+            && !font.style.math
+        {
+            font.style.unmapped_subset = Some(id);
+        }
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(Arc::clone(fonts.entry(id).or_insert(font)))
+        Some(Arc::clone(
+            fonts.entry(id).or_insert_with(|| Arc::new(font)),
+        ))
     }
 }
 
@@ -66,6 +87,7 @@ pub struct FontStyle {
     pub math: bool,
     pub picture: bool,
     pub family: u64,
+    pub(crate) unmapped_subset: Option<ObjectId>,
 }
 
 struct Font {
@@ -122,7 +144,7 @@ impl FontMaps {
             .filter_map(|(name, value)| {
                 let font = match value {
                     Object::Reference(id) => cache.font(doc, *id)?,
-                    _ => cache.build(doc, resolve_dict(doc, value)?),
+                    _ => Arc::new(cache.build(doc, resolve_dict(doc, value)?)),
                 };
                 Some((String::from_utf8_lossy(name).into_owned(), font))
             })
@@ -156,6 +178,12 @@ impl FontMaps {
         self.fonts
             .get(font)
             .is_some_and(|font| font.symbols.is_some())
+    }
+
+    pub(crate) fn draws_annotations(&self, font: &str) -> bool {
+        self.fonts
+            .get(font)
+            .is_some_and(|font| font.symbols == Some(SymbolFont::NsAnnotationsMono))
     }
 
     pub(crate) fn applies_word_spacing(&self, font: &str) -> bool {
@@ -334,29 +362,42 @@ fn build_font(doc: &Document, dict: &lopdf::Dictionary) -> Font {
         .and_then(|o| stream_bytes(doc, o))
         .map(|bytes| parse_cmap(&bytes));
 
+    let zapf = subtype != b"Type0" && zapf::is_zapf(dict);
     let mut font = if subtype == b"Type0" {
         build_composite(doc, dict, to_unicode)
     } else {
-        build_simple(doc, dict, to_unicode)
+        build_simple(doc, dict, to_unicode, zapf)
     };
-    font.dingbats = is_dingbat_font(dict);
+    font.dingbats = !zapf && is_dingbat_font(dict);
     font.alphabet = math_alphabet_of(dict);
     font.symbols = dict
         .get(b"BaseFont")
         .ok()
+        .or_else(|| font_descriptor(doc, dict)?.get(b"FontName").ok())
         .and_then(|name| name.as_name().ok())
         .and_then(|name| SymbolFont::of_base_font(&String::from_utf8_lossy(name)));
     font
 }
 
-fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMap>) -> Font {
-    let mut encoding = Box::new([None; 256]);
-    for (i, slot) in winansi_base().iter().enumerate() {
-        encoding[i] = *slot;
-    }
+fn build_simple(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+    to_unicode: Option<CMap>,
+    zapf: bool,
+) -> Font {
+    let mut encoding = Box::new(if zapf {
+        zapf::encoding()
+    } else {
+        winansi_base()
+    });
+    let by_name: GlyphLookup = if zapf {
+        zapf::by_name
+    } else {
+        glyph_name_to_char
+    };
     let declared_encoding = declares_base_encoding(doc, dict);
     if !declared_encoding {
-        if let Some(builtin) = builtin_encoding(doc, dict) {
+        if let Some(builtin) = builtin_encoding(doc, dict, by_name) {
             for (slot, glyph) in encoding.iter_mut().zip(builtin) {
                 if glyph.is_some() {
                     *slot = glyph;
@@ -364,7 +405,7 @@ fn build_simple(doc: &Document, dict: &lopdf::Dictionary, to_unicode: Option<CMa
             }
         }
     }
-    let own_names = apply_encoding(doc, dict, &mut encoding);
+    let own_names = apply_encoding(doc, dict, &mut encoding, by_name);
     let to_unicode = to_unicode.filter(|map| {
         own_names
             .as_ref()
@@ -637,7 +678,7 @@ mod tests {
                 lopdf::Object::Name(b".notdef".to_vec()),
             ],
         );
-        apply_differences(&differences, &mut encoding, false);
+        apply_differences(&differences, &mut encoding, false, glyph_name_to_char);
         assert_eq!(encoding[32], Some(' '));
         assert_eq!(encoding[65], None);
     }
@@ -751,6 +792,63 @@ mod tests {
     fn a_range_after_a_char_entry_wins_where_they_overlap() {
         let src = b"beginbfchar <42> <0058> endbfchar beginbfrange <41> <43> <0061> endbfrange";
         assert_eq!(parse_cmap(src).lookup(0x42).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn type3_annotation_font_identifies_the_disc_not_just_the_digit() {
+        use lopdf::{Stream, dictionary};
+        let mut doc = Document::new();
+        let cmap = doc.add_object(Stream::new(
+            dictionary! {},
+            b"1 beginbfchar <12> <0033> endbfchar".to_vec(),
+        ));
+        let mut font = dictionary! {
+            "Subtype" => "Type3", "ToUnicode" => cmap,
+            "FontDescriptor" => dictionary! { "FontName" => "ABCDEF+NSAnnotations-Mono" },
+        };
+        assert_eq!(build_font(&doc, &font).glyphs(&[18])[0].1, "❸");
+        font.set(
+            "FontDescriptor",
+            dictionary! { "FontName" => "ABCDEF+NSAnnotations500-Mono" },
+        );
+        assert_eq!(build_font(&doc, &font).glyphs(&[18])[0].1, "❸");
+        font.set(
+            "FontDescriptor",
+            dictionary! { "FontName" => "ABCDEF+Courier" },
+        );
+        assert_eq!(build_font(&doc, &font).glyphs(&[18])[0].1, "3");
+    }
+
+    #[test]
+    fn zapf_dingbats_respects_embedded_names_differences_and_unicode() {
+        use lopdf::{Stream, dictionary};
+
+        let mut doc = Document::new();
+        let mut dict = dictionary! { "Subtype" => "Type1", "BaseFont" => "ABCDEF+Dingbats" };
+        let read = |doc: &Document, dict: &lopdf::Dictionary, bytes: &[u8]| -> String {
+            build_font(doc, dict)
+                .glyphs(bytes)
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect()
+        };
+        assert_eq!(read(&doc, &dict, b"3 7"), "✓ ✗");
+        let program = doc.add_object(Stream::new(
+            dictionary! {},
+            b"/Encoding 256 array dup 65 /a23 put dup 66 /a19 put def".to_vec(),
+        ));
+        dict.set("FontDescriptor", dictionary! { "FontFile" => program });
+        assert_eq!(read(&doc, &dict, b"AB"), "✗✓");
+        dict.set("Encoding", dictionary! { "Differences" => vec![Object::Integer(65),Object::Name(b"a19".to_vec())] });
+        assert_eq!(read(&doc, &dict, b"AB"), "✓✓");
+        dict.set(
+            "ToUnicode",
+            doc.add_object(Stream::new(
+                dictionary! {},
+                b"1 beginbfchar <41> <2718> endbfchar".to_vec(),
+            )),
+        );
+        assert_eq!(read(&doc, &dict, b"AB"), "✘✓");
     }
 
     #[test]

@@ -107,6 +107,11 @@ fn extract_stream_with_page_boxes(
         "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(500); 256],
     });
+    let callout = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type3",
+        "FontDescriptor" => dictionary! { "FontName" => "ABCDEF+NSAnnotations500-Mono" },
+        "FirstChar" => 49, "LastChar" => 49, "Widths" => vec![Object::Integer(500)],
+    });
     let contents = doc.add_object(Stream::new(dictionary! {}, stream.to_vec()));
     let mut page_dictionary = dictionary! {
         "Type" => "Page", "Parent" => pages,
@@ -116,7 +121,7 @@ fn extract_stream_with_page_boxes(
                 "F4" => no_widths_font, "F5" => no_widths_times_bold,
                 "F6" => bold_code_font, "F7" => math_font, "F8" => hebrew_font,
                 "F9" => cjk_text_font, "F10" => wingdings_font, "F11" => symbol_font,
-                "F12" => italic_font,
+                "F12" => italic_font, "F13" => callout,
             }
         },
         "Contents" => contents,
@@ -229,6 +234,23 @@ fn symbol_and_wingdings_codes_read_as_the_characters_they_draw() {
     ));
     assert!(text.contains('\u{2776}'), "{text}");
     assert!(text.contains("\u{3B1} \u{2022} \u{3B2}"), "{text}");
+}
+
+#[test]
+fn listing_callouts_are_not_source_digits() {
+    let text = text_of(extract_stream(
+        b"BT /F13 10 Tf 52 700 Td (1) Tj ET BT /F3 10 Tf 62 700 Td ( count += 1;) Tj ET \
+          BT /F3 10 Tf 62 680 Td (1 => false,) Tj ET \
+          BT /F3 10 Tf 62 662 Td (return count;) Tj /F13 10 Tf (1) Tj ET \
+          BT /F13 10 Tf 52 640 Td (1) Tj ET BT /F1 10 Tf 62 640 Td ( Explanation) Tj ET",
+    ));
+    assert!(
+        text.contains("count += 1;") && text.contains("1 => false,"),
+        "{text}"
+    );
+    assert_eq!(text.matches('❶').count(), 1, "{text}");
+    assert!(text.contains("return count;"), "{text}");
+    assert!(text.find('❶') > text.find("false"), "{text}");
 }
 
 #[test]
@@ -1392,6 +1414,38 @@ fn raised_scripts_beside_bars_do_not_detach_the_delimiters() {
         lines.iter().any(|l| l.replace(' ', "").contains("A=|x2|,")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn a_drawn_fraction_follows_the_expression_not_the_two_nearest_rows() {
+    let read = |stroke: &str| {
+        let stream = format!(
+            "BT /F7 10 Tf 52.5 707 Td (a) Tj ET {stroke} \
+             BT /F7 10 Tf 50 693 Td [(b)3(c)] TJ 12 7 Td (x=y) Tj ET"
+        );
+        extract_stream(stream.as_bytes())[0]
+            .iter()
+            .flat_map(|b| &b.raw_lines)
+            .map(|s| s.replace(' ', ""))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read("50 702.5 m 60 702.5 l S"), ["a⁄bcx=y"]);
+    for stroke in [
+        "",
+        "50 702.5 m 180 702.5 l S",
+        "50 710 m 60 710 l S",
+        "50 702.5 m 60 702.5 l S 40 692 m 120 692 l S",
+    ] {
+        assert!(!read(stroke).join("").contains('⁄'));
+    }
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 50 707 Td [(d)2(v)] TJ ET 60 702.5 m 50 702.5 l S \
+          BT /F7 10 Tf 50 693 Td [(d)3(t)] TJ 13 7 Td (=a) Tj ET",
+    );
+    let spans = &pages[0][0].lines[0].spans;
+    assert_eq!(spans[0].text.trim(), "dv⁄dt");
+    assert!(spans[0].is_math);
+    assert_eq!(spans[1].text.trim(), "=a");
 }
 
 #[test]

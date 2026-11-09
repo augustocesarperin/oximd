@@ -55,6 +55,7 @@ fn export_structured_document_writes_json_and_chunks() {
                 section_level: None,
                 semantic_role: Some("body".to_string()),
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: None,
             }],
         }],
@@ -155,6 +156,7 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
                 StructuredBlockOut {
@@ -173,6 +175,7 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
             ],
@@ -525,6 +528,7 @@ fn export_structured_document_groups_semantic_chunks() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
                 StructuredBlockOut {
@@ -554,6 +558,7 @@ fn export_structured_document_groups_semantic_chunks() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
                 StructuredBlockOut {
@@ -579,6 +584,7 @@ fn export_structured_document_groups_semantic_chunks() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
             ],
@@ -600,6 +606,18 @@ fn export_structured_document_groups_semantic_chunks() {
     );
     assert_eq!(chunks[1]["kind"].as_str(), Some("table"));
     assert_eq!(chunks[1]["warnings"][0].as_str(), Some("table_signal"));
+    assert_eq!(chunks[0]["page_warnings"][0], "table_signal");
+    assert!(chunks[0]["warnings"].as_array().unwrap().is_empty());
+    let rag = chunks_of(
+        &document,
+        &ChunkOptions {
+            rag: true,
+            ..Default::default()
+        },
+    );
+    assert!(rag[0].get("warnings").is_none());
+    assert_eq!(rag[0]["page_warnings"][0], "table_signal");
+    assert_eq!(rag[1]["warnings"][0], "table_signal");
     assert!(chunk_value["chunk_quality"].is_object());
     assert_eq!(
         chunk_value["chunk_quality"]["table_intact"].as_bool(),
@@ -657,6 +675,7 @@ fn table_chunk_split_repeats_header_and_reports_quality() {
                 section_level: None,
                 semantic_role: Some("body".to_string()),
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: Some("body".to_string()),
             }],
         }],
@@ -732,6 +751,7 @@ fn absorb_undersized_section_text_into_neighbors() {
                         section_level: Some(1),
                         semantic_role: Some("body".to_string()),
                         heading_source: None,
+                        continuation_sources: Vec::new(),
                         region: Some("body".to_string()),
                     },
                     StructuredBlockOut {
@@ -750,6 +770,7 @@ fn absorb_undersized_section_text_into_neighbors() {
                         section_level: Some(1),
                         semantic_role: Some("body".to_string()),
                         heading_source: None,
+                        continuation_sources: Vec::new(),
                         region: Some("body".to_string()),
                     },
                 ],
@@ -814,6 +835,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                         section_level: Some(1),
                         semantic_role: Some("body".to_string()),
                         heading_source: None,
+                        continuation_sources: Vec::new(),
                         region: Some("body".to_string()),
                     },
                     StructuredBlockOut {
@@ -832,6 +854,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                         section_level: Some(1),
                         semantic_role: Some("caption".to_string()),
                         heading_source: None,
+                        continuation_sources: Vec::new(),
                         region: Some("body".to_string()),
                     },
                     StructuredBlockOut {
@@ -850,6 +873,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                         section_level: Some(1),
                         semantic_role: Some("code".to_string()),
                         heading_source: None,
+                        continuation_sources: Vec::new(),
                         region: Some("body".to_string()),
                     },
                 ],
@@ -921,6 +945,7 @@ fn export_structured_document_respects_token_budget() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
                 StructuredBlockOut {
@@ -939,6 +964,7 @@ fn export_structured_document_respects_token_budget() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: None,
                 },
             ],
@@ -1010,6 +1036,7 @@ fn export_structured_document_splits_single_oversized_block() {
                 section_level: Some(1),
                 semantic_role: None,
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: None,
             }],
         }],
@@ -1083,6 +1110,7 @@ fn export_structured_document_splits_large_tables_and_repeats_header() {
                 section_level: Some(1),
                 semantic_role: None,
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: None,
             }],
         }],
@@ -1168,6 +1196,7 @@ fn merge_peers_combines_undersized_same_path_chunks() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: Some("bookmark".to_string()),
+                    continuation_sources: Vec::new(),
                     region: Some("body".to_string()),
                 },
                 StructuredBlockOut {
@@ -1186,6 +1215,7 @@ fn merge_peers_combines_undersized_same_path_chunks() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: Some("bookmark".to_string()),
+                    continuation_sources: Vec::new(),
                     region: Some("body".to_string()),
                 },
             ],
@@ -1257,6 +1287,7 @@ fn a_contents_title_joins_the_text_after_it() {
                     section_level: None,
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: Some("body".to_string()),
                 },
                 StructuredBlockOut {
@@ -1275,6 +1306,7 @@ fn a_contents_title_joins_the_text_after_it() {
                     section_level: Some(1),
                     semantic_role: None,
                     heading_source: None,
+                    continuation_sources: Vec::new(),
                     region: Some("body".to_string()),
                 },
             ],
@@ -1345,6 +1377,7 @@ fn embed_gate_refuses_zero_readiness_document() {
                 section_level: None,
                 semantic_role: None,
                 heading_source: None,
+                continuation_sources: Vec::new(),
                 region: Some("body".to_string()),
             }],
         }],
@@ -1383,7 +1416,103 @@ fn paragraph(id: &str, page: usize, path: &[&str], text: &str) -> StructuredBloc
         section_level: Some(path.len()),
         semantic_role: None,
         heading_source: None,
+        continuation_sources: Vec::new(),
         region: None,
+    }
+}
+
+#[test]
+fn merging_chunks_deduplicates_sources_across_a_note() {
+    let mut text = paragraph("p1", 1, &[], "The first clause continues after the note.");
+    text.continuation_sources
+        .push(oximd_core::ContinuationSource {
+            page: 2,
+            block_id: "p2".into(),
+        });
+    let mut note = paragraph("note", 1, &[], "1. Reference.");
+    note.kind = BlockKind::Footnote;
+    let tail = paragraph("p2", 2, &[], "More text from the same block.");
+    let chunks = chunks_of(
+        &document_of(vec![text, note, tail]),
+        &ChunkOptions::default(),
+    );
+    for c in chunks {
+        let ids = c["block_ids"].as_array().unwrap();
+        assert!(ids.iter().filter(|id| **id == "p2").count() <= 1);
+    }
+}
+
+#[test]
+fn a_joined_passage_cites_both_physical_pages() {
+    let mut block = paragraph(
+        "p6-b17",
+        6,
+        &[],
+        "The end of a sentence on the following page.",
+    );
+    block
+        .continuation_sources
+        .push(oximd_core::ContinuationSource {
+            page: 7,
+            block_id: "p7-b3".into(),
+        });
+    block.bbox = Some(vec![45., 650., 514., 705.]);
+    let mut tail = paragraph("p7-b3", 7, &[], "");
+    tail.bbox = Some(vec![32., 50., 270., 86.]);
+    let mut doc = document_of(vec![block]);
+    doc.pages.push(StructuredPageOut {
+        page: 7,
+        body_size: 11.,
+        text: String::new(),
+        blocks: vec![tail],
+    });
+    for rag in [false, true] {
+        let chunks = chunks_of(
+            &doc,
+            &ChunkOptions {
+                rag,
+                ..ChunkOptions::default()
+            },
+        );
+        let first = &chunks[0];
+        assert_eq!(first["page_start"], 6);
+        assert_eq!(first["page_end"], 7);
+        assert_eq!(first["block_ids"], serde_json::json!(["p6-b17", "p7-b3"]));
+        assert!(first.get("bbox").is_none());
+        assert_eq!(
+            first["page_bboxes"],
+            serde_json::json!([
+                {"page":6,"bbox":[45.0,650.0,514.0,705.0]},
+                {"page":7,"bbox":[32.0,50.0,270.0,86.0]}
+            ])
+        );
+    }
+}
+
+#[test]
+fn splitting_a_long_list_keeps_the_continuation() {
+    let head = "- First step.\n- Send the data to the server";
+    let mut block = paragraph("p1-b1", 1, &[], &format!("{head} for validation."));
+    block.kind = BlockKind::List;
+    block.lines.push(oximd_core::StructuredLineOut {
+        text: head.to_string(),
+        spans: vec![],
+        math_kind: None,
+        math_tex: None,
+    });
+    let chunks = chunks_of(
+        &document_of(vec![block]),
+        &ChunkOptions {
+            max_chars: 36,
+            ..ChunkOptions::default()
+        },
+    );
+    for field in ["text", "markdown"] {
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c[field].as_str().unwrap().contains("validation."))
+        );
     }
 }
 
@@ -1716,6 +1845,24 @@ fn rag_embeds_only_the_nearest_section_once_and_keeps_the_full_path() {
         },
     );
     assert_eq!(standalone[0]["dense_text"], "Repetition");
+
+    for (text, repeated) in [
+        ("Repetition\n- Example", true),
+        ("Repetitions are counted.", false),
+    ] {
+        let mut list = paragraph("p1-b1", 1, path, text);
+        list.kind = BlockKind::List;
+        let chunks = chunks_of(
+            &document_of(vec![list]),
+            &ChunkOptions {
+                rag: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(chunks[0]["answer_text"], text);
+        assert_eq!(chunks[0]["dense_text"] == text, repeated);
+        assert_eq!(chunks[0]["section_path"], serde_json::json!(path));
+    }
 }
 
 #[test]
@@ -2213,37 +2360,39 @@ fn exported(document: &StructuredDocumentOut, rag: bool) -> Value {
 }
 
 #[test]
-fn strong_prose_does_not_certify_code_recognized_from_pixels() {
-    for score in [0.2, 0.95] {
-        let mut document = audited_document(score);
-        document
-            .metadata
-            .audit
-            .as_mut()
-            .unwrap()
-            .warnings
-            .push(AuditWarning {
-                code: "ocr_code_review".into(),
-                severity: AuditSeverity::Warning,
-                message: "Check code against the original image.".into(),
-                page: None,
-            });
-        let value = exported(&document, true);
-        let source = &value["source"];
-        if score > 0.9 {
-            assert_eq!(source["processing_state"], "partial_needs_ocr_review");
-        }
-        assert_eq!(source["embed_gate"]["ready_to_embed"], false);
-        assert_eq!(source["embed_gate"]["refuse_to_embed"], score < 0.3);
-        let chunks = exported(&document, false);
-        assert_eq!(chunks["embed_gate"]["ready_to_embed"], false);
-        assert!(
-            chunks["embed_gate"]["reason_codes"]
-                .as_array()
+fn strong_prose_does_not_certify_ocr_code_or_missing_image_tables() {
+    for reason in ["ocr_code_review", "image_table_unread"] {
+        for score in [0.2, 0.95] {
+            let mut document = audited_document(score);
+            document
+                .metadata
+                .audit
+                .as_mut()
                 .unwrap()
-                .iter()
-                .any(|c| c == "ocr_code_review")
-        );
+                .warnings
+                .push(AuditWarning {
+                    code: reason.into(),
+                    severity: AuditSeverity::Warning,
+                    message: "Check the original image.".into(),
+                    page: None,
+                });
+            let value = exported(&document, true);
+            let source = &value["source"];
+            if score > 0.9 {
+                assert_eq!(source["processing_state"], "partial_needs_ocr_review");
+            }
+            assert_eq!(source["embed_gate"]["ready_to_embed"], false);
+            assert_eq!(source["embed_gate"]["refuse_to_embed"], score < 0.3);
+            let chunks = exported(&document, false);
+            assert_eq!(chunks["embed_gate"]["ready_to_embed"], false);
+            assert!(
+                chunks["embed_gate"]["reason_codes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c == reason)
+            );
+        }
     }
 }
 

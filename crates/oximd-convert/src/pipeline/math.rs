@@ -26,25 +26,26 @@ pub(super) fn contains_explicit_latex(text: &str) -> bool {
 }
 
 fn has_paired_latex_dollar_delimiters(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    let mut dollar_positions = Vec::new();
-
-    for (index, ch) in chars.iter().enumerate() {
-        if *ch == '$' && (index == 0 || chars[index - 1] != '\\') {
-            dollar_positions.push(index);
+    let mut previous = None;
+    for (end, _) in text.match_indices('$') {
+        if text[..end].ends_with('\\') {
+            continue;
         }
-    }
-
-    dollar_positions.windows(2).any(|pair| {
-        let (start, end) = (pair[0], pair[1]);
-        if end == start + 1 {
+        let Some(start) = previous.replace(end + 1) else {
+            continue;
+        };
+        let inner = &text[start..end];
+        if inner.is_empty() {
             return true;
         }
-        let opens = !chars[start + 1].is_whitespace() && !chars[start + 1].is_ascii_digit();
-        let closes = !chars[end - 1].is_whitespace()
-            && chars.get(end + 1).is_none_or(|ch| !ch.is_ascii_digit());
-        opens && closes
-    })
+        if !inner.starts_with(|c: char| c.is_whitespace() || c.is_ascii_digit())
+            && !inner.ends_with(char::is_whitespace)
+            && !text[end + 1..].starts_with(|c: char| c.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_explicit_math_markers(text: &str) -> bool {
@@ -292,12 +293,18 @@ fn joined_tex(
 }
 
 fn is_display_math_block(block: &StructuredBlockRecord) -> bool {
-    if !(1..=DISPLAY_MAX_LINES).contains(&block.lines.len()) {
+    if !(1..=DISPLAY_MAX_LINES + 1).contains(&block.lines.len()) {
         return false;
     }
-    let (math, all) = block
+    let rows = block
         .lines
         .iter()
+        .filter(|line| !is_formula_number(line.text.trim()));
+    let count = rows.clone().count();
+    if count == 0 || count > DISPLAY_MAX_LINES {
+        return false;
+    }
+    let (math, all) = rows
         .map(oximd_markdown::math_share)
         .fold((0, 0), |(math, all), (m, a)| (math + m, all + a));
     all >= DISPLAY_MIN_CHARS && math as f64 >= all as f64 * DISPLAY_MIN_MATH_SHARE
@@ -334,6 +341,13 @@ fn formulas_set_apart(block: &StructuredBlockRecord) -> Vec<bool> {
             let number = opens.or(closes).map_or(0, |word| word.chars().count());
             let (math, all) = oximd_markdown::math_share(line);
             let all = all.saturating_sub(number);
+            if line.text.contains('⁄')
+                && line.text.contains('=')
+                && math >= all
+                && all >= DISPLAY_MIN_CHARS
+            {
+                return true;
+            }
             all >= DISPLAY_MIN_CHARS
                 && math as f64 >= all as f64 * DISPLAY_MIN_MATH_SHARE
                 && (opens.is_some() || start - left >= size)
@@ -421,6 +435,28 @@ mod dollar_tests {
             Some("x=f(a,b+c)\\tag{4}")
         );
         assert_eq!(pages[1].len(), 3);
+    }
+
+    #[test]
+    fn an_equation_tag_is_not_a_fourth_row() {
+        use oximd_core::{StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord};
+        let mut block = StructuredBlockRecord {
+            lines: ["=a⁄b", "(A.6)", "=2x", "=y"]
+                .map(|s| StructuredLineRecord {
+                    text: s.into(),
+                    spans: vec![StructuredSpanRecord {
+                        text: s.into(),
+                        is_math: !s.starts_with('('),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        assert!(super::is_display_math_block(&block));
+        block.lines[1] = block.lines[0].clone();
+        assert!(!super::is_display_math_block(&block));
     }
 
     #[test]

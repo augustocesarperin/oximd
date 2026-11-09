@@ -673,7 +673,7 @@ fn roman(mut value: u32) -> String {
     out
 }
 
-fn is_roman_numeral(token: &str) -> bool {
+pub(super) fn is_roman_numeral(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
     let one_case = token == lower || token == token.to_ascii_uppercase();
     let digit = |ch: char| match ch {

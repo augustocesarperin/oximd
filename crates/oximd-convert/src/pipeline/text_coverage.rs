@@ -59,6 +59,7 @@ fn markdown_words(markdown: &str) -> HashMap<String, usize> {
 
 pub(super) fn measure_text_coverage(
     source_pages: &[Vec<String>],
+    omitted_indexes: &[usize],
     furniture: &[&str],
     markdown: &str,
 ) -> Option<TextCoverageAudit> {
@@ -70,6 +71,9 @@ pub(super) fn measure_text_coverage(
     let mut matched = 0usize;
     let mut pages_with_loss = Vec::new();
     for (index, page) in source_pages.iter().enumerate() {
+        if omitted_indexes.binary_search(&index).is_ok() {
+            continue;
+        }
         let mut page_words = 0usize;
         let mut page_matched = 0usize;
         for text in page {
@@ -165,7 +169,7 @@ mod tests {
     fn a_faithful_conversion_covers_all_the_text() {
         let source = pages(&[&["Chapter One", PARAGRAPH]]);
         let markdown = format!("# Chapter One\n\n{PARAGRAPH}\n");
-        let coverage = measure_text_coverage(&source, &[], &markdown).unwrap();
+        let coverage = measure_text_coverage(&source, &[], &[], &markdown).unwrap();
         assert_eq!(coverage.recall, 1.0);
         assert_eq!(coverage.precision, 1.0);
         assert!(coverage.pages_with_loss.is_empty());
@@ -179,7 +183,7 @@ mod tests {
             with lakes, forests, bridges, towns, roads, farms, mills, ports, ships, \
             harbours, lighthouses, cliffs, beaches, dunes, marshes and meadows full of birds \n            singing at dawn above orchards, vineyards, canals and stone walls"],
         ]);
-        let coverage = measure_text_coverage(&source, &[], PARAGRAPH).unwrap();
+        let coverage = measure_text_coverage(&source, &[], &[], PARAGRAPH).unwrap();
         assert!(coverage.recall < 0.7, "{coverage:?}");
         assert_eq!(coverage.pages_with_loss, vec![2]);
     }
@@ -189,7 +193,7 @@ mod tests {
         let source = pages(&[&["See the guide for details"]]);
         let markdown = "See the [guide](https://example.com/guide/details) for details\n\
             ## noise noise noise noise noise noise\n";
-        let coverage = measure_text_coverage(&source, &[], markdown).unwrap();
+        let coverage = measure_text_coverage(&source, &[], &[], markdown).unwrap();
         assert_eq!(coverage.recall, 1.0);
         assert!(coverage.precision < 0.5, "{coverage:?}");
     }
@@ -221,7 +225,7 @@ mod tests {
     fn running_heads_removed_on_purpose_are_not_a_loss() {
         let source = pages(&[&["Field Guide Volume Two", PARAGRAPH]]);
         let coverage =
-            measure_text_coverage(&source, &["Field Guide Volume Two"], PARAGRAPH).unwrap();
+            measure_text_coverage(&source, &[], &["Field Guide Volume Two"], PARAGRAPH).unwrap();
         assert_eq!(coverage.recall, 1.0);
     }
 

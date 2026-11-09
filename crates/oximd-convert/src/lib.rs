@@ -45,6 +45,17 @@ pub fn default_cache_dir() -> PathBuf {
         .join(DEFAULT_CACHE_DIR)
 }
 
+/// A destination may be an alias of the input, including a hard link.
+pub fn check_output_path(input: &Path, output: &Path) -> Result<(), Error> {
+    if input == output || (output.try_exists()? && same_file::is_same_file(input, output)?) {
+        return Err(Error::Conversion(format!(
+            "refusing to overwrite the input file: {}",
+            input.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn convert_path(
     input_pdf: &str,
     output_md: &str,

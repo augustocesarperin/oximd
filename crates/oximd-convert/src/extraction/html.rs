@@ -1,4 +1,3 @@
-use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -35,6 +34,7 @@ const SKIPPED: [&str; 25] = [
 pub(crate) struct Notes {
     labels: HashMap<String, usize>,
     markers: HashMap<String, usize>,
+    defined: HashSet<usize>,
 }
 
 impl Notes {
@@ -50,7 +50,6 @@ pub(crate) struct Page<'p> {
     pub(crate) web_page: bool,
     pub(crate) notes: &'p mut Notes,
     pub(crate) images: &'p mut dyn FnMut(&str, ImageUse) -> Option<String>,
-    pub(crate) generic_alts: &'p HashSet<String>,
 }
 
 pub fn file_looks_like_html(input_path: &str) -> bool {
@@ -117,6 +116,7 @@ pub(crate) fn extract_html(
     }
     Ok(MarkupDocument {
         chapters: vec![blocks],
+        ..MarkupDocument::default()
     })
 }
 
@@ -134,25 +134,13 @@ fn read_within(root: &Path, file: &str, usage: ImageUse) -> Option<Vec<u8>> {
     fs::read(target).ok()
 }
 
-const MIN_GENERIC_ALT_USES: usize = 3;
-
-pub(crate) fn generic_alt_texts(
-    doms: impl IntoIterator<Item = impl Borrow<Dom>>,
-) -> HashSet<String> {
-    let mut uses: HashMap<String, usize> = HashMap::new();
-    for dom in doms {
-        let dom = dom.borrow();
-        for id in dom.elements_named(dom.document(), "img") {
-            let alt = dom.element(id).and_then(|el| el.attr("alt")).map(text_key);
-            if let Some(alt) = alt.filter(|alt| !alt.is_empty()) {
-                *uses.entry(alt).or_default() += 1;
-            }
-        }
-    }
-    uses.into_iter()
-        .filter(|&(_, count)| count >= MIN_GENERIC_ALT_USES)
-        .map(|(alt, _)| alt)
-        .collect()
+fn placeholder_alt(alt: &str) -> bool {
+    let alt = alt.trim();
+    let label = alt
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(alt);
+    label.trim().eq_ignore_ascii_case("image")
 }
 
 fn text_key(text: &str) -> String {
@@ -171,7 +159,6 @@ pub(crate) fn page_blocks(
     let dom = dom::parse(source, xhtml);
     let sources = style_sources(&dom);
     let style = Stylesheet::parse(sources.iter().map(String::as_str));
-    let generic_alts = generic_alt_texts([&dom]);
     let mut notes = Notes::default();
     let page = Page {
         style: &style,
@@ -179,7 +166,6 @@ pub(crate) fn page_blocks(
         web_page: true,
         notes: &mut notes,
         images,
-        generic_alts: &generic_alts,
     };
     let content = dom.children(content_root(&dom));
     convert_groups(&dom, [&title_nodes(&dom), content], page)
@@ -266,6 +252,9 @@ fn convert_groups<'d>(
             converter.walk(node);
         }
         converter.flush();
+    }
+    if converter.page.web_page {
+        converter.append_missing_notes();
     }
     lists_from_bullet_paragraphs(join_styled_code(converter.blocks))
 }

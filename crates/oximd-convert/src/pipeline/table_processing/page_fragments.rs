@@ -46,7 +46,15 @@ pub(in crate::pipeline) fn assemble_document_page_fragments(
 ) -> StructuredDocumentRecord {
     pages
         .into_par_iter()
-        .map(assemble_adjacent_page_fragments)
+        .map(|page| {
+            let before = page.len();
+            let assembled = assemble_adjacent_page_fragments(page);
+            if assembled.len() == before {
+                assembled
+            } else {
+                reorder_structured_page_for_reading(assembled)
+            }
+        })
         .collect()
 }
 

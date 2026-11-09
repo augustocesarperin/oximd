@@ -208,7 +208,7 @@ pub(crate) enum BoxDrawingPiece {
     Table(Vec<Vec<String>>),
 }
 
-const BOX_VERTICAL: char = '│';
+pub(super) const BOX_VERTICAL: char = '│';
 
 fn is_box_ruler_line(text: &str) -> bool {
     let mut seen_horizontal = false;

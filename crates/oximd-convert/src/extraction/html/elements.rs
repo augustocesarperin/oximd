@@ -139,16 +139,20 @@ pub(super) fn language_name(raw: &str) -> Option<String> {
 }
 
 pub(super) fn table_rows(dom: &Dom, table: NodeId) -> Vec<NodeId> {
-    let is_row = |node: NodeId| dom.element(node).is_some_and(|el| el.name() == "tr");
+    let visible_name = |node| {
+        dom.element(node)
+            .filter(|el| !is_ignored(el))
+            .map(Element::name)
+    };
     let mut rows = Vec::new();
     for &child in dom.children(table) {
-        match dom.element(child).map(Element::name) {
+        match visible_name(child) {
             Some("tr") => rows.push(child),
             Some("thead" | "tbody" | "tfoot") => rows.extend(
                 dom.children(child)
                     .iter()
                     .copied()
-                    .filter(|&row| is_row(row)),
+                    .filter(|&row| visible_name(row) == Some("tr")),
             ),
             _ => {}
         }

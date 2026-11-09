@@ -9,7 +9,5 @@ description = "Block filtering and span merging for OxiMD"
 publish = false
 
 [dependencies]
-regex = "1.12"
-strsim = "0.11"
 oximd-core = { path = "../oximd-core" }
 oximd-markdown = { path = "../oximd-markdown" }

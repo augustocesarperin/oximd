@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn detached_note_numbers_survive_page_number_removal() {
+    let mut body = set_lines(
+        0,
+        &["See the repository3 for details."],
+        10.0,
+        false,
+        (70.0, 90.0, 350.0),
+    );
+    let mut word = body.lines[0].spans[0].clone();
+    word.text = "See the repository".into();
+    word.bbox = Some((70.0, 90.0, 155.0, 100.0));
+    let mut citation = word.clone();
+    citation.text = "3".into();
+    citation.size = 6.0;
+    citation.bbox = Some((155.0, 90.0, 158.0, 96.0));
+    let mut tail = word.clone();
+    tail.text = " for details.".into();
+    tail.bbox = Some((158.0, 90.0, 201.0, 100.0));
+    body.lines[0].spans = vec![word, citation, tail];
+    let label = set_lines(1, &["3"], 6.0, false, (70.0, 709.0, 73.0));
+    let note = set_lines(
+        2,
+        &["https://example.org/repo"],
+        8.0,
+        false,
+        (73.5, 710.0, 190.0),
+    );
+    let mut uncited = vec![label.clone(), note.clone()];
+    footnote_links::reattach_note_labels(&mut uncited);
+    assert_eq!(uncited.len(), 2);
+    let mut far = vec![
+        body.clone(),
+        label.clone(),
+        set_lines(2, &["Another paragraph"], 8.0, false, (73.5, 730.0, 190.0)),
+    ];
+    footnote_links::reattach_note_labels(&mut far);
+    assert_eq!(far.len(), 3);
+    let mut page = vec![body, label, note];
+    footnote_links::reattach_note_labels(&mut page);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1].text, "3 https://example.org/repo");
+    assert!(page[1].lines_in_step());
+    assert_eq!(page[1].bbox.unwrap().0, 70.0);
+    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+    assert!(
+        markdown.contains("repository[^3]") && markdown.contains("[^3]: "),
+        "{markdown}"
+    );
+}
+
+#[test]
 fn a_raised_mark_in_a_caption_still_points_to_the_note() {
     let caption = spans_block(
         0,

@@ -1,23 +1,10 @@
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
-use oximd_core::{Bbox, is_bullet_glyph};
 use oximd_core::{
-    StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
-    StructuredSpanRecord, median,
+    Bbox, StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord,
+    StructuredPageRecord, is_bullet_glyph, median,
 };
 use oximd_markdown::is_footer_noise;
-use regex::Regex;
-use strsim::normalized_levenshtein;
+use std::collections::HashMap;
 
-static PAGE_LABEL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(?:page|p\.)\s*\d+\b").unwrap());
-static NUMBER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").unwrap());
-static ROMAN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[ivxlcdm]{1,8}\b").unwrap());
-
-const EDGE_CLUSTER_SIMILARITY: f64 = 0.9;
-const EDGE_LINE_SIMILARITY: f64 = 0.93;
-const FUZZY_CLUSTER_MAX_CANDIDATES: usize = 400;
 const SKIPPED_FRONT_PAGES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,177 +34,114 @@ pub fn transform_document(
     pages: &[StructuredPageRecord],
     options: &TransformOptions,
 ) -> TransformedDocument {
-    let prepared: Vec<Vec<PreparedBlock>> = pages
-        .iter()
-        .map(|page| page.iter().map(PreparedBlock::new).collect())
-        .collect();
-    let (header, footer) = if options.remove_running_edges {
-        let body_pages = || prepared.iter().skip(SKIPPED_FRONT_PAGES);
-        (
-            most_repeated_edge(body_pages().filter_map(|page| page_edge_line(page, Edge::Top))),
-            most_repeated_edge(body_pages().filter_map(|page| page_edge_line(page, Edge::Bottom))),
-        )
-    } else {
-        (None, None)
-    };
-    let edges = RunningEdges {
-        header: header.as_deref(),
-        footer: footer.as_deref(),
-    };
-    let (top_ratio, bottom_ratio) = options.edge_bands();
-
-    let pages = pages
-        .iter()
-        .zip(&prepared)
-        .map(|(page, prepared_page)| {
-            let span = vertical_span(page);
-            page.iter()
-                .zip(prepared_page)
-                .filter_map(|(block, prepared_block)| {
-                    let in_edge_band = in_edge_band(block.bbox, span, top_ratio, bottom_ratio);
-                    let lines = &prepared_block.lines;
-                    let keep: Vec<bool> = lines
-                        .iter()
-                        .enumerate()
-                        .map(|(at, line)| {
-                            let ends_an_entry = at
-                                .checked_sub(1)
-                                .is_some_and(|before| lines[before].text.trim_end().ends_with(','))
-                                && oximd_core::is_page_reference_list(line.text.trim());
-                            ends_an_entry || edges.keeps(&line.text, in_edge_band)
-                        })
-                        .collect();
-                    prepared_block.apply(block, &keep)
-                })
-                .collect()
-        })
-        .collect();
-    TransformedDocument {
-        pages,
-        header,
-        footer,
-    }
+    transform_owned(pages.to_vec(), options)
 }
 
-struct RunningEdges<'a> {
-    header: Option<&'a str>,
-    footer: Option<&'a str>,
-}
-
-impl RunningEdges<'_> {
-    fn keeps(&self, line: &str, in_edge_band: bool) -> bool {
-        let line = line.trim();
-        if line.is_empty() {
-            return true;
+pub fn transform_owned(
+    mut pages: StructuredDocumentRecord,
+    options: &TransformOptions,
+) -> TransformedDocument {
+    let edge = |top| {
+        if !options.remove_running_edges {
+            return None;
         }
-        let repeats = |edge: Option<&str>| {
-            edge.is_some_and(|edge| edge_similarity(line, edge) >= EDGE_LINE_SIMILARITY)
-        };
-        !(repeats(self.header) || repeats(self.footer) || (in_edge_band && is_footer_noise(line)))
-    }
-}
-
-enum MergedLine {
-    Line(usize),
-    Bullet { marker: String, item: usize },
-}
-
-struct PreparedLine {
-    source: MergedLine,
-    text: String,
-}
-
-struct PreparedBlock {
-    lines: Vec<PreparedLine>,
-}
-
-impl PreparedBlock {
-    fn new(block: &StructuredBlockRecord) -> Self {
-        let texts: Vec<String> = block
-            .lines
-            .iter()
-            .map(|line| spans_text(&line.spans))
-            .collect();
-
-        let mut lines = Vec::with_capacity(texts.len());
-        let mut index = 0;
-        while index < texts.len() {
-            if is_bullet_marker(&texts[index]) && index + 1 < texts.len() {
-                let marker = texts[index].clone();
-                lines.push(PreparedLine {
-                    text: format!("{marker} {}", texts[index + 1].trim_start()),
-                    source: MergedLine::Bullet {
-                        marker,
-                        item: index + 1,
-                    },
-                });
-                index += 2;
-            } else {
-                lines.push(PreparedLine {
-                    text: texts[index].clone(),
-                    source: MergedLine::Line(index),
-                });
-                index += 1;
+        repeated_edge(
+            pages
+                .iter()
+                .enumerate()
+                .skip(SKIPPED_FRONT_PAGES)
+                .filter_map(|(index, page)| {
+                    let line = if top {
+                        page.first()?.lines.first()?
+                    } else {
+                        page.last()?.lines.last()?
+                    };
+                    Some((index, line.text.trim()))
+                }),
+        )
+    };
+    let header = edge(true);
+    let footer = edge(false);
+    let (top_ratio, bottom_ratio) = options.edge_bands();
+    for (number, page) in pages.iter_mut().enumerate() {
+        let span = vertical_span(page);
+        let last = page.len().saturating_sub(1);
+        for (index, block) in page.iter_mut().enumerate() {
+            if block.table_grid.is_some()
+                || block.lines.is_empty()
+                || block
+                    .semantic_role
+                    .as_deref()
+                    .is_some_and(|role| role == "code" || role.starts_with("heading:"))
+            {
+                continue;
+            }
+            let before = block.lines.len();
+            if options.remove_running_edges
+                && (index == 0 || index == last)
+                && in_edge_band(block.bbox, span, top_ratio, bottom_ratio)
+            {
+                let lines = &mut block.lines;
+                if index == last && is_edge(&lines[before - 1], number, footer.as_ref()) {
+                    let closes_entry = before > 1
+                        && lines[before - 2].text.trim_end().ends_with(',')
+                        && oximd_core::is_page_reference_list(lines[before - 1].text.trim());
+                    if !closes_entry {
+                        lines.pop();
+                    }
+                }
+                if index == 0
+                    && lines
+                        .first()
+                        .is_some_and(|line| is_edge(line, number, header.as_ref()))
+                {
+                    lines.remove(0);
+                }
+            }
+            join_bullets(&mut block.lines);
+            if block.lines.len() != before {
+                refresh_text(block);
             }
         }
-        Self { lines }
+        page.retain(|block| {
+            !block.text.is_empty() || !block.lines.is_empty() || block.table_grid.is_some()
+        });
     }
-
-    fn is_identity(&self, keep: &[bool]) -> bool {
-        keep.iter().all(|&kept| kept)
-            && self
-                .lines
-                .iter()
-                .all(|line| matches!(line.source, MergedLine::Line(_)))
-    }
-
-    fn apply(&self, block: &StructuredBlockRecord, keep: &[bool]) -> Option<StructuredBlockRecord> {
-        if self.is_identity(keep) {
-            return Some(block.clone());
-        }
-        let lines = self
-            .lines
-            .iter()
-            .zip(keep)
-            .filter(|(_, &kept)| kept)
-            .map(|(line, _)| match &line.source {
-                MergedLine::Line(index) => block.lines[*index].clone(),
-                MergedLine::Bullet { marker, item } => bullet_line(block, marker, *item),
-            })
-            .collect();
-        rebuild_block(block, lines)
+    TransformedDocument {
+        pages,
+        header: header.map(|edge| edge.sample),
+        footer: footer.map(|edge| edge.sample),
     }
 }
 
-fn bullet_line(block: &StructuredBlockRecord, marker: &str, item: usize) -> StructuredLineRecord {
-    let item_line = &block.lines[item];
-    let mut spans = item_line.spans.clone();
-    match spans.first_mut() {
-        Some(first) => first.text = format!("{marker} {}", first.text.trim_start()),
-        None => {
-            let style = block.lines[item - 1].spans.first();
-            spans.push(StructuredSpanRecord {
-                text: marker.to_string(),
-                size: style.map_or(0.0, |span| span.size),
-                bold: style.is_some_and(|span| span.bold),
-                italic: style.is_some_and(|span| span.italic),
-                is_monospace: style.is_some_and(|span| span.is_monospace),
-                is_math: style.is_some_and(|span| span.is_math),
-                bbox: None,
-            });
-        }
-    }
-    StructuredLineRecord {
-        text: spans_text(&spans),
-        spans,
-        math_kind: item_line.math_kind.clone(),
-        math_tex: item_line.math_tex.clone(),
-    }
+fn is_edge(line: &StructuredLineRecord, page: usize, edge: Option<&RunningEdge>) -> bool {
+    let text = line.text.trim();
+    !line
+        .spans
+        .iter()
+        .any(|span| span.is_monospace || span.is_math)
+        && (is_footer_noise(text) || edge.is_some_and(|edge| edge.key == edge_key(text, page)))
 }
 
-fn spans_text(spans: &[StructuredSpanRecord]) -> String {
-    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
-    text.trim().to_string()
+fn join_bullets(lines: &mut Vec<StructuredLineRecord>) {
+    if lines.len() < 2 {
+        return;
+    }
+    let mut marker: Option<char> = None;
+    let mut remaining = lines.len();
+    lines.retain_mut(|line| {
+        remaining -= 1;
+        if let Some(prefix) = marker.take() {
+            line.text = format!("{prefix} {}", line.text.trim_start());
+            if let Some(first) = line.spans.first_mut() {
+                first.text = format!("{prefix} {}", first.text.trim_start());
+            }
+        } else if remaining > 0 && is_bullet_marker(line.text.trim()) {
+            marker = line.text.trim().chars().next();
+            return false;
+        }
+        true
+    });
 }
 
 fn is_bullet_marker(text: &str) -> bool {
@@ -227,24 +151,15 @@ fn is_bullet_marker(text: &str) -> bool {
     }) && chars.next().is_none()
 }
 
-fn rebuild_block(
-    block: &StructuredBlockRecord,
-    lines: Vec<StructuredLineRecord>,
-) -> Option<StructuredBlockRecord> {
-    let has_table = block
-        .table_grid
-        .as_ref()
-        .is_some_and(|grid| !grid.is_empty());
-    if lines.is_empty() && !has_table {
-        return None;
-    }
-    let raw_lines: Vec<String> = lines
+fn refresh_text(block: &mut StructuredBlockRecord) {
+    block.raw_lines = block
+        .lines
         .iter()
-        .map(|line| line.text.trim())
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
+        .map(|line| line.text.trim().to_owned())
         .collect();
-    let line_sizes = lines
+    block.text = block.raw_lines.join("\n");
+    block.line_sizes = block
+        .lines
         .iter()
         .map(|line| {
             median(
@@ -256,42 +171,6 @@ fn rebuild_block(
             .unwrap_or(0.0)
         })
         .collect();
-    Some(StructuredBlockRecord {
-        index: block.index,
-        text: raw_lines.join("\n"),
-        raw_lines,
-        line_sizes,
-        lines,
-        bbox: block.bbox,
-        table_grid: block.table_grid.clone(),
-        table_type: block.table_type.clone(),
-        table_score: block.table_score,
-        semantic_role: block.semantic_role.clone(),
-    })
-}
-
-#[derive(Clone, Copy)]
-enum Edge {
-    Top,
-    Bottom,
-}
-
-fn page_edge_line(page: &[PreparedBlock], edge: Edge) -> Option<String> {
-    let nonblank = |line: &PreparedLine| {
-        let text = line.text.trim();
-        (!text.is_empty()).then(|| text.to_string())
-    };
-    match edge {
-        Edge::Top => page
-            .iter()
-            .flat_map(|block| &block.lines)
-            .find_map(nonblank),
-        Edge::Bottom => page
-            .iter()
-            .rev()
-            .flat_map(|block| block.lines.iter().rev())
-            .find_map(nonblank),
-    }
 }
 
 fn vertical_span(page: &[StructuredBlockRecord]) -> Option<(f64, f64)> {
@@ -320,133 +199,83 @@ fn in_edge_band(
         || block_bottom >= page_bottom - height * bottom_ratio
 }
 
-struct EdgeCluster {
-    normalized: String,
-    raw: String,
-    pages: Vec<usize>,
+struct RunningEdge {
+    key: String,
+    sample: String,
 }
 
-fn most_repeated_edge(candidates: impl Iterator<Item = String>) -> Option<String> {
-    common_edge_texts(&candidates.collect::<Vec<_>>())
-        .into_iter()
-        .next()
+fn edge_key(text: &str, page: usize) -> String {
+    let mut parts: Vec<_> = text.split_whitespace().collect();
+    let number = |s: &str| (s.len() <= 4).then(|| s.parse::<u32>().ok()).flatten();
+    if let Some(n) = parts.last().and_then(|s| number(s)) {
+        parts.pop();
+        format!("{} #{}", parts.join(" "), i64::from(n) - page as i64)
+    } else if let Some(n) = parts.first().and_then(|s| number(s)) {
+        format!("#{} {}", i64::from(n) - page as i64, parts[1..].join(" "))
+    } else {
+        parts.join(" ")
+    }
 }
 
-fn common_edge_texts(candidates: &[String]) -> Vec<String> {
-    let prepared: Vec<(usize, &str, String)> = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, raw)| (index, raw.trim(), normalize_edge_text(raw)))
-        .filter(|(_, _, normalized)| normalized.chars().any(char::is_alphabetic))
-        .collect();
-    if prepared.len() < 3 {
-        return Vec::new();
+fn repeated_edge<'a>(lines: impl Iterator<Item = (usize, &'a str)>) -> Option<RunningEdge> {
+    #[derive(Default)]
+    struct Sightings<'a> {
+        sample: &'a str,
+        first: usize,
+        last: usize,
+        count: usize,
+        run: usize,
+        longest: usize,
     }
-
-    let mut exact: Vec<EdgeCluster> = Vec::new();
-    let mut slots: HashMap<&str, usize> = HashMap::new();
-    for (index, raw, normalized) in &prepared {
-        let slot = *slots.entry(normalized.as_str()).or_insert_with(|| {
-            exact.push(EdgeCluster {
-                normalized: normalized.clone(),
-                raw: raw.to_string(),
-                pages: Vec::new(),
-            });
-            exact.len() - 1
-        });
-        exact[slot].pages.push(*index);
-    }
-    let exact_common = rank_repeated(exact, prepared.len());
-    if !exact_common.is_empty() || prepared.len() > FUZZY_CLUSTER_MAX_CANDIDATES {
-        return exact_common;
-    }
-
-    let mut fuzzy: Vec<EdgeCluster> = Vec::new();
-    for (index, raw, normalized) in &prepared {
-        let best = fuzzy
-            .iter_mut()
-            .map(|cluster| (similarity(normalized, &cluster.normalized), cluster))
-            .filter(|(score, _)| *score >= EDGE_CLUSTER_SIMILARITY)
-            .reduce(|best, next| if next.0 > best.0 { next } else { best });
-        match best {
-            Some((_, cluster)) => cluster.pages.push(*index),
-            None => fuzzy.push(EdgeCluster {
-                normalized: normalized.clone(),
-                raw: raw.to_string(),
-                pages: vec![*index],
-            }),
+    let mut groups = HashMap::new();
+    let mut total = 0;
+    for (page, line) in lines {
+        if !line.chars().any(char::is_alphabetic) {
+            continue;
         }
+        total += 1;
+        let seen = groups
+            .entry(edge_key(line, page))
+            .or_insert_with(|| Sightings {
+                sample: line,
+                first: page,
+                ..Default::default()
+            });
+        seen.count += 1;
+        seen.run = if page == seen.last + 1 {
+            seen.run + 1
+        } else {
+            1
+        };
+        seen.last = page;
+        seen.longest = seen.longest.max(seen.run);
     }
-    rank_repeated(fuzzy, prepared.len())
-}
-
-fn rank_repeated(clusters: Vec<EdgeCluster>, total: usize) -> Vec<String> {
-    let mut repeated: Vec<(usize, usize, EdgeCluster)> = clusters
+    groups
         .into_iter()
-        .map(|cluster| (cluster.pages.len(), longest_run(&cluster.pages), cluster))
-        .filter(|(count, run, _)| *count >= 3 && (*count as f64 / total as f64 >= 0.2 || *run >= 3))
-        .collect();
-    repeated.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| right.1.cmp(&left.1))
-            .then_with(|| right.2.raw.len().cmp(&left.2.raw.len()))
-    });
-    repeated
-        .into_iter()
-        .map(|(_, _, cluster)| cluster.raw)
-        .collect()
-}
-
-fn longest_run(pages: &[usize]) -> usize {
-    let mut ordered = pages.to_vec();
-    ordered.sort_unstable();
-    ordered.dedup();
-    let mut best = usize::from(!ordered.is_empty());
-    let mut run = best;
-    for pair in ordered.windows(2) {
-        run = if pair[1] == pair[0] + 1 { run + 1 } else { 1 };
-        best = best.max(run);
-    }
-    best
-}
-
-fn edge_similarity(left: &str, right: &str) -> f64 {
-    similarity(&normalize_edge_text(left), &normalize_edge_text(right))
-}
-
-fn similarity(left: &str, right: &str) -> f64 {
-    if left.is_empty() || right.is_empty() {
-        return 0.0;
-    }
-    if left == right {
-        return 1.0;
-    }
-    let (left_len, right_len) = (left.chars().count(), right.chars().count());
-    if (left_len.min(right_len) as f64 / left_len.max(right_len) as f64) < EDGE_CLUSTER_SIMILARITY {
-        return 0.0;
-    }
-    normalized_levenshtein(left, right)
-}
-
-fn normalize_edge_text(text: &str) -> String {
-    let lowered = collapse_whitespace(&text.to_lowercase());
-    if lowered.is_empty() {
-        return lowered;
-    }
-    let without_page = PAGE_LABEL_RE.replace_all(&lowered, " ");
-    let without_numbers = NUMBER_RE.replace_all(&without_page, " ");
-    collapse_whitespace(&ROMAN_RE.replace_all(&without_numbers, " "))
-}
-
-fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+        .filter(|(_, s)| s.count >= 3 && (s.count * 5 >= total || s.longest >= 3))
+        .max_by_key(|(_, s)| {
+            (
+                s.count,
+                s.longest,
+                s.sample.len(),
+                std::cmp::Reverse(s.first),
+            )
+        })
+        .map(|(key, seen)| RunningEdge {
+            key,
+            sample: seen.sample.to_owned(),
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oximd_core::StructuredSpanRecord;
+
+    fn edge_of(lines: &[String]) -> Option<String> {
+        repeated_edge(lines.iter().enumerate().map(|(i, line)| (i, line.as_str())))
+            .map(|edge| edge.sample)
+    }
 
     fn span(text: &str, size: f64) -> StructuredSpanRecord {
         StructuredSpanRecord {
@@ -507,17 +336,14 @@ mod tests {
             "Introduction",
         ]
         .map(str::to_string);
-        assert_eq!(
-            common_edge_texts(&candidates).first().map(String::as_str),
-            Some("Report Header 1")
-        );
+        assert_eq!(edge_of(&candidates).as_deref(), Some("Report Header 1"));
     }
 
     #[test]
     fn a_closing_brace_that_ends_many_pages_is_not_a_running_edge() {
         let candidates = ["}", "}", "}", "}", "Notes 41"].map(str::to_string);
 
-        let edges = common_edge_texts(&candidates);
+        let edges = edge_of(&candidates);
 
         assert!(!edges.iter().any(|edge| edge == "}"), "{edges:?}");
     }
@@ -535,20 +361,55 @@ mod tests {
             })
             .collect();
         for _ in 0..8 {
-            assert_eq!(common_edge_texts(&candidates)[0], "Chapter Alpha");
+            assert_eq!(edge_of(&candidates).unwrap(), "Chapter Alpha");
         }
     }
 
     #[test]
-    fn edge_similarity_rejects_lengths_that_cannot_match() {
-        assert_eq!(
-            edge_similarity(
-                "A long body line with many unrelated words and sentences",
-                "A long body"
-            ),
-            0.0
+    fn changing_a_measurement_does_not_make_it_a_page_number() {
+        assert_ne!(
+            edge_key("Rainfall 145 mm", 1),
+            edge_key("Rainfall 146 mm", 2)
         );
-        assert!(edge_similarity("Report Header 1", "Report Header 2") >= 0.9);
+        assert_ne!(edge_key("Total 15", 1), edge_key("Total 35", 2));
+        assert_eq!(
+            edge_key("Report Header 1", 1),
+            edge_key("Report Header 2", 2)
+        );
+    }
+
+    #[test]
+    fn the_same_words_in_the_middle_are_not_a_running_head() {
+        let pages = (0..10)
+            .map(|index| {
+                vec![
+                    block(
+                        vec![line(vec![span("Field results", 9.)])],
+                        Some((0., 0., 100., 10.)),
+                    ),
+                    block(
+                        vec![line(vec![span("Field results", 12.)])],
+                        Some((0., 120., 100., 132.)),
+                    ),
+                    block(
+                        vec![line(vec![span(BODIES[index], 11.)])],
+                        Some((0., 200., 100., 400.)),
+                    ),
+                ]
+            })
+            .collect();
+        let doc = transform_owned(
+            pages,
+            &TransformOptions {
+                remove_running_edges: true,
+                ..PLAIN
+            },
+        );
+        assert!(
+            doc.pages
+                .iter()
+                .all(|p| p.len() == 2 && p[0].text == "Field results")
+        );
     }
 
     #[test]
@@ -595,7 +456,14 @@ mod tests {
                 Some((260.0, 760.0, 430.0, 780.0)),
             ),
         ];
-        let texts: Vec<String> = transform_document(&[page], &PLAIN).pages[0]
+        let texts: Vec<String> = transform_document(
+            &[page],
+            &TransformOptions {
+                remove_running_edges: true,
+                ..PLAIN
+            },
+        )
+        .pages[0]
             .iter()
             .map(|block| block.text.clone())
             .collect();

@@ -62,6 +62,13 @@ impl PathCollector {
         &self.dots
     }
 
+    pub(crate) fn horizontal_strokes(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        self.segments.iter().filter_map(|segment| {
+            let ((x, y), (u, v)) = (segment.from, segment.to);
+            ((y - v).abs() < 0.1 && x != u).then(|| ((y + v) * 0.5, x.min(u), x.max(u)))
+        })
+    }
+
     pub(crate) fn crosses(&self, (x0, y0, x1, y1): Bbox) -> bool {
         let center = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         let reach = (x1 - x0).max(y1 - y0) / 2.0 + CROSSING_SLACK;

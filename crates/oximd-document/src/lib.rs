@@ -1,4 +1,5 @@
 mod page_images;
+mod palette;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -321,6 +322,32 @@ pub fn write_page_images_for_ocr(
     dir: &Path,
     min_area: f64,
 ) -> Result<Vec<ImageForOcr>, Error> {
+    write_selected_images_for_ocr(input_pdf, pdf_password, pages, dir, min_area, |_, _| true)
+}
+
+pub fn write_selected_images_for_ocr(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    pages: &[PageSignals],
+    dir: &Path,
+    min_area: f64,
+    include: impl Fn(usize, Bbox) -> bool,
+) -> Result<Vec<ImageForOcr>, Error> {
+    let decoration = repeated_images(pages);
+    let mut selected = pages
+        .iter()
+        .enumerate()
+        .flat_map(|(page, signals)| signals.images.iter().map(move |placed| (page, placed)))
+        .filter(|&(page, placed)| {
+            let (x0, y0, x1, y1) = placed.bbox;
+            !decoration.contains(&placed.object)
+                && (x1 - x0) * (y1 - y0) >= min_area
+                && include(page, placed.bbox)
+        })
+        .peekable();
+    if selected.peek().is_none() {
+        return Ok(Vec::new());
+    }
     let doc = match oximd_pdf::open_document(input_pdf, pdf_password) {
         Ok(doc) => doc,
         Err(Error::PasswordRequired | Error::WrongPassword | Error::Damaged(_)) => {
@@ -328,40 +355,33 @@ pub fn write_page_images_for_ocr(
         }
         Err(err) => return Err(err),
     };
-    let decoration = repeated_images(pages);
     let mut written: HashMap<ObjectId, Option<WrittenImage>> = HashMap::new();
     let mut images = Vec::new();
-    for (page, signals) in pages.iter().enumerate() {
-        for placed in &signals.images {
-            let (x0, y0, x1, y1) = placed.bbox;
-            if decoration.contains(&placed.object) || (x1 - x0) * (y1 - y0) < min_area {
-                continue;
+    for (page, placed) in selected {
+        if !written.contains_key(&placed.object) {
+            if written.len() >= MAX_IMAGES_PER_DOCUMENT {
+                return Ok(images);
             }
-            if !written.contains_key(&placed.object) {
-                if written.len() >= MAX_IMAGES_PER_DOCUMENT {
-                    return Ok(images);
-                }
-                let path = dir.join(format!("ocr-{}-{}.png", placed.object.0, placed.object.1));
-                let file = ImageObject::read(&doc, placed.object)
-                    .filter(ImageObject::is_content)
-                    .and_then(|image| encode_image(&doc, &image).ok())
-                    .and_then(|(_, bytes)| decode_within_budget(&bytes))
-                    .and_then(|decoded| {
-                        decoded
-                            .save_with_format(&path, ImageFormat::Png)
-                            .ok()
-                            .map(|()| (path, (decoded.width(), decoded.height())))
-                    });
-                written.insert(placed.object, file);
-            }
-            if let Some(Some((path, pixels))) = written.get(&placed.object) {
-                images.push(ImageForOcr {
-                    page,
-                    bbox: placed.bbox,
-                    path: path.clone(),
-                    pixels: *pixels,
+            let path = dir.join(format!("ocr-{}-{}.png", placed.object.0, placed.object.1));
+            let file = ImageObject::read(&doc, placed.object)
+                .filter(ImageObject::is_content)
+                .and_then(|image| encode_image(&doc, &image).ok())
+                .and_then(|(_, bytes)| decode_within_budget(&bytes))
+                .and_then(|decoded| {
+                    decoded
+                        .save_with_format(&path, ImageFormat::Png)
+                        .ok()
+                        .map(|()| (path, (decoded.width(), decoded.height())))
                 });
-            }
+            written.insert(placed.object, file);
+        }
+        if let Some(Some((path, pixels))) = written.get(&placed.object) {
+            images.push(ImageForOcr {
+                page,
+                bbox: placed.bbox,
+                path: path.clone(),
+                pixels: *pixels,
+            });
         }
     }
     Ok(images)
@@ -374,6 +394,7 @@ struct ImageObject {
     color: Option<ColorModel>,
     filters: Vec<String>,
     bits_per_component: Option<i64>,
+    index_range: Option<[f64; 2]>,
     soft_mask: Option<ObjectId>,
 }
 
@@ -386,7 +407,7 @@ enum Components {
 
 enum ColorModel {
     Direct(Components),
-    Indexed { base: Components, palette: Vec<u8> },
+    Indexed(Vec<u8>),
 }
 
 impl Components {
@@ -441,35 +462,25 @@ impl ColorModel {
                 let Self::Direct(base) = Self::read(doc, items.get(1)?)? else {
                     return None;
                 };
+                let high = u8::try_from(resolve(doc, items.get(2)?)?.as_i64().ok()?).ok()?;
+                let length = (usize::from(high) + 1) * base.count();
+                let bytes;
                 let palette = match resolve(doc, items.get(3)?)? {
-                    Object::String(bytes, _) => bytes.clone(),
-                    Object::Stream(stream) => stream
-                        .decompressed_content()
-                        .unwrap_or_else(|_| stream.content.clone()),
+                    Object::String(data, _) => data.as_slice(),
+                    Object::Stream(stream) => {
+                        bytes = oximd_pdf::decoded_stream_bytes(stream);
+                        bytes.as_slice()
+                    }
                     _ => return None,
                 };
-                Some(Self::Indexed { base, palette })
+                let samples = palette.get(..length)?;
+                Some(Self::Indexed(match base {
+                    Components::Rgb => samples.to_vec(),
+                    Components::Gray => samples.iter().flat_map(|&v| [v; 3]).collect(),
+                    Components::Cmyk => cmyk_to_rgb(samples),
+                }))
             }
             family => Components::named(family).map(Self::Direct),
-        }
-    }
-
-    fn pixels(&self, samples: &[u8]) -> (Vec<u8>, ColorType) {
-        match self {
-            Self::Direct(components) => components.pixels(samples),
-            Self::Indexed { base, palette } => {
-                let width = base.count();
-                let colors: Vec<u8> = samples
-                    .iter()
-                    .flat_map(|&index| {
-                        let start = usize::from(index) * width;
-                        palette
-                            .get(start..start + width)
-                            .map_or_else(|| vec![0; width], <[u8]>::to_vec)
-                    })
-                    .collect();
-                base.pixels(&colors)
-            }
         }
     }
 }
@@ -505,6 +516,7 @@ impl ImageObject {
                 .and_then(|space| ColorModel::read(doc, space)),
             filters,
             bits_per_component: dict.get(b"BitsPerComponent").and_then(Object::as_i64).ok(),
+            index_range: palette::decode_range(doc, dict),
             soft_mask: dict.get(b"SMask").and_then(Object::as_reference).ok(),
         })
     }
@@ -732,12 +744,14 @@ fn encode_raw_image_to_png(
     let width = u32::try_from(image.width).map_err(|err| err.to_string())?;
     let height = u32::try_from(image.height).map_err(|err| err.to_string())?;
     let bits = image.bits_per_component.unwrap_or(8);
+    let color = match &image.color {
+        Some(ColorModel::Indexed(rgb)) => return palette::encode(image, rgb, raw, alpha),
+        Some(ColorModel::Direct(color)) => color,
+        None => return Err("unsupported color space".to_string()),
+    };
     if bits != 8 {
         return Err(format!("unsupported BitsPerComponent {bits}"));
     }
-    let Some(color) = &image.color else {
-        return Err("unsupported color space".to_string());
-    };
     let (pixels, color_type) = color.pixels(raw);
     let expected = width as usize * height as usize * usize::from(color_type.channel_count());
     if pixels.len() != expected {
@@ -880,6 +894,22 @@ mod tests {
             ]
         );
         assert_eq!(fs::read_dir(dir.join("out_assets")).unwrap().count(), 1);
+        let selected = write_selected_images_for_ocr(
+            input.to_str().unwrap(),
+            None,
+            &pages,
+            &dir,
+            1.,
+            |page, _| page == 1,
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].page, 1);
+        assert!(
+            write_selected_images_for_ocr("not-opened.pdf", None, &pages, &dir, 1., |_, _| false,)
+                .unwrap()
+                .is_empty()
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,4 +1,6 @@
+mod glyphs;
 mod listing;
+pub(super) use glyphs::recover_unmapped_runs;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -26,22 +28,19 @@ pub(super) fn read_text_in_page_images(
     options: &oximd_core::Options,
     dir: &Path,
 ) -> Result<usize, Error> {
-    let images = oximd_document::write_page_images_for_ocr(
+    let mut images = oximd_document::write_selected_images_for_ocr(
         input_pdf,
         pdf_password,
         signals,
         dir,
         MIN_OCR_IMAGE_AREA,
+        |index, bbox| {
+            !skipped_pages.contains(&index)
+                && pages
+                    .get(index)
+                    .is_some_and(|page| has_little_native_text(page, bbox))
+        },
     )?;
-    let mut images: Vec<_> = images
-        .into_iter()
-        .filter(|image| {
-            !skipped_pages.contains(&image.page)
-                && pages.get(image.page).is_some_and(|page| {
-                    native_words_within(page, image.bbox) <= MAX_NATIVE_WORDS_OVER_IMAGE
-                })
-        })
-        .collect();
     images.sort_by(|a, b| {
         a.page
             .cmp(&b.page)
@@ -142,16 +141,48 @@ pub(super) fn keep_figure_text_out_of_headings(
     }
 }
 
-fn native_words_within(page: &[StructuredBlockRecord], area: Bbox) -> usize {
+fn inside(block: &StructuredBlockRecord, area: Bbox) -> bool {
+    block.bbox.is_some_and(|bbox| {
+        let (x, y) = ((bbox.0 + bbox.2) / 2.0, center_y(bbox));
+        area.0 <= x && x <= area.2 && area.1 <= y && y <= area.3
+    })
+}
+
+fn has_little_native_text(page: &[StructuredBlockRecord], area: Bbox) -> bool {
     page.iter()
-        .filter(|block| {
-            block.bbox.is_some_and(|(x0, y0, x1, y1)| {
-                let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-                area.0 <= x && x <= area.2 && area.1 <= y && y <= area.3
+        .filter(|block| !is_figure_text(block) && inside(block, area))
+        .flat_map(|block| block.text.split_whitespace())
+        .nth(MAX_NATIVE_WORDS_OVER_IMAGE)
+        .is_none()
+}
+
+pub(super) fn has_unread_table(
+    page: &[StructuredBlockRecord],
+    signals: &PageSignals,
+    em: f64,
+) -> bool {
+    if signals.images.is_empty() {
+        return false;
+    }
+    page.iter().any(|caption| {
+        let Some((left, top, right, bottom)) = caption.bbox else {
+            return false;
+        };
+        oximd_core::has_table_caption_label(&caption.text)
+            && signals.images.iter().any(|image| {
+                let (x0, y0, x1, y1) = image.bbox;
+                let gap = (y0 - bottom).max(top - y1);
+                let overlap = right.min(x1) - left.max(x0);
+                (-0.5 * em..=2.0 * em).contains(&gap)
+                    && overlap > 0.5 * (right - left).min(x1 - x0)
+                    && x1 - x0 > 2.0 * em
+                    && y1 - y0 > em
+                    && !page
+                        .iter()
+                        .any(|block| block.table_grid.is_some() && inside(block, image.bbox))
+                    && has_little_native_text(page, image.bbox)
             })
-        })
-        .map(|block| block.text.split_whitespace().count())
-        .sum()
+    })
 }
 
 fn placed(read: &ReadPage, area: Bbox) -> ReadPage {

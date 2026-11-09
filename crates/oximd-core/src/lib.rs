@@ -20,8 +20,8 @@ pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{path_operand, run_bounded};
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
-    Division, has_caption_label, is_back_matter_title, is_contents_title, is_front_matter_title,
-    opening_division, opens_a_caption,
+    Division, has_caption_label, has_table_caption_label, is_back_matter_title, is_contents_title,
+    is_front_matter_title, is_index_title, opening_division, opens_a_caption,
 };
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
@@ -163,7 +163,11 @@ pub struct PageSignals {
     #[serde(skip)]
     pub sheet: Option<Bbox>,
     #[serde(skip)]
+    pub internal_links: Vec<Bbox>,
+    #[serde(skip)]
     pub ocr_listing: bool,
+    #[serde(skip)]
+    pub unmapped_runs: Vec<(Bbox, (u32, u16))>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -223,9 +227,19 @@ pub struct DocumentAudit {
     pub text_coverage: Option<TextCoverageAudit>,
 }
 
+pub const IMAGE_TABLE_UNREAD: &str = "image_table_unread";
 pub const OCR_CODE_REVIEW: &str = "ocr_code_review";
+pub const EPUB_MISSING_CHAPTER: &str = "epub_missing_chapter";
 
 impl DocumentAudit {
+    pub fn has_missing_chapter(&self) -> bool {
+        self.warnings.iter().any(|w| w.code == EPUB_MISSING_CHAPTER)
+    }
+
+    pub fn has_unread_table(&self) -> bool {
+        self.warnings.iter().any(|w| w.code == IMAGE_TABLE_UNREAD)
+    }
+
     pub fn has_ocr_code(&self) -> bool {
         self.warnings.iter().any(|w| w.code == OCR_CODE_REVIEW)
     }
@@ -234,6 +248,9 @@ impl DocumentAudit {
 const RELIABLE_PAGE_CONFIDENCE: f64 = 0.75;
 
 pub fn compute_readiness_score(audit: &DocumentAudit) -> f64 {
+    if audit.has_missing_chapter() {
+        return 0.0;
+    }
     let mut score = audit.confidence;
     if audit.ocr_recommended {
         score -= 0.25;
@@ -549,8 +566,16 @@ pub struct StructuredTableOut {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ContinuationSource {
+    pub page: usize,
+    pub block_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredBlockOut {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuation_sources: Vec<ContinuationSource>,
     pub page: usize,
     pub block: usize,
     pub kind: BlockKind,
@@ -732,6 +757,12 @@ pub struct EmbedGateOut {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChunkPageBox {
+    pub page: usize,
+    pub bbox: Bbox,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiChunkOut {
     pub chunk_id: String,
     pub heading_path: Vec<String>,
@@ -753,7 +784,11 @@ pub struct AiChunkOut {
         serialize_with = "serialize_coords"
     )]
     pub bbox: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_bboxes: Vec<ChunkPageBox>,
     pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_warnings: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -833,7 +868,11 @@ pub struct AiRagChunkOut {
         serialize_with = "serialize_coords"
     )]
     pub bbox: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_bboxes: Vec<ChunkPageBox>,
     pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

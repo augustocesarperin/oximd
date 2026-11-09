@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn linked_callout_is_not_a_literal_part_of_code() {
+    let md = markdown(
+        r##"<pre>return 42;<a class="co" href="#ex"><img src="7.png" alt="7"></a></pre>
+        <p id="ex"><a class="co" href="#snippet"><img src="7.png" alt="7"></a> Explanation</p>"##,
+    );
+    assert!(
+        md.contains("return 42;\n") && md.contains("7 Explanation"),
+        "{md}"
+    );
+    assert!(!md.contains("7.png"));
+}
+
+#[test]
+fn referenced_note_survives_main_content_selection() {
+    let md = markdown(
+        r##"<main><p>Results<a role="doc-noteref" href="#n">1</a>.</p></main>
+        <aside role="doc-footnote" id="n">Only 12 people replied.</aside>
+        <aside role="doc-footnote" id="other">Unrelated.</aside>"##,
+    );
+    assert_eq!(
+        md.matches("[^1]: Only 12 people replied.").count(),
+        1,
+        "{md}"
+    );
+    assert!(!md.contains("Unrelated"));
+}
+
+#[test]
+fn hidden_rows_and_cells_do_not_leak_or_shift_values() {
+    let md = markdown(
+        r#"<table><thead><tr><th>Name</th><th>A</th><th>B</th></tr></thead>
+      <tbody hidden><tr><td>Old</td><td>8</td><td>3</td></tr></tbody>
+      <tbody><tr hidden><td>Draft</td><td>1</td><td>1</td></tr>
+      <tr><td>Final</td><td aria-hidden="true">99</td><td>5</td></tr></tbody></table>"#,
+    );
+    assert!(!md.contains("Old") && !md.contains("Draft") && !md.contains("99"));
+    assert!(md.contains("| Final | | 5 |"), "{md}");
+}
+
+#[test]
+fn a_subscript_stays_distinct_from_an_ordinary_digit() {
+    let md = markdown("<p>x<sub>12</sub> and x12. H<sub>2</sub>O, x<sub>i</sub><sup>2</sup>.</p>");
+    assert_eq!(md, "x_12 and x12. H_2O, x_i^2.");
+}
+
+#[test]
+fn blank_math_alternatives_do_not_erase_the_expression() {
+    let output = markdown(r#"<p><math alttext=" "><mfrac><mn>1</mn><mn>3</mn></mfrac></math></p>"#);
+    assert!(output.contains(r"\frac{1}{3}"), "{output}");
+    let alternate = markdown(
+        r#"<p><math><semantics><mi>x</mi><annotation encoding="text/plain">bad</annotation><annotation encoding="application/x-tex"> </annotation><annotation encoding="TeX">x_1</annotation></semantics></math></p>"#,
+    );
+    assert!(alternate.contains("$x_1$"), "{alternate}");
+}
+
+#[test]
 fn headings_take_their_level_from_nested_sections() {
     let md = markdown(
         "<section><h1>Chapter</h1><p>Intro.</p><section><h1>Part</h1><p>Body.</p><section><h2>Detail</h2><p>More.</p></section></section></section>",
@@ -103,7 +159,13 @@ fn image_glyphs_inside_code_do_not_vanish() {
 }
 
 #[test]
-fn alt_text_shared_by_many_images_says_nothing_and_is_dropped() {
+fn repeated_glyphs_do_not_turn_into_missing_images() {
+    let md = markdown(&"<pre>x<img src='op.png' alt='≠'>0</pre>".repeat(4));
+    assert_eq!(md.matches("x≠0").count(), 4, "{md}");
+}
+
+#[test]
+fn placeholder_image_labels_are_not_descriptions() {
     let md = markdown(concat!(
         r#"<p><a href="https://x.test/share"><img src="a.png" alt="Image"></a> A</p>"#,
         r#"<p><img src="b.png" alt="image"> B</p><p><img src="c.png" alt="Image"> C</p>"#,

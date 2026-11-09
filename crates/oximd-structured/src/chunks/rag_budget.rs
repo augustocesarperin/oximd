@@ -45,7 +45,9 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
                 heading_source: chunk.heading_source.clone(),
                 region: chunk.region.clone(),
                 bbox: chunk.bbox.clone(),
+                page_bboxes: chunk.page_bboxes.clone(),
                 confidence: chunk.confidence,
+                page_warnings: chunk.page_warnings.clone(),
                 warnings,
             });
         };
@@ -70,7 +72,15 @@ fn contextualize(
     answer: &str,
     count: usize,
 ) -> (Option<String>, String, usize) {
-    if let Some(section) = path.last().filter(|title| title.as_str() != answer.trim()) {
+    let starts_with_title = |title: &str| {
+        let text = answer.trim_start();
+        text.split_at_checked(title.len())
+            .is_some_and(|(prefix, rest)| {
+                prefix.eq_ignore_ascii_case(title)
+                    && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            })
+    };
+    if let Some(section) = path.last().filter(|title| !starts_with_title(title)) {
         let context = format!("Section: {section}");
         let dense = joined(&context, answer);
         let tokens = enc.count(&dense);

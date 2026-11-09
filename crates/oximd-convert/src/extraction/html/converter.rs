@@ -132,7 +132,8 @@ impl<'d> Converter<'d, '_> {
             "strong" | "b" => self.emphasis(id, "**"),
             "del" | "s" | "strike" => self.emphasis(id, "~~"),
             "code" | "kbd" | "samp" | "tt" => self.code_span(id),
-            "sup" => self.superscript(id),
+            "sup" => self.script(id, '^'),
+            "sub" => self.script(id, '_'),
             "q" => {
                 self.inline.push_text("\"");
                 self.children(id);
@@ -336,7 +337,7 @@ impl<'d> Converter<'d, '_> {
             if alt.trim().is_empty() {
                 return None;
             }
-            if !self.page.generic_alts.contains(&text_key(alt)) {
+            if !placeholder_alt(alt) {
                 return Some(alt.replace(['\r', '\n'], " "));
             }
         }
@@ -385,6 +386,7 @@ impl<'d> Converter<'d, '_> {
                     space = false;
                 }
                 NodeData::Element(el) if SKIPPED.contains(&el.name()) || is_hidden(el) => {}
+                NodeData::Element(el) if self.callout_number(node, el).is_some() => {}
                 NodeData::Element(el) if el.name() == "img" => {
                     if let Some(text) = self.code_image(el) {
                         if space && !out.is_empty() && !out.ends_with('\n') {
@@ -409,7 +411,24 @@ impl<'d> Converter<'d, '_> {
         out
     }
 
+    fn callout_number(&self, id: NodeId, el: &Element) -> Option<&'d str> {
+        if el.name() != "a" || !el.has_token("class", "co") || !el.attr("href")?.starts_with('#') {
+            return None;
+        }
+        let [child] = self.dom.children(id) else {
+            return None;
+        };
+        let image = self.dom.element(*child)?;
+        let number = image.attr("alt")?.trim();
+        (image.name() == "img" && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(number)
+    }
+
     pub(super) fn anchor(&mut self, id: NodeId, el: &Element) {
+        if let Some(number) = self.callout_number(id, el) {
+            self.inline.push_text(number);
+            return;
+        }
         let Some(href) = el
             .attr("href")
             .map(str::trim)
@@ -553,7 +572,7 @@ impl<'d> Converter<'d, '_> {
         self.inline.close();
     }
 
-    pub(super) fn superscript(&mut self, id: NodeId) {
+    fn script(&mut self, id: NodeId, marker: char) {
         let dom = self.dom;
         let refers = dom.elements_named(id, "a").any(|anchor| {
             dom.element(anchor)
@@ -572,9 +591,9 @@ impl<'d> Converter<'d, '_> {
             .chars()
             .all(|ch| ch.is_alphanumeric() || matches!(ch, '+' | '-' | '*'));
         let atom = if bare {
-            format!("^{text}")
+            format!("{marker}{text}")
         } else {
-            format!("^({text})")
+            format!("{marker}({text})")
         };
         self.inline.push_atom(&atom);
     }
@@ -591,10 +610,7 @@ impl<'d> Converter<'d, '_> {
         let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
         let link = match (self.page.images)(src, ImageUse::Asset) {
             Some(link) => link,
-            None if alt.is_empty()
-                || is_inline_or_script(src)
-                || self.page.generic_alts.contains(&text_key(raw_alt)) =>
-            {
+            None if alt.is_empty() || is_inline_or_script(src) || placeholder_alt(raw_alt) => {
                 return;
             }
             None => link_destination(src),
@@ -615,15 +631,20 @@ impl<'d> Converter<'d, '_> {
         let dom = self.dom;
         let tex = el
             .attr("alttext")
+            .filter(|tex| !tex.trim().is_empty())
             .map(str::to_string)
             .or_else(|| {
                 dom.elements_named(id, "annotation")
-                    .find(|&node| {
+                    .filter(|&node| {
                         dom.element(node)
                             .and_then(|annotation| annotation.attr("encoding"))
-                            .is_some_and(|encoding| encoding.contains("tex"))
+                            .is_some_and(|encoding| {
+                                let kind = encoding.split(';').next().unwrap_or_default().trim();
+                                kind.to_ascii_lowercase().ends_with("tex")
+                            })
                     })
                     .map(|node| dom.text_content(node))
+                    .find(|tex| !tex.trim().is_empty())
             })
             .unwrap_or_else(|| mathml::tex(dom, id));
         let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -806,6 +827,7 @@ impl<'d> Converter<'d, '_> {
                 };
                 let (across, down) = (span("colspan"), span("rowspan"));
                 let mut text = match dom.element(cell) {
+                    Some(el) if is_ignored(el) => Inline::default(),
                     Some(el) => self.sized_as(el, |this| this.inline_of(cell)),
                     None => self.inline_of(cell),
                 }
@@ -883,10 +905,43 @@ impl<'d> Converter<'d, '_> {
             .filter_map(|el| el.attr("id").map(str::trim).filter(|value| !value.is_empty()))
     }
 
+    pub(super) fn append_missing_notes(&mut self) {
+        if self.page.notes.defined.len() == self.page.notes.labels.len() {
+            return;
+        }
+        let dom = self.dom;
+        for id in dom.descendants(dom.document()) {
+            let Some(el) = dom.element(id).filter(|el| is_note(el) && !is_ignored(el)) else {
+                continue;
+            };
+            let label = el
+                .attr("id")
+                .into_iter()
+                .chain(self.leading_ids(id, true))
+                .find_map(|anchor| self.page.notes.labels.get(&self.key(anchor)).copied());
+            let Some(label) = label.filter(|n| !self.page.notes.defined.contains(n)) else {
+                continue;
+            };
+            if dom
+                .ancestors(id)
+                .any(|p| dom.element(p).is_some_and(is_ignored))
+            {
+                continue;
+            }
+            if let Some(note) = self.note(id, label) {
+                self.blocks.push(note);
+            }
+        }
+    }
+
     pub(super) fn note(&mut self, id: NodeId, label: usize) -> Option<Block> {
         let outer = std::mem::replace(&mut self.in_note, true);
         let text = self.inline_of(id).take();
         self.in_note = outer;
-        (!text.is_empty()).then_some(Block::Note { label, text })
+        if text.is_empty() {
+            return None;
+        }
+        self.page.notes.defined.insert(label);
+        Some(Block::Note { label, text })
     }
 }

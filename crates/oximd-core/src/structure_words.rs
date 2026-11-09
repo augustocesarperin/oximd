@@ -79,18 +79,17 @@ const FRONT_MATTER_TITLES: [&str; 21] = [
     "vorwort",
 ];
 
-const BACK_MATTER_TITLES: [&str; 13] = [
+const INDEX_TITLES: [&str; 3] = ["index", "indiceremissivo", "indicealfabetico"];
+
+const BACK_MATTER_TITLES: [&str; 10] = [
     "bibliography",
     "references",
     "glossary",
-    "index",
     "bibliografia",
     "referencias",
     "referenciasbibliograficas",
     "glossario",
     "glosario",
-    "indiceremissivo",
-    "indicealfabetico",
     "bibliographie",
     "literaturverzeichnis",
 ];
@@ -153,6 +152,16 @@ pub fn has_caption_label(text: &str) -> bool {
     ENGLISH_CAPTIONS.contains(&name.as_str()) || NUMBERED_CAPTIONS.contains(&name.as_str())
 }
 
+pub fn has_table_caption_label(text: &str) -> bool {
+    has_caption_label(text)
+        && opening_word(text).is_some_and(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "table" | "tabela" | "tabla" | "quadro" | "tableau" | "tabelle"
+            )
+        })
+}
+
 pub fn opens_a_caption(text: &str) -> bool {
     opening_word(text).is_some_and(|(name, label)| {
         ENGLISH_CAPTIONS.contains(&name.as_str())
@@ -170,7 +179,12 @@ pub fn is_front_matter_title(text: &str) -> bool {
 }
 
 pub fn is_back_matter_title(text: &str) -> bool {
-    BACK_MATTER_TITLES.contains(&folded(text).as_str())
+    let name = folded(text);
+    BACK_MATTER_TITLES.contains(&name.as_str()) || INDEX_TITLES.contains(&name.as_str())
+}
+
+pub fn is_index_title(text: &str) -> bool {
+    INDEX_TITLES.contains(&folded(text).as_str())
 }
 
 fn opening_word(text: &str) -> Option<(String, &str)> {

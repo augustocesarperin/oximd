@@ -1,15 +1,16 @@
-use super::*;
-
 mod rag_budget;
+
+use std::collections::HashMap;
+
+use oximd_core::{ChunkPageBox, bbox_union};
+
+use super::*;
 
 const MIN_PROSE_CHUNK_TOKENS: usize = 100;
 const MIN_CODE_CHUNK_TOKENS: usize = 48;
 const CHUNK_SEPARATOR: &str = "\n\n";
 
-pub(super) fn build_ai_chunk_document(
-    document: &StructuredDocumentOut,
-    options: &ChunkOptions,
-) -> AiChunkDocumentOut {
+pub fn build_chunks(document: &StructuredDocumentOut, options: &ChunkOptions) -> ChunkExport {
     let budget = options.budget();
     let mut chunks = Vec::new();
     let mut run: Vec<BlockChunkPiece> = Vec::new();
@@ -67,7 +68,18 @@ pub(super) fn build_ai_chunk_document(
         renumber_chunks(&mut chunks);
     }
 
-    AiChunkDocumentOut {
+    attach_sources(document, &mut chunks);
+    if options.rag {
+        return ChunkExport::Rag(Box::new(build_ai_rag_document(
+            document,
+            &chunks,
+            options.max_tokens,
+        )));
+    }
+    for chunk in &mut chunks {
+        chunk.full_text = build_chunk_full_text(&chunk.heading_path, &chunk.text);
+    }
+    ChunkExport::Standard(Box::new(AiChunkDocumentOut {
         schema_version: AI_CHUNKS_SCHEMA_VERSION.to_string(),
         document_type: "ai_chunks".to_string(),
         metadata: document.metadata.clone(),
@@ -75,7 +87,7 @@ pub(super) fn build_ai_chunk_document(
         embed_gate: Some(build_embed_gate(document, chunks.len(), None)),
         chunk_quality: Some(build_chunk_quality(&chunks, budget, tables_intact)),
         chunks,
-    }
+    }))
 }
 
 fn build_chunk_quality(
@@ -204,6 +216,7 @@ fn with_header(grid: &[Vec<String>], header: Vec<String>) -> Vec<Vec<String>> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RagReadiness {
+    IncompleteSource,
     Ready,
     NeedsReview,
     LowReadiness,
@@ -216,6 +229,7 @@ enum RagReadiness {
 impl RagReadiness {
     fn as_str(self) -> &'static str {
         match self {
+            Self::IncompleteSource => "incomplete_source",
             Self::Ready => "ready_for_rag",
             Self::NeedsReview => "needs_review",
             Self::LowReadiness => "low_readiness",
@@ -228,6 +242,7 @@ impl RagReadiness {
 
     fn next_step(self) -> Option<&'static str> {
         match self {
+            Self::IncompleteSource => Some("Obtain a complete EPUB before indexing this book."),
             Self::Ready => None,
             Self::NeedsReview => Some(
                 "Review the extracted text before indexing; it scored below the ready threshold or was not audited.",
@@ -251,9 +266,9 @@ impl RagReadiness {
     }
 }
 
-pub(super) fn build_ai_rag_document(
+fn build_ai_rag_document(
     document: &StructuredDocumentOut,
-    chunk_document: &AiChunkDocumentOut,
+    source_chunks: &[AiChunkOut],
     max_tokens: usize,
 ) -> AiRagDocumentOut {
     let warnings: Vec<String> = document
@@ -265,7 +280,7 @@ pub(super) fn build_ai_rag_document(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let chunks = rag_budget::rag_chunks(&chunk_document.chunks, max_tokens);
+    let chunks = rag_budget::rag_chunks(source_chunks, max_tokens);
     let readiness = rag_readiness(document, &warnings, chunks.len());
     let embed_gate = build_embed_gate(document, chunks.len(), Some(readiness));
 
@@ -310,6 +325,9 @@ fn rag_readiness(
 ) -> RagReadiness {
     let audit = document.metadata.audit.as_ref();
     let has_warning = |code: &str| warning_codes.iter().any(|warning| warning == code);
+    if has_warning(oximd_core::EPUB_MISSING_CHAPTER) {
+        return RagReadiness::IncompleteSource;
+    }
     let needs_ocr = has_warning("needs_ocr");
     let ocr_recommended = has_warning("document_ocr_recommended")
         || has_warning("ocr_recommended")
@@ -348,7 +366,11 @@ fn rag_readiness(
     }
     match audited_readiness(document) {
         Some(score) if score < EMBED_REFUSE_THRESHOLD => RagReadiness::LowReadiness,
-        _ if has_warning(oximd_core::OCR_CODE_REVIEW) => RagReadiness::NeedsOcrReview,
+        _ if has_warning(oximd_core::OCR_CODE_REVIEW)
+            || has_warning(oximd_core::IMAGE_TABLE_UNREAD) =>
+        {
+            RagReadiness::NeedsOcrReview
+        }
         Some(score) if score >= EMBED_READY_THRESHOLD => RagReadiness::Ready,
         _ => RagReadiness::NeedsReview,
     }
@@ -356,7 +378,9 @@ fn rag_readiness(
 
 fn audited_readiness(document: &StructuredDocumentOut) -> Option<f64> {
     document.metadata.audit.as_ref().map(|audit| {
-        if audit.readiness_score > 0.0 {
+        if audit.has_missing_chapter() {
+            0.0
+        } else if audit.readiness_score > 0.0 {
             audit.readiness_score
         } else {
             audit.confidence
@@ -365,7 +389,9 @@ fn audited_readiness(document: &StructuredDocumentOut) -> Option<f64> {
 }
 
 fn continues_run(last: &BlockChunkPiece, next: &BlockChunkPiece) -> bool {
-    last.heading_path == next.heading_path && last.kind == next.kind && next.page <= last.page + 1
+    last.heading_path == next.heading_path
+        && last.kind == next.kind
+        && next.block.page <= last.block.page + 1
 }
 
 fn flush_run(
@@ -378,7 +404,8 @@ fn flush_run(
     balance_last_group(&mut groups, budget);
     for group in groups {
         let first = &group[0];
-        let mut builder = ChunkBuilder::new(first.kind, first.heading_path.clone(), first.page);
+        let mut builder =
+            ChunkBuilder::new(first.kind, first.heading_path.clone(), first.block.page);
         for piece in &group {
             builder.push_piece(piece);
         }
@@ -386,7 +413,7 @@ fn flush_run(
     }
 }
 
-fn pack_run(run: Vec<BlockChunkPiece>, budget: ChunkBudget) -> Vec<Vec<BlockChunkPiece>> {
+fn pack_run(run: Vec<BlockChunkPiece<'_>>, budget: ChunkBudget) -> Vec<Vec<BlockChunkPiece<'_>>> {
     let mut groups: Vec<Vec<BlockChunkPiece>> = Vec::new();
     let mut size = TextSize::default();
     for piece in run {
@@ -436,9 +463,11 @@ fn finalize_chunk(
     chunk: ChunkBuilder,
     index: usize,
 ) -> AiChunkOut {
+    let (confidence, warnings, page_warnings) =
+        chunk_audit(document, chunk.page_start, chunk.page_end);
     AiChunkOut {
         chunk_id: chunk_id(index),
-        full_text: build_chunk_full_text(&chunk.heading_path, &chunk.text),
+        full_text: String::new(),
         heading_path: chunk.heading_path,
         page_start: chunk.page_start,
         page_end: chunk.page_end,
@@ -449,9 +478,11 @@ fn finalize_chunk(
         token_estimate: chunk.size.tokens(),
         heading_source: chunk.heading_source,
         region: "body".to_string(),
-        bbox: chunk.bbox,
-        confidence: chunk_confidence(document, chunk.page_start, chunk.page_end),
-        warnings: chunk_warnings(document, chunk.page_start, chunk.page_end),
+        bbox: None,
+        page_bboxes: Vec::new(),
+        confidence,
+        warnings,
+        page_warnings,
     }
 }
 
@@ -483,7 +514,11 @@ fn build_table_chunks(
         .enumerate()
         .map(|(offset, piece)| {
             let text = table_text_from_grid(&piece);
-            let markdown = render_markdown_table(&piece).join("\n").trim().to_string();
+            let markdown = if budget.rag {
+                String::new()
+            } else {
+                render_markdown_table(&piece).join("\n").trim().to_string()
+            };
             finalize_chunk(
                 document,
                 ChunkBuilder::whole_block(block, ChunkKind::Table, text, markdown),
@@ -569,13 +604,15 @@ fn build_embed_gate(
         readiness,
         Some(RagReadiness::NeedsOcr | RagReadiness::PartiallyNeedsOcr)
     );
-    let review_code = document
-        .metadata
-        .audit
-        .as_ref()
-        .is_some_and(|audit| audit.has_ocr_code());
+    let audit = document.metadata.audit.as_ref();
+    let review_code = audit.is_some_and(|audit| audit.has_ocr_code());
+    let unread_table = audit.is_some_and(|audit| audit.has_unread_table());
     let low_readiness = readiness_score < EMBED_REFUSE_THRESHOLD;
     let reason_codes = [
+        (
+            audit.is_some_and(|a| a.has_missing_chapter()),
+            oximd_core::EPUB_MISSING_CHAPTER,
+        ),
         (chunk_count == 0, "zero_chunks"),
         (audited.is_none(), "no_audit"),
         (audited.is_some() && low_readiness, "low_readiness"),
@@ -586,8 +623,9 @@ fn build_embed_gate(
         (unusable, "unusable"),
         (needs_ocr, "needs_ocr"),
         (review_code, oximd_core::OCR_CODE_REVIEW),
+        (unread_table, oximd_core::IMAGE_TABLE_UNREAD),
         (
-            !review_code && readiness == Some(RagReadiness::NeedsOcrReview),
+            !review_code && !unread_table && readiness == Some(RagReadiness::NeedsOcrReview),
             "needs_ocr_review",
         ),
     ]
@@ -600,6 +638,7 @@ fn build_embed_gate(
         readiness_score,
         ready_to_embed: !refuse_to_embed
             && !review_code
+            && !unread_table
             && readiness_score >= EMBED_READY_THRESHOLD
             && readiness.is_none_or(|readiness| readiness == RagReadiness::Ready),
         refuse_to_embed,
@@ -762,14 +801,17 @@ fn absorb(host: &mut AiChunkOut, guest: AiChunkOut, guest_side: Side) {
     host.page_start = host.page_start.min(guest.page_start);
     host.page_end = host.page_end.max(guest.page_end);
     host.token_estimate = estimate_token_count(&host.text);
-    host.full_text = build_chunk_full_text(&host.heading_path, &host.text);
     host.confidence = host.confidence.min(guest.confidence);
-    for warning in guest.warnings {
-        if !host.warnings.contains(&warning) {
-            host.warnings.push(warning);
+    for (current, additional) in [
+        (&mut host.warnings, guest.warnings),
+        (&mut host.page_warnings, guest.page_warnings),
+    ] {
+        for warning in additional {
+            if !current.contains(&warning) {
+                current.push(warning);
+            }
         }
     }
-    host.bbox = merge_bbox_option(host.bbox.take(), guest.bbox);
     host.heading_source = stronger_heading_source(host.heading_source.take(), guest.heading_source);
 }
 
@@ -793,7 +835,7 @@ fn push_joined(target: &mut String, part: &str) {
 
 fn concat_block_ids(mut first: Vec<String>, second: Vec<String>) -> Vec<String> {
     for block_id in second {
-        if first.last() != Some(&block_id) {
+        if !first.contains(&block_id) {
             first.push(block_id);
         }
     }
@@ -820,17 +862,54 @@ fn stronger_heading_source(current: Option<String>, candidate: Option<String>) -
     }
 }
 
-fn merge_bbox_option(left: Option<Vec<f64>>, right: Option<Vec<f64>>) -> Option<Vec<f64>> {
-    match (left, right) {
-        (Some(a), Some(b)) if a.len() >= 4 && b.len() >= 4 => Some(vec![
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        _ => None,
+fn attach_sources(document: &StructuredDocumentOut, chunks: &mut [AiChunkOut]) {
+    let blocks: HashMap<_, _> = document
+        .pages
+        .iter()
+        .flat_map(|page| &page.blocks)
+        .map(|block| (block.id.as_str(), block))
+        .collect();
+    for chunk in chunks {
+        let mut single = None;
+        let mut table = chunk.kind == ChunkKind::Table;
+        let mut math = false;
+        for id in &chunk.block_ids {
+            let Some(block) = blocks.get(id.as_str()) else {
+                continue;
+            };
+            table |= block.table.is_some();
+            if !math && block.kind != BlockKind::Code && !chunk.page_warnings.is_empty() {
+                math = block.kind == BlockKind::Math
+                    || block
+                        .lines
+                        .iter()
+                        .any(|line| line.math_kind.is_some() || line.math_tex.is_some());
+            }
+            let Some(&[x0, y0, x1, y1]) = block.bbox.as_deref() else {
+                continue;
+            };
+            let bbox = (x0, y0, x1, y1);
+            if chunk.page_start == chunk.page_end {
+                single = Some(single.map_or(bbox, |old| bbox_union(old, bbox)));
+            } else {
+                let page = block.page;
+                match chunk.page_bboxes.binary_search_by_key(&page, |b| b.page) {
+                    Ok(i) => {
+                        let current = &mut chunk.page_bboxes[i].bbox;
+                        *current = bbox_union(*current, bbox);
+                    }
+                    Err(i) => chunk.page_bboxes.insert(i, ChunkPageBox { page, bbox }),
+                }
+            }
+        }
+        chunk.bbox = single.map(|(a, b, c, d)| vec![a, b, c, d]);
+        for code in chunk.page_warnings.extract_if(.., |code| {
+            (table && code == "table_signal") || (math && code == "math_dense")
+        }) {
+            if !chunk.warnings.contains(&code) {
+                chunk.warnings.push(code);
+            }
+        }
     }
 }
 
@@ -914,13 +993,6 @@ pub(super) fn block_markdown_for_chunk(block: &StructuredBlockOut) -> String {
         }
         BlockKind::Code => fenced_code(text.trim_end()),
         BlockKind::Caption => format!("*{}*", text.trim().trim_matches('*').trim()),
-        BlockKind::List => block
-            .lines
-            .iter()
-            .map(|line| line.text.trim())
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
         _ => text,
     }
 }
@@ -931,46 +1003,48 @@ fn fenced_code(code: &str) -> String {
     format!("{fence}\n{code}\n{fence}")
 }
 
-fn audit_pages_in(
+fn chunk_audit(
     document: &StructuredDocumentOut,
     page_start: usize,
     page_end: usize,
-) -> impl Iterator<Item = &PageAudit> {
-    document
-        .metadata
-        .audit
-        .iter()
-        .flat_map(|audit| &audit.pages)
-        .filter(move |page| (page_start..=page_end).contains(&page.page))
-}
-
-fn chunk_confidence(document: &StructuredDocumentOut, page_start: usize, page_end: usize) -> f64 {
+) -> (f64, Vec<String>, Vec<String>) {
     let Some(audit) = document.metadata.audit.as_ref() else {
-        return 0.5;
+        return (0.5, Vec::new(), Vec::new());
     };
-    let (sum, count) = audit_pages_in(document, page_start, page_end)
-        .fold((0.0, 0usize), |(sum, count), page| {
-            (sum + page.confidence, count + 1)
-        });
+    let start = audit.pages.partition_point(|page| page.page < page_start);
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    let mut codes = BTreeSet::new();
+    let mut hints = BTreeSet::new();
+    for page in audit.pages[start..]
+        .iter()
+        .take_while(|page| page.page <= page_end)
+    {
+        sum += page.confidence;
+        count += 1;
+        for warning in &page.warnings {
+            if warning.severity == oximd_core::AuditSeverity::Info
+                && matches!(
+                    warning.code.as_str(),
+                    "math_dense" | "table_signal" | "whitespace_sanity" | "navigation_omitted"
+                )
+            {
+                hints.insert(&warning.code);
+            } else {
+                codes.insert(&warning.code);
+            }
+        }
+    }
     let confidence = if count == 0 {
         audit.confidence
     } else {
         sum / count as f64
     };
-    confidence.clamp(0.05, 0.99)
-}
-
-fn chunk_warnings(
-    document: &StructuredDocumentOut,
-    page_start: usize,
-    page_end: usize,
-) -> Vec<String> {
-    audit_pages_in(document, page_start, page_end)
-        .flat_map(|page| &page.warnings)
-        .map(|warning| warning.code.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    (
+        confidence.clamp(0.05, 0.99),
+        codes.into_iter().cloned().collect(),
+        hints.into_iter().cloned().collect(),
+    )
 }
 
 struct ChunkBuilder {
@@ -983,7 +1057,6 @@ struct ChunkBuilder {
     markdown: String,
     size: TextSize,
     heading_source: Option<String>,
-    bbox: Option<Vec<f64>>,
 }
 
 impl ChunkBuilder {
@@ -998,7 +1071,6 @@ impl ChunkBuilder {
             markdown: String::new(),
             size: TextSize::default(),
             heading_source: None,
-            bbox: None,
         }
     }
 
@@ -1008,42 +1080,46 @@ impl ChunkBuilder {
         text: String,
         markdown: String,
     ) -> Self {
-        Self {
-            kind,
-            heading_path: block_heading_path(block),
-            page_start: block.page,
-            page_end: block.page,
-            block_ids: vec![block.id.clone()],
-            size: TextSize::of(&text),
-            text,
-            markdown,
-            heading_source: block.heading_source.clone(),
-            bbox: block.bbox.clone(),
+        let mut chunk = Self::new(kind, block_heading_path(block), block.page);
+        chunk.record_source(block);
+        chunk.size = TextSize::of(&text);
+        chunk.text = text;
+        chunk.markdown = markdown;
+        chunk.heading_source = block.heading_source.clone();
+        chunk
+    }
+
+    fn record_source(&mut self, block: &StructuredBlockOut) {
+        self.page_start = self.page_start.min(block.page);
+        self.page_end = self.page_end.max(block.page);
+        if !self.block_ids.contains(&block.id) {
+            self.block_ids.push(block.id.clone());
+        }
+        for source in &block.continuation_sources {
+            self.page_start = self.page_start.min(source.page);
+            self.page_end = self.page_end.max(source.page);
+            if !self.block_ids.contains(&source.block_id) {
+                self.block_ids.push(source.block_id.clone());
+            }
         }
     }
 
     fn push_piece(&mut self, piece: &BlockChunkPiece) {
-        self.page_end = piece.page;
-        if self.block_ids.last() != Some(&piece.block_id) {
-            self.block_ids.push(piece.block_id.clone());
-        }
+        let block = piece.block;
+        self.record_source(block);
         self.size = self.size.joined(CHUNK_SEPARATOR, TextSize::of(&piece.text));
         push_joined(&mut self.text, &piece.text);
         push_joined(&mut self.markdown, &piece.markdown);
         self.heading_source =
-            stronger_heading_source(self.heading_source.take(), piece.heading_source.clone());
-        self.bbox = merge_bbox_option(self.bbox.take(), piece.bbox.clone());
+            stronger_heading_source(self.heading_source.take(), block.heading_source.clone());
     }
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct BlockChunkPiece {
-    pub(super) block_id: String,
-    pub(super) page: usize,
+pub(super) struct BlockChunkPiece<'a> {
+    pub(super) block: &'a StructuredBlockOut,
     pub(super) kind: ChunkKind,
     pub(super) heading_path: Vec<String>,
     pub(super) text: String,
     pub(super) markdown: String,
-    pub(super) heading_source: Option<String>,
-    pub(super) bbox: Option<Vec<f64>>,
 }

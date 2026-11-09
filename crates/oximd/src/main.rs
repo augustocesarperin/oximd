@@ -416,6 +416,7 @@ fn convert_one(
             started,
         );
         if let Some(markdown) = cached {
+            oximd_convert::check_output_path(input_path, output_path)?;
             fs::write(output_path, markdown.as_bytes())?;
             timer.log_total();
             println!("Cached -> {}", output_path.display());

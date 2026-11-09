@@ -18,6 +18,15 @@ use oximd_core::{
 
 use super::*;
 
+fn apply_structured_pre_render_processors(
+    pages: &[StructuredPageRecord],
+    preserve_toc: bool,
+) -> StructuredDocumentRecord {
+    let mut processed = pages.to_vec();
+    prepare_render_pages(&mut processed, &[], &[], preserve_toc);
+    processed
+}
+
 fn render_document_markdown_records(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],

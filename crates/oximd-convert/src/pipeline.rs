@@ -18,8 +18,8 @@ use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_p
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
 use oximd_markdown::{NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE};
-use oximd_structured::{ChunkOptions, export_chunks_json, export_document_json};
-use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
+use oximd_structured::{ChunkOptions, build_chunks, export_document_json};
+use oximd_transform::{TransformOptions, TransformedDocument, transform_owned};
 use rayon::prelude::*;
 use regex::Regex;
 
@@ -254,7 +254,7 @@ fn export_sidecars(
     options: &oximd_core::Options,
 ) -> Result<Sidecars, Error> {
     let chunks = if options.export_chunks || options.strict_embed {
-        let text = export_chunks_json(
+        let chunks = build_chunks(
             document,
             &ChunkOptions {
                 max_chars: options.chunk_max_chars,
@@ -262,12 +262,15 @@ fn export_sidecars(
                 rag: options.ai_rag,
                 merge_peers: options.chunk_merge_peers,
             },
-        )
-        .map_err(|err| err.to_string())?;
-        if let Some(error) = strict_embed_error(&text, options) {
+        );
+        if let Some(error) = strict_embed_error(chunks.embed_gate(), options) {
             return Err(error.into());
         }
-        options.export_chunks.then_some(text)
+        options
+            .export_chunks
+            .then(|| serde_json::to_string(&chunks))
+            .transpose()
+            .map_err(|err| err.to_string())?
     } else {
         None
     };
@@ -295,8 +298,10 @@ fn write_markup_outputs(
         fs::write(&request.paths.output_md, &markdown)?;
         return Ok(markdown);
     }
+    let missing = source.incomplete_notice();
     let document = markup_structure::structured_document_from_blocks(
         source.chapters.into_iter().flatten(),
+        missing,
         options,
     );
     let audit = document.metadata.audit.as_ref();
@@ -312,14 +317,22 @@ fn write_markup_outputs(
     if let Some(error) = strict_quality_error(audit, options) {
         return Err(error.into());
     }
-    if let Some(audit) = audit.filter(|audit| options.quality_notice && !audit.warnings.is_empty())
-    {
-        let mut notice = String::from("> [!WARNING]\n");
-        for warning in &audit.warnings {
+    if let Some(audit) = audit.filter(|_| options.quality_notice) {
+        let mut notice = String::new();
+        for warning in audit
+            .warnings
+            .iter()
+            .filter(|w| w.code != oximd_core::EPUB_MISSING_CHAPTER)
+        {
+            if notice.is_empty() {
+                notice.push_str("> [!WARNING]\n");
+            }
             notice.push_str(&format!("> {}\n", warning.message));
         }
-        notice.push('\n');
-        markdown.insert_str(0, &notice);
+        if !notice.is_empty() {
+            notice.push('\n');
+            markdown.insert_str(0, &notice);
+        }
     }
     let Sidecars { json, chunks } = export_sidecars(&document, options)?;
     fs::write(&request.paths.output_md, &markdown)?;
@@ -333,6 +346,36 @@ fn write_markup_outputs(
 }
 
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
+    let options = &request.options;
+    let paths = ConvertPathsBorrowed {
+        output_md: &request.paths.output_md,
+        output_json: request
+            .paths
+            .output_json
+            .as_deref()
+            .filter(|_| options.export_json),
+        output_chunks: request
+            .paths
+            .output_chunks
+            .as_deref()
+            .filter(|_| options.export_chunks),
+        output_audit: request
+            .paths
+            .output_audit
+            .as_deref()
+            .filter(|_| options.export_audit),
+    };
+    for output in [
+        Some(paths.output_md),
+        paths.output_json,
+        paths.output_chunks,
+        paths.output_audit,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        crate::check_output_path(Path::new(&request.input_pdf), Path::new(output))?;
+    }
     let read_glyphs = || {
         matches!(request.options.ocr_mode.as_str(), "auto" | "force")
             && crate::extraction::ocr::OcrOptions::of(&request.options).built_in_reader_will_do()
@@ -357,28 +400,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         return write_markup_outputs(source, request);
     }
 
-    let output_json = if request.options.export_json {
-        request.paths.output_json.as_deref()
-    } else {
-        None
-    };
-    let output_chunks = if request.options.export_chunks {
-        request.paths.output_chunks.as_deref()
-    } else {
-        None
-    };
-    let output_audit = if request.options.export_audit {
-        request.paths.output_audit.as_deref()
-    } else {
-        None
-    };
     let ocr_mode = request.options.ocr_mode.to_ascii_lowercase();
-    let paths = ConvertPathsBorrowed {
-        output_md: request.paths.output_md.as_str(),
-        output_json,
-        output_chunks,
-        output_audit,
-    };
 
     if ocr_mode == "off" {
         return compile_pdf_document_outputs_from_path_to_files(
@@ -611,6 +633,9 @@ fn prepare_document_records(
         .into_iter()
         .map(reorder_structured_page_for_reading)
         .collect();
+    for page in &mut extracted_records {
+        footnote_links::reattach_note_labels(page);
+    }
     page_furniture::settle_page_edges(&mut extracted_records, options.remove_headers_footers);
     log_phase_timing("prepare.reading_order", phase);
     check_lines_in_step(&extracted_records, "reading order and page edges");
@@ -624,8 +649,8 @@ fn prepare_document_records(
         pages: mut transformed,
         header,
         footer,
-    } = transform_document(
-        &extracted_records,
+    } = transform_owned(
+        extracted_records,
         &TransformOptions {
             wide_edge_bands: options.content_mode == "llm",
             remove_running_edges: should_remove_repeating_edges(options),
@@ -635,16 +660,19 @@ fn prepare_document_records(
     check_lines_in_step(&transformed, "transform");
     let phase = Instant::now();
     transformed = reorder_structured_document_for_reading(transformed);
-    broken_items::rejoin_items_drawn_in_pieces(transformed.as_mut_slice());
-    chapter_lists::list_chapters_named_in_a_row(transformed.as_mut_slice());
+    let rejoined = broken_items::rejoin_items_drawn_in_pieces(&mut transformed);
+    let listed = chapter_lists::list_chapters_named_in_a_row(&mut transformed);
     transformed = apply_basic_table_heuristics(transformed);
     log_phase_timing("prepare.tables", phase);
     check_lines_in_step(&transformed, "table heuristics");
     let phase = Instant::now();
+    let before_math = transformed.iter().map(Vec::len).sum::<usize>();
     transformed = annotate_math_document_records(transformed);
-    transformed = reorder_structured_document_for_reading(transformed);
+    if rejoined > 0 || listed > 0 || transformed.iter().map(Vec::len).sum::<usize>() != before_math
+    {
+        transformed = reorder_structured_document_for_reading(transformed);
+    }
     transformed = assemble_document_page_fragments(transformed);
-    transformed = reorder_structured_document_for_reading(transformed);
     transformed = annotate_pre_repair_semantic_roles(transformed);
     listings::rejoin_listings_split_at_blank_lines(transformed.as_mut_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
@@ -719,22 +747,23 @@ fn compile_prepared_document_outputs(
         routing
     });
     let phase = Instant::now();
-    let processed = apply_structured_pre_render_processors(
-        prepared.transformed.as_slice(),
+    let omitted = prepare_render_pages(
+        &mut prepared.transformed,
+        &prepared.page_images,
+        pdf_outline,
         should_preserve_book_context_for_content_mode(options.content_mode.as_str()),
     );
     log_phase_timing("compile.pre_render", phase);
-    let left_out: Vec<usize> = (0..processed.len())
-        .filter(|&page| processed[page].is_empty() && !prepared.transformed[page].is_empty())
-        .collect();
-    let mut processed = reorder_structured_document_for_reading(processed);
-    outline_hierarchy::join_labels_to_outline_titles(&mut processed, pdf_outline);
-    outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
+    let mut processed = reorder_structured_document_for_reading(prepared.transformed);
+    let joined = outline_hierarchy::join_labels_to_outline_titles(&mut processed, pdf_outline);
+    let split = outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
     check_lines_in_step(&processed, "pre-render and outline titles");
 
     let phase = Instant::now();
     if !large_document_scale {
-        processed = reorder_structured_document_for_reading(processed);
+        if joined > 0 || split > 0 {
+            processed = reorder_structured_document_for_reading(processed);
+        }
         prose_column_demotions += demote_mirrored_diagram_table_blocks(processed.as_mut_slice());
         normalize_structural_table_metadata_in_place(processed.as_mut_slice());
     }
@@ -764,9 +793,10 @@ fn compile_prepared_document_outputs(
     log_phase_timing("compile.render_markdown", phase);
     let markdown = finalize_pdf_markdown(&markdown, options, large_document_scale);
     let phase = Instant::now();
-    for &page in &left_out {
-        processed[page] = std::mem::take(&mut prepared.transformed[page]);
-        prepared.source_pages[page].clear();
+    let mut navigation = Vec::with_capacity(omitted.len());
+    for (index, page) in omitted {
+        navigation.push(index);
+        processed[index] = page;
     }
     let mut audit = build_document_audit_records_with_images(
         processed.as_slice(),
@@ -774,8 +804,14 @@ fn compile_prepared_document_outputs(
         coarse_analysis,
         prepared.page_images.as_slice(),
     );
-    for &page in &left_out {
-        processed[page].clear();
+    for &index in &navigation {
+        processed[index] = Vec::new();
+        audit.pages[index].warnings.push(audit::audit_warning(
+            "navigation_omitted",
+            oximd_core::AuditSeverity::Info,
+            "Contents or index page omitted in llm mode; use --content-mode smart to retain it.",
+            Some(index + 1),
+        ));
     }
     attach_table_honesty_audit(
         &mut audit,
@@ -791,6 +827,7 @@ fn compile_prepared_document_outputs(
         .collect();
     if let Some(coverage) = text_coverage::measure_text_coverage(
         prepared.source_pages.as_slice(),
+        &navigation,
         furniture.as_slice(),
         markdown.as_str(),
     ) {
@@ -1134,7 +1171,10 @@ fn write_outputs(
         audit,
     } = outputs;
     let notice = audit.as_ref().filter(|audit| {
-        options.quality_notice || has_blocking_ocr_need(audit) || audit.has_ocr_code()
+        options.quality_notice
+            || has_blocking_ocr_need(audit)
+            || audit.has_ocr_code()
+            || audit.has_unread_table()
     });
     if let Some(audit) = notice {
         finalized = prepend_extraction_quality_notice(finalized.as_str(), audit, options);

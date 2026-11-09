@@ -1,4 +1,4 @@
-use crate::extract::WordGaps;
+use crate::extract::{SidewaysText, WordGaps};
 use crate::tables::NativeTable;
 use oximd_core::{SCRIPT_MAX_SIZE_RATIO, opens_a_caption, weighted_median};
 
@@ -39,6 +39,7 @@ pub(crate) struct TextPiece<'a> {
     pub text: &'a str,
     pub size: f64,
     pub monospace: bool,
+    pub sideways: Option<SidewaysText>,
 }
 
 pub(crate) fn detect(

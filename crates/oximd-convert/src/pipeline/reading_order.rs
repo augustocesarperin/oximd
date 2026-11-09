@@ -417,9 +417,6 @@ fn build_single_column_visual_order(
     if blocks.len() < 4 || records.len() != blocks.len() {
         return None;
     }
-    if build_two_column_plan(blocks).is_some() {
-        return None;
-    }
     let mut layout_blocks: Vec<LayoutBlock> = blocks
         .iter()
         .copied()
@@ -431,8 +428,6 @@ fn build_single_column_visual_order(
             y1,
         })
         .collect();
-    let current_order: Vec<usize> = (0..blocks.len()).collect();
-
     let page_x0 = layout_blocks
         .iter()
         .map(|block| block.x0)
@@ -453,6 +448,9 @@ fn build_single_column_visual_order(
             continue;
         }
         far_from_left_edge_count += 1;
+        if far_from_left_edge_count > 2 {
+            return None;
+        }
 
         let row_height = (block.y1 - block.y0).abs().max(8.0);
         let row_tolerance = (row_height * 0.85).max(7.0);
@@ -479,13 +477,12 @@ fn build_single_column_visual_order(
             return None;
         }
     }
-    if far_from_left_edge_count > 2 {
-        return None;
-    }
-
     sort_by_reading_position(&mut layout_blocks);
-    let ordered: Vec<usize> = layout_blocks.into_iter().map(|block| block.index).collect();
-    (ordered != current_order).then_some(ordered)
+    let changed = layout_blocks
+        .iter()
+        .enumerate()
+        .any(|(i, block)| i != block.index);
+    changed.then(|| layout_blocks.into_iter().map(|block| block.index).collect())
 }
 
 pub(super) fn reorder_structured_page_for_reading(
@@ -509,16 +506,12 @@ pub(super) fn reorder_structured_page_for_reading(
                 .map(|bbox| (index, bbox.0, bbox.1, bbox.2, bbox.3))
         })
         .collect();
-    let ordered_indices = if let Some(visual_order) =
+    let ordered_indices = if let Some(plan) = build_two_column_plan(&layout) {
+        plan.reordered.then_some(plan.ordered_indices)
+    } else if let Some(visual_order) =
         build_single_column_visual_order(records.as_slice(), layout.as_slice())
     {
         Some(visual_order)
-    } else if let Some(plan) = build_two_column_plan(&layout) {
-        if plan.reordered {
-            Some(plan.ordered_indices)
-        } else {
-            None
-        }
     } else if !layout_supports_xycut_reorder(layout.as_slice()) {
         None
     } else {

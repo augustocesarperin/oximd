@@ -27,6 +27,15 @@ pub(super) fn audit_warning(
     }
 }
 
+fn unread_table_warning(page: Option<usize>) -> AuditWarning {
+    audit_warning(
+        oximd_core::IMAGE_TABLE_UNREAD,
+        AuditSeverity::Warning,
+        "A table caption borders an image without a recovered grid. Check the original for missing values.",
+        page,
+    )
+}
+
 fn ocr_listing_warning(page: Option<usize>) -> AuditWarning {
     audit_warning(
         oximd_core::OCR_CODE_REVIEW,
@@ -309,10 +318,12 @@ impl PageFindings {
             || has_suspicious_spacing(page)
             || self.high_risk_table
             || self.table_search_failed
-            || page
-                .warnings
-                .iter()
-                .any(|w| w.code == oximd_core::OCR_CODE_REVIEW)
+            || page.warnings.iter().any(|w| {
+                matches!(
+                    w.code.as_str(),
+                    oximd_core::OCR_CODE_REVIEW | oximd_core::IMAGE_TABLE_UNREAD
+                )
+            })
     }
 }
 
@@ -368,6 +379,13 @@ pub(super) fn build_document_audit_records_with_images(
     );
     let (mut warnings, recommendations) =
         document_warnings(flags, text_layer_untrusted, needs_ocr, counts.spacing);
+    if page_audits.iter().any(|p| {
+        p.warnings
+            .iter()
+            .any(|w| w.code == oximd_core::IMAGE_TABLE_UNREAD)
+    }) {
+        warnings.push(unread_table_warning(None));
+    }
     if page_images.iter().any(|signals| signals.ocr_listing) {
         warnings.push(ocr_listing_warning(None));
     }
@@ -566,6 +584,9 @@ fn audit_page(
         columns.multiple_bands,
         whitespace_fragmented,
     );
+    if signals.is_some_and(|s| super::image_ocr::has_unread_table(page, s, body_size)) {
+        audit.warnings.push(unread_table_warning(Some(page_number)));
+    }
     if signals.is_some_and(|s| s.ocr_listing) {
         audit.warnings.push(ocr_listing_warning(Some(page_number)));
     }

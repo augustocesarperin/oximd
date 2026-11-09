@@ -1,21 +1,39 @@
 use super::*;
 use oximd_core::StructuredLineRecord;
 
-pub(super) fn targets(doc: &Document, page: ObjectId) -> Vec<&str> {
-    doc.get_page_annotations(page)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|link| {
-            if link.get(b"Subtype").ok()?.as_name().ok()? != b"Link" {
-                return None;
+pub(super) fn targets(doc: &Document, page: ObjectId, page_top: f64) -> (Vec<&str>, Vec<Bbox>) {
+    let mut urls = Vec::new();
+    let mut internal = Vec::new();
+    for link in doc.get_page_annotations(page).unwrap_or_default() {
+        if link.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Link") {
+            continue;
+        }
+        let action = link
+            .get(b"A")
+            .ok()
+            .and_then(|value| resolve_dict(doc, value));
+        let kind = action.and_then(|a| a.get(b"S").ok()?.as_name().ok());
+        if kind == Some(b"URI") {
+            if let Some(url) = action
+                .and_then(|a| a.get(b"URI").ok()?.as_str().ok())
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
+                urls.push(url);
             }
-            let action = resolve_dict(doc, link.get(b"A").ok()?)?;
-            if action.get(b"S").ok()?.as_name().ok()? != b"URI" {
-                return None;
+        } else if link.has(b"Dest")
+            || (kind == Some(b"GoTo") && action.is_some_and(|a| a.has(b"D")))
+        {
+            if let Some([x0, y0, x1, y1]) = link.get(b"Rect").ok().and_then(rect_from_object) {
+                internal.push((
+                    x0.min(x1),
+                    page_top - y0.max(y1),
+                    x0.max(x1),
+                    page_top - y0.min(y1),
+                ));
             }
-            std::str::from_utf8(action.get(b"URI").ok()?.as_str().ok()?).ok()
-        })
-        .collect()
+        }
+    }
+    (urls, internal)
 }
 
 /// Only join visible text. Never substitute a PDF action's destination for what the page says.

@@ -21,6 +21,7 @@ mod blocks;
 mod code_font;
 mod columns;
 mod flow;
+mod fractions;
 mod interpreter;
 mod limits;
 mod numbered_listings;
@@ -261,6 +262,7 @@ fn extract_page(
     drop_overprinted_spans(&mut interpreter.spans);
     join_drop_caps(&mut interpreter.spans);
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
+    fractions::join(&mut interpreter.spans, &interpreter.paths);
     let bullets = drawn_bullets(&interpreter.spans, &interpreter.paths);
     interpreter.spans.extend(bullets);
     let page_area = page_rect.map(|[x0, y0, x1, y1]| {
@@ -271,13 +273,14 @@ fn extract_page(
             page_top - y0.min(y1),
         )
     });
+    let (urls, internal_links) = wrapped_links::targets(doc, page_id, page_top);
     let (mut blocks, table_error) = blocks_with_tables(
         &interpreter.spans,
         mcid_order,
         &interpreter.paths,
         page_top,
         page_area,
-        &wrapped_links::targets(doc, page_id),
+        &urls,
     );
     plots::insert(&mut blocks, plots);
     if let Some(sheet) = page_area {
@@ -287,7 +290,22 @@ fn extract_page(
         blocks,
         signals: PageSignals {
             table_error,
+            internal_links,
             sheet: page_area,
+            unmapped_runs: interpreter
+                .spans
+                .iter()
+                .filter_map(|s| {
+                    let font = s.unmapped_subset?;
+                    let n = s.text.len();
+                    ((1..=16).contains(&n)
+                        && !s.invisible
+                        && s.sideways.is_none()
+                        && s.text.bytes().all(|b| b.is_ascii_alphabetic())
+                        && (s.end_x - s.x - s.size * n as f64).abs() < 0.02 * s.size)
+                        .then(|| (screen_down_bbox(s, page_top), font))
+                })
+                .collect(),
             ..images
         },
     })
@@ -309,6 +327,7 @@ fn blocks_with_tables(
             text: &span.text,
             size: span.size,
             monospace: span.monospace,
+            sideways: span.sideways,
         })
         .collect();
     let detected = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -346,7 +365,7 @@ fn page_box(doc: &Document, page_id: ObjectId) -> Option<[f64; 4]> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum SidewaysText {
+pub(crate) enum SidewaysText {
     RunsUp,
     RunsDown,
 }
@@ -476,12 +495,14 @@ struct TextSpanOut {
     y: f64,
     end_x: f64,
     sideways: Option<SidewaysText>,
+    callout: bool,
     size: f64,
     bold: bool,
     italic: bool,
     monospace: bool,
     math: bool,
     family: u64,
+    unmapped_subset: Option<lopdf::ObjectId>,
     invisible: bool,
     mcid: Option<u32>,
     seq: usize,

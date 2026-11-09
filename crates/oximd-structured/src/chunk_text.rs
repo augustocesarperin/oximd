@@ -131,7 +131,7 @@ fn same_normalized_text(left: &str, right: &str) -> bool {
 pub(super) fn build_textual_chunk_pieces(
     block: &StructuredBlockOut,
     budget: ChunkBudget,
-) -> Vec<BlockChunkPiece> {
+) -> Vec<BlockChunkPiece<'_>> {
     let text = if budget.rag && block.kind == BlockKind::Math {
         math_for_retrieval(block)
     } else {
@@ -144,28 +144,42 @@ pub(super) fn build_textual_chunk_pieces(
     let heading_path = block_heading_path(block);
     let kind = block_group_kind(block);
     let piece = |text: String, markdown: String| BlockChunkPiece {
-        block_id: block.id.clone(),
-        page: block.page,
+        block,
         kind,
         heading_path: heading_path.clone(),
         text,
         markdown,
-        heading_source: block.heading_source.clone(),
-        bbox: block.bbox.clone(),
     };
     if block.kind == BlockKind::Heading || budget.fits(&text) {
-        return vec![piece(text, block_markdown_for_chunk(block))];
+        let markdown = if budget.rag {
+            String::new()
+        } else {
+            block_markdown_for_chunk(block)
+        };
+        return vec![piece(text, markdown)];
     }
 
     let segments = if block.kind == BlockKind::List {
-        split_list_text_for_budget(block, &text, budget)
+        let items = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| !line.is_empty())
+            .collect();
+        pack_units(items, "\n", budget)
     } else {
         split_plain_text_for_budget(&text, budget)
     };
     segments
         .into_iter()
         .filter(|segment| !segment.trim().is_empty())
-        .map(|segment| piece(segment.clone(), segment))
+        .map(|segment| {
+            let markdown = if budget.rag {
+                String::new()
+            } else {
+                segment.clone()
+            };
+            piece(segment, markdown)
+        })
         .collect()
 }
 
@@ -195,27 +209,6 @@ fn math_for_retrieval(block: &StructuredBlockOut) -> String {
         }
     }
     text
-}
-
-fn split_list_text_for_budget(
-    block: &StructuredBlockOut,
-    text: &str,
-    budget: ChunkBudget,
-) -> Vec<String> {
-    let mut items: Vec<&str> = block
-        .lines
-        .iter()
-        .map(|line| line.text.trim())
-        .filter(|line| !line.is_empty())
-        .collect();
-    if items.is_empty() {
-        items = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-    }
-    pack_units(items, "\n", budget)
 }
 
 fn split_plain_text_for_budget(text: &str, budget: ChunkBudget) -> Vec<String> {

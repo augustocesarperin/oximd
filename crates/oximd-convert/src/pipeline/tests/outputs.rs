@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn conversion_never_writes_through_a_link_to_the_source() {
+    let dir = create_temp_dir("tp_original").unwrap();
+    let input = dir.join("book.html");
+    let output = dir.join("alias.md");
+    let source = "<p>Original text.</p>";
+    fs::write(&input, source).unwrap();
+    fs::hard_link(&input, &output).unwrap();
+    for dest in [&input, &output] {
+        let error = crate::convert_path(
+            input.to_str().unwrap(),
+            dest.to_str().unwrap(),
+            None,
+            Options::default(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("overwrite"));
+        assert_eq!(fs::read_to_string(&input).unwrap(), source);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn byline_marks_link_to_separate_affiliations_instead_of_a_section() {
     let mut title = spans_block(0, &[("New Measurements", 18., false, 0.)], 60.);
     title.lines[0].spans[0].bold = true;
@@ -357,7 +379,7 @@ fn coverage_measures_the_markdown_that_is_actually_saved() {
         serde_json::from_slice(&fs::read(output.with_extension("audit.json")).unwrap()).unwrap();
     let _ = fs::remove_dir_all(&dir);
     let expected =
-        text_coverage::measure_text_coverage(&[words.map(str::to_string).to_vec()], &[], &md);
+        text_coverage::measure_text_coverage(&[words.map(str::to_string).to_vec()], &[], &[], &md);
     assert_eq!(audit.text_coverage, expected);
 }
 
@@ -410,6 +432,21 @@ fn a_single_requested_export_does_not_build_the_other() {
         assert_eq!(outputs.json_text.is_some(), json);
         assert_eq!(outputs.chunks_text.is_some(), !json);
     }
+}
+
+#[test]
+fn strict_embed_rejects_review_even_without_a_hard_refusal() {
+    let gate = oximd_core::EmbedGateOut {
+        readiness_score: 0.96,
+        ready_to_embed: false,
+        refuse_to_embed: false,
+        reason_codes: vec![oximd_core::IMAGE_TABLE_UNREAD.into()],
+    };
+    let mut options = Options::default();
+    assert!(strict_embed_error(Some(&gate), &options).is_none());
+    options.strict_embed = true;
+    let error = strict_embed_error(Some(&gate), &options).unwrap();
+    assert!(error.contains(oximd_core::IMAGE_TABLE_UNREAD));
 }
 
 #[test]

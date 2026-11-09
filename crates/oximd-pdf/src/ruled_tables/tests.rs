@@ -34,6 +34,7 @@ fn sized(text: &str, bbox: Bbox, size: f64) -> TextPiece<'_> {
         text,
         size,
         monospace: false,
+        sideways: None,
     }
 }
 
@@ -89,6 +90,7 @@ fn piece(text: &str, x: f64, y: f64) -> TextPiece<'_> {
         text,
         size: 10.0,
         monospace: false,
+        sideways: None,
     }
 }
 
@@ -471,6 +473,67 @@ fn a_title_set_between_the_names_and_the_figures_opens_no_column() {
 }
 
 #[test]
+fn tight_columns_align_across_rule_groups_without_a_clear_gutter() {
+    let rules = [30., 46., 76., 106.].map(|y| ruling(y, 20., 180.));
+    let mut pieces = vec![
+        sized("Latency", (80., 33., 112., 43.), 10.),
+        sized("I/O", (116., 33., 128., 43.), 10.),
+        sized("Size", (148., 33., 174., 43.), 10.),
+    ];
+    for (row, name) in ["Top", "Low", "Mean", "Min"].into_iter().enumerate() {
+        let y = 48. + 15. * row as f64;
+        pieces.push(piece(name, 50., y));
+        pieces.push(sized("3s", (90., y, 102., y + 10.), 10.));
+        pieces.push(sized("800MB/s", (106., y, 138., y + 10.), 10.));
+        pieces.push(sized("1k", (162., y, 174., y + 10.), 10.));
+    }
+    for (text, x, y) in [("Hot", 25., 54.), ("Re-", 25., 85.), ("run", 35., 85.)] {
+        pieces.push(TextPiece {
+            sideways: Some(SidewaysText::RunsUp),
+            ..sized(text, (x, y, x, y + 10.), 10.)
+        });
+    }
+    let tables = rule_bounded_tables(&rules, &[], &pieces);
+    assert_eq!(tables[0].cells[0], ["", "", "Latency", "I/O", "Size"]);
+    assert_eq!(
+        tables[0].cells[3],
+        ["Re-run", "Mean", "3s", "800MB/s", "1k"]
+    );
+    assert_eq!(tables[0].cells[4][0], "");
+
+    pieces[17].bbox.0 += 5.;
+    pieces[17].bbox.2 += 5.;
+    let ends: Vec<_> = rules[1..].iter().collect();
+    assert!(grouped_rows(&rules[0], &ends, &pieces, &ends).is_none());
+}
+
+#[test]
+fn partial_rules_bound_the_inner_groups_not_the_baselines() {
+    let rules = [
+        ruling(10., 20., 310.),
+        ruling(30., 20., 310.),
+        ruling(60., 25., 235.),
+        ruling(90., 20., 310.),
+    ];
+    let mut pieces = vec![
+        piece("Group", 25., 15.),
+        piece("Name", 90., 15.),
+        piece("Text", 155., 15.),
+        piece("Type", 250., 15.),
+        piece("one", 25., 40.),
+        piece("two", 25., 70.),
+        piece("outer", 250., 55.),
+    ];
+    for y in [32., 47., 62., 77.] {
+        pieces.extend([piece("fn()", 90., y), piece("action", 155., y)]);
+    }
+    let tables = rule_bounded_tables(&rules, &[], &pieces);
+    assert_eq!(tables[0].cells[1], ["one", "fn()", "action", "outer"]);
+    assert_eq!(tables[0].cells[3], ["two", "fn()", "action", ""]);
+    assert_eq!(tables[0].cells.len(), 5);
+}
+
+#[test]
 fn a_number_in_a_title_opens_no_column_the_figures_do_not_share() {
     let mut pieces = vec![
         piece("(n of", 180.0, 46.0),
@@ -727,6 +790,30 @@ fn chart_gridlines_with_floating_value_labels_are_not_a_table() {
 }
 
 #[test]
+fn a_centered_group_label_belongs_to_the_first_value_not_the_middle_one() {
+    let rules = [100.0, 120.0, 160.0, 220.0, 240.0].map(|y| ruling(y, 50.0, 350.0));
+    let pieces = [
+        piece("Region", 52.0, 105.0),
+        piece("Station", 200.0, 105.0),
+        piece("Abbey", 200.0, 125.0),
+        piece("Elm", 200.0, 145.0),
+        piece("North", 52.0, 185.0),
+        piece("Ash", 200.0, 165.0),
+        piece("Brook", 200.0, 185.0),
+        piece("Valley", 200.0, 205.0),
+        piece("South", 52.0, 225.0),
+        piece("River", 200.0, 225.0),
+    ];
+    let tables = rule_bounded_tables(&rules, &[], &pieces);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells.len(), 7);
+    assert_eq!(tables[0].cells[1], ["", "Abbey"]);
+    assert_eq!(tables[0].cells[3], ["North", "Ash"]);
+    assert_eq!(tables[0].cells[4], ["", "Brook"]);
+    assert_eq!(tables[0].cells[6], ["South", "River"]);
+}
+
+#[test]
 fn two_text_columns_between_rules_need_a_ruled_off_header() {
     let mut pieces = Vec::new();
     for row in 0..5 {
@@ -814,6 +901,7 @@ fn aligned_monospaced_code_is_not_split_into_columns() {
                 text: word,
                 size: 10.0,
                 monospace: true,
+                sideways: None,
             });
         }
     }
@@ -1648,6 +1736,7 @@ fn space_glyphs_keep_the_words_of_a_cell_apart() {
         text: " ",
         size: 10.0,
         monospace: false,
+        sideways: None,
     });
     pieces.push(piece("stack", 73.5, 146.0));
     pieces.push(piece("9", 150.0, 146.0));

@@ -7,15 +7,14 @@ mod chunk_text;
 mod chunks;
 
 use self::chunk_text::*;
-pub use self::chunks::table_text_from_grid;
 use self::chunks::*;
+pub use self::chunks::{build_chunks, table_text_from_grid};
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
     AiRagDocumentOut, AiRagSourceOut, BlockKind, ChunkKind, ChunkQualityOut, DEFAULT_BODY_SIZE,
     DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, DocumentAstNode, EMBED_READY_THRESHOLD,
-    EMBED_REFUSE_THRESHOLD, EmbedGateOut, PageAudit, STRUCTURED_DOCUMENT_SCHEMA_VERSION,
-    StructuredBlockOut, StructuredDocumentOut, StructuredMetadataOut, StructuredPageOut,
-    StructuredPageRecord, median,
+    EMBED_REFUSE_THRESHOLD, EmbedGateOut, STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut,
+    StructuredDocumentOut, StructuredMetadataOut, StructuredPageOut, StructuredPageRecord, median,
 };
 use oximd_markdown::render_markdown_table;
 use regex::Regex;
@@ -81,20 +80,27 @@ pub fn export_document_json(document: &StructuredDocumentOut) -> serde_json::Res
     })
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ChunkExport {
+    Standard(Box<AiChunkDocumentOut>),
+    Rag(Box<AiRagDocumentOut>),
+}
+
+impl ChunkExport {
+    pub fn embed_gate(&self) -> Option<&EmbedGateOut> {
+        match self {
+            Self::Standard(chunks) => chunks.embed_gate.as_ref(),
+            Self::Rag(chunks) => chunks.source.embed_gate.as_ref(),
+        }
+    }
+}
+
 pub fn export_chunks_json(
     document: &StructuredDocumentOut,
     options: &ChunkOptions,
 ) -> serde_json::Result<String> {
-    let chunk_document = build_ai_chunk_document(document, options);
-    if options.rag {
-        serde_json::to_string(&build_ai_rag_document(
-            document,
-            &chunk_document,
-            options.max_tokens,
-        ))
-    } else {
-        serde_json::to_string(&chunk_document)
-    }
+    serde_json::to_string(&build_chunks(document, options))
 }
 
 const SAME_STYLE_SIZE_RATIO: f64 = 1.05;

@@ -15,6 +15,7 @@ const LITTLE_TEXT_CONFIDENCE: f64 = 0.60;
 
 pub(super) fn structured_document_from_blocks(
     source: impl IntoIterator<Item = Block>,
+    missing: Option<String>,
     options: &oximd_core::Options,
 ) -> StructuredDocumentOut {
     let mut sections = Vec::new();
@@ -25,7 +26,7 @@ pub(super) fn structured_document_from_blocks(
         .map(|block| block.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let audit = audit_markup_text(&text);
+    let audit = audit_markup_text(&text, missing);
     let pages = vec![StructuredPageOut {
         page: 1,
         body_size: 0.0,
@@ -51,7 +52,7 @@ pub(super) fn structured_document_from_blocks(
     }
 }
 
-fn audit_markup_text(text: &str) -> DocumentAudit {
+fn audit_markup_text(text: &str, missing: Option<String>) -> DocumentAudit {
     let chars = text.chars().count();
     let share = |matches: fn(char) -> bool| {
         text.chars().filter(|&ch| matches(ch)).count() as f64 / chars.max(1) as f64
@@ -66,6 +67,15 @@ fn audit_markup_text(text: &str) -> DocumentAudit {
     }
     let mut warnings: Vec<AuditWarning> = Vec::new();
     let mut recommendations = Vec::new();
+    if let Some(message) = missing {
+        warnings.push(audit_warning(
+            oximd_core::EPUB_MISSING_CHAPTER,
+            AuditSeverity::Critical,
+            message,
+            None,
+        ));
+        recommendations.push("Obtain a complete EPUB before indexing this book.".to_string());
+    }
     let unread_code_image = text.contains("⟦image:");
     if unread_code_image {
         warnings.push(audit_warning(
@@ -132,6 +142,7 @@ fn block(
     let path: Vec<String> = sections.iter().map(|(_, title)| title.clone()).collect();
     StructuredBlockOut {
         id: format!("p1-b{index}"),
+        continuation_sources: Vec::new(),
         page: 1,
         block: index,
         kind,
@@ -221,13 +232,26 @@ fn lines(text: &str) -> Vec<String> {
 }
 
 fn image_only(line: &str) -> bool {
-    let line = line.trim();
-    line.starts_with("![") && line.ends_with(')') && !line[2..].contains("![")
+    let Some((alt, target)) = line
+        .trim()
+        .strip_prefix("![")
+        .and_then(|image| image.strip_suffix(')'))
+        .and_then(|image| image.split_once("]("))
+    else {
+        return false;
+    };
+    !alt.contains(['[', ']']) && !target.contains(['(', ')'])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_followed_by_measurement_is_not_a_decoration() {
+        assert!(image_only("![Rain](plot%281%29.png)"));
+        assert!(!image_only("![Rain](plot.png) Rainfall: 448 mm (record)"));
+    }
 
     const BOOK: &str = "<h1>Concurrency</h1><p>Goroutines are cheap. They run at once.</p>
         <h2>Channels</h2><ul><li>send</li><li>receive</li></ul><pre>ch &lt;- 1</pre>
@@ -237,7 +261,14 @@ mod tests {
     fn from_html(html: &str) -> StructuredDocumentOut {
         let blocks =
             crate::extraction::html::page_blocks(html, false, "page.html", &mut |_, _| None);
-        structured_document_from_blocks(blocks, &oximd_core::Options::default())
+        structured_document_from_blocks(blocks, None, &oximd_core::Options::default())
+    }
+
+    #[test]
+    fn good_text_cannot_compensate_for_a_missing_chapter() {
+        let audit = audit_markup_text(&"A readable sentence. ".repeat(20), Some("c2.xhtml".into()));
+        assert!(audit.has_missing_chapter());
+        assert_eq!(audit.readiness_score, 0.0);
     }
 
     #[test]

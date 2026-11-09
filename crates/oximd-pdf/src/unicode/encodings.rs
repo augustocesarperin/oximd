@@ -1,9 +1,12 @@
 use super::*;
 
+pub(super) type GlyphLookup = fn(&str) -> Option<char>;
+
 pub(super) fn apply_encoding(
     doc: &Document,
     dict: &lopdf::Dictionary,
     encoding: &mut [Option<char>; 256],
+    by_name: GlyphLookup,
 ) -> Option<Vec<u32>> {
     match resolve(doc, dict.get(b"Encoding").ok()?) {
         Object::Name(name) => {
@@ -21,7 +24,7 @@ pub(super) fn apply_encoding(
                 .ok()
                 .and_then(|subtype| subtype.as_name().ok())
                 .is_some_and(|subtype| subtype == b"Type3");
-            apply_differences(ed, encoding, type3)
+            apply_differences(ed, encoding, type3, by_name)
         }
         _ => None,
     }
@@ -40,6 +43,7 @@ pub(super) fn declares_base_encoding(doc: &Document, dict: &lopdf::Dictionary) -
 pub(super) fn builtin_encoding(
     doc: &Document,
     dict: &lopdf::Dictionary,
+    by_name: GlyphLookup,
 ) -> Option<[Option<char>; 256]> {
     let descriptor = font_descriptor(doc, dict)?;
     let program = |key: &[u8]| match resolve(doc, descriptor.get(key).ok()?) {
@@ -47,31 +51,31 @@ pub(super) fn builtin_encoding(
         _ => None,
     };
     if let Some(program) = program(b"FontFile") {
-        return type1_builtin_encoding(&crate::stream::decoded_stream_bytes_up_to(
-            program,
-            MAX_TYPE1_CLEARTEXT_BYTES,
-        ));
+        return type1_builtin_encoding(
+            &crate::stream::decoded_stream_bytes_up_to(program, MAX_TYPE1_CLEARTEXT_BYTES),
+            by_name,
+        );
     }
     let program = program(b"FontFile3")?;
     let compact =
         matches!(program.dict.get(b"Subtype"), Ok(Object::Name(kind)) if kind == b"Type1C");
     compact
-        .then(|| compact_builtin_encoding(&crate::stream::decoded_stream_bytes(program)))
+        .then(|| compact_builtin_encoding(&crate::stream::decoded_stream_bytes(program), by_name))
         .flatten()
 }
 
-fn compact_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 256]> {
+fn compact_builtin_encoding(program: &[u8], by_name: GlyphLookup) -> Option<[Option<char>; 256]> {
     let font = ttf_parser::cff::Table::parse(program)?;
     let encoding = std::array::from_fn(|code| {
         let glyph = font
             .glyph_index(u8::try_from(code).ok()?)
             .filter(|glyph| glyph.0 != 0)?;
-        glyph_name_to_char(font.glyph_name(glyph)?)
+        by_name(font.glyph_name(glyph)?)
     });
     encoding.iter().any(Option::is_some).then_some(encoding)
 }
 
-pub(crate) fn type1_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 256]> {
+fn type1_builtin_encoding(program: &[u8], by_name: GlyphLookup) -> Option<[Option<char>; 256]> {
     let cleartext = program
         .windows(b"eexec".len())
         .position(|window| window == b"eexec")
@@ -87,7 +91,7 @@ pub(crate) fn type1_builtin_encoding(program: &[u8]) -> Option<[Option<char>; 25
         if let ["dup", code, name, "put"] = entry {
             let code = code.parse::<usize>().ok().filter(|&code| code < 256);
             if let (Some(code), Some(name)) = (code, name.strip_prefix('/')) {
-                encoding[code] = glyph_name_to_char(name);
+                encoding[code] = by_name(name);
             }
         }
     }
@@ -132,6 +136,7 @@ pub(super) fn apply_differences(
     enc_dict: &lopdf::Dictionary,
     encoding: &mut [Option<char>; 256],
     may_name_its_own_glyphs: bool,
+    by_name: GlyphLookup,
 ) -> Option<Vec<u32>> {
     let diffs = enc_dict
         .get(b"Differences")
@@ -144,7 +149,7 @@ pub(super) fn apply_differences(
             Object::Integer(n) => code = (*n).max(0) as usize,
             Object::Name(name) => {
                 if code < 256 {
-                    let glyph = glyph_name_to_char(&String::from_utf8_lossy(name));
+                    let glyph = by_name(&String::from_utf8_lossy(name));
                     named.push((code, name.as_slice(), glyph));
                 }
                 code += 1;

@@ -902,6 +902,12 @@ fn leaving_out_the_index_on_purpose_does_not_lower_the_audit() {
         audit.pages.iter().map(|page| page.confidence).collect()
     };
     assert_eq!(codes(&llm), codes(&smart));
+    assert!(
+        llm.pages[24]
+            .warnings
+            .iter()
+            .any(|w| w.code == "navigation_omitted")
+    );
     assert_eq!(confidences(&llm), confidences(&smart));
     assert_eq!(llm.confidence, smart.confidence);
 }
@@ -975,6 +981,72 @@ fn blank_pages_are_not_sent_to_ocr_when_image_signals_are_known() {
         .collect::<Vec<_>>();
     assert_eq!(needs_ocr, vec![false, false, true, false]);
     assert_eq!(audit.pages[2].classifier.image_coverage, Some(0.97));
+}
+
+#[test]
+fn a_caption_is_not_a_substitute_for_a_table_image() {
+    let signals = [oximd_core::PageSignals {
+        image_count: 1,
+        images: vec![oximd_core::PlacedImage {
+            object: (2, 0),
+            bbox: (60.0, 125.0, 230.0, 215.0),
+        }],
+        ..Default::default()
+    }];
+    let check = |label, left, top, data: Option<StructuredBlockRecord>| {
+        let mut page = prose_page(
+            0,
+            "The next experiment compares different strategies and their reported costs.",
+        );
+        page.push(record_block(
+            1,
+            label,
+            vec![label],
+            Some((left, top, left + 180.0, top + 11.0)),
+            None,
+            0.0,
+        ));
+        page.extend(data);
+        build_document_audit_records_with_images(&[page], &[11.0], None, &signals)
+    };
+    let title = "Tabela 3: Custos por grupo";
+    let audit = check(title, 60.0, 110.0, None);
+    assert!(audit.has_unread_table());
+    assert_eq!(audit.pages_requiring_attention, [1]);
+    assert!(!audit.pages[0].needs_ocr, "do not reroute the native page");
+    let mut options = oximd_core::Options {
+        strict_quality: true,
+        ..Default::default()
+    };
+    assert!(strict_quality_error(Some(&audit), &options).is_some());
+    let notice = prepend_extraction_quality_notice("body", &audit, &options);
+    assert!(
+        notice.contains("--ocr auto") && notice.contains("pages 1") && notice.ends_with("body")
+    );
+    options.ocr_mode = "auto".into();
+    assert!(!prepend_extraction_quality_notice("body", &audit, &options).contains("--ocr auto"));
+    assert!(check("Table II. Costs", 60.0, 220.0, None).has_unread_table());
+    assert!(!check("Figure 3: Costs", 60.0, 110.0, None).has_unread_table());
+    assert!(!check("Table 3 shows costs.", 60.0, 110.0, None).has_unread_table());
+    assert!(!check(title, 270.0, 110.0, None).has_unread_table());
+    assert!(!check(title, 60.0, 32.0, None).has_unread_table());
+
+    let mut data = record_block(
+        2,
+        "Team Cost A 15",
+        vec!["Team Cost", "A 15"],
+        Some((65.0, 130.0, 220.0, 210.0)),
+        None,
+        0.0,
+    );
+    assert!(!check(title, 60.0, 110.0, Some(data.clone())).has_unread_table());
+    data.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.into());
+    assert!(check(title, 60.0, 110.0, Some(data.clone())).has_unread_table());
+    data.table_grid = Some(vec![
+        vec!["Team".into(), "Cost".into()],
+        vec!["A".into(), "15".into()],
+    ]);
+    assert!(!check(title, 60.0, 110.0, Some(data)).has_unread_table());
 }
 
 #[test]

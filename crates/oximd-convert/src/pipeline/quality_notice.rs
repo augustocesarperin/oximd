@@ -39,42 +39,24 @@ pub(super) fn strict_quality_error(
 }
 
 pub(super) fn strict_embed_error(
-    chunks_text: &str,
+    gate: Option<&oximd_core::EmbedGateOut>,
     options: &oximd_core::Options,
 ) -> Option<String> {
     if !options.strict_embed {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(chunks_text).unwrap_or_default();
-    let Some(gate) = value
-        .get("embed_gate")
-        .or_else(|| value.pointer("/source/embed_gate"))
-    else {
+    let Some(gate) = gate else {
         return Some("strict embed gate failed: the chunks carry no embed gate".to_string());
     };
-    if !gate
-        .get("refuse_to_embed")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true)
-    {
+    if gate.ready_to_embed && !gate.refuse_to_embed {
         return None;
     }
-    let readiness = gate
-        .get("readiness_score")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let reasons = gate
-        .get("reason_codes")
-        .and_then(|v| v.as_array())
-        .map(|codes| {
-            codes
-                .iter()
-                .filter_map(|code| code.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| "refuse_to_embed".to_string());
+    let readiness = gate.readiness_score;
+    let reasons = if gate.reason_codes.is_empty() {
+        "not_ready_to_embed".to_string()
+    } else {
+        gate.reason_codes.join(", ")
+    };
     Some(format!(
         "strict embed gate failed: readiness {readiness:.2}; reason_codes: {reasons}"
     ))
@@ -82,6 +64,12 @@ pub(super) fn strict_embed_error(
 
 fn strict_quality_blocking_signals(audit: &DocumentAudit) -> Vec<&'static str> {
     let mut signals = Vec::new();
+    if audit.has_missing_chapter() {
+        signals.push(oximd_core::EPUB_MISSING_CHAPTER);
+    }
+    if audit.has_unread_table() {
+        signals.push(oximd_core::IMAGE_TABLE_UNREAD);
+    }
     if audit.has_ocr_code() {
         signals.push(oximd_core::OCR_CODE_REVIEW);
     }
@@ -123,22 +111,29 @@ pub(super) fn prepend_extraction_quality_notice(
     options: &oximd_core::Options,
 ) -> String {
     let mut notice = String::new();
-    if audit.has_ocr_code() {
+    let affected_pages = |code: &str| {
         let pages = audit
             .pages
             .iter()
-            .filter(|page| {
-                page.warnings
-                    .iter()
-                    .any(|w| w.code == oximd_core::OCR_CODE_REVIEW)
-            })
+            .filter(|page| page.warnings.iter().any(|w| w.code == code))
             .map(|page| page.page)
             .collect::<Vec<_>>();
-        let pages = summarize_attention_pages(&pages)
-            .map_or(String::new(), |list| format!(" (pages {list})"));
-        notice = format!(
-            "> OCR code{pages}: verify symbols and indentation against the original image before use.\n\n"
-        );
+        summarize_attention_pages(&pages).map_or(String::new(), |list| format!(" (pages {list})"))
+    };
+    if audit.has_unread_table() {
+        let pages = affected_pages(oximd_core::IMAGE_TABLE_UNREAD);
+        let action = if options.ocr_mode.eq_ignore_ascii_case("off") {
+            "try --ocr auto or check the original for missing values"
+        } else {
+            "check the original for missing values"
+        };
+        notice.push_str(&format!(
+            "> Table image without a recovered grid{pages}: {action}.\n\n"
+        ));
+    }
+    if audit.has_ocr_code() {
+        let pages = affected_pages(oximd_core::OCR_CODE_REVIEW);
+        notice.push_str(&format!("> OCR code{pages}: verify symbols and indentation against the original image before use.\n\n"));
     }
     if !document_is_unreliable(audit)
         || !notice.is_empty() && !options.quality_notice && !has_blocking_ocr_need(audit)

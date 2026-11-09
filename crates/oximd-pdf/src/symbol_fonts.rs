@@ -14,6 +14,7 @@ pub(crate) enum SymbolFont {
     Wingdings2,
     Wingdings3,
     Webdings,
+    NsAnnotationsMono,
 }
 
 impl SymbolFont {
@@ -41,6 +42,7 @@ impl SymbolFont {
             "wingdings2" => Some(Self::Wingdings2),
             "wingdings3" => Some(Self::Wingdings3),
             "webdings" => Some(Self::Webdings),
+            "nsannotationsmono" | "nsannotations500mono" => Some(Self::NsAnnotationsMono),
             _ => None,
         }
     }
@@ -52,6 +54,12 @@ impl SymbolFont {
             Self::Wingdings2 => &WINGDINGS_2,
             Self::Wingdings3 => &WINGDINGS_3,
             Self::Webdings => &WEBDINGS,
+            Self::NsAnnotationsMono => {
+                return (0x31..=0x39)
+                    .contains(&code)
+                    .then(|| char::from_u32(0x2776 + code - 0x31))
+                    .flatten();
+            }
         };
         let index = usize::try_from(code.checked_sub(0x20)?).ok()?;
         let value = *table.get(index)?;

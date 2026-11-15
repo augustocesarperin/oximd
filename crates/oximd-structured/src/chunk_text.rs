@@ -132,7 +132,11 @@ pub(super) fn build_textual_chunk_pieces(
     block: &StructuredBlockOut,
     budget: ChunkBudget,
 ) -> Vec<BlockChunkPiece<'_>> {
-    let text = if budget.rag && block.kind == BlockKind::Math {
+    let text = if budget.rag
+        && (block.kind == BlockKind::Math
+            || matches!(block.kind, BlockKind::Paragraph | BlockKind::List)
+                && block.text.contains('⁄'))
+    {
         math_for_retrieval(block)
     } else {
         block_text_for_chunk(block)
@@ -204,6 +208,9 @@ fn math_for_retrieval(block: &StructuredBlockOut) -> String {
                 text.push_str("$$");
                 text.push_str(tex);
                 text.push_str("$$");
+            }
+            (Some("inline"), Some(tex)) if line.text.contains('⁄') && tex.contains("\\frac{") => {
+                text.push_str(tex)
             }
             _ => text.push_str(&line.text),
         }

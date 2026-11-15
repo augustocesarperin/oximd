@@ -178,6 +178,15 @@ pub(super) fn grids_of(
     let mut parent: Vec<usize> = (0..horizontal.len() + vertical.len()).collect();
     let mut crossed = vec![false; vertical.len()];
     for (h_index, h) in horizontal.iter().enumerate() {
+        if let Some(next) = horizontal.get(h_index + 1) {
+            if (next.pos - h.pos).abs() <= TOUCH
+                && (h.start - next.start).abs() <= SNAP
+                && (h.end - next.end).abs() <= SNAP
+            {
+                let current = root(&mut parent, h_index);
+                parent[current] = h_index + 1;
+            }
+        }
         for (v_index, v) in vertical.iter().enumerate() {
             if h.covers(v.pos) && v.covers(h.pos) {
                 crossed[v_index] = true;
@@ -297,8 +306,9 @@ pub(super) fn grid_table(
     (cells_hold_the_text && holds_a_table(&grid, &joined, lists_short_lines)).then_some(
         NativeTable {
             bbox: Some(bbox),
+            score: grid_support(&joined)
+                * (1.0 - placed.crossing as f64 / placed.count.max(1) as f64),
             cells: joined,
-            score: 1.0,
             table_type: "ruled",
         },
     )
@@ -688,25 +698,61 @@ pub(super) fn split_unruled_rows<'p>(
         .filter(|&(col, cell)| col != key && !cell.is_empty())
         .map(|(_, cell)| line_centers(cell))
         .collect();
-    let each_start_is_shared = !other_columns.is_empty()
-        && starts.iter().all(|&(start, height)| {
-            other_columns.iter().all(|lines| {
-                lines.iter().any(|&(other, other_height)| {
-                    (other - start).abs() <= height.min(other_height) / 2.0
+    let shared_stub = match (starts.as_slice(), other_columns.first()) {
+        ([(middle, height)], Some(lines)) if lines.len() >= 2 && other_columns.len() >= 2 => {
+            let midpoint = (lines[0].0 + lines[lines.len() - 1].0) / 2.0;
+            (middle - midpoint).abs() <= height / 2.0
+                && other_columns.iter().skip(1).all(|column| {
+                    column.len() == lines.len()
+                        && column
+                            .iter()
+                            .zip(lines)
+                            .all(|(&(y, h), &(start, size))| (y - start).abs() <= h.min(size) / 2.0)
+                })
+        }
+        _ => false,
+    };
+    let starts = if shared_stub {
+        &other_columns[0]
+    } else {
+        if starts.len() < 2
+            || starts.len() <= ruled_bands
+            || other_columns.is_empty()
+            || !starts.iter().all(|&(start, height)| {
+                other_columns.iter().all(|lines| {
+                    lines
+                        .iter()
+                        .any(|&(y, h)| (y - start).abs() <= height.min(h) / 2.0)
                 })
             })
-        });
-    if starts.len() < 2 || starts.len() <= ruled_bands || !each_start_is_shared {
-        return vec![row];
-    }
+        {
+            return vec![row];
+        }
+        &starts
+    };
     let mut rows = vec![vec![Vec::new(); row.len()]; starts.len()];
-    for (col, cell) in row.into_iter().enumerate() {
-        for piece in cell {
+    for (col, cell) in row.iter().enumerate() {
+        if shared_stub && col == key {
+            for record in &mut rows {
+                record[col] = cell.clone();
+            }
+            continue;
+        }
+        for &piece in cell {
             let (y, height) = (center(piece.bbox).1, piece_height(piece));
             let index = starts
                 .partition_point(|&(start, _)| start <= y + height / 2.0)
                 .saturating_sub(1);
             rows[index][col].push(piece);
+        }
+    }
+    if shared_stub {
+        let mut measures = (key + 1..row.len()).filter(|&col| {
+            rows.iter()
+                .all(|record| is_numeric_cell(&cell_text(record[col].clone())))
+        });
+        if measures.nth(1).is_none() {
+            return vec![row];
         }
     }
     rows

@@ -25,6 +25,11 @@ fn export_structured_document_writes_json_and_chunks() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: vec![oximd_core::StructuredImageOut {
+                path: "plot.png".into(),
+                bbox: (5., 10., 50., 60.),
+                caption_id: Some("p1-b1".into()),
+            }],
             page: 1,
             body_size: 11.0,
             text: "Hello".to_string(),
@@ -72,6 +77,9 @@ fn export_structured_document_writes_json_and_chunks() {
         Some(STRUCTURED_DOCUMENT_SCHEMA_VERSION)
     );
     assert_eq!(json_value["metadata"]["page_count"].as_u64(), Some(1));
+    assert_eq!(json_value["pages"][0]["images"][0]["path"], "plot.png");
+    assert_eq!(chunk_value["chunks"][0]["image_paths"][0], "plot.png");
+    assert_eq!(chunk_value["chunks"][0]["text"], "Hello");
     assert!(json_value["pages"][0]["blocks"].is_array());
     assert_eq!(
         json_value["pages"][0]["blocks"][0]["semantic_role"].as_str(),
@@ -136,6 +144,7 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "Chapter 1\n\nHello world".to_string(),
@@ -310,6 +319,7 @@ fn export_structured_document_ai_rag_marks_ocr_only_payload() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: String::new(),
@@ -497,6 +507,7 @@ fn export_structured_document_groups_semantic_chunks() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "Chapter 1\n\nHello world".to_string(),
@@ -652,6 +663,7 @@ fn table_chunk_split_repeats_header_and_reports_quality() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "table".to_string(),
@@ -731,6 +743,7 @@ fn absorb_undersized_section_text_into_neighbors() {
                 page_router: None,
             },
             pages: vec![StructuredPageOut {
+                images: Vec::new(),
                 page: 1,
                 body_size: 11.0,
                 text: "Short.\n\nLong body text that should absorb the short neighbor chunk into a healthier size.".to_string(),
@@ -815,6 +828,7 @@ fn fold_caption_and_micro_code_into_neighbors() {
                 page_router: None,
             },
             pages: vec![StructuredPageOut {
+                images: Vec::new(),
                 page: 1,
                 body_size: 11.0,
                 text: "Body prose for the section that should host satellites.".to_string(),
@@ -925,6 +939,7 @@ fn export_structured_document_respects_token_budget() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "One two three four\n\nFive six seven eight".to_string(),
@@ -1017,6 +1032,7 @@ fn export_structured_document_splits_single_oversized_block() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "Alpha beta gamma delta epsilon zeta eta theta iota kappa.".to_string(),
@@ -1083,6 +1099,7 @@ fn export_structured_document_splits_large_tables_and_repeats_header() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "Metrics table".to_string(),
@@ -1176,6 +1193,7 @@ fn merge_peers_combines_undersized_same_path_chunks() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "Alpha.\n\nBeta.".to_string(),
@@ -1267,6 +1285,7 @@ fn a_contents_title_joins_the_text_after_it() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "BRIEF CONTENTS\n\nKeep me.".to_string(),
@@ -1358,6 +1377,7 @@ fn embed_gate_refuses_zero_readiness_document() {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: "x".to_string(),
@@ -1461,6 +1481,7 @@ fn a_joined_passage_cites_both_physical_pages() {
     tail.bbox = Some(vec![32., 50., 270., 86.]);
     let mut doc = document_of(vec![block]);
     doc.pages.push(StructuredPageOut {
+        images: Vec::new(),
         page: 7,
         body_size: 11.,
         text: String::new(),
@@ -1533,6 +1554,7 @@ fn document_of(blocks: Vec<StructuredBlockOut>) -> StructuredDocumentOut {
             page_router: None,
         },
         pages: vec![StructuredPageOut {
+            images: Vec::new(),
             page: 1,
             body_size: 11.0,
             text: String::new(),
@@ -1815,6 +1837,31 @@ fn rag_avoids_a_one_token_tail_when_splitting_a_long_unbroken_word() {
             "{chunk}"
         );
     }
+}
+
+#[test]
+fn rag_embeds_link_labels_but_keeps_the_answer_and_code_intact() {
+    let text = "See [Details](#details-2), [manual](https://example.org/manual) and `[x](#test)`.";
+    let path = &["[Guide](https://example.org/)"];
+    let mut example = paragraph("p1-b2", 1, path, text);
+    example.kind = BlockKind::Code;
+    let chunks = chunks_of(
+        &document_of(vec![paragraph("p1-b1", 1, path, text), example]),
+        &ChunkOptions {
+            rag: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks[0]["answer_text"], text);
+    assert_eq!(chunks[0]["section_path"], serde_json::json!(path));
+    assert_eq!(
+        chunks[0]["dense_text"],
+        "Section: Guide\n\nSee Details, manual and `[x](#test)`."
+    );
+    assert_eq!(
+        chunks[1]["dense_text"],
+        format!("Section: Guide\n\n```\n{text}\n```")
+    );
 }
 
 #[test]

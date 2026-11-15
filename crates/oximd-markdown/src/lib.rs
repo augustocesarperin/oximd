@@ -42,9 +42,12 @@ pub use code_detection::{
     quotes_code_inline, set_in_code_font, take_in_notation_beside_code,
 };
 pub use code_language::label_code_fences;
-pub use document::{Block, render_blocks};
+pub use document::{Block, append_blocks, render_blocks};
 pub(crate) use heading_markdown::*;
 pub use inline_math::{display_tex, math_share};
+pub fn inline_tex(line: &oximd_core::StructuredLineRecord) -> Option<String> {
+    inline_math::with_inline_math(line).map(|line| line.text)
+}
 pub use markdown_cleanup::join_paragraph_continuation;
 pub use prose_spacing::tidy_prose_spacing;
 pub(crate) use table_rendering::normalize_table_cell_spacing;

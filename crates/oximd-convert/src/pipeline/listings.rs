@@ -5,6 +5,9 @@ use oximd_core::{
     Bbox, BlockKind, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
 };
 
+mod algorithms;
+pub(super) use algorithms::group_typeset_algorithms;
+
 const LINE_PITCH_EM: RangeInclusive<f64> = 0.8..=1.9;
 const BLANK_LINE_STEPS: RangeInclusive<f64> = 1.3..=2.7;
 const STEP_TOLERANCE: f64 = 0.15;
@@ -107,6 +110,69 @@ fn is_listing(block: &StructuredBlockRecord) -> bool {
     block.table_grid.is_none() && block.semantic_role.as_deref() == Some("code")
 }
 
+fn source_path(line: &StructuredLineRecord) -> bool {
+    let text = line.text.trim();
+    let Some((domain, path)) = text.split_once('/') else {
+        return false;
+    };
+    domain.contains('.')
+        && !path.is_empty()
+        && !text.contains(char::is_whitespace)
+        && domain
+            .split('.')
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        && !line.spans.is_empty()
+        && line.spans.iter().all(|s| s.italic)
+}
+
+#[test]
+fn plain_code_is_not_a_source_label() {
+    let mut line = StructuredLineRecord {
+        text: "example.org/ch/sample".into(),
+        spans: vec![Default::default()],
+        ..Default::default()
+    };
+    assert!(!source_path(&line));
+    line.spans[0].italic = true;
+    assert!(source_path(&line));
+    line.text = "total/count".into();
+    assert!(!source_path(&line));
+}
+
+pub(super) fn separate_source_paths(page: &mut StructuredPageRecord) {
+    let mut updated = false;
+    for i in (0..page.len()).rev() {
+        let block = &page[i];
+        if block.table_grid.is_some()
+            || !block.lines.first().is_some_and(source_path)
+            || block.raw_lines.len() != block.lines.len()
+        {
+            continue;
+        }
+        let Some(code) = block
+            .lines
+            .get(1)
+            .or_else(|| page.get(i + 1)?.lines.first())
+        else {
+            continue;
+        };
+        if !code.spans.iter().any(|s| s.is_monospace && !s.italic) {
+            continue;
+        }
+        if block.lines.len() > 1 {
+            let tail = page[i].split_off_lines(1);
+            page.insert(i + 1, tail);
+            updated = true;
+        }
+        page[i].semantic_role = Some("listing_source".into());
+    }
+    if updated {
+        for (i, b) in page.iter_mut().enumerate() {
+            b.index = i;
+        }
+    }
+}
+
 fn is_beside(block: &StructuredBlockRecord, other: &StructuredBlockRecord) -> bool {
     matches!(
         (ink_box(block), ink_box(other)),
@@ -114,7 +180,7 @@ fn is_beside(block: &StructuredBlockRecord, other: &StructuredBlockRecord) -> bo
     )
 }
 
-fn ink_box(block: &StructuredBlockRecord) -> Option<Bbox> {
+pub(super) fn ink_box(block: &StructuredBlockRecord) -> Option<Bbox> {
     block
         .lines
         .iter()
@@ -156,11 +222,87 @@ fn median(mut values: Vec<f64>) -> Option<f64> {
     (!values.is_empty()).then(|| *values.select_nth_unstable_by(middle, f64::total_cmp).1)
 }
 
+struct NumberedLine<'a> {
+    number: u32,
+    body: &'a str,
+    left: f64,
+    baseline: f64,
+    size: f64,
+}
+
+fn numbered_line(line: &StructuredLineRecord) -> Option<NumberedLine<'_>> {
+    let (label, body) = line.text.trim().split_once(char::is_whitespace)?;
+    let first = line.spans.first()?;
+    let (left, _, _, baseline) = first.bbox?;
+    Some(NumberedLine {
+        number: label.parse().ok()?,
+        body: body.trim_start(),
+        left,
+        baseline,
+        size: first.size,
+    })
+}
+
+fn numbered_closers(above: &StructuredBlockRecord, below: &StructuredBlockRecord) -> usize {
+    if !is_listing(above)
+        || below.table_grid.is_some()
+        || !matches!(below.semantic_role.as_deref(), None | Some("paragraph"))
+        || below.lines.len() != below.raw_lines.len()
+    {
+        return 0;
+    }
+    let [.., a, b] = above.lines.as_slice() else {
+        return 0;
+    };
+    let (Some(prev), Some(last)) = (numbered_line(a), numbered_line(b)) else {
+        return 0;
+    };
+    let pitch = last.baseline - prev.baseline;
+    if prev.number.checked_add(1) != Some(last.number)
+        || (last.left - prev.left).abs() >= last.size
+        || !LINE_PITCH_EM.contains(&(pitch / last.size))
+    {
+        return 0;
+    }
+    let mut number = last.number;
+    let mut baseline = last.baseline;
+    for next in below.lines.iter().map_while(numbered_line) {
+        if number.checked_add(1) != Some(next.number)
+            || (last.left - next.left).abs() >= last.size
+            || !(0.7..=1.4).contains(&((next.baseline - baseline) / pitch))
+            || !next.body.starts_with(['}', ']', ')', '>'])
+            || !next
+                .body
+                .chars()
+                .all(|ch| ch.is_whitespace() || "}])>;,".contains(ch))
+        {
+            break;
+        }
+        number = next.number;
+        baseline = next.baseline;
+    }
+    (number - last.number) as usize
+}
+
 pub(super) fn rejoin_listings_split_at_blank_lines(pages: &mut [StructuredPageRecord]) {
     let rhythm = ListingRhythm::of(pages);
     for page in pages {
         let mut rejoined: StructuredPageRecord = Vec::with_capacity(page.len());
-        for block in page.drain(..) {
+        for mut block in page.drain(..) {
+            if !is_listing(&block) {
+                if let Some(above) = rejoined.last_mut() {
+                    let count = numbered_closers(above, &block);
+                    if count > 0 {
+                        let rest =
+                            (block.lines.len() > count).then(|| block.split_off_lines(count));
+                        append(above, block, 0);
+                        rejoined.extend(rest);
+                        continue;
+                    }
+                }
+                rejoined.push(block);
+                continue;
+            }
             let above = rejoined
                 .iter_mut()
                 .rev()
@@ -377,6 +519,117 @@ mod tests {
                 ],
             ),
         ]
+    }
+
+    #[test]
+    fn numbered_closer_keeps_its_listing_when_the_font_changes() {
+        for (left, baseline, tail, joins) in [
+            (20., 76., "6 >", true),
+            (20., 76., "6 });", true),
+            (20., 76., "9 }", false),
+            (20., 76., "6 seconds", false),
+            (95., 76., "6 }", false),
+            (20., 92., "6 }", false),
+        ] {
+            let code = block("code", &[(20., 50., "4 run() {"), (20., 62., "5 step();")]);
+            let body = block(
+                "paragraph",
+                &[
+                    (left, baseline, tail),
+                    (left, baseline + 12., "New paragraph."),
+                ],
+            );
+            let mut pages = vec![vec![code, body]];
+            rejoin_listings_split_at_blank_lines(&mut pages);
+            let page = &pages[0];
+            assert_eq!(page.len(), 2);
+            assert_eq!(page[0].text.ends_with(tail), joins);
+            assert_eq!(page[1].text == "New paragraph.", joins);
+            assert!(page.iter().all(StructuredBlockRecord::lines_in_step));
+            if joins {
+                assert_eq!(page[0].bbox.unwrap().3, 76.);
+                assert_eq!(page[1].bbox.unwrap().1, 78.);
+            }
+        }
+    }
+
+    #[test]
+    fn successive_closers_stop_at_the_first_line_of_prose() {
+        let code = block("code", &[(20., 50., "4 loop {"), (20., 62., "5 step();")]);
+        let body = block(
+            "paragraph",
+            &[
+                (20., 76., "6 }"),
+                (20., 88., "7 >"),
+                (20., 100., "8 }"),
+                (20., 112., "9 more steps remain."),
+            ],
+        );
+        let mut pages = vec![vec![code, body]];
+        rejoin_listings_split_at_blank_lines(&mut pages);
+        assert!(pages[0][0].text.ends_with("6 }\n7 >\n8 }"));
+        assert_eq!(pages[0][1].text, "9 more steps remain.");
+    }
+
+    #[test]
+    fn aligned_equations_with_arrows_do_not_become_a_listing() {
+        let mut equations = block(
+            "paragraph",
+            &[
+                (12., 50., "Mappings"),
+                (25., 62., "A ← B"),
+                (40., 74., "B ← C"),
+                (25., 86., "A ← C"),
+            ],
+        );
+        equations.lines[1].math_kind = Some("display".into());
+        let mut page = vec![equations];
+        let original = page.clone();
+        group_typeset_algorithms(&mut page);
+        assert_eq!(page, original);
+    }
+
+    #[test]
+    fn nested_typeset_steps_survive_as_one_listing_in_every_output() {
+        let mut algorithm = block(
+            "paragraph",
+            &[
+                (12., 50., "Visit"),
+                (25., 62., "x ← root"),
+                (25., 74., "while active"),
+                (40., 86., "if any branches of the current node are ready"),
+                (55., 98., "x ← next[x]"),
+                (40., 110., "emit x"),
+                (25., 122., "return x"),
+            ],
+        );
+        for i in [2, 3] {
+            algorithm.lines[i].spans[0].bold = true;
+        }
+        let tail = algorithm.split_off_lines(4);
+        let caption = block("paragraph", &[(12., 161., "Figure 2: Traversal.")]);
+        let opts = oximd_core::Options {
+            export_json: true,
+            export_chunks: true,
+            ai_rag: true,
+            ..Default::default()
+        };
+        let (md, json, chunks) =
+            crate::compile_extracted_document_outputs(vec![vec![algorithm, tail, caption]], &opts)
+                .unwrap();
+        let listing = "Visit\n  x ← root\n  while active\n    if any branches of the current node are ready\n      x ← next[x]\n    emit x\n  return x";
+        assert!(md.contains(&format!("{listing}\n```")), "{md}");
+        assert!(md.contains("Figure 2: Traversal."), "{md}");
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc["pages"][0]["blocks"][0]["text"], listing);
+        let rag: serde_json::Value = serde_json::from_str(&chunks).unwrap();
+        assert_eq!(rag["chunks"][0]["kind"], "code");
+        assert!(
+            rag["chunks"][0]["answer_text"]
+                .as_str()
+                .unwrap()
+                .contains(listing)
+        );
     }
 
     #[test]

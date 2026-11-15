@@ -15,6 +15,13 @@ pub(crate) struct Segment {
     pub(super) to: Point,
 }
 
+impl Segment {
+    fn horizontal(&self) -> Option<(f64, f64, f64)> {
+        let ((x, y), (u, v)) = (self.from, self.to);
+        ((y - v).abs() < 0.1 && x != u).then(|| ((y + v) * 0.5, x.min(u), x.max(u)))
+    }
+}
+
 pub(super) struct Subpath {
     pub(super) points: Vec<Point>,
     pub(super) closed: bool,
@@ -32,6 +39,10 @@ pub(crate) struct PathCollector {
 }
 
 impl PathCollector {
+    pub(crate) fn edge_count(&self) -> usize {
+        self.segments.len() + self.fill_edges
+    }
+
     pub(crate) fn move_to(&mut self, point: Point) {
         self.subpaths.push(Subpath {
             points: vec![point],
@@ -63,10 +74,11 @@ impl PathCollector {
     }
 
     pub(crate) fn horizontal_strokes(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
-        self.segments.iter().filter_map(|segment| {
-            let ((x, y), (u, v)) = (segment.from, segment.to);
-            ((y - v).abs() < 0.1 && x != u).then(|| ((y + v) * 0.5, x.min(u), x.max(u)))
-        })
+        self.segments.iter().filter_map(Segment::horizontal)
+    }
+
+    pub(crate) fn last_horizontal_stroke(&self) -> Option<(f64, f64, f64)> {
+        self.segments.last()?.horizontal()
     }
 
     pub(crate) fn crosses(&self, (x0, y0, x1, y1): Bbox) -> bool {

@@ -34,6 +34,7 @@ pub(super) enum Target {
 
 pub(super) struct Converter<'d, 'p> {
     pub(super) dom: &'d Dom,
+    pub(super) web_base: Option<url::Url>,
     pub(super) page: Page<'p>,
     pub(super) blocks: Vec<Block>,
     pub(super) inline: Inline,
@@ -92,7 +93,7 @@ impl<'d> Converter<'d, '_> {
             classes.peek()?;
             Some(
                 classes
-                    .filter_map(|class| self.page.style.class_size(class))
+                    .filter_map(|class| self.page.style.class_size(el.name(), class))
                     .next_back()
                     .unwrap_or(FontSize::Sized),
             )
@@ -127,6 +128,16 @@ impl<'d> Converter<'d, '_> {
             "math" => self.math(id, el),
             "input" => self.checkbox(el),
             "pre" | "listing" | "xmp" | "plaintext" => self.preformatted(id, el),
+            "p" | "div" if self.flatten == 0 && self.styled_listing(id, el, font) => {
+                self.flush();
+                let preserve = self.preserve_whitespace(el);
+                let text = tidy_code(&self.code_text(id, preserve));
+                self.blocks.push(Block::Code {
+                    language: None,
+                    text,
+                    styled: true,
+                });
+            }
             "a" => self.anchor(id, el),
             "em" | "i" | "dfn" | "var" => self.emphasis(id, "*"),
             "strong" | "b" => self.emphasis(id, "**"),
@@ -176,12 +187,35 @@ impl<'d> Converter<'d, '_> {
         self.page.web_page && chrome && !inside_content(self.dom, id)
     }
 
+    fn preserve_whitespace(&self, el: &Element) -> bool {
+        el.attr("style")
+            .and_then(super::super::css::preserves_space)
+            .or_else(|| {
+                el.classes()
+                    .filter_map(|c| self.page.style.class_preserves_space(el.name(), c))
+                    .last()
+            })
+            .unwrap_or(false)
+    }
+
+    fn styled_listing(&self, id: NodeId, el: &Element, font: Option<bool>) -> bool {
+        let named = el.classes().any(|c| c.eq_ignore_ascii_case("pre"));
+        if !named && !font.unwrap_or(self.mono) {
+            return false;
+        }
+        !self.holds_blocks(id)
+            && (self.preserve_whitespace(el)
+                || named
+                    && (self.dom.elements_named(id, "br").next().is_some()
+                        || self.dom.text_content(id).starts_with('\u{a0}')))
+    }
+
     pub(super) fn font(&self, el: &Element) -> Option<bool> {
         el.attr("style")
             .and_then(|style| self.page.style.font_of(style))
             .or_else(|| {
                 el.classes()
-                    .filter_map(|class| self.page.style.class_font(class))
+                    .filter_map(|class| self.page.style.class_font(el.name(), class))
                     .last()
             })
     }
@@ -263,11 +297,23 @@ impl<'d> Converter<'d, '_> {
     pub(super) fn heading(&mut self, id: NodeId, level: usize) {
         self.flush();
         let outer = std::mem::replace(&mut self.in_heading, true);
-        let text = self.inline_of(id).take();
+        let mut text = self.inline_of(id).take();
         self.in_heading = outer;
         if text.is_empty() {
             self.container(id, None);
         } else {
+            if self.page.web_page {
+                let href = self
+                    .dom
+                    .ancestors(id)
+                    .filter_map(|node| self.dom.element(node))
+                    .find(|el| el.name() == "a")
+                    .and_then(|el| el.attr("href"));
+                if let Some(Target::External(url)) = href.map(|href| self.target(href.trim())) {
+                    text = format!("[{text}]({})", link_destination(&url));
+                }
+            }
+            self.page.links.heading(self.dom, id, self.page.path, &text);
             self.blocks.push(Block::Heading { level, text });
         }
     }
@@ -456,6 +502,12 @@ impl<'d> Converter<'d, '_> {
         if lower.starts_with("javascript:") || lower.starts_with("data:") {
             return Target::Nowhere;
         }
+        if let Some(base) = self.web_base.as_ref().filter(|_| !href.starts_with('#')) {
+            return match base.join(href) {
+                Ok(url) if matches!(url.scheme(), "http" | "https") => Target::External(url.into()),
+                _ => Target::Nowhere,
+            };
+        }
         let (path, fragment) = href.split_once('#').unwrap_or((href, ""));
         let path = path.split('?').next().unwrap_or_default();
         let document = if path.is_empty() {
@@ -466,7 +518,7 @@ impl<'d> Converter<'d, '_> {
         Target::Internal(if fragment.is_empty() {
             document
         } else {
-            format!("{document}#{fragment}")
+            format!("{document}#{}", percent_decode(fragment))
         })
     }
 
@@ -492,8 +544,24 @@ impl<'d> Converter<'d, '_> {
         let dom = self.dom;
         let silent = !dom.text_content(id).chars().any(char::is_alphanumeric)
             && dom.elements_named(id, "img").next().is_none();
-        if !silent {
+        if silent {
+            return;
+        }
+        if self.in_heading || self.holds_blocks(id) || self.in_note || key == self.page.path {
             self.children(id);
+        } else {
+            let mut label = self.inline_of(id);
+            if label.leading {
+                self.inline.space();
+            }
+            let trailing = label.space;
+            let text = label.take();
+            if !text.is_empty() {
+                self.inline.push_atom(&self.page.links.defer(key, text));
+            }
+            if trailing {
+                self.inline.space();
+            }
         }
     }
 
@@ -609,7 +677,7 @@ impl<'d> Converter<'d, '_> {
         let alt = raw_alt.replace(['[', ']'], " ");
         let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
         let link = match (self.page.images)(src, ImageUse::Asset) {
-            Some(link) => link,
+            Some(link) => crate::extraction::asset_destination(&link),
             None if alt.is_empty() || is_inline_or_script(src) || placeholder_alt(raw_alt) => {
                 return;
             }

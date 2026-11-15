@@ -232,6 +232,7 @@ fn render_document_promotes_multiline_chapter_heading_with_paragraph_tail() {
 #[test]
 fn build_document_outline_collects_heading_blocks() {
     let outline = build_document_outline_from_structured_pages(&[StructuredPageOut {
+        images: Vec::new(),
         page: 1,
         body_size: 11.0,
         text: "Chapter 1\nLatency".to_string(),

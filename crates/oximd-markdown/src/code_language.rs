@@ -15,6 +15,7 @@ pub enum CodeLanguage {
     CSharp,
     JavaScript,
     TypeScript,
+    Php,
     C,
     Cpp,
     Shell,
@@ -25,9 +26,9 @@ pub enum CodeLanguage {
     Xml,
 }
 
-const LANGUAGES: [CodeLanguage; 15] = [
-    Rust, Go, Python, Java, CSharp, JavaScript, TypeScript, C, Cpp, Shell, Sql, Toml, Json, Html,
-    Xml,
+const LANGUAGES: [CodeLanguage; 16] = [
+    Rust, Go, Python, Java, CSharp, JavaScript, TypeScript, Php, C, Cpp, Shell, Sql, Toml, Json,
+    Html, Xml,
 ];
 
 impl CodeLanguage {
@@ -40,6 +41,7 @@ impl CodeLanguage {
             CSharp => "csharp",
             JavaScript => "javascript",
             TypeScript => "typescript",
+            Php => "php",
             C => "c",
             Cpp => "cpp",
             Shell => "bash",
@@ -268,6 +270,12 @@ const RULES: &[Rule] = &[
         &[TypeScript],
     ),
     rule(r"\):\s*[\w<>\[\]|. ]+\s*(\{|=>)", 3, &[TypeScript]),
+    rule(r"<\?php\b|\$[a-zA-Z_]\w*\s*\??->\s*[a-zA-Z_]", 5, &[Php]),
+    rule(
+        r"\bforeach\s*\(\s*\$\w+\s+as\s+\$|\bfunction\s+\w+\s*\(\s*\$\w+",
+        5,
+        &[Php],
+    ),
     rule(r"^\s*#\s*include\s*[<\x22]", 5, &[C]),
     rule(
         r"^\s*#\s*(define|ifn?def|endif|pragma|undef|if|elif)\b|\bint\s+main\s*\(",
@@ -615,6 +623,23 @@ mod tests {
         let code = "match value {\n    Some(v) => v,\n    None => 0,\n}";
         assert_eq!(detect(code), Some("rust"));
         assert_eq!(detect("const double = (x) => x * 2;"), Some("javascript"));
+    }
+
+    #[test]
+    fn a_php_object_is_not_a_c_pointer_or_shell_prompt() {
+        assert_eq!(
+            detect("if ($cart->empty()) {\n    $cart->reset();\n}"),
+            Some("php")
+        );
+        assert_eq!(
+            detect("<?php\nforeach ($items as $item) { echo $item; }"),
+            Some("php")
+        );
+        assert_eq!(
+            detect("struct node *next = node->next;\nfree(node);"),
+            Some("c")
+        );
+        assert_eq!(detect("$ echo $HOME"), Some("bash"));
     }
 
     #[test]

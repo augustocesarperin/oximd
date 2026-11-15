@@ -67,29 +67,58 @@ pub(super) fn spans_to_blocks(
 /// integrals at their top and build long delimiters from overlapping strokes.
 /// Use the neighbours' baseline for layout, leaving the positions used for
 /// subscripts and superscripts intact.
-fn position_math(ordered: &mut Vec<(f64, &TextSpanOut)>) -> Vec<limits::Stack> {
+fn position_math(ordered: &mut [(f64, &TextSpanOut)]) -> Vec<limits::Stack> {
     let mut stacks = Vec::new();
-    ordered.dedup_by(|next, prev| {
-        let (_, a) = *prev;
-        let (_, b) = *next;
-        if a.math
-            && b.math
-            && matches!(a.text.as_str(), "|" | "‖")
-            && a.text == b.text
-            && a.family == b.family
-            && a.size == b.size
-            && a.sideways.is_none()
-            && b.sideways.is_none()
-            && (a.x - b.x).abs() < a.size * 0.01
-            && (a.y - b.y).abs() < a.size * 0.8
+    for i in 1..ordered.len() {
+        let base = ordered[i - 1].1;
+        let part = ordered[i].1;
+        if !fractions::math_token(base)
+            || part.sideways.is_some()
+            || base.sideways.is_some()
+            || part.size > base.size * SCRIPT_MAX_SIZE_RATIO
+            || !(0.18 * base.size..0.7 * base.size).contains(&(part.y - base.y))
+            || (part.x - base.end_x).abs() > 0.35 * base.size
         {
-            if b.y < a.y {
-                *prev = *next;
-            }
-            return true;
+            continue;
         }
-        false
-    });
+        if part.text.bytes().all(|b| b.is_ascii_digit()) || part.text == "′" {
+            let mut end = part.x;
+            for (level, s) in ordered[i..].iter_mut().take(8) {
+                if (s.x - end).abs() > base.size * 0.25
+                    || (s.y - part.y).abs() > 0.05 * base.size
+                    || (s.size - part.size).abs() > 0.05 * base.size
+                    || !(s.text == "′" || s.text.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    break;
+                }
+                *level = base.y;
+                end = s.end_x;
+            }
+            continue;
+        }
+        if !part.math || part.text != "(" {
+            continue;
+        }
+        let Some(tail) = ordered[i..]
+            .iter()
+            .take(12)
+            .position(|(_, s)| s.text == ")")
+        else {
+            continue;
+        };
+        if ordered[i..=i + tail].iter().all(|(_, s)| {
+            (s.size - part.size).abs() < 0.05 * base.size
+                && (s.y - part.y).abs() < 0.05 * base.size
+                && s.sideways.is_none()
+                && s.text
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "()+−-".contains(c))
+        }) {
+            for (level, _) in &mut ordered[i..=i + tail] {
+                *level = base.y;
+            }
+        }
+    }
     for index in 0..ordered.len() {
         let op = ordered[index].1;
         if !op.math || op.sideways.is_some() {

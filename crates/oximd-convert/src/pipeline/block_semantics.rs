@@ -1145,6 +1145,24 @@ mod tests {
     }
 
     #[test]
+    fn a_split_listing_and_its_prose_keep_separate_page_positions() {
+        let mut block = lines_of_fonts(&[
+            &[("We add each amount to the total:", false)],
+            &[("for item in items {", true)],
+            &[("    total = total + item.amount;", true)],
+            &[("}", true)],
+        ]);
+        for (n, line) in block.lines.iter_mut().enumerate() {
+            let y = 100. + n as f64 * 12.;
+            line.spans[0].bbox = Some((72., y, 300., y + 10.));
+        }
+        let split = split_mixed_code_prose_block(block, true);
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0].bbox, Some((72., 100., 300., 110.)));
+        assert_eq!(split[1].bbox, Some((72., 112., 300., 146.)));
+    }
+
+    #[test]
     fn a_listing_line_with_a_comment_in_the_text_font_stays_code() {
         let block = lines_of_fonts(&[
             &[("We add each amount to the total:", false)],

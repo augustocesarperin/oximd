@@ -36,6 +36,10 @@ pub(super) fn read_text_in_page_images(
         MIN_OCR_IMAGE_AREA,
         |index, bbox| {
             !skipped_pages.contains(&index)
+                && !signals[index]
+                    .composite_figures
+                    .iter()
+                    .any(|&area| oximd_core::bbox_contains(area, bbox))
                 && pages
                     .get(index)
                     .is_some_and(|page| has_little_native_text(page, bbox))

@@ -624,25 +624,32 @@ fn find_fenced_prose_tail_start(lines: &[String]) -> Option<usize> {
 
     let mut code_score_before = 0usize;
     let mut saw_prompt = false;
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut margin = usize::MAX;
     for split_at in 1..lines.len() {
         let trimmed = lines[split_at - 1].trim();
+        if !trimmed.is_empty() {
+            margin = margin.min(indent(&lines[split_at - 1]));
+        }
         if fenced_mixed_block_code_signal(trimmed) {
             code_score_before += 1;
         }
         if CODE_PROMPT_RE.is_match(trimmed) {
             saw_prompt = true;
         }
-        if code_score_before == 0 {
+        let enough_code = code_score_before >= 2 || (code_score_before >= 1 && saw_prompt);
+        if !enough_code
+            || indent(&lines[split_at]) > margin
+            || !line_looks_like_wrapped_prose(lines[split_at].trim())
+        {
             continue;
         }
 
-        let prose_lines = lines[split_at..]
+        if lines[split_at + 1..]
             .iter()
-            .take(6)
-            .filter(|line| line_looks_like_wrapped_prose(line.trim()))
-            .count();
-        let enough_code = code_score_before >= 2 || (code_score_before >= 1 && saw_prompt);
-        if enough_code && prose_lines >= 2 {
+            .take(5)
+            .any(|line| line_looks_like_wrapped_prose(line.trim()))
+        {
             return Some(split_at);
         }
     }

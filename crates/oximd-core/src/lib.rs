@@ -168,6 +168,10 @@ pub struct PageSignals {
     pub ocr_listing: bool,
     #[serde(skip)]
     pub unmapped_runs: Vec<(Bbox, (u32, u16))>,
+    #[serde(skip)]
+    pub vector_forms: Vec<Bbox>,
+    #[serde(skip)]
+    pub composite_figures: Vec<Bbox>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -442,6 +446,10 @@ fn default_chunk_merge_peers() -> bool {
 
 pub const FIGURE_TEXT_ROLE: &str = "figure_text";
 
+pub fn bbox_contains(a: Bbox, b: Bbox) -> bool {
+    a.0 <= b.0 && a.1 <= b.1 && a.2 >= b.2 && a.3 >= b.3
+}
+
 pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;
 
@@ -603,11 +611,21 @@ pub struct StructuredBlockOut {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StructuredImageOut {
+    pub path: String,
+    pub bbox: Bbox,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredPageOut {
     pub page: usize,
     pub body_size: f64,
     pub text: String,
     pub blocks: Vec<StructuredBlockOut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<StructuredImageOut>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -765,6 +783,8 @@ pub struct ChunkPageBox {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiChunkOut {
     pub chunk_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_paths: Vec<String>,
     pub heading_path: Vec<String>,
     pub page_start: usize,
     pub page_end: usize,
@@ -845,6 +865,8 @@ pub struct AiRagSourceOut {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AiRagChunkOut {
     pub chunk_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_paths: Vec<String>,
     pub kind: ChunkKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_ids: Vec<String>,
@@ -1023,8 +1045,8 @@ pub fn build_options(
     };
     let (default_profile, default_content_mode) =
         mode_defaults(mode).ok_or_else(|| invalid("mode", mode, "standard, clean, ai, fast"))?;
-    let ocr_mode = choice(ocr_mode, "off", &["off", "auto", "force"])
-        .ok_or_else(|| invalid("ocr_mode", ocr_mode, "off, auto, force"))?;
+    let ocr_mode = choice(ocr_mode, "off", &["off", "glyphs", "auto", "force"])
+        .ok_or_else(|| invalid("ocr_mode", ocr_mode, "off, glyphs, auto, force"))?;
     let ocr_backend = choice(ocr_backend, "auto", &["auto", "tesseract"])
         .ok_or_else(|| invalid("ocr_backend", ocr_backend, "auto, tesseract"))?;
     Ok(Options {

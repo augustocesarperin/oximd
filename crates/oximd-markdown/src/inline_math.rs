@@ -340,8 +340,8 @@ fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     while index < spans.len() {
         if !matches!(roles[index], Role::Raised | Role::Lowered) {
             let span = &spans[index];
-            if let Some((top, bottom)) = fraction_parts(span) {
-                body.push_str(&format!("\\frac{{{}}}{{{}}}", latex(top), latex(bottom)));
+            if let Some(tex) = fraction_tex(span) {
+                body.push_str(&tex);
             } else if is_named_operator(span) {
                 body.push('\\');
                 body.push_str(span.text.trim());
@@ -370,13 +370,55 @@ fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     body.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn fraction_parts(span: &StructuredSpanRecord) -> Option<(&str, &str)> {
+fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
     if !span.is_math {
         return None;
     }
-    let (a, b) = span.text.trim().split_once('⁄')?;
+    let text = span.text.trim();
+    let (a, b) = text.split_once('⁄')?;
     let atom = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '∂');
-    (atom(a) && atom(b)).then_some((a, b))
+    if atom(a) && atom(b) {
+        return Some(format!("\\frac{{{}}}{{{}}}", latex(a), latex(b)));
+    }
+    let (top, bottom) = text
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .split_once(")⁄(")?;
+    let group = |mut raw: &str| -> Option<String> {
+        let mut result = String::new();
+        while let Some((before, after)) = raw.split_once('⁄') {
+            let (prefix, a) = before.rsplit_once('(')?;
+            let (b, tail) = after.split_once(')')?;
+            if !atom(a) || !atom(b) {
+                return None;
+            }
+            result.push_str(&latex(prefix));
+            result.push_str(&format!("\\frac{{{}}}{{{}}}", latex(a), latex(b)));
+            raw = tail;
+        }
+        while let Some((before, after)) = raw.split_once("^(") {
+            let (script, tail) = after.split_once(')')?;
+            result.push_str(&latex(before));
+            result.push_str(&format!("^{{({})}}", latex(script)));
+            raw = tail;
+        }
+        result.push_str(&latex(raw));
+        (!result.is_empty()).then_some(result)
+    };
+    Some(format!("\\frac{{{}}}{{{}}}", group(top)?, group(bottom)?))
+}
+
+#[test]
+fn nested_fraction_keeps_divisors_and_powers() {
+    let span = StructuredSpanRecord {
+        text: "(𝑢(𝑑⁄𝑑𝑡)𝑣−𝑣(𝑑⁄𝑑𝑡)𝑢)⁄(𝑢²)".into(),
+        is_math: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        fraction_tex(&span).unwrap(),
+        r"\frac{u\frac{d}{dt}v-v\frac{d}{dt}u}{u^{2}}"
+    );
 }
 
 /// A superscript and a subscript can overlap in x. Read each independently,
@@ -493,6 +535,21 @@ fn latex(text: &str) -> String {
             }
         }
         let ch = math_variable(ch);
+        if !ch.is_ascii() && ch.is_numeric() {
+            if let Some(digit) = "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|c| c == ch) {
+                out.push_str("^{");
+                out.push((b'0' + digit as u8) as char);
+                while let Some(next) = chars
+                    .peek()
+                    .and_then(|next| "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|c| c == *next))
+                {
+                    chars.next();
+                    out.push((b'0' + next as u8) as char);
+                }
+                out.push('}');
+                continue;
+            }
+        }
         if let Some(letter) = oximd_core::math_letter_latex(ch) {
             out.push_str(&letter);
             continue;

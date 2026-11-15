@@ -180,6 +180,38 @@ fn markup_can_show_quality_warnings_without_writing_sidecars() {
 }
 
 #[test]
+fn compact_spacing_uses_markup_blocks_without_flattening_paragraphs() {
+    let dir = create_temp_dir("tp_spacing").unwrap();
+    let input = dir.join("guide.html");
+    let output = dir.join("guide.md");
+    fs::write(
+        &input,
+        "<h2>Setup</h2><p>First.</p><p>Second.</p><pre>a\n\n  b</pre><p>Done.</p><h2>Next</h2><p>End.</p>",
+    )
+    .unwrap();
+    let render = |mode: &str| {
+        crate::convert_path(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            None,
+            Options {
+                content_mode: mode.to_string(),
+                ..Options::default()
+            },
+        )
+        .unwrap()
+    };
+    let compact = "## Setup\nFirst.\n\nSecond.\n```\na\n\n  b\n```\nDone.\n\n## Next\nEnd.";
+    assert_eq!(render("smart"), compact);
+    assert_eq!(render("llm"), compact);
+    assert_eq!(
+        render("preserve"),
+        "## Setup\n\nFirst.\n\nSecond.\n\n```\na\n\n  b\n```\n\nDone.\n\n## Next\n\nEnd."
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn markup_cleans_prose_without_rewriting_examples_or_link_targets() {
     let dir = create_temp_dir("tp_prose").unwrap();
     let input = dir.join("page.html");

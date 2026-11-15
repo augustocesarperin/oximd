@@ -30,6 +30,11 @@ pub enum Block {
 
 pub fn render_blocks(blocks: &[Block]) -> String {
     let mut out = String::new();
+    append_blocks(&mut out, blocks, false);
+    out
+}
+
+pub fn append_blocks(out: &mut String, blocks: &[Block], compact: bool) {
     let mut previous: Option<&Block> = None;
     let mut defining = false;
     for block in blocks {
@@ -42,18 +47,24 @@ pub fn render_blocks(blocks: &[Block]) -> String {
         if text.is_empty() {
             continue;
         }
-        if let Some(previous) = previous {
-            let tight = hung || snug(previous, block);
+        if !out.is_empty() {
+            let tight = hung || previous.is_some_and(|prev| snug(prev, block, compact));
             out.push_str(if tight { "\n" } else { "\n\n" });
         }
         out.push_str(&text);
         defining = hung || matches!(block, Block::Term(_));
         previous = Some(block);
     }
-    out
 }
 
-fn snug(previous: &Block, next: &Block) -> bool {
+fn snug(previous: &Block, next: &Block, compact: bool) -> bool {
+    if compact
+        && !matches!(next, Block::Heading { .. })
+        && (matches!(previous, Block::Heading { .. } | Block::Code { .. })
+            || matches!(next, Block::Code { .. }))
+    {
+        return true;
+    }
     matches!(
         (previous, next),
         (Block::Term(_), Block::Term(_))

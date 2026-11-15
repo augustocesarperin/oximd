@@ -35,6 +35,7 @@ pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
         .map(|(seq, read)| TextSpanOut {
             text: read.text.clone(),
             x: read.left,
+            leading_space: 0.0,
             y: page.height - read.baseline,
             end_x: read.right,
             sideways: match read.turn {

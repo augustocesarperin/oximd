@@ -155,35 +155,37 @@ pub(super) fn table_in(
                 && row[0].iter().any(|p| (p.bbox.0 - left).abs() <= SNAP)
         })
         .collect();
+    let measures = header_ruled_off
+        .then(|| measurement_gutters(&rows, &runs, size))
+        .flatten();
     let gutters = grouped_value_gutters(&rows, &labels, size)
         .into_iter()
         .chain(body_gutters(&rows, size))
+        .chain(measures.iter().cloned())
         .max_by_key(Vec::len);
     let gutters = gutters.or_else(|| {
         header_ruled_off
             .then(|| form_gutters(&rows, size))
             .flatten()
     })?;
-    let mut grid: Vec<Vec<String>> = runs
-        .into_iter()
-        .zip(labels)
-        .map(|(row, label)| {
-            let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
+    let measured = measures.as_ref() == Some(&gutters);
+    let header = measured.then(|| paired_headings(&runs, &gutters)).flatten();
+    let skip = if header.is_some() { 2 } else { 0 };
+    let mut grid: Vec<Vec<String>> = Vec::with_capacity(rows.len());
+    grid.extend(header);
+    for (i, (row, label)) in runs.into_iter().zip(labels).enumerate().skip(skip) {
+        let mut cells: Vec<Vec<&TextPiece>> = vec![Vec::new(); gutters.len() + 1];
+        if measured && is_section_label(&rows, i, &row, &gutters, size) {
+            cells[0].extend(&rows[i]);
+        } else {
             for run in row {
-                let left = run
-                    .iter()
-                    .map(|piece| piece.bbox.0)
-                    .fold(f64::MAX, f64::min);
-                let right = run
-                    .iter()
-                    .map(|piece| piece.bbox.2)
-                    .fold(f64::MIN, f64::max);
+                let (left, right) = run_extent(&run);
                 let anchor = if label { left } else { (left + right) / 2.0 };
                 cells[gutters.partition_point(|&gutter| gutter < anchor)].extend(run);
             }
-            cells.into_iter().map(cell_text).collect()
-        })
-        .collect();
+        }
+        grid.push(cells.into_iter().map(cell_text).collect());
+    }
     put_titles_over_their_values(&mut grid);
     let filled: Vec<usize> = grid
         .iter()
@@ -207,18 +209,163 @@ pub(super) fn table_in(
             row.iter().filter(|cell| !cell.is_empty()).count() == 1
                 && row[0].split_whitespace().count() <= MAX_FORM_LABEL_WORDS
         });
+    bbox.1 = bbox.1.min(row_extent(&rows[0]).0);
+    bbox.3 = bbox.3.max(row_extent(rows.last()?).1);
     (every_column_used
         && (rows_fill_columns || blank_form)
         && (columns > 2 || header_ruled_off)
         && !lists_page_numbers(&grid)
         && mean_words <= max_mean_words
         && filled.iter().all(|&words| words <= MAX_BAND_CELL_WORDS))
-    .then(|| NativeTable {
-        bbox: Some(bbox),
-        cells: join_wrapped_rows(grid),
-        score: 1.0,
-        table_type,
+    .then(|| {
+        let cells = join_wrapped_rows(grid);
+        NativeTable {
+            bbox: Some(bbox),
+            score: grid_support(&cells),
+            cells,
+            table_type,
+        }
     })
+}
+
+pub(super) fn grid_support(grid: &[Vec<String>]) -> f64 {
+    let width = grid.iter().map(Vec::len).max().unwrap_or(0);
+    let slots = width * grid.len();
+    let supported = grid
+        .iter()
+        .flatten()
+        .filter(|cell| {
+            if cell.trim().is_empty() {
+                return false;
+            }
+            let mut values = cell
+                .split_whitespace()
+                .filter(|s| s.contains(['.', ',', '%']) && is_numeric_cell(s));
+            let Some(first) = values.next() else {
+                return true;
+            };
+            let Some(second) = values.next() else {
+                return true;
+            };
+            !(first.ends_with('%') && second.ends_with('%')
+                || cell.split_whitespace().all(is_numeric_cell))
+        })
+        .count();
+    supported as f64 / slots.max(1) as f64
+}
+
+fn run_extent(run: &[&TextPiece]) -> (f64, f64) {
+    run.iter().fold((f64::MAX, f64::MIN), |(left, right), p| {
+        (left.min(p.bbox.0), right.max(p.bbox.2))
+    })
+}
+
+fn is_section_label(
+    rows: &[Vec<&TextPiece>],
+    i: usize,
+    runs: &[Vec<&TextPiece>],
+    gutters: &[f64],
+    size: f64,
+) -> bool {
+    let numeric = |row: usize| rows[row].iter().any(|p| is_numeric_cell(p.text.trim()));
+    if i == 0 || i + 1 >= rows.len() || numeric(i) || !numeric(i - 1) || !numeric(i + 1) {
+        return false;
+    }
+    let (left, right) = run_extent(&rows[i]);
+    gutters.iter().any(|&x| left < x && x < right)
+        && rows[i]
+            .iter()
+            .any(|p| p.text.chars().any(char::is_alphabetic))
+        && runs
+            .windows(2)
+            .all(|pair| run_extent(&pair[1]).0 - run_extent(&pair[0]).1 < size * MIN_FORM_GUTTER_EM)
+}
+
+fn measurement_gutters(
+    rows: &[Vec<&TextPiece>],
+    runs: &[Vec<Vec<&TextPiece>>],
+    size: f64,
+) -> Option<Vec<f64>> {
+    let values: Vec<_> = rows
+        .iter()
+        .zip(runs)
+        .filter(|(_, line)| {
+            line.len() >= 3
+                && line
+                    .iter()
+                    .filter(|run| run.iter().any(|p| is_numeric_cell(p.text.trim())))
+                    .nth(1)
+                    .is_some()
+        })
+        .map(|(row, _)| row.clone())
+        .collect();
+    if values.len() < MIN_ALIGNED_ROWS {
+        return None;
+    }
+    let gutters = column_gutters(&values, size)?;
+    if gutters.len() < 2 {
+        return None;
+    }
+    let complete = values
+        .iter()
+        .filter(|row| {
+            let mut occupied = vec![false; gutters.len() + 1];
+            for piece in row.iter().filter(|p| is_visible(p)) {
+                occupied[gutters.partition_point(|&x| x < center(piece.bbox).0)] = true;
+            }
+            occupied.iter().all(|&used| used)
+        })
+        .count();
+    (complete >= MIN_ALIGNED_ROWS && complete as f64 >= values.len() as f64 * MIN_ALIGNED_ROW_SHARE)
+        .then_some(gutters)
+}
+
+fn paired_headings(runs: &[Vec<Vec<&TextPiece>>], gutters: &[f64]) -> Option<Vec<String>> {
+    let [top, sub, ..] = runs else {
+        return None;
+    };
+    if top
+        .iter()
+        .chain(sub)
+        .flatten()
+        .any(|p| is_numeric_cell(p.text.trim()))
+    {
+        return None;
+    }
+    let mut result = vec![String::new(); gutters.len() + 1];
+    let mut children = sub.iter().peekable();
+    let mut spanning = false;
+    for parent in top {
+        let (left, right) = run_extent(parent);
+        let title = cell_text(parent.clone());
+        let mut covered = 0;
+        while let Some(child) = children.peek().copied() {
+            let (a, b) = run_extent(child);
+            let x = (a + b) / 2.0;
+            if x < left - SNAP {
+                return None;
+            }
+            if x > right + SNAP {
+                break;
+            }
+            children.next();
+            let slot = &mut result[gutters.partition_point(|&g| g < x)];
+            if !slot.is_empty() {
+                return None;
+            }
+            *slot = format!("{title} / {}", cell_text(child.clone()));
+            covered += 1;
+        }
+        if covered == 0 {
+            let slot = &mut result[gutters.partition_point(|&g| g < (left + right) / 2.0)];
+            if !slot.is_empty() {
+                return None;
+            }
+            *slot = title;
+        }
+        spanning |= covered > 1;
+    }
+    (spanning && children.next().is_none()).then_some(result)
 }
 
 pub(super) fn put_titles_over_their_values(grid: &mut [Vec<String>]) {

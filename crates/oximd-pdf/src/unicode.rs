@@ -647,6 +647,7 @@ mod tests {
 
     #[test]
     fn glyph_names_of_tex_mathematica_and_callout_fonts_resolve() {
+        assert_eq!(glyph_name_to_char("barex"), Some('|'));
         assert_eq!(glyph_name_to_char("planckover2pi1"), Some('\u{210F}'));
         assert_eq!(glyph_name_to_char("supersetnoteql"), Some('\u{228B}'));
         assert_eq!(glyph_name_to_char("LParen1"), Some('('));

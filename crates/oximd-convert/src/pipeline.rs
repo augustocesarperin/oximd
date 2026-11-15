@@ -65,6 +65,7 @@ mod bylines;
 mod chapter_lists;
 mod dehyphenation;
 mod document_routing;
+mod figures;
 mod footnote_links;
 mod image_ocr;
 mod letter_spacing;
@@ -290,7 +291,7 @@ fn write_markup_outputs(
     for chapter in &mut source.chapters {
         clean_markup_prose(chapter);
     }
-    let mut markdown = source.markdown();
+    let mut markdown = source.markdown_with_spacing(compact_markdown(&options.content_mode));
     if !should_compile_sidecar_analysis(options)
         && !options.strict_quality
         && !options.quality_notice
@@ -376,10 +377,13 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     {
         crate::check_output_path(Path::new(&request.input_pdf), Path::new(output))?;
     }
-    let read_glyphs = || {
-        matches!(request.options.ocr_mode.as_str(), "auto" | "force")
-            && crate::extraction::ocr::OcrOptions::of(&request.options).built_in_reader_will_do()
-    };
+    let ocr_mode = request.options.ocr_mode.to_ascii_lowercase();
+    let built_in =
+        crate::extraction::ocr::OcrOptions::of(&request.options).built_in_reader_will_do();
+    if ocr_mode == "glyphs" && !built_in {
+        return Err("Glyph OCR requires the built-in reader.".into());
+    }
+    let read_glyphs = || matches!(ocr_mode.as_str(), "glyphs" | "auto" | "force") && built_in;
     if crate::extraction::epub::file_looks_like_epub(request.input_pdf.as_str()) {
         let source = crate::extraction::epub::extract_epub(
             request.input_pdf.as_str(),
@@ -400,9 +404,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         return write_markup_outputs(source, request);
     }
 
-    let ocr_mode = request.options.ocr_mode.to_ascii_lowercase();
-
-    if ocr_mode == "off" {
+    if matches!(ocr_mode.as_str(), "off" | "glyphs") {
         return compile_pdf_document_outputs_from_path_to_files(
             request.input_pdf.as_str(),
             request.pdf_password.as_deref(),
@@ -505,6 +507,22 @@ fn extract_native_document_with_text_fallback(
 ) -> Result<NativeDocument, Error> {
     let limit = if options.preview_only { 3 } else { usize::MAX };
     match extract_native_document_from_pdf_path(input_pdf, pdf_password, options) {
+        Ok(mut document) => {
+            if matches!(options.ocr_mode.as_str(), "auto" | "glyphs")
+                && crate::extraction::ocr::OcrOptions::of(options).built_in_reader_will_do()
+            {
+                image_ocr::recover_unmapped_runs(
+                    &mut document.pages,
+                    &document.page_signals,
+                    input_pdf,
+                    pdf_password,
+                );
+            }
+            for (page, signal) in document.pages.iter_mut().zip(&mut document.page_signals) {
+                figures::identify(page, signal);
+            }
+            Ok(document)
+        }
         Err(Error::UnsupportedEncryption) => {
             extract_pdftotext_document_bundle(input_pdf, pdf_password, limit)
                 .map(|pages| NativeDocument {
@@ -771,6 +789,7 @@ fn compile_prepared_document_outputs(
         bylines::separate_affiliations(first);
     }
     for page in &mut processed {
+        listings::separate_source_paths(page);
         block_semantics::separate_caption_lines(page);
         footnote_links::separate_cited_notes(page);
     }
@@ -1220,45 +1239,8 @@ fn export_page_images(
     if options.export_images {
         export_pdf_images(input_pdf, pdf_password, output_md, page_signals)
     } else {
-        remove_stale_image_assets(output_md)?;
         Ok(Vec::new())
     }
-}
-
-fn remove_stale_image_assets(output_md: &str) -> Result<(), Error> {
-    let Some(assets_dir) = image_assets_dir_for_markdown(output_md) else {
-        return Ok(());
-    };
-    let Ok(entries) = fs::read_dir(&assets_dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_str().is_some_and(is_exported_image_name) {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    let _ = fs::remove_dir(&assets_dir);
-    Ok(())
-}
-
-fn is_exported_image_name(name: &str) -> bool {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    let digits =
-        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
-    matches!(extension, "png" | "jpg" | "jpx")
-        && stem
-            .strip_prefix("img_")
-            .and_then(|rest| rest.split_once('_'))
-            .is_some_and(|(page, index)| digits(page, 3) && digits(index, 2))
-}
-
-fn image_assets_dir_for_markdown(output_md: &str) -> Option<PathBuf> {
-    let output_path = Path::new(output_md);
-    let stem = output_path.file_stem()?.to_str()?;
-    Some(output_path.with_file_name(format!("{stem}_assets")))
 }
 
 #[cfg(test)]

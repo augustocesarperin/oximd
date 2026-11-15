@@ -16,6 +16,8 @@ mod assets;
 mod converter;
 mod elements;
 mod inline;
+mod links;
+pub(crate) use links::Links;
 
 pub(crate) use assets::{Assets, ImageUse, normalize_path, parent_dir, resource_path};
 
@@ -49,6 +51,7 @@ pub(crate) struct Page<'p> {
     pub(crate) path: &'p str,
     pub(crate) web_page: bool,
     pub(crate) notes: &'p mut Notes,
+    pub(crate) links: &'p mut Links,
     pub(crate) images: &'p mut dyn FnMut(&str, ImageUse) -> Option<String>,
 }
 
@@ -160,15 +163,19 @@ pub(crate) fn page_blocks(
     let sources = style_sources(&dom);
     let style = Stylesheet::parse(sources.iter().map(String::as_str));
     let mut notes = Notes::default();
+    let mut links = Links::default();
     let page = Page {
         style: &style,
         path,
         web_page: true,
         notes: &mut notes,
+        links: &mut links,
         images,
     };
     let content = dom.children(content_root(&dom));
-    convert_groups(&dom, [&title_nodes(&dom), content], page)
+    let mut blocks = convert_groups(&dom, [&title_nodes(&dom), content], page);
+    links.resolve(&[path.to_owned()], std::slice::from_mut(&mut blocks));
+    blocks
 }
 
 fn title_nodes(dom: &Dom) -> Vec<NodeId> {
@@ -237,6 +244,7 @@ fn convert_groups<'d>(
 ) -> Vec<Block> {
     let mut converter = Converter {
         dom,
+        web_base: page.web_page.then(|| web_base(dom)).flatten(),
         page,
         blocks: Vec::new(),
         inline: Inline::default(),
@@ -257,6 +265,23 @@ fn convert_groups<'d>(
         converter.append_missing_notes();
     }
     lists_from_bullet_paragraphs(join_styled_code(converter.blocks))
+}
+
+fn web_base(dom: &Dom) -> Option<url::Url> {
+    let first = |tag: &str, canonical: bool| {
+        dom.elements_named(dom.document(), tag).find_map(|node| {
+            let el = dom.element(node)?;
+            if canonical && !el.has_token("rel", "canonical") {
+                return None;
+            }
+            let url = url::Url::parse(el.attr("href")?).ok()?;
+            (matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none())
+            .then_some(url)
+        })
+    };
+    first("base", false).or_else(|| first("link", true))
 }
 
 fn lists_from_bullet_paragraphs(blocks: Vec<Block>) -> Vec<Block> {

@@ -6,9 +6,15 @@ const MAX_NESTING: usize = 8;
 
 #[derive(Clone, Default)]
 pub(crate) struct Stylesheet {
-    class_fonts: HashMap<String, bool>,
-    class_sizes: HashMap<String, FontSize>,
+    classes: HashMap<String, HashMap<String, Style>>,
     monospace_faces: HashSet<String>,
+}
+
+#[derive(Clone, Default)]
+struct Style {
+    mono: Option<bool>,
+    size: Option<FontSize>,
+    preserve: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,23 +48,42 @@ impl Stylesheet {
             }
             let monospace = self.font_of(block);
             let size = font_size_of(block);
-            for class in prelude.split(',').filter_map(subject_class) {
-                if let Some(monospace) = monospace {
-                    self.class_fonts.insert(class.to_string(), monospace);
-                }
-                if let Some(size) = size {
-                    self.class_sizes.insert(class.to_string(), size);
-                }
+            let preserve = preserves_space(block);
+            if monospace.is_none() && size.is_none() && preserve.is_none() {
+                continue;
+            }
+            for (tag, class) in prelude.split(',').filter_map(subject_class) {
+                let style = self
+                    .classes
+                    .entry(class.to_string())
+                    .or_default()
+                    .entry(tag.to_ascii_lowercase())
+                    .or_default();
+                style.mono = monospace.or(style.mono);
+                style.size = size.or(style.size);
+                style.preserve = preserve.or(style.preserve);
             }
         }
     }
 
-    pub(crate) fn class_size(&self, class: &str) -> Option<FontSize> {
-        self.class_sizes.get(class).copied()
+    fn property<T>(&self, tag: &str, class: &str, read: fn(&Style) -> Option<T>) -> Option<T> {
+        let by_tag = self.classes.get(class)?;
+        by_tag
+            .get(tag)
+            .and_then(read)
+            .or_else(|| by_tag.get("").and_then(read))
     }
 
-    pub(crate) fn class_font(&self, class: &str) -> Option<bool> {
-        self.class_fonts.get(class).copied()
+    pub(crate) fn class_size(&self, tag: &str, class: &str) -> Option<FontSize> {
+        self.property(tag, class, |s| s.size)
+    }
+
+    pub(crate) fn class_font(&self, tag: &str, class: &str) -> Option<bool> {
+        self.property(tag, class, |s| s.mono)
+    }
+
+    pub(crate) fn class_preserves_space(&self, tag: &str, class: &str) -> Option<bool> {
+        self.property(tag, class, |s| s.preserve)
     }
 
     pub(crate) fn font_of(&self, declarations: &str) -> Option<bool> {
@@ -117,6 +142,26 @@ impl Stylesheet {
             self.monospace_faces.insert(family);
         }
     }
+}
+
+pub(crate) fn preserves_space(declarations: &str) -> Option<bool> {
+    declarations.rsplit(';').find_map(|declaration| {
+        let (key, value) = declaration.split_once(':')?;
+        if !key.trim().eq_ignore_ascii_case("white-space") {
+            return None;
+        }
+        match value
+            .trim()
+            .trim_end_matches("!important")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "pre" | "pre-wrap" | "break-spaces" => Some(true),
+            "normal" | "nowrap" | "pre-line" => Some(false),
+            _ => None,
+        }
+    })
 }
 
 pub(crate) fn font_size_of(declarations: &str) -> Option<FontSize> {
@@ -207,7 +252,7 @@ fn matching_brace(css: &str, open: usize) -> Option<usize> {
     None
 }
 
-fn subject_class(selector: &str) -> Option<&str> {
+fn subject_class(selector: &str) -> Option<(&str, &str)> {
     let subject = selector
         .trim()
         .rsplit(|ch: char| ch.is_whitespace() || matches!(ch, '>' | '+' | '~'))
@@ -231,7 +276,11 @@ fn subject_class(selector: &str) -> Option<&str> {
         .skip(1)
         .map(|class| class.split('#').next().unwrap_or(class));
     let class = classes.next().filter(|class| !class.is_empty())?;
-    classes.next().is_none().then_some(class)
+    let tag = compound.split_once('.')?.0.split('#').next()?;
+    classes
+        .next()
+        .is_none()
+        .then_some((tag.trim_matches('*'), class))
 }
 
 #[cfg(test)]
@@ -251,13 +300,14 @@ mod tests {
             .note.code { font-family: monospace }
             @media screen { .listing { font-family: Menlo } }
         "#]);
-        assert_eq!(sheet.class_font("programs"), Some(true));
-        assert_eq!(sheet.class_font("pre"), Some(true));
-        assert_eq!(sheet.class_font("literal"), Some(true));
-        assert_eq!(sheet.class_font("listing"), Some(true));
-        assert_eq!(sheet.class_font("indent"), Some(false));
-        assert_eq!(sheet.class_font("code"), None);
-        assert_eq!(sheet.class_font("note"), None);
+        assert_eq!(sheet.class_font("p", "programs"), Some(true));
+        assert_eq!(sheet.class_font("div", "programs"), None);
+        assert_eq!(sheet.class_font("p", "pre"), Some(true));
+        assert_eq!(sheet.class_font("span", "literal"), Some(true));
+        assert_eq!(sheet.class_font("p", "listing"), Some(true));
+        assert_eq!(sheet.class_font("p", "indent"), Some(false));
+        assert_eq!(sheet.class_font("p", "code"), None);
+        assert_eq!(sheet.class_font("p", "note"), None);
     }
 
     #[test]
@@ -266,7 +316,7 @@ mod tests {
             r#"@font-face { font-family: "Code"; src: url(../fonts/SourceCodePro-Regular.otf) }"#,
             ".sample { font-family: Code, serif }",
         ]);
-        assert_eq!(sheet.class_font("sample"), Some(true));
+        assert_eq!(sheet.class_font("p", "sample"), Some(true));
         assert_eq!(sheet.font_of("font-family: inherit"), None);
         assert_eq!(sheet.font_of("color: red; font-family: 'Code'"), Some(true));
     }

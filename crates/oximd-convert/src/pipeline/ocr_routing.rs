@@ -157,14 +157,6 @@ fn compile_with_ocr_where_text_is_missing(
         outline: pdf_outline,
         struct_tree_used,
     } = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
-    if options.ocr_backend == "auto" {
-        super::image_ocr::recover_unmapped_runs(
-            &mut native_pages,
-            &page_images,
-            input_pdf,
-            pdf_password,
-        );
-    }
     let exported_images = export_page_images(
         input_pdf,
         pdf_password,

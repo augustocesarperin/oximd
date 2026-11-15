@@ -42,8 +42,8 @@ struct Args {
     /// Print how long each conversion phase takes (or set OXIMD_PHASE_TIMINGS)
     #[arg(short, long)]
     verbose: bool,
-    /// OCR no pages, only pages without usable text, or every page
-    #[arg(long, default_value = "off", value_parser = ["off", "auto", "force"])]
+    /// OCR off, only suspect glyphs, missing text (auto), or every page (force)
+    #[arg(long, default_value = "off", value_parser = ["off", "glyphs", "auto", "force"])]
     ocr: String,
     /// OCR engine; tesseract needs the tesseract command on PATH
     #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "tesseract"])]
@@ -161,6 +161,17 @@ fn main() -> ExitCode {
     }
 }
 
+fn mcp_entry(cli: Option<&Path>) -> serde_json::Value {
+    let sibling =
+        cli.map(|path| path.with_file_name(format!("oximd-mcp{}", std::env::consts::EXE_SUFFIX)));
+    let command = sibling
+        .as_deref()
+        .filter(|p| p.is_file())
+        .and_then(Path::to_str)
+        .unwrap_or("oximd-mcp");
+    serde_json::json!({ "oximd": { "command": command } })
+}
+
 fn run() -> Result<ExitCode, String> {
     let args = Args::parse();
     if args.verbose {
@@ -169,7 +180,7 @@ fn run() -> Result<ExitCode, String> {
 
     let setup_command = args.input.as_deref() == Some("setup") && !Path::new("setup").exists();
     if args.setup || setup_command {
-        println!("{{\n  \"oximd\": {{\n    \"command\": \"oximd-mcp\"\n  }}\n}}");
+        println!("{:#}", mcp_entry(std::env::current_exe().ok().as_deref()));
         return Ok(ExitCode::SUCCESS);
     }
     if args.clear_cache {

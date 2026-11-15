@@ -14,6 +14,7 @@ encoding_rs = "0.8"
 epub = "2.1"
 html5ever = "0.27"
 image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
+percent-encoding = "2.3"
 rayon = "1.11"
 regex = "1.12"
 same-file = "1"
@@ -27,6 +28,7 @@ oximd-document = { path = "../oximd-document", default-features = false }
 oximd-markdown = { path = "../oximd-markdown" }
 oximd-structured = { path = "../oximd-structured" }
 oximd-transform = { path = "../oximd-transform" }
+url = "2.5"
 zip = { version = "3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

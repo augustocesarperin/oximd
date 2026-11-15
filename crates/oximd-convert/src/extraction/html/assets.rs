@@ -24,9 +24,6 @@ impl Assets {
             .unwrap_or("output");
         let dir_name = format!("{stem}_assets");
         let dir = output.with_file_name(&dir_name);
-        if enabled {
-            remove_written_assets(&dir);
-        }
         Self {
             dir,
             dir_name,
@@ -79,22 +76,6 @@ impl Assets {
         let link = format!("{}/{name}", self.dir_name);
         self.written.insert(key.to_string(), link.clone());
         Some(link)
-    }
-}
-
-pub(super) fn remove_written_assets(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let numbered = name.len() > 4
-            && name.as_bytes()[..3].iter().all(u8::is_ascii_digit)
-            && name.as_bytes()[3] == b'_';
-        if numbered && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            let _ = fs::remove_file(entry.path());
-        }
     }
 }
 

@@ -1,5 +1,4 @@
 # Quarterly Revenue Snapshot
-
 | Quarter | Revenue | Margin | Notes |
 | :--- | ---: | ---: | :--- |
 | Q1-2025 | 1200.50 | 0.41 | baseline |

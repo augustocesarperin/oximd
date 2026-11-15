@@ -52,7 +52,7 @@
       "page": 1,
       "recommendations": [
         "Inspect the structured JSON/table output for this page.",
-        "Table extraction remains low-confidence on this page; compare Markdown cell-by-cell against the structured JSON."
+        "Compare table headers and values with the original page, not just the JSON."
       ],
       "spacing": {
         "boundary_count": 2,
@@ -73,9 +73,15 @@
       "warnings": [
         {
           "code": "table_signal",
-          "message": "This page shows strong tabular structure. Validate the rendered Markdown against structured output.",
+          "message": "This page contains tabular structure. Markdown and JSON share the same extracted cells.",
           "page": 1,
           "severity": "info"
+        },
+        {
+          "code": "table_structure_review",
+          "message": "Check table boundaries, blanks and merged values against the source page.",
+          "page": 1,
+          "severity": "warning"
         },
         {
           "code": "whitespace_sanity",
@@ -113,7 +119,7 @@
   "warnings": [
     {
       "code": "document_tables",
-      "message": "The document contains strong table signals; verify table pages against structured output.",
+      "message": "The document contains strong table signals; verify extracted tables against the original pages.",
       "page": null,
       "severity": "info"
     }

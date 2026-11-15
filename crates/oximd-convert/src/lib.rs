@@ -62,6 +62,20 @@ pub fn convert_path(
     pdf_password: Option<&str>,
     options: Options,
 ) -> Result<String, Error> {
+    convert_request(&conversion_request(
+        input_pdf,
+        output_md,
+        pdf_password,
+        options,
+    ))
+}
+
+pub fn conversion_request(
+    input_pdf: &str,
+    output_md: &str,
+    pdf_password: Option<&str>,
+    options: Options,
+) -> ConvertRequest {
     let output_path = Path::new(output_md);
     let sibling = |enabled: bool, suffix: &str| {
         enabled.then(|| {
@@ -75,7 +89,7 @@ pub fn convert_path(
                 .into_owned()
         })
     };
-    let request = ConvertRequest {
+    ConvertRequest {
         input_pdf: input_pdf.to_string(),
         pdf_password: pdf_password.map(str::to_string),
         paths: ConvertPaths {
@@ -85,8 +99,7 @@ pub fn convert_path(
             output_audit: sibling(options.export_audit, "audit.json"),
         },
         options,
-    };
-    convert_request(&request)
+    }
 }
 
 pub fn convert_request(request: &ConvertRequest) -> Result<String, Error> {
@@ -168,27 +181,38 @@ pub fn markdown_output_paths(inputs: &[PathBuf], output_dir: Option<&Path>) -> V
             .entry((folder(input), lowercase(input.file_stem())))
             .or_default() += 1;
     }
-    let mut taken: HashMap<(PathBuf, String), usize> = HashMap::new();
-    inputs
-        .iter()
-        .map(|input| {
-            let dir = folder(input);
-            let name = if stems[&(dir.clone(), lowercase(input.file_stem()))] > 1 {
-                input.file_name()
-            } else {
-                input.file_stem()
+    let mut reserved = HashMap::with_capacity(inputs.len());
+    let mut names = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let dir = folder(input);
+        let name = if stems[&(dir.clone(), lowercase(input.file_stem()))] > 1 {
+            input.file_name()
+        } else {
+            input.file_stem()
+        }
+        .unwrap_or_default()
+        .to_string_lossy();
+        let key = (dir, name.to_lowercase());
+        reserved.insert(key.clone(), 0usize);
+        names.push((key, name));
+    }
+    names
+        .into_iter()
+        .map(|(key, name)| {
+            let (dir, lower) = &key;
+            let mut n = reserved[&key] + 1;
+            if n > 1 {
+                while reserved.contains_key(&(dir.clone(), format!("{lower}-{n}"))) {
+                    n += 1;
+                }
             }
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-            let seen = taken.entry((dir.clone(), name.to_lowercase())).or_default();
-            *seen += 1;
-            let name = if *seen > 1 {
-                format!("{name}-{seen}")
+            let output = if n == 1 {
+                dir.join(format!("{name}.md"))
             } else {
-                name
+                dir.join(format!("{name}-{n}.md"))
             };
-            dir.join(format!("{name}.md"))
+            reserved.insert(key, n);
+            output
         })
         .collect()
 }
@@ -470,6 +494,23 @@ mod tests {
         );
         assert_eq!(home_from(set(""), set("")), None);
         assert_eq!(home_from(None, None), None);
+    }
+
+    #[test]
+    fn batch_names_never_reuse_a_numbered_destination() {
+        let inputs = ["a.pdf", "a.html", "a.pdf.epub", "A.PDF-2.html", "b.pdf"].map(PathBuf::from);
+        let outputs = markdown_output_paths(&inputs, Some(Path::new("out")));
+        assert_eq!(
+            outputs,
+            [
+                "out/a.pdf.md",
+                "out/a.html.md",
+                "out/a.pdf-3.md",
+                "out/A.PDF-2.md",
+                "out/b.md"
+            ]
+            .map(PathBuf::from)
+        );
     }
 
     #[test]

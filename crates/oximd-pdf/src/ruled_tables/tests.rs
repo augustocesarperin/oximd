@@ -621,6 +621,51 @@ fn a_table_between_rules_takes_its_columns_from_the_gutters() {
 }
 
 #[test]
+fn grid_support_counts_empty_slots_and_coalesced_measurements() {
+    let grid = vec![
+        vec!["Model".into(), "Precision".into(), "Recall".into()],
+        vec!["A".into(), "20% 40%".into(), "".into()],
+        vec!["B".into(), "0.25 0.5".into(), "80%".into()],
+    ];
+    assert_eq!(grid_support(&grid), 6. / 9.);
+}
+
+#[test]
+fn spanning_titles_and_centered_dividers_preserve_measurements() {
+    let mut pieces = vec![
+        piece("Combined", 113., 99.),
+        piece("Mean", 185., 102.),
+        piece("A", 115., 112.),
+        piece("B", 145., 112.),
+        piece("Other groups", 125., 154.),
+    ];
+    for (y, label) in [(126., "A"), (140., "B"), (168., "C"), (182., "D")] {
+        for (x, value) in [
+            (55., label),
+            (105., "10.2%"),
+            (135., "21.0%"),
+            (182., "15.6%"),
+        ] {
+            pieces.push(piece(value, x, y));
+        }
+    }
+    let pieces = with_prose_below(pieces);
+    let table = table_in(
+        (50., 100., 220., 198.),
+        true,
+        &pieces,
+        pieces.len(),
+        5.,
+        "rule_bounded",
+    )
+    .unwrap();
+    assert_eq!(table.cells[0], ["", "Combined / A", "Combined / B", "Mean"]);
+    assert_eq!(table.cells[2], ["B", "10.2%", "21.0%", "15.6%"]);
+    assert_eq!(table.cells[3], ["Other groups", "", "", ""]);
+    assert!(table.bbox.unwrap().1 <= 99.);
+}
+
+#[test]
 fn a_spanning_group_label_does_not_merge_the_value_columns() {
     let rules = [
         ruling(100.0, 50.0, 350.0),
@@ -2083,6 +2128,57 @@ fn rows_under_section_underlines_follow_the_values_of_their_line() {
             vec!["PCMPESTRI", "x,x,i", "8", "6p05"],
         ]
     );
+}
+
+#[test]
+fn double_rule_connects_header_to_the_rest_of_the_table() {
+    let horizontal = [100., 114., 116.4, 131., 146.].map(|y| ruling(y, 40., 280.));
+    let vertical: Vec<_> = [40., 120., 200., 280.]
+        .into_iter()
+        .flat_map(|x| [ruling(x, 100.2, 113.8), ruling(x, 116.6, 145.8)])
+        .collect();
+    let pieces = [
+        piece("Kind", 48., 102.),
+        piece("Before", 125., 102.),
+        piece("After", 205., 102.),
+        piece("Alpha", 48., 119.),
+        piece("10", 125., 119.),
+        piece("5", 205., 119.),
+        piece("Beta", 48., 133.),
+        piece("20", 125., 133.),
+        piece("4", 205., 133.),
+    ];
+    let tables = grid_tables(&horizontal, &vertical, &pieces);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells[0], ["Kind", "Before", "After"]);
+    assert_eq!(tables[0].cells.len(), 3);
+}
+
+#[test]
+fn shared_stub_follows_aligned_rows_of_measurements() {
+    let horizontal = [100., 115., 161.].map(|y| ruling(y, 40., 360.));
+    let vertical = [40., 120., 200., 280., 360.].map(|x| ruling(x, 100., 161.));
+    let mut pieces = vec![
+        piece("Group", 45., 102.),
+        piece("Trial", 125., 102.),
+        piece("Min", 205., 102.),
+        piece("Max", 285., 102.),
+        piece("Set A", 45., 133.),
+    ];
+    for (y, label, min, max) in [
+        (118., "One", "1", "3"),
+        (133., "Two", "2", "5"),
+        (148., "Three", "4", "8"),
+    ] {
+        pieces.extend([
+            piece(label, 125., y),
+            piece(min, 205., y),
+            piece(max, 285., y),
+        ]);
+    }
+    let table = table_from_grid(&horizontal, &vertical, &pieces).unwrap();
+    assert_eq!(table.cells[1], ["Set A", "One", "1", "3"]);
+    assert_eq!(table.cells[3], ["Set A", "Three", "4", "8"]);
 }
 
 #[test]

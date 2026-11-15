@@ -100,6 +100,8 @@ pub(crate) fn extract_epub(
     toc_titles(&doc.toc, 1, &mut titles);
     let mut assets = Assets::new(output_md, export_images, read_glyphs);
     let mut notes = Notes::default();
+    let mut links = html::Links::default();
+    let mut paths = Vec::with_capacity(spine.len());
     let (book_title, front) = front_matter(&doc);
     let mut book = MarkupDocument::default();
     let mut first_heading: Option<String> = None;
@@ -137,6 +139,7 @@ pub(crate) fn extract_epub(
                 path,
                 web_page: false,
                 notes: &mut notes,
+                links: &mut links,
                 images: &mut images,
             },
         );
@@ -152,6 +155,7 @@ pub(crate) fn extract_epub(
                 _ => None,
             });
         }
+        paths.push(path.to_owned());
         book.chapters.push(blocks);
     }
 
@@ -163,8 +167,10 @@ pub(crate) fn extract_epub(
         .zip(first_heading.as_deref())
         .is_some_and(|(title, heading)| same_title(title, heading));
     if !titled_by_the_book && !front.is_empty() {
+        paths.insert(0, String::new());
         book.chapters.insert(0, front);
     }
+    links.resolve(&paths, &mut book.chapters);
     Ok(book)
 }
 
@@ -342,6 +348,36 @@ mod tests {
             zip.write_all(&encode(&page)).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn forward_links_follow_real_spine_headings_and_disambiguate_titles() {
+        let dir = std::env::temp_dir().join(format!("tp_links_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("links.epub");
+        write_epub(
+            &book,
+            &[
+                (
+                    "Intro",
+                    r##"<ul><li><a href="c1.md">Next</a></li><li><a href="c1.xhtml#detail">more</a></li><li><a href="missing.xhtml">gone</a></li></ul>"##,
+                ),
+                ("Intro", r#"<h2 id="detail">Read This</h2>"#),
+            ],
+        );
+        let md = convert_epub_to_markdown(
+            book.to_str().unwrap(),
+            dir.join("links.md").to_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        assert!(
+            md.contains("- [Next](#intro-1)\n- [more](#read-this)\n- gone"),
+            "{md}"
+        );
+        assert!(!md.contains('\0'));
+        fs::remove_file(book).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

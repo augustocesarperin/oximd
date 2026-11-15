@@ -134,7 +134,8 @@ pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles(
     let code_font_known = document_sets_code_in_monospace(&pages);
     pages
         .into_par_iter()
-        .map(|page| {
+        .map(|mut page| {
+            crate::pipeline::listings::group_typeset_algorithms(&mut page);
             let mut split_page = Vec::with_capacity(page.len());
             for block in page {
                 split_page.extend(split_mixed_code_prose_block(block, code_font_known));
@@ -565,7 +566,7 @@ fn build_pre_repair_split_block(
             .or_else(|| Some("paragraph".to_string())),
     };
 
-    Some(StructuredBlockRecord {
+    let mut part = StructuredBlockRecord {
         index: original.index,
         text,
         raw_lines,
@@ -576,5 +577,7 @@ fn build_pre_repair_split_block(
         table_type: None,
         table_score: original.table_score,
         semantic_role,
-    })
+    };
+    part.bbox = crate::pipeline::listings::ink_box(&part);
+    Some(part)
 }

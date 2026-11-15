@@ -113,7 +113,9 @@ fn table_risk_profile(page: &[StructuredBlockRecord]) -> (bool, bool) {
             let numeric_review_needed =
                 inferred_from_alignment && position_table_needs_numeric_review(grid.as_slice());
 
-            if inconsistent_shape || blank_body_cells || numeric_review_needed {
+            let weak_grid = matches!(block.table_type.as_deref(), Some("ruled" | "rule_bounded"))
+                && block.table_score < 1.0;
+            if inconsistent_shape || blank_body_cells || numeric_review_needed || weak_grid {
                 high_risk_table = true;
             }
         } else if block.table_score >= 0.60 || ambiguous_line {
@@ -809,14 +811,18 @@ fn page_warnings(
         warnings.push(audit_warning(
             "table_signal",
             AuditSeverity::Info,
-            "This page shows strong tabular structure. Validate the rendered Markdown against structured output.",
+            "This page contains tabular structure. Markdown and JSON share the same extracted cells.",
             number,
         ));
         advise("Inspect the structured JSON/table output for this page.");
         if high_risk_table {
-            advise(
-                "Table extraction remains low-confidence on this page; compare Markdown cell-by-cell against the structured JSON.",
-            );
+            warnings.push(audit_warning(
+                "table_structure_review",
+                AuditSeverity::Warning,
+                "Check table boundaries, blanks and merged values against the source page.",
+                number,
+            ));
+            advise("Compare table headers and values with the original page, not just the JSON.");
         }
     }
     if page.suspicious_math {
@@ -906,7 +912,7 @@ fn document_warnings(
         flag(
             "document_tables",
             AuditSeverity::Info,
-            "The document contains strong table signals; verify table pages against structured output.",
+            "The document contains strong table signals; verify extracted tables against the original pages.",
             None,
         );
     }

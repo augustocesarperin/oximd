@@ -180,6 +180,7 @@ pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec
             text: "\u{2022}".to_string(),
             callout: false,
             x: x0,
+            leading_space: 0.0,
             end_x: x1,
             bold: false,
             italic: false,

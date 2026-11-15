@@ -320,6 +320,26 @@ fn listings_keep_their_text_and_declared_language() {
 }
 
 #[test]
+fn a_font_on_code_does_not_turn_an_unrelated_container_into_code() {
+    assert_eq!(
+        markdown(
+            r#"<style>article code.sample {font-family: monospace}</style><div class="sample"><p>Ordinary prose.</p></div>"#
+        ),
+        "Ordinary prose."
+    );
+}
+
+#[test]
+fn code_paragraphs_preserve_breaks_and_indentation() {
+    let source = r#"<p class="pre">&nbsp;List&lt;T&gt; items() {<br>&nbsp;&nbsp;&nbsp;return result;<br>&nbsp;}</p><p>Text.</p><style>p.src{white-space:pre-wrap;font-family:monospace}</style><p class="src">first
+    second</p>"#;
+    assert_eq!(
+        markdown(source),
+        "```\n List<T> items() {\n   return result;\n }\n```\n\nText.\n\n```\nfirst\n    second\n```"
+    );
+}
+
+#[test]
 fn monospace_classes_mark_listings_and_inline_code() {
     let md = markdown(
         r#"<style>.programs, .pre { font-family: "Courier New", monospace } .literal { font-family: UbuntuMono }</style>
@@ -430,6 +450,28 @@ fn a_docbook_entry_bracketed_by_navigation_is_content_not_the_site_shell() {
     assert!(markdown(&two).contains("Both references"));
     let article = markdown(r#"<p>First</p><div class="refentry"><p>Second</p></div>"#);
     assert_eq!(article, "First\n\nSecond");
+}
+
+#[test]
+fn canonical_url_resolves_card_and_prose_links_without_fetching() {
+    let md = markdown(
+        r#"<link rel="canonical" href="https://example.org/docs/setup/"><main><a href="/tools/"><div><h3>Tools</h3></div><p>Choose an option.</p></a><p>Read <a href="../guide/">more</a>. <a href="file:other">Local</a></p></main>"#,
+    );
+    assert_eq!(
+        md,
+        "### [Tools](https://example.org/tools/)\n\nChoose an option.\n\nRead [more](https://example.org/docs/guide/). Local"
+    );
+}
+
+#[test]
+fn fragments_resolve_to_headings_without_rewriting_code_or_missing_targets() {
+    let md = markdown(
+        r##"<p>See <a href="#s">next</a> or <a href="#gone">unknown</a>.</p><h2 id="s">How it works</h2><pre>&lt;a href="#s"&gt;</pre>"##,
+    );
+    assert_eq!(
+        md,
+        "See [next](#how-it-works) or unknown.\n\n## How it works\n\n```\n<a href=\"#s\">\n```"
+    );
 }
 
 #[test]
@@ -566,6 +608,7 @@ fn exporting_again_keeps_files_the_program_did_not_write() {
     fs::create_dir_all(dir.join("page_assets")).unwrap();
     fs::write(dir.join("page_assets").join("notes.txt"), b"mine").unwrap();
     fs::write(dir.join("page_assets").join("007_old.png"), b"old").unwrap();
+    fs::write(dir.join("page_assets").join("001_notes.txt"), b"mine").unwrap();
     fs::write(dir.join("fig.png"), b"png").unwrap();
     let input = dir.join("page.html");
     fs::write(&input, r#"<p>See <img src="fig.png" alt="Fig"></p>"#).unwrap();
@@ -573,10 +616,26 @@ fn exporting_again_keeps_files_the_program_did_not_write() {
     convert_html_to_markdown(input.to_str().unwrap(), output.to_str().unwrap(), true).unwrap();
     let assets = dir.join("page_assets");
     let kept = assets.join("notes.txt").exists();
-    let stale = assets.join("007_old.png").exists();
+    assert_eq!(fs::read(assets.join("007_old.png")).unwrap(), b"old");
+    assert_eq!(fs::read(assets.join("001_notes.txt")).unwrap(), b"mine");
     let fresh = assets.join("001_fig.png").exists();
     let _ = fs::remove_dir_all(&dir);
-    assert!(kept && !stale && fresh);
+    assert!(kept && fresh);
+}
+
+#[test]
+fn exported_image_links_encode_the_real_output_folder() {
+    let dir = std::env::temp_dir().join(format!("tp_html_names_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("fig.png"), b"pixels").unwrap();
+    let input = dir.join("page.html");
+    fs::write(&input, r#"<p>See <img src="fig.png" alt="Fig"></p>"#).unwrap();
+    let output = dir.join("A #1 (25%).md");
+    let md =
+        convert_html_to_markdown(input.to_str().unwrap(), output.to_str().unwrap(), true).unwrap();
+    assert!(dir.join("A #1 (25%)_assets/001_fig.png").exists());
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(md, "See ![Fig](A%20%231%20%2825%25%29_assets/001_fig.png)");
 }
 
 #[test]

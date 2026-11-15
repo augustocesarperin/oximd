@@ -297,6 +297,11 @@ fn settle_document_semantics(
     for (page, page_semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         annotate_table_related_semantics(page, page_semantics.as_mut_slice());
         annotate_code_related_semantics(page, page_semantics.as_mut_slice(), code_font_known);
+        for (block, kind) in page.iter().zip(page_semantics.iter_mut()) {
+            if block.semantic_role.as_deref() == Some("listing_source") {
+                *kind = BlockSemantics::of_kind(BlockKind::Caption);
+            }
+        }
     }
     super::block_semantics::confirm_cover_title(pages, all_page_semantics, page_body_sizes);
     outline_applied_count > 0
@@ -486,6 +491,18 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
     };
     if let Some(rebuilt) = rebuild_structured_output_line_text(&output, kind) {
         output.text = rebuilt;
+    }
+    if matches!(
+        kind,
+        BlockKind::Math | BlockKind::Paragraph | BlockKind::List
+    ) && line.text.contains('⁄')
+        && line.math_kind.is_none()
+        && line.has_exact_positioned_text()
+    {
+        if let Some(tex) = oximd_markdown::inline_tex(line).filter(|s| s.contains("\\frac{")) {
+            output.math_kind = Some("inline".into());
+            output.math_tex = Some(tex);
+        }
     }
     output.spans = style_runs(std::mem::take(&mut output.spans).into_iter());
     output
@@ -717,6 +734,11 @@ fn structured_page_outputs(
 
         page_outputs.push(StructuredPageOut {
             page: page_index + 1,
+            images: assembly
+                .images
+                .get(page_index)
+                .map(|images| structured_images(&blocks, images))
+                .unwrap_or_default(),
             body_size,
             text: String::new(),
             blocks,
@@ -747,7 +769,9 @@ pub(super) fn finish_document_audit(
         .count();
     audit.outline_applied = outline_applied;
     let mode = ocr_mode.to_ascii_lowercase();
-    if (mode == "off" || mode == "skip") && page_router_force_unresolved(audit, false) {
+    if matches!(mode.as_str(), "off" | "skip" | "glyphs")
+        && page_router_force_unresolved(audit, false)
+    {
         append_force_page_unresolved_reasons(audit);
     }
     super::normalize_document_audit_confidence(audit);
@@ -796,6 +820,13 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
         _ => vec![block.text.clone(), String::new()],
     };
     let reading_kind = match block.kind {
+        BlockKind::Paragraph
+            if block.text.contains('⁄')
+                && block.text.contains('=')
+                && block.lines.iter().any(|l| l.math_tex.is_some()) =>
+        {
+            BlockKind::Math
+        }
         BlockKind::Paragraph | BlockKind::List | BlockKind::Caption | BlockKind::Footnote => {
             block.kind
         }
@@ -1046,14 +1077,72 @@ fn place_images(blocks: &mut Vec<RenderedBlock>, images: &[ExportedImage]) {
             (at, image)
         })
         .collect();
-    placed.sort_by(|(a, first), (b, second)| {
-        a.cmp(b)
-            .then(first.bbox.1.total_cmp(&second.bbox.1))
-            .then(first.bbox.0.total_cmp(&second.bbox.0))
-    });
+    order_images(&mut placed);
     for (offset, (at, image)) in placed.into_iter().enumerate() {
         blocks.insert(at + offset, RenderedBlock::image(image));
     }
+}
+
+fn order_images(placed: &mut [(usize, &ExportedImage)]) {
+    placed.sort_by(|(a, first), (b, second)| a.cmp(b).then(first.bbox.1.total_cmp(&second.bbox.1)));
+    let mut start = 0;
+    while start < placed.len() {
+        let (slot, first) = placed[start];
+        let mut middle = (first.bbox.1 + first.bbox.3) / 2.;
+        let mut end = start + 1;
+        while let Some(&(at, next)) = placed.get(end) {
+            if at != slot || next.bbox.1 >= middle {
+                break;
+            }
+            middle = middle.min((next.bbox.1 + next.bbox.3) / 2.);
+            end += 1;
+        }
+        placed[start..end].sort_by(|(_, a), (_, b)| a.bbox.0.total_cmp(&b.bbox.0));
+        start = end;
+    }
+}
+
+fn structured_images(
+    blocks: &[StructuredBlockOut],
+    images: &[ExportedImage],
+) -> Vec<oximd_core::StructuredImageOut> {
+    let mut placed: Vec<_> = images
+        .iter()
+        .map(|image| {
+            let (left, _, right, bottom) = image.bbox;
+            let at = blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(index, block)| {
+                    if block.kind != BlockKind::Caption
+                        || !block
+                            .text
+                            .trim_start()
+                            .get(..3)?
+                            .eq_ignore_ascii_case("fig")
+                    {
+                        return None;
+                    }
+                    let &[x0, y0, x1, _] = block.bbox.as_deref()? else {
+                        return None;
+                    };
+                    let gap = y0 - bottom;
+                    (left < x1 && x0 < right && (-1.0..64.).contains(&gap)).then_some((index, gap))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(blocks.len(), |(index, _)| index);
+            (at, image)
+        })
+        .collect();
+    order_images(&mut placed);
+    placed
+        .into_iter()
+        .map(|(at, image)| oximd_core::StructuredImageOut {
+            path: image.path.clone(),
+            bbox: image.bbox,
+            caption_id: blocks.get(at).map(|block| block.id.clone()),
+        })
+        .collect()
 }
 
 struct RenderedBlock {
@@ -1125,7 +1214,10 @@ impl RenderedBlock {
             source: None,
             bbox: Some(image.bbox),
             type_sizes: None,
-            lines: vec![format!("![]({})", image.path), String::new()],
+            lines: vec![
+                format!("![]({})", crate::extraction::asset_destination(&image.path)),
+                String::new(),
+            ],
         }
     }
 
@@ -1162,7 +1254,7 @@ impl RenderedBlock {
     }
 
     fn holds_prose(&self) -> bool {
-        self.kind != BlockKind::Table
+        !matches!(self.kind, BlockKind::Table | BlockKind::Math)
             && !self.figure_text
             && !self
                 .lines
@@ -1324,6 +1416,28 @@ fn join_with_sources(
                     .is_none_or(|&(other, _)| other != page)
             });
         let block = &pages[page][index];
+        if block.kind == BlockKind::Table
+            && slot > 0
+            && positions[slot - 1].0 + 1 == page
+            && waiting.last().is_some_and(|&(from, at)| {
+                from + 1 == page
+                    && pages[from][at]
+                        .lines
+                        .iter()
+                        .rev()
+                        .find(|l| !l.is_empty())
+                        .is_some_and(|l| l.ends_with('-'))
+            })
+            && positions.get(slot + 1).is_some_and(|&(p, i)| {
+                p == page
+                    && pages[p][i].kind == BlockKind::Caption
+                    && pages[p][i].lines.first().is_some_and(|s| {
+                        oximd_core::has_table_caption_label(s.trim_start_matches('*'))
+                    })
+            })
+        {
+            continue;
+        }
         let label_beside_text = block.is_single_short_line()
             && waiting.last().is_some_and(|&(from, at)| {
                 let earlier = &pages[from][at];
@@ -1449,6 +1563,32 @@ mod tests {
             bbox,
             path: path.to_owned(),
         }
+    }
+
+    #[test]
+    fn exported_image_links_encode_file_names_not_url_syntax() {
+        let mut page = Vec::new();
+        let path = "Livro #2 (50%)_assets/img_001_01.png";
+        place_images(&mut page, &[image(path, (10., 10., 20., 20.))]);
+        assert_eq!(
+            markdown(&[page]),
+            ["![](Livro%20%232%20%2850%25%29_assets/img_001_01.png)"]
+        );
+    }
+
+    #[test]
+    fn image_rows_read_left_to_right_despite_vertical_jitter() {
+        let mut page = Vec::new();
+        place_images(
+            &mut page,
+            &[
+                image("D", (80., 79., 130., 130.)),
+                image("B", (80., 19.996, 130., 71.)),
+                image("C", (20., 80., 70., 130.)),
+                image("A", (20., 20., 70., 70.)),
+            ],
+        );
+        assert_eq!(markdown(&[page]), ["![](A)", "![](B)", "![](C)", "![](D)"]);
     }
 
     #[test]
@@ -1593,6 +1733,7 @@ mod tests {
 
     fn out_page(page: usize, blocks: Vec<StructuredBlockOut>) -> StructuredPageOut {
         StructuredPageOut {
+            images: Vec::new(),
             page,
             body_size: 10.0,
             text: String::new(),
@@ -1634,6 +1775,30 @@ mod tests {
         assert_eq!(sources[0].block_id, pages[1].blocks[1].id);
         assert_eq!(pages[1].blocks[2].text, "Eviction");
         assert_eq!(pages[1].blocks[0].text, "Chapter 2 Caching 41");
+    }
+
+    #[test]
+    fn a_captioned_float_at_the_page_turn_can_interrupt_a_word() {
+        let mut pages = vec![
+            vec![block(
+                BlockKind::Paragraph,
+                &["Readers interact and writers also in-", ""],
+            )],
+            vec![
+                block(BlockKind::Table, &["| A | B |", ""]),
+                block(BlockKind::Caption, &["Table 2: Events", ""]),
+                block(BlockKind::Paragraph, &["teract with the host.", ""]),
+            ],
+        ];
+        join_paragraph_continuations(&mut pages, false);
+        assert_eq!(
+            markdown(&pages),
+            [
+                "Readers interact and writers also interact with the host.",
+                "| A | B |",
+                "Table 2: Events"
+            ]
+        );
     }
 
     #[test]

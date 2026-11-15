@@ -305,6 +305,29 @@ fn a_math_hat_stays_with_the_variable_and_not_its_comma() {
 }
 
 #[test]
+fn only_a_baseline_stroke_filling_the_gap_is_an_underscore() {
+    for (stroke, expected) in [
+        ("92.5 700.3 m 96 700.3 l S", "read_next"),
+        ("92.5 703 m 96 703 l S", "read next"),
+        ("72 699 m 116 699 l S", "read next"),
+        ("", "read next"),
+    ] {
+        let stream = format!(
+            "BT /F1 10 Tf 72 700 Td (read) Tj ET {stroke} BT /F1 10 Tf 96 700 Td (next) Tj ET"
+        );
+        assert_eq!(text_of(extract_stream(stream.as_bytes())), expected);
+    }
+}
+
+#[test]
+fn a_zero_and_slash_occupying_one_cell_compose_an_empty_set() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 72 700 Td [(S = ) (/) 417 (0) ( and 10/0 or 0/2)] TJ ET",
+    ));
+    assert_eq!(text, "S = ∅ and 10/0 or 0/2");
+}
+
+#[test]
 fn a_slash_or_a_bar_drawn_over_a_sign_reads_as_one_sign_with_it() {
     let mut widths = vec![Object::Integer(500); 30];
     widths[54 - 33] = Object::Integer(0);
@@ -2944,6 +2967,27 @@ fn labelled_axes_form() -> Stream {
 }
 
 #[test]
+fn vector_form_uses_page_and_form_transformations() {
+    let (doc, _) = single_page_document(
+        |doc| {
+            let mut form = labelled_axes_form();
+            form.dict.set(
+                "Matrix",
+                vec![1.into(), 0.into(), 0.into(), 1.into(), 10.into(), 0.into()],
+            );
+            dictionary! {"XObject"=>dictionary!{"Plot"=>doc.add_object(form)}}
+        },
+        b"q 2 0 0 2 50 300 cm /Plot Do Q",
+    );
+    let doc = with_saved(doc, |path| {
+        crate::extract::extract_document(path, None, 1).unwrap()
+    });
+    let signal = &doc.pages[0].signals;
+    assert_eq!(signal.vector_forms, [(70., 132., 530., 492.)]);
+    assert!(signal.images.is_empty());
+}
+
+#[test]
 fn plot_labels_are_not_recreated_outside_the_crop() {
     let pages = extract_page_with_resources(
         |doc| dictionary! { "XObject" => dictionary! { "Plot" => doc.add_object(labelled_axes_form()) } },
@@ -3705,6 +3749,38 @@ fn small_sequential_numbers_beside_prose_do_not_imply_code() {
             .all(|block| block.semantic_role.as_deref() != Some("code"))
     );
     assert!(text_of(page).contains("2 The second term."));
+}
+
+#[test]
+fn numbered_code_keeps_its_columns_when_a_space_moves_the_pen() {
+    let page = extract_stream(
+        b"BT /F3 10 Tf 40 700 Td (1) Tj 6 Tw ( run() {) Tj \
+        0 -12 Td (2) Tj 18 Tw ( start;) Tj \
+        0 -12 Td /F1 10 Tf (3) Tj 23 Tw ( work;) Tj \
+        0 -12 Td /F3 10 Tf (4) Tj 18 Tw ( end;) Tj \
+        0 -12 Td /F1 10 Tf (5) Tj 7 Tw ( }) Tj \
+        0 -18 Td 0 Tw (This is the explanation.) Tj ET",
+    );
+    let listing = &page[0][0];
+    assert_eq!(listing.semantic_role.as_deref(), Some("code"));
+    assert_eq!(
+        listing.raw_lines,
+        ["1 run() {", "2   start;", "3   work;", "4   end;", "5 }"]
+    );
+    assert_eq!(page[0][1].text, "This is the explanation.");
+}
+
+#[test]
+fn aligned_numbers_and_wide_spaces_do_not_make_prose_code() {
+    let page = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td 12 Tw (1) Tj ( North) Tj \
+        0 -12 Td (2) Tj ( East) Tj 0 -12 Td (3) Tj ( West) Tj ET",
+    );
+    assert!(
+        page[0]
+            .iter()
+            .all(|b| b.semantic_role.as_deref() != Some("code"))
+    );
 }
 
 #[test]

@@ -1,5 +1,4 @@
 # Regional Forecast Table
-
 | Region | Units | Delta | Rate | Comment |
 | :--- | ---: | ---: | ---: | :--- |
 | North | 1200.5 | +18.2 | 0.412 | stable |

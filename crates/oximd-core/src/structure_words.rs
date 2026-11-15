@@ -96,7 +96,8 @@ const BACK_MATTER_TITLES: [&str; 10] = [
 
 const ENGLISH_CAPTIONS: [&str; 4] = ["figure", "table", "listing", "diagram"];
 
-const NUMBERED_CAPTIONS: [&str; 8] = [
+const NUMBERED_CAPTIONS: [&str; 9] = [
+    "fig",
     "figura",
     "tabela",
     "tabla",

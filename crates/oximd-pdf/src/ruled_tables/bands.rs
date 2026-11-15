@@ -122,8 +122,8 @@ pub(super) fn grouped_rows(
             if let Some(cells) = nested_groups(&bands, &header, ends, rules, size) {
                 return Some(NativeTable {
                     bbox: Some(bbox),
+                    score: grid_support(&cells),
                     cells,
-                    score: 1.,
                     table_type: "rule_bounded",
                 });
             }
@@ -183,8 +183,8 @@ pub(super) fn grouped_rows(
     }
     (spanning && !lists_page_numbers(&cells)).then_some(NativeTable {
         bbox: Some(bbox),
+        score: grid_support(&cells),
         cells,
-        score: 1.0,
         table_type: "rule_bounded",
     })
 }
@@ -364,8 +364,8 @@ fn aligned_bands<'p>(
         && !lists_page_numbers(&cells))
     .then_some(NativeTable {
         bbox: Some(bbox),
+        score: grid_support(&cells),
         cells,
-        score: 1.0,
         table_type: "rule_bounded",
     })
 }

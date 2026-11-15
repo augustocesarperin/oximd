@@ -1,63 +1,56 @@
 use super::*;
 
 pub(super) fn compact_markdown_for_ai(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut out = String::with_capacity(text.len());
     let mut fences = CodeFences::default();
+    let mut lines = text.lines().peekable();
+    let mut previous = None;
+    let mut blank = false;
 
-    for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        match fences.classify(line) {
-            FenceLine::Opening | FenceLine::Closing => {
-                out.push(trimmed.to_string());
+    while let Some(line) = lines.next() {
+        let kind = fences.classify(line);
+        let line = match kind {
+            FenceLine::Code => line,
+            FenceLine::Opening | FenceLine::Closing => line.trim(),
+            FenceLine::Text if line.trim().is_empty() => {
+                blank = true;
                 continue;
             }
-            FenceLine::Code => {
-                out.push(line.to_string());
-                continue;
+            FenceLine::Text => line.trim_end(),
+        };
+        if let Some(prev) = previous {
+            out.push('\n');
+            if blank && !should_drop_compact_ai_blank(prev, (line, kind), lines.peek().copied()) {
+                out.push('\n');
             }
-            FenceLine::Text => {}
         }
-        if trimmed.is_empty() {
-            let previous = out
-                .iter()
-                .rev()
-                .find(|candidate| !candidate.trim().is_empty())
-                .map(|candidate| candidate.trim());
-            let mut following = lines
-                .iter()
-                .skip(index + 1)
-                .map(|candidate| candidate.trim())
-                .filter(|candidate| !candidate.is_empty());
-            let next = following.next();
-            let starts_a_table = following.next().is_some_and(is_markdown_table_separator);
-            if !starts_a_table && should_drop_compact_ai_blank(previous, next) {
-                continue;
-            }
-            if !out
-                .last()
-                .is_some_and(|candidate| candidate.trim().is_empty())
-            {
-                out.push(String::new());
-            }
-            continue;
-        }
-        out.push(line.trim_end().to_string());
+        out.push_str(line);
+        previous = Some((line, kind));
+        blank = false;
     }
-
-    out.join("\n")
+    out
 }
 
-fn should_drop_compact_ai_blank(previous: Option<&str>, next: Option<&str>) -> bool {
-    let (Some(previous), Some(next)) = (previous, next) else {
+fn should_drop_compact_ai_blank(
+    (previous, before): (&str, FenceLine),
+    (next, after): (&str, FenceLine),
+    following: Option<&str>,
+) -> bool {
+    if is_markdown_heading_line(next) {
+        return false;
+    }
+    if before == FenceLine::Closing
+        || after == FenceLine::Opening
+        || is_markdown_heading_line(previous)
+    {
         return true;
-    };
+    }
+    if following.is_some_and(|line| is_markdown_table_separator(line.trim())) {
+        return false;
+    }
     (is_markdown_list_item(previous) && is_markdown_list_item(next))
         || (previous.ends_with(':') && is_markdown_list_item(next))
         || (is_markdown_table_line(previous) && is_markdown_table_line(next))
-        || (is_markdown_heading_line(previous)
-            && !next.starts_with("```")
-            && !is_markdown_heading_line(next))
 }
 
 fn is_markdown_table_separator(line: &str) -> bool {

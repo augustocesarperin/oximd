@@ -11,7 +11,7 @@ pub(super) fn push_listing(
     let code = body.first()?;
     let size = code.size;
     if first.size > size * SCRIPT_MAX_SIZE_RATIO {
-        return None;
+        return push_spaced_listing(builder, rows, staggered, first_number, size);
     }
     let edge = span_end(first);
     let mut numbered = 0;
@@ -97,6 +97,78 @@ pub(super) fn push_listing(
                 element: builder.line_element(spans),
             });
         }
+    }
+    builder.flush();
+    builder.push_block(lines);
+    builder.blocks.last_mut()?.semantic_role = Some("code".into());
+    Some(count)
+}
+
+fn push_spaced_listing(
+    builder: &mut BlockBuilder,
+    rows: &[Row],
+    staggered: &[Option<f64>],
+    start: u32,
+    size: f64,
+) -> Option<usize> {
+    let first = &rows[0].1;
+    if !first[1].monospace || first[1].leading_space < size || size <= 0. {
+        return None;
+    }
+    let edge = span_end(first[0]);
+    let mut positions = Vec::new();
+    let mut mono = 0;
+    let mut previous = rows[0].0;
+    for ((y, spans), side) in rows.iter().zip(staggered) {
+        let [label, body, ..] = spans.as_slice() else {
+            break;
+        };
+        if side.is_some()
+            || number(label).and_then(|n| n.checked_sub(start)) != Some(positions.len() as u32)
+            || (span_end(label) - edge).abs() > size * COLUMN_MARGIN_TOLERANCE_EM
+            || (!positions.is_empty() && !(0.8..=2.0).contains(&((previous - y) / size)))
+            || body.leading_space < size
+            || (body.size - size).abs() > size * 0.1
+        {
+            break;
+        }
+        positions.push(body.x + body.leading_space);
+        mono += usize::from(body.monospace);
+        previous = *y;
+    }
+    let count = positions.len();
+    if count < 3 || mono * 2 <= count {
+        return None;
+    }
+    let tolerance = size * 0.5;
+    let mut columns = positions.clone();
+    columns.sort_unstable_by(f64::total_cmp);
+    columns.dedup_by(|a, b| (*a - *b).abs() <= tolerance);
+    if columns.len() > 21 {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(count);
+    for ((_, spans), x) in rows.iter().zip(positions) {
+        let (mut record, bbox) = builder.line_record(spans, size)?;
+        let depth = columns.partition_point(|&column| column + tolerance < x);
+        if depth > 0 {
+            let label = record.spans.first_mut()?;
+            if !record.text.starts_with(&label.text)
+                || !label.text.trim().bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let spaces = "  ".repeat(depth);
+            record.text.insert_str(label.text.len(), &spaces);
+            label.text.push_str(&spaces);
+        }
+        lines.push(BuiltLine {
+            record,
+            size,
+            bbox,
+            monospace: true,
+            element: builder.line_element(spans),
+        });
     }
     builder.flush();
     builder.push_block(lines);

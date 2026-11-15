@@ -20,6 +20,17 @@ fn prose_retains_numbers_and_horizontal_rules() {
 }
 
 #[test]
+fn compact_spacing_respects_paragraphs_sections_and_literal_fences() {
+    let code = "````md\n# Example\n\n```\n\n\n  text  \n````";
+    let input =
+        format!("## Setup\n\nFirst.\n\nSecond.\n\n{code}\n\nDone.\n\n## Next\n\n{code}\n\n## End");
+    let expected =
+        format!("## Setup\nFirst.\n\nSecond.\n{code}\nDone.\n\n## Next\n{code}\n\n## End");
+    assert_eq!(compact_markdown_for_ai(&input), expected);
+    assert_eq!(compact_markdown_for_ai(&expected), expected);
+}
+
+#[test]
 fn ai_structure_compaction_keeps_code_whitespace() {
     let code = "```rust\nlet text = r#\"trailing spaces  \n\n\n    indented\"#;\n```";
     let input = format!("# Heading\n\n- First item\n\n- Second item\n\n{code}");
@@ -3643,6 +3654,23 @@ fn sentence_fragments_guessed_as_code_are_unfenced() {
     }
     let rendered = render_code_block(&["braces and {", "(}). Rust"], false);
     assert!(!rendered.contains("```"), "{rendered}");
+}
+
+#[test]
+fn indented_steps_are_not_a_prose_tail() {
+    let lines = [
+        "walk(tree) {",
+        "  let node = root;",
+        "  while there are still nodes left to visit",
+        "    for each branch of the current node",
+        "      visit(branch);",
+        "}",
+    ];
+    let rendered = render_code_block(&lines, false);
+    assert!(
+        rendered.contains(&format!("{}\n```", lines.join("\n"))),
+        "{rendered}"
+    );
 }
 
 #[test]

@@ -1,12 +1,14 @@
 use std::io::{self, BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
 
-use oximd_convert::{Error, convert_path, inspect_path, read_path};
+use oximd_convert::{Error, conversion_request, convert_request, inspect_path, read_path};
 use oximd_core::{DocumentInfo, Options, build_options};
 use serde_json::{Value, json};
+
+mod window;
+use window::WindowedText;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -14,9 +16,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_READ_CHARS: usize = 60_000;
 const MAX_READ_CHARS: usize = 400_000;
-const PARAGRAPH_CUT_SHARE: usize = 2;
-
-static LAST_READ: Mutex<Option<(String, String)>> = Mutex::new(None);
+static LAST_READ: Mutex<Option<(ReadKey, Arc<WindowedText>)>> = Mutex::new(None);
 const DEFAULT_SAMPLE_PAGES: usize = 5;
 const INFO_SAMPLE_PAGES: usize = 3;
 
@@ -145,9 +145,9 @@ fn list_tools() -> Value {
     let password = json!({ "type": "string", "description": "Password for encrypted PDFs" });
     let ocr_mode = json!({
         "type": "string",
-        "enum": ["off", "auto", "force"],
+        "enum": ["off", "glyphs", "auto", "force"],
         "default": "off",
-        "description": "auto reads pages without text and large pictures with Tesseract; force reads every page",
+        "description": "glyphs checks suspect glyphs with the built-in reader; auto also reads pages without text and large pictures; force reads every page",
     });
     let ocr_backend = json!({ "type": "string", "enum": ["auto", "tesseract"], "default": "auto" });
     let ocr_lang =
@@ -197,7 +197,7 @@ fn list_tools() -> Value {
             },
             {
                 "name": "convert_pdf",
-                "description": "Convert a PDF, EPUB or HTML document to a local Markdown file; with ai_rag a PDF also gets structured JSON, retrieval chunks and an audit beside it.",
+                "description": "Convert a PDF, EPUB or HTML document to Markdown. ai_rag also writes structured JSON, retrieval chunks and an audit.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -205,6 +205,7 @@ fn list_tools() -> Value {
                         "output": { "type": "string", "description": "Output .md path; defaults to the input path with .md" },
                         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing output file" },
                         "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json" },
+                        "content_mode": { "type": "string", "enum": ["preserve", "smart", "llm"], "description": "ai_rag defaults to llm, which omits detected PDF contents and index pages. Use smart to retain them." },
                         "password": password,
                         "mode": mode,
                         "ocr_mode": ocr_mode,
@@ -263,54 +264,51 @@ fn read_tool(args: &Value) -> Result<Value, ToolFailure> {
         .unwrap_or(DEFAULT_READ_CHARS)
         .clamp(1, MAX_READ_CHARS);
     let markdown = remembered_read(path, password(args), options)?;
-    Ok(text_result(window(&markdown, offset, max_chars)))
+    Ok(text_result(markdown.window(offset, max_chars)))
 }
 
-fn remembered_read(path: &str, password: Option<&str>, options: Options) -> Result<String, Error> {
-    if password.is_some_and(|password| !password.is_empty()) {
-        return read_path(path, password, options);
-    }
-    let modified = std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
+#[derive(PartialEq)]
+struct ReadKey {
+    path: String,
+    modified: std::time::SystemTime,
+    bytes: u64,
+    options: Options,
+}
+
+fn remembered_read(
+    path: &str,
+    password: Option<&str>,
+    options: Options,
+) -> Result<Arc<WindowedText>, Error> {
+    let info = std::fs::metadata(path)?;
+    let read =
+        || read_path(path, password, options.clone()).map(|text| Arc::new(WindowedText::new(text)));
+    let Some(modified) = info
+        .modified()
         .ok()
-        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    let key = format!(
-        "{path}\0{modified}\0{}",
-        serde_json::to_string(&options).unwrap_or_default()
-    );
+        .filter(|_| password.is_none_or(str::is_empty))
+    else {
+        return read();
+    };
+    let key = ReadKey {
+        path: path.to_owned(),
+        modified,
+        bytes: info.len(),
+        options: options.clone(),
+    };
     let remembered = LAST_READ.lock().ok().and_then(|last| {
         last.as_ref()
             .filter(|(seen, _)| *seen == key)
-            .map(|(_, text)| text.clone())
+            .map(|(_, text)| Arc::clone(text))
     });
     if let Some(markdown) = remembered {
         return Ok(markdown);
     }
-    let markdown = read_path(path, None, options)?;
+    let markdown = read()?;
     if let Ok(mut last) = LAST_READ.lock() {
-        *last = Some((key, markdown.clone()));
+        *last = Some((key, Arc::clone(&markdown)));
     }
     Ok(markdown)
-}
-
-fn window(markdown: &str, offset: usize, max_chars: usize) -> String {
-    let total = markdown.chars().count();
-    let start = offset.min(total);
-    let rest: String = markdown.chars().skip(start).collect();
-    if total - start <= max_chars {
-        return rest;
-    }
-    let mut slice: String = rest.chars().take(max_chars).collect();
-    if let Some(cut) = slice.rfind("\n\n") {
-        if slice[..cut].chars().count() * PARAGRAPH_CUT_SHARE >= max_chars {
-            slice.truncate(cut);
-        }
-    }
-    let end = start + slice.chars().count();
-    format!(
-        "{slice}\n\n[oximd: characters {start} to {end} of {total}; call read_pdf with offset={end} for the rest]"
-    )
 }
 
 fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
@@ -334,21 +332,28 @@ fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
         .get("overwrite")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if Path::new(&output).exists() && !overwrite {
-        return Err(RpcError::new(
-            RpcError::INVALID_PARAMS,
-            format!("{output} exists; pass overwrite: true to replace it"),
-        )
-        .into());
+    let request = conversion_request(path, &output, password(args), export_options(args)?);
+    if !overwrite {
+        let paths = &request.paths;
+        for dest in [
+            Some(&paths.output_md),
+            paths.output_json.as_ref(),
+            paths.output_chunks.as_ref(),
+            paths.output_audit.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if Path::new(dest).try_exists().map_err(Error::from)? {
+                return Err(RpcError::new(
+                    RpcError::INVALID_PARAMS,
+                    format!("{dest} exists; pass overwrite: true to replace it"),
+                )
+                .into());
+            }
+        }
     }
-    let mut options = conversion_options(args)?;
-    if args.get("ai_rag").and_then(Value::as_bool).unwrap_or(false) {
-        options.export_json = true;
-        options.export_chunks = true;
-        options.export_audit = true;
-        options.ai_rag = true;
-    }
-    let markdown = convert_path(path, &output, password(args), options)?;
+    let markdown = convert_request(&request)?;
     let words = markdown.split_whitespace().count();
     Ok(text_result(format!(
         "Converted {path} to {output}\nWords: {words}"
@@ -386,6 +391,27 @@ fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
     } else {
         Err(Error::NotFound(path.into()).into())
     }
+}
+
+fn export_options(args: &Value) -> Result<Options, RpcError> {
+    let mut options = conversion_options(args)?;
+    if args.get("ai_rag").and_then(Value::as_bool).unwrap_or(false) {
+        options.export_json = true;
+        options.export_chunks = true;
+        options.export_audit = true;
+        options.ai_rag = true;
+        options.content_mode = "llm".into();
+    }
+    if let Some(value) = args.get("content_mode") {
+        let Some(mode @ ("preserve" | "smart" | "llm")) = value.as_str() else {
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                "content_mode must be preserve, smart or llm",
+            ));
+        };
+        options.content_mode = mode.into();
+    }
+    Ok(options)
 }
 
 fn conversion_options(args: &Value) -> Result<Options, RpcError> {
@@ -538,17 +564,52 @@ mod tests {
             "b".repeat(40),
             "c".repeat(40)
         );
-        let first = window(&markdown, 0, 70);
+        let markdown = WindowedText::new(markdown);
+        let first = markdown.window(0, 70);
         assert!(first.starts_with(&"a".repeat(40)));
         assert!(!first.contains('b'));
         assert!(
             first.ends_with("call read_pdf with offset=40 for the rest]"),
             "{first}"
         );
-        let second = window(&markdown, 40, 70);
+        let second = markdown.window(40, 70);
         assert!(second.trim_start().starts_with(&"b".repeat(40)), "{second}");
-        let last = window(&markdown, 84, 70);
+        let last = markdown.window(84, 70);
         assert_eq!(last, "c".repeat(40));
+    }
+
+    #[test]
+    fn retrieval_uses_the_cli_content_policy_unless_overridden() {
+        let mode = |args| export_options(&args).unwrap().content_mode;
+        assert_eq!(mode(json!({})), "smart");
+        assert_eq!(mode(json!({"mode":"standard"})), "preserve");
+        assert_eq!(mode(json!({"ai_rag":true})), "llm");
+        assert_eq!(
+            mode(json!({"ai_rag":true, "content_mode":"smart"})),
+            "smart"
+        );
+        assert!(export_options(&json!({"content_mode":"typo"})).is_err());
+    }
+
+    #[test]
+    fn rag_refuses_existing_sidecars_before_writing_any_output() {
+        for suffix in ["structured.json", "chunks.json", "audit.json"] {
+            let output = temp_output("oximd_mcp_rag");
+            let existing = output.with_extension(suffix);
+            fs::write(&existing, "mine").unwrap();
+            let mut args = json!({
+                "path": fixture_path("dummy.pdf"),
+                "output": output.to_string_lossy(),
+                "ai_rag": true,
+            });
+            assert!(matches!(convert_tool(&args), Err(ToolFailure::Request(_))));
+            assert_eq!(fs::read_to_string(&existing).unwrap(), "mine");
+            assert_eq!(fs::read_dir(output.parent().unwrap()).unwrap().count(), 1);
+            args["overwrite"] = json!(true);
+            convert_tool(&args).unwrap();
+            assert_ne!(fs::read_to_string(&existing).unwrap(), "mine");
+            fs::remove_dir_all(output.parent().unwrap()).unwrap();
+        }
     }
 
     #[test]

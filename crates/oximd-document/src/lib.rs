@@ -560,22 +560,61 @@ pub fn export_pdf_images(
     };
     let decoration = repeated_images(pages);
     let mut written: HashMap<ObjectId, Option<String>> = HashMap::new();
+    let renderer = std::cell::OnceCell::new();
+    let mut composites = 0;
     let mut exported = Vec::with_capacity(pages.len());
     for (page_index, signals) in pages.iter().enumerate() {
         let mut drawn = HashSet::new();
+        let mut page_images = Vec::new();
+        if !signals.composite_figures.is_empty()
+            && written.len() + composites < MAX_IMAGES_PER_DOCUMENT
+        {
+            let pdf = renderer.get_or_init(|| PageImages::open(input_pdf, pdf_password, 216.).ok());
+            if let Some((sheet, page)) = signals
+                .sheet
+                .zip(pdf.as_ref().and_then(|p| p.image(page_index).ok()))
+            {
+                for &bbox in signals.composite_figures.iter().take(MAX_IMAGES_PER_PAGE) {
+                    if written.len() + composites >= MAX_IMAGES_PER_DOCUMENT {
+                        break;
+                    }
+                    let Some(pixels) = page.crop(sheet, bbox) else {
+                        continue;
+                    };
+                    let name = format!(
+                        "figure_{:03}_{:02}.png",
+                        page_index + 1,
+                        page_images.len() + 1
+                    );
+                    fs::create_dir_all(&assets_dir)?;
+                    pixels
+                        .save(assets_dir.join(&name))
+                        .map_err(|err| Error::Conversion(err.to_string()))?;
+                    page_images.push(ExportedImage {
+                        bbox,
+                        path: format!("{assets_dir_name}/{name}"),
+                    });
+                    composites += 1;
+                }
+            }
+        }
         let content: Vec<_> = signals
             .images
             .iter()
+            .filter(|placed| {
+                !page_images
+                    .iter()
+                    .any(|figure| oximd_core::bbox_contains(figure.bbox, placed.bbox))
+            })
             .filter(|placed| drawn.insert(placed.object) && !decoration.contains(&placed.object))
             .filter(|placed| {
                 ImageObject::read(&doc, placed.object).is_some_and(|image| image.is_content())
             })
             .collect();
-        let mut page_images = Vec::new();
-        if content.len() <= MAX_IMAGES_PER_PAGE {
+        if content.len() + page_images.len() <= MAX_IMAGES_PER_PAGE {
             for placed in content {
                 if !written.contains_key(&placed.object) {
-                    if written.len() >= MAX_IMAGES_PER_DOCUMENT {
+                    if written.len() + composites >= MAX_IMAGES_PER_DOCUMENT {
                         break;
                     }
                     let file_name = write_image(

@@ -467,6 +467,7 @@ fn finalize_chunk(
         chunk_audit(document, chunk.page_start, chunk.page_end);
     AiChunkOut {
         chunk_id: chunk_id(index),
+        image_paths: Vec::new(),
         full_text: String::new(),
         heading_path: chunk.heading_path,
         page_start: chunk.page_start,
@@ -863,6 +864,12 @@ fn stronger_heading_source(current: Option<String>, candidate: Option<String>) -
 }
 
 fn attach_sources(document: &StructuredDocumentOut, chunks: &mut [AiChunkOut]) {
+    let mut images: HashMap<&str, Vec<&str>> = HashMap::new();
+    for image in document.pages.iter().flat_map(|page| &page.images) {
+        if let Some(caption) = image.caption_id.as_deref() {
+            images.entry(caption).or_default().push(&image.path);
+        }
+    }
     let blocks: HashMap<_, _> = document
         .pages
         .iter()
@@ -874,6 +881,13 @@ fn attach_sources(document: &StructuredDocumentOut, chunks: &mut [AiChunkOut]) {
         let mut table = chunk.kind == ChunkKind::Table;
         let mut math = false;
         for id in &chunk.block_ids {
+            if let Some(paths) = images.get(id.as_str()) {
+                for &path in paths {
+                    if !chunk.image_paths.iter().any(|p| p == path) {
+                        chunk.image_paths.push(path.to_owned());
+                    }
+                }
+            }
             let Some(block) = blocks.get(id.as_str()) else {
                 continue;
             };

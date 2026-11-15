@@ -28,6 +28,7 @@ pub(super) fn structured_document_from_blocks(
         .join("\n\n");
     let audit = audit_markup_text(&text, missing);
     let pages = vec![StructuredPageOut {
+        images: Vec::new(),
         page: 1,
         body_size: 0.0,
         text,

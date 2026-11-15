@@ -83,7 +83,7 @@ pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
             )
             .filter(|table| is_labelled(&table.cells) && !is_book_index(&table.cells))
             .map(|table| NativeTable {
-                score: ALIGNED_TABLE_SCORE,
+                score: table.score.min(ALIGNED_TABLE_SCORE),
                 ..table
             }),
         );

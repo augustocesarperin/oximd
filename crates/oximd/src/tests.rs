@@ -25,6 +25,20 @@ fn base_args() -> Args {
 }
 
 #[test]
+fn setup_prefers_the_bundled_server_over_another_installation() {
+    let dir = temp_output_dir("oximd setup");
+    let cli = dir.join("oximd");
+    let server = dir.join(format!("oximd-mcp{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(mcp_entry(Some(&cli))["oximd"]["command"], "oximd-mcp");
+    fs::write(&server, b"test").unwrap();
+    assert_eq!(
+        mcp_entry(Some(&cli))["oximd"]["command"],
+        server.to_str().unwrap()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_conversion_with_a_password_never_uses_the_cache() {
     let options = Options::default();
     let mut args = base_args();
@@ -366,7 +380,10 @@ fn convert_one_writes_ai_rag_chunk_payload() {
     assert!(chunks_text.contains("\"answer_text\""));
     assert!(audit_text.contains("\"confidence\""));
     assert!(dir.join("dummy.structured.json").exists());
-    assert!(!stale_assets.join("img_001_01.png").exists());
+    assert_eq!(
+        fs::read(stale_assets.join("img_001_01.png")).unwrap(),
+        b"old image"
+    );
     assert!(stale_assets.join("notes.txt").exists());
 
     let _ = fs::remove_dir_all(&dir);
@@ -396,6 +413,12 @@ fn args_parse_layout_inspect_mode() {
     let parsed = Args::try_parse_from(["oximd", "--layout-inspect", "dummy.pdf"]).expect("args");
     assert!(parsed.layout_inspect);
     assert_eq!(parsed.input.as_deref(), Some("dummy.pdf"));
+}
+
+#[test]
+fn glyph_only_ocr_is_selectable() {
+    let args = Args::try_parse_from(["oximd", "--ocr", "glyphs", "book.pdf"]).unwrap();
+    assert_eq!(args.ocr, "glyphs");
 }
 
 #[test]

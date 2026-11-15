@@ -21,6 +21,7 @@ pub(super) fn join_stacked_tables(
                 cells.extend(gap_rows);
                 cells.extend(table.cells.iter().cloned());
                 if !lists_page_numbers(&cells) {
+                    upper.score = upper.score.min(table.score).min(grid_support(&cells));
                     upper.cells = cells;
                     upper.bbox = upper.bbox.zip(table.bbox).map(|(a, b)| bbox_union(a, b));
                     continue;

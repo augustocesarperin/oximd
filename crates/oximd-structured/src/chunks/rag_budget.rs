@@ -1,5 +1,8 @@
-use super::*;
+use std::borrow::Cow;
+
 use tiktoken::CoreBpe;
+
+use super::*;
 
 pub(super) const ENCODING: &str = "o200k_base";
 
@@ -16,6 +19,7 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
     let mut result = Vec::with_capacity(chunks.len());
     for chunk in chunks {
         let path = compact_section_path(&chunk.heading_path);
+        let title = path.last().map(|s| link_labels(s));
         let source = if chunk.kind == ChunkKind::Code {
             &chunk.markdown
         } else {
@@ -28,10 +32,17 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
             if let Some(message) = warning {
                 warnings.push(message.to_string());
             }
-            let (context, dense_text, dense_token_estimate) =
-                contextualize(encoding, limit, &path, &answer, count);
+            let (context, dense_text, dense_token_estimate) = contextualize(
+                encoding,
+                limit,
+                title.as_deref(),
+                chunk.kind,
+                &answer,
+                count,
+            );
             result.push(AiRagChunkOut {
                 chunk_id: chunk_id(result.len()),
+                image_paths: chunk.image_paths.clone(),
                 kind: chunk.kind,
                 block_ids: chunk.block_ids.clone(),
                 section_path: path.clone(),
@@ -65,13 +76,54 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
     result
 }
 
+fn link_labels(text: &str) -> Cow<'_, str> {
+    if !text.contains("](") {
+        return Cow::Borrowed(text);
+    }
+    static INLINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\.|`+|\[([^\[\]\n]+)\]\((?:https?://|#)[^()\s]+\)").unwrap()
+    });
+    let mut ticks = 0;
+    let mut out = String::new();
+    let mut copied = 0;
+    for found in INLINE.captures_iter(text) {
+        let span = found.get(0).unwrap();
+        if span.as_str().starts_with('`') {
+            if ticks == 0 {
+                ticks = span.len();
+            } else if ticks == span.len() {
+                ticks = 0;
+            }
+        } else if let Some(label) = found.get(1) {
+            if ticks != 0 || text[..span.start()].ends_with('!') || label.as_str().trim().is_empty()
+            {
+                continue;
+            }
+            out.push_str(&text[copied..span.start()]);
+            out.push_str(label.as_str());
+            copied = span.end();
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
 fn contextualize(
     enc: &CoreBpe,
     limit: usize,
-    path: &[String],
-    answer: &str,
+    title: Option<&str>,
+    kind: ChunkKind,
+    original: &str,
     count: usize,
 ) -> (Option<String>, String, usize) {
+    let answer = if kind == ChunkKind::Code {
+        Cow::Borrowed(original)
+    } else {
+        link_labels(original)
+    };
     let starts_with_title = |title: &str| {
         let text = answer.trim_start();
         text.split_at_checked(title.len())
@@ -80,15 +132,21 @@ fn contextualize(
                     && (rest.is_empty() || rest.starts_with(char::is_whitespace))
             })
     };
-    if let Some(section) = path.last().filter(|title| !starts_with_title(title)) {
+    if let Some(section) = title.filter(|title| !starts_with_title(title)) {
         let context = format!("Section: {section}");
-        let dense = joined(&context, answer);
+        let dense = joined(&context, &answer);
         let tokens = enc.count(&dense);
         if tokens <= limit {
             return (Some(context), dense, tokens);
         }
     }
-    (None, answer.to_owned(), count)
+    if let Cow::Owned(body) = answer {
+        let tokens = enc.count(&body);
+        if tokens <= limit {
+            return (None, body, tokens);
+        }
+    }
+    (None, original.to_owned(), count)
 }
 
 fn split_payload(

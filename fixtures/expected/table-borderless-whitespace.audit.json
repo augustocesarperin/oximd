@@ -70,7 +70,7 @@
       "warnings": [
         {
           "code": "table_signal",
-          "message": "This page shows strong tabular structure. Validate the rendered Markdown against structured output.",
+          "message": "This page contains tabular structure. Markdown and JSON share the same extracted cells.",
           "page": 1,
           "severity": "info"
         }
@@ -103,7 +103,7 @@
   "warnings": [
     {
       "code": "document_tables",
-      "message": "The document contains strong table signals; verify table pages against structured output.",
+      "message": "The document contains strong table signals; verify extracted tables against the original pages.",
       "page": null,
       "severity": "info"
     }

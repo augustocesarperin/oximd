@@ -57,6 +57,7 @@ pub(super) fn is_stray_control(ch: char) -> bool {
 pub(super) struct GlyphLayout {
     pub(super) text: String,
     pub(super) advance: f64,
+    leading_space: f64,
     pub(super) first_ink_end: Option<f64>,
     pub(super) last_ink_start: f64,
     pub(super) ink_end: f64,
@@ -72,7 +73,35 @@ pub(super) struct DrawnGlyph {
 }
 
 impl DrawnGlyph {
+    fn has_underscore_before(&self, previous: &DrawnGlyph, paths: &PathCollector) -> bool {
+        let gap = self.start_x - previous.end_x;
+        if gap < 0.25 * self.size || gap > 0.7 * self.size {
+            return false;
+        }
+        let Some((y, left, right)) = paths.last_horizontal_stroke() else {
+            return false;
+        };
+        let tolerance = 0.08 * self.size;
+        (self.y - previous.y).abs() <= tolerance
+            && (self.size - previous.size).abs() <= tolerance
+            && (left - previous.end_x).abs() <= tolerance
+            && (right - self.start_x).abs() <= tolerance
+            && (self.y - 0.16 * self.size..=self.y + tolerance).contains(&y)
+            && previous.ch.is_alphanumeric()
+            && self.ch.is_alphanumeric()
+    }
+
     pub(super) fn as_drawn_over(&self, sign: &DrawnGlyph) -> Option<String> {
+        if self.ch == '/' && sign.ch == '0' {
+            let center = |g: &DrawnGlyph| (g.start_x + g.end_x) / 2.0;
+            let tolerance = 0.1 * self.size;
+            return ((self.size - sign.size).abs() <= tolerance
+                && (self.y - sign.y).abs() <= tolerance
+                && (center(self) - center(sign)).abs() <= tolerance
+                && self.end_x > self.start_x
+                && sign.end_x > sign.start_x)
+                .then(|| "∅".to_string());
+        }
         let on_the_sign = (self.start_x - sign.start_x).abs() <= self.size * OVERLAY_MAX_SHIFT_EM
             && (self.y - sign.y).abs() <= self.size * ACCENT_MAX_RISE_EM;
         on_the_sign.then(|| overlaid(self.ch, sign.ch)).flatten()
@@ -182,6 +211,7 @@ pub(super) struct Interpreter<'a> {
     pub(super) image_area: f64,
     pub(super) curves: usize,
     pub(super) placed_images: Vec<PlacedImage>,
+    pub(super) vector_forms: Vec<Bbox>,
     pub(super) shows: usize,
     pub(super) invisible_shows: usize,
 }
@@ -238,6 +268,7 @@ impl<'a> Interpreter<'a> {
             image_area: 0.0,
             curves: 0,
             placed_images: Vec::new(),
+            vector_forms: Vec::new(),
             shows: 0,
             invisible_shows: 0,
         }
@@ -621,8 +652,13 @@ impl<'a> Interpreter<'a> {
                 math: style.math,
             })
         };
+        let leading_space = if layout.leading_space > 0. && !has_replacement {
+            at_offset(layout.leading_space).0 - x
+        } else {
+            0.
+        };
         if let Some(first) = drawn(text.chars().next(), x, first_end_x) {
-            if self.join_accent(first, &mut text) {
+            if self.join_drawn_marks(first, &mut text) {
                 x = first_end_x;
             }
         }
@@ -637,6 +673,7 @@ impl<'a> Interpreter<'a> {
                 && self.fonts.draws_annotations(font),
             text,
             x,
+            leading_space,
             y,
             end_x,
             sideways: ((end_y - y).abs() > (end_x - x).abs()).then_some(if end_y > y {
@@ -669,10 +706,15 @@ impl<'a> Interpreter<'a> {
         !self.draws_invisibly() && self.fonts.style(font).monospace
     }
 
-    pub(super) fn join_accent(&mut self, first: DrawnGlyph, text: &mut String) -> bool {
+    fn join_drawn_marks(&mut self, first: DrawnGlyph, text: &mut String) -> bool {
         let (Some(previous), Some(before)) = (self.last_glyph.take(), self.spans.last_mut()) else {
             return false;
         };
+        if first.has_underscore_before(&previous, &self.paths) {
+            before.text.push('_');
+            before.end_x = first.start_x;
+            return false;
+        }
         if let Some(letter) = previous
             .as_drawn_over(&first)
             .or_else(|| previous.as_accent_of(&first))
@@ -708,6 +750,9 @@ impl<'a> Interpreter<'a> {
             let width = self.fonts.advance_units(font, *code) / 1000.0 * self.font_size;
             let spacing = self.glyph_spacing(font, *code);
             if glyph == " " {
+                if layout.text.is_empty() && self.word_spacing > 0. {
+                    layout.leading_space = (width + spacing) * scale;
+                }
                 let narrowest = (MIN_WORD_GAP_EM * em).min(width * MIN_DRAWN_SPACE_SHARE);
                 if width + spacing > narrowest
                     && (spaces_are_columns || !layout.text.ends_with(' '))
@@ -746,18 +791,25 @@ impl<'a> Interpreter<'a> {
         if self.placed_images.len() >= MAX_PLACED_IMAGES {
             return;
         }
-        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+        if let Some(bbox) = self.transformed_box([0., 0., 1., 1.]) {
+            self.placed_images.push(PlacedImage { object, bbox });
+        }
+    }
+
+    fn transformed_box(&self, [left, bottom, right, top]: [f64; 4]) -> Option<Bbox> {
+        let corners = [(left, bottom), (right, bottom), (left, top), (right, top)]
             .map(|(x, y)| transform_point(self.ctm, x, y));
+        if corners
+            .iter()
+            .any(|(x, y)| !x.is_finite() || !y.is_finite())
+        {
+            return None;
+        }
         let bbox = corners.iter().fold(
             (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
             |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
         );
-        if [bbox.0, bbox.1, bbox.2, bbox.3]
-            .iter()
-            .all(|value| value.is_finite())
-        {
-            self.placed_images.push(PlacedImage { object, bbox });
-        }
+        Some(bbox)
     }
 
     pub(super) fn handle_do(&mut self, operands: &[Object]) -> Result<(), String> {
@@ -815,6 +867,18 @@ impl<'a> Interpreter<'a> {
         {
             self.ctm = multiply_matrix(self.ctm, matrix);
         }
+        let region = (self.form_depth == 1 && self.vector_forms.len() < MAX_PLACED_IMAGES)
+            .then(|| {
+                stream
+                    .dict
+                    .get(b"BBox")
+                    .ok()
+                    .and_then(rect_from_object)
+                    .and_then(|bounds| self.transformed_box(bounds))
+            })
+            .flatten();
+        let graphics = self.paths.edge_count() + self.curves;
+        let images = self.images_drawn;
         let start = self.spans.len();
         let mut ends = Vec::new();
         for op in &form.operations {
@@ -827,9 +891,15 @@ impl<'a> Interpreter<'a> {
                 ends.push(self.spans.len());
             }
         }
-        if let Some(plot) = plots::identify(&self.spans, start, &ends) {
-            self.plots.push(plot);
+        let plot = plots::identify(&self.spans, start, &ends);
+        if let Some(bbox) = region {
+            if self.images_drawn == images
+                && (plot.is_some() || self.paths.edge_count() + self.curves >= graphics + 8)
+            {
+                self.vector_forms.push(bbox);
+            }
         }
+        self.plots.extend(plot);
         self.marked_content.truncate(marked);
         self.graphics_stack.truncate(depth + 1);
         if let Some(state) = self.graphics_stack.pop() {

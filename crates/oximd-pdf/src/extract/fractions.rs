@@ -10,6 +10,7 @@ pub(super) fn math_token(span: &TextSpanOut) -> bool {
 }
 
 pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
+    join_bar_segments(spans);
     let Some(mut read) = spans.iter().position(math_token) else {
         return;
     };
@@ -22,7 +23,7 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
     while read < spans.len() {
         let rest = &spans[read..];
         let mut count = 1;
-        if let Some((split, end, baseline)) = fraction(rest, || bars.as_slice()) {
+        if let Some((split, end, baseline)) = fraction(rest, || bars.as_slice(), None) {
             let (head, tail) = spans.split_at_mut(read + 1);
             let upper = &mut head[read];
             for (i, part) in tail[..end - 1].iter().enumerate() {
@@ -36,6 +37,17 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
             upper.math = true;
             upper.y = baseline;
             count = end;
+        } else if math_token(&rest[0]) && rest.get(1).is_some_and(math_token) {
+            if let Some((n, baseline, right, text)) =
+                stacked(rest, &bars, write.checked_sub(1).map(|i| &spans[i]))
+            {
+                let span = &mut spans[read];
+                span.text = text;
+                span.math = true;
+                span.y = baseline;
+                span.end_x = right;
+                count = n;
+            }
         }
         if read != write {
             spans.swap(write, read);
@@ -44,6 +56,84 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
         read += count;
     }
     spans.truncate(write);
+    align_fences(spans);
+}
+
+fn join_bar_segments(spans: &mut Vec<TextSpanOut>) {
+    spans.dedup_by(|next, prev| {
+        if !prev.math
+            || !matches!(prev.text.as_str(), "|" | "‖")
+            || prev.text != next.text
+            || prev.family != next.family
+            || !next.math
+            || prev.size != next.size
+            || prev.mcid != next.mcid
+            || prev.sideways.is_some()
+            || next.sideways.is_some()
+            || (prev.x - next.x).abs() >= prev.size * 0.01
+            || (prev.y - next.y).abs() >= prev.size * 0.8
+        {
+            return false;
+        }
+        prev.y = prev.y.min(next.y);
+        true
+    });
+}
+
+fn align_fences(spans: &mut [TextSpanOut]) {
+    for i in 0..spans.len() {
+        let open = &spans[i];
+        if !open.math || open.sideways.is_some() {
+            continue;
+        }
+        let close = match open.text.as_str() {
+            "(" => ")",
+            "[" => "]",
+            "{" => "}",
+            _ => continue,
+        };
+        let Some(next) = spans.get(i + 1) else {
+            continue;
+        };
+        let em = open.size;
+        if !math_token(next)
+            || !(0.5 * em..2. * em).contains(&(open.y - next.y))
+            || (next.x - open.end_x).abs() > 0.5 * em
+            || (next.size - em).abs() > 0.1 * em
+        {
+            continue;
+        }
+        let Some((j, _)) = spans
+            .iter()
+            .enumerate()
+            .skip(i + 2)
+            .take(96)
+            .find(|(_, s)| {
+                s.text == close
+                    && s.math
+                    && s.family == open.family
+                    && s.mcid == open.mcid
+                    && (s.y - open.y).abs() < 0.05 * em
+                    && s.size == em
+            })
+        else {
+            continue;
+        };
+        let end = &spans[j - 1];
+        if (end.y - next.y).abs() < 0.1 * em
+            && (spans[j].x - end.end_x).abs() < 0.5 * em
+            && spans[i + 1..j].iter().all(|s| {
+                s.x >= open.x
+                    && s.end_x <= spans[j].x + 0.1 * em
+                    && (s.y - next.y).abs() < em
+                    && s.sideways.is_none()
+            })
+        {
+            let baseline = next.y;
+            spans[i].y = baseline;
+            spans[j].y = baseline;
+        }
+    }
 }
 
 fn operand_end(spans: &[TextSpanOut], start: usize) -> Option<usize> {
@@ -57,7 +147,7 @@ fn operand_end(spans: &[TextSpanOut], start: usize) -> Option<usize> {
             break;
         }
         if end - start >= 8
-            || !math_token(part)
+            || !(math_token(part) || part.text.bytes().all(|b| b.is_ascii_digit()))
             || part.invisible
             || part.sideways.is_some()
             || part.mcid != first.mcid
@@ -76,6 +166,7 @@ fn operand_end(spans: &[TextSpanOut], start: usize) -> Option<usize> {
 fn fraction<'a>(
     spans: &[TextSpanOut],
     bars: impl FnOnce() -> &'a [Bar],
+    parent: Option<Bar>,
 ) -> Option<(usize, usize, f64)> {
     let top = spans.first()?;
     let split = operand_end(spans, 0)?;
@@ -91,6 +182,9 @@ fn fraction<'a>(
     let upper_right = spans[split - 1].end_x;
     let lower_right = spans[end - 1].end_x;
     let anchor = spans.get(end)?;
+    if !math_token(top) && !math_token(bottom) && !math_token(anchor) {
+        return None;
+    }
     let mid = (top.y + bottom.y) * 0.5;
     if anchor.sideways.is_some()
         || anchor.invisible
@@ -108,6 +202,9 @@ fn fraction<'a>(
         if height > mid + 1.5 * em {
             break;
         }
+        if Some((height, x0, x1)) == parent {
+            continue;
+        }
         let encloses = x0 <= top.x.min(bottom.x) && x1 >= upper_right.max(lower_right);
         if encloses && x1 - x0 > width + em {
             return None;
@@ -120,4 +217,155 @@ fn fraction<'a>(
             && x1 <= anchor.x;
     }
     matched.then_some((split, end, anchor.y))
+}
+
+fn stacked(
+    spans: &[TextSpanOut],
+    bars: &[Bar],
+    prev: Option<&TextSpanOut>,
+) -> Option<(usize, f64, f64, String)> {
+    let top = &spans[0];
+    let em = top.size;
+    let start = bars.partition_point(|bar| bar.0 < top.y - em);
+    let &bar = bars[start..]
+        .iter()
+        .take_while(|bar| bar.0 < top.y - 0.25 * em)
+        .find(|&&(_, l, r)| {
+            (top.x - l).abs() < 0.35 * em && top.end_x <= r + 0.05 * em && r - l < 24. * em
+        })?;
+    let (y, l, r) = bar;
+    let inside = |s: &&TextSpanOut| {
+        s.x >= l - 0.05 * em
+            && s.end_x <= r + 0.05 * em
+            && (s.y - y).abs() < 1.45 * em
+            && s.mcid == top.mcid
+            && !s.invisible
+            && s.sideways.is_none()
+    };
+    let n = spans.iter().take(97).take_while(inside).count();
+    if !(2..=96).contains(&n) {
+        return None;
+    }
+    let anchor = |s: &TextSpanOut| {
+        matches!(s.text.trim(), "=" | "−" | "+" | ".") && (s.y - y + em * 0.25).abs() < 0.12 * em
+    };
+    let baseline = if let Some(a) = prev.filter(|s| anchor(s) && (0.0..em).contains(&(l - s.end_x)))
+    {
+        a.y
+    } else if let Some(a) = spans
+        .get(n)
+        .filter(|s| anchor(s) && (0.0..em).contains(&(s.x - r)))
+    {
+        a.y
+    } else {
+        let next = spans.get(n)?;
+        let adj = bars[start..]
+            .iter()
+            .take_while(|b| b.0 <= y + 0.05 * em)
+            .any(|b| {
+                (b.0 - y).abs() < 0.05 * em
+                    && (0.0..em).contains(&(b.1 - r))
+                    && (b.1 - next.x).abs() < 0.3 * em
+                    && (next.y - top.y).abs() < 0.1 * em
+            });
+        if !adj {
+            return None;
+        }
+        y - em * 0.25
+    };
+    let split = spans[..n].iter().position(|s| s.y < y)?;
+    let (upper, lower) = spans[..n].split_at(split);
+    if upper.is_empty()
+        || lower.iter().any(|s| s.y >= y)
+        || !(1.1 * em..1.85 * em).contains(&(top.y - lower[0].y))
+    {
+        return None;
+    }
+    let operand = |parts: &[TextSpanOut]| -> Option<String> {
+        let base = parts
+            .iter()
+            .find(|s| !matches!(s.text.as_str(), "|" | "‖"))?;
+        let last = parts.last()?;
+        if (parts[0].x + last.end_x - l - r).abs() > 0.25 * em || (base.size - em).abs() > 0.1 * em
+        {
+            return None;
+        }
+        let mut body = String::new();
+        let mut i = 0;
+        let mut right = parts[0].x;
+        while i < parts.len() {
+            let s = &parts[i];
+            if !(-0.12 * em..0.6 * em).contains(&(s.x - right)) {
+                return None;
+            }
+            let bar_segment =
+                s.math && matches!(s.text.as_str(), "|" | "‖") && (s.y - base.y).abs() < em * 0.4;
+            if bar_segment
+                || (s.y - base.y).abs() < 0.08 * em
+                    && (s.size - em).abs() < 0.1 * em
+                    && (math_token(s) || s.text.bytes().all(|b| b.is_ascii_digit()))
+                    && s.text
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "()+−-×·∂".contains(c))
+            {
+                body.push_str(&s.text);
+            } else if s.size < em * 0.85
+                && (0.2 * em..0.65 * em).contains(&(s.y - base.y))
+                && (s.text.bytes().all(|b| b.is_ascii_digit()) || s.text == "′" || s.text == "(")
+            {
+                if s.text == "(" {
+                    let end = parts[i + 1..].iter().position(|s| s.text == ")")? + i + 1;
+                    body.push('^');
+                    for v in &parts[i..=end] {
+                        if (v.y - s.y).abs() > em * 0.08
+                            || (v.size - s.size).abs() > em * 0.08
+                            || !v
+                                .text
+                                .chars()
+                                .all(|c| c.is_alphanumeric() || "()+−-".contains(c))
+                        {
+                            return None;
+                        }
+                        body.push_str(&v.text);
+                    }
+                    right = parts[end].end_x;
+                    i = end + 1;
+                    continue;
+                } else if s.text == "′" {
+                    body.push('′');
+                } else {
+                    for digit in s.text.bytes() {
+                        body.push("⁰¹²³⁴⁵⁶⁷⁸⁹".chars().nth((digit - b'0') as usize)?);
+                    }
+                }
+            } else {
+                let (cut, end, level) = fraction(&parts[i..], || bars, Some(bar))?;
+                if (level - base.y).abs() > 0.08 * em {
+                    return None;
+                }
+                body.push('(');
+                for j in 0..end {
+                    if j == cut {
+                        body.push('⁄');
+                    }
+                    body.push_str(&parts[i + j].text);
+                }
+                body.push(')');
+                i += end;
+                right = parts[i - 1].end_x;
+                continue;
+            }
+            right = s.end_x;
+            i += 1;
+        }
+        Some(body)
+    };
+    let (a, b) = (operand(upper)?, operand(lower)?);
+    let atom = |v: &str| v.chars().all(|c| c.is_alphanumeric() || c == '∂');
+    let text = if atom(&a) && atom(&b) {
+        format!("{a}⁄{b}")
+    } else {
+        format!("({a})⁄({b})")
+    };
+    Some((n, baseline, r, text))
 }

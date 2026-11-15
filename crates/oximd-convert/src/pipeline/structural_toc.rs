@@ -1,11 +1,15 @@
 use super::*;
 
+pub(super) fn compact_markdown(content_mode: &str) -> bool {
+    matches!(content_mode.trim(), "smart" | "llm")
+}
+
 pub(super) fn finalize_options_for_routing_profile_scaled(
     content_mode: &str,
     large_document_scale: bool,
 ) -> FinalizeMarkdownOptions {
     FinalizeMarkdownOptions {
-        compact_for_ai: matches!(content_mode.trim(), "smart" | "llm"),
+        compact_for_ai: compact_markdown(content_mode),
         large_document_scale,
     }
 }

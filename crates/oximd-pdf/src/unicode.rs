@@ -406,11 +406,26 @@ fn build_simple(
         }
     }
     let own_names = apply_encoding(doc, dict, &mut encoding, by_name);
-    let to_unicode = to_unicode.filter(|map| {
+    let mut to_unicode = to_unicode.filter(|map| {
         own_names
             .as_ref()
             .is_none_or(|codes| !maps_few_of(map, codes))
     });
+    if let Some(map) = &mut to_unicode {
+        for (code, &glyph) in encoding.iter().enumerate() {
+            let Some(ch @ '\u{FB00}'..='\u{FB06}') = glyph else {
+                continue;
+            };
+            let code = code as u32;
+            let Some(text) = map.lookup(code) else {
+                continue;
+            };
+            let full = expand_ligatures(ch.to_string());
+            if !text.is_empty() && text.len() < full.len() && full.starts_with(&text) {
+                map.single.insert(code, (usize::MAX, full));
+            }
+        }
+    }
     if let Some(codes) = &own_names {
         set_tex_ligatures(&mut encoding, codes);
     }
@@ -750,6 +765,8 @@ mod tests {
             ("vextenddouble", '‖'),
             ("bardbl", '\u{2016}'),
             ("latticetop", '\u{22A4}'),
+            ("top", '\u{22A4}'),
+            ("bot", '\u{22A5}'),
             ("follows", '\u{227B}'),
             ("square", '\u{25A1}'),
             ("lessorequalslant", '\u{2A7D}'),
@@ -793,6 +810,32 @@ mod tests {
     fn a_range_after_a_char_entry_wins_where_they_overlap() {
         let src = b"beginbfchar <42> <0058> endbfchar beginbfrange <41> <43> <0061> endbfrange";
         assert_eq!(parse_cmap(src).lookup(0x42).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_named_ligature_completes_only_a_truncated_unicode_prefix() {
+        use lopdf::{Stream, dictionary};
+        let mut doc = Document::new();
+        let cmap = doc.add_object(Stream::new(
+            dictionary! {},
+            b"3 beginbfchar <02> <0066> <03> <0066> <04> <0058> endbfchar \
+              1 beginbfrange <05> <05> <00660066> endbfrange"
+                .to_vec(),
+        ));
+        let dict = dictionary! {
+            "Subtype" => "Type1", "ToUnicode" => cmap,
+            "Encoding" => dictionary! {
+                "Differences" => vec![2.into(), "fi".into(), "fl".into(), "fi".into(), "ffi".into()]
+            },
+        };
+        let font = build_font(&doc, &dict);
+        assert_eq!(
+            font.glyphs(&[2, 3, 4, 5])
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect::<String>(),
+            "fiflXffi"
+        );
     }
 
     #[test]

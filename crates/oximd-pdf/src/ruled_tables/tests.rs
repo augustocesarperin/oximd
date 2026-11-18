@@ -473,6 +473,66 @@ fn a_title_set_between_the_names_and_the_figures_opens_no_column() {
 }
 
 #[test]
+fn rotated_groups_keep_each_measure_on_its_own_baseline() {
+    let rules = [10., 40., 76., 112., 126.].map(|y| ruling(y, 10., 163.));
+    let dividers = [65., 95.].map(|x| ruling(x, 40., 112.));
+    let centered = |text: &'static str, x: f64, y| piece(text, x - 2.5 * text.len() as f64, y);
+    let mut parts = vec![centered("Speed", 125., 11.)];
+    for (text, x) in [
+        ("ID", 20.),
+        ("T", 50.),
+        ("N", 80.),
+        ("Min", 110.),
+        ("Max", 140.),
+    ] {
+        parts.push(centered(text, x, 26.));
+    }
+    for (name, top) in [("A", 40.), ("B", 76.)] {
+        for (s, y) in [("1", top + 8.), (name, top + 15.)] {
+            parts.push(TextPiece {
+                sideways: Some(SidewaysText::RunsUp),
+                ..sized(s, (20., y, 20., y + 7.), 7.)
+            });
+        }
+        parts.push(centered("42", 80., top + 13.));
+        for (i, (time, min, max)) in [
+            ("1", "3.2", "4.5"),
+            ("2", "2.9", "5.1"),
+            ("3", "3.1", "5.0"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = top + 1. + i as f64 * 12.;
+            parts.extend([
+                centered(time, 50., y),
+                centered(min, 110., y),
+                centered(max, 140., y),
+            ]);
+        }
+    }
+    parts.extend([
+        centered("All", 35., 114.),
+        centered("84", 80., 114.),
+        centered("2.9", 110., 114.),
+        centered("5.1", 140., 114.),
+    ]);
+    let tables = rule_bounded_tables(&rules, &dividers, &parts);
+    assert_eq!(tables.len(), 1);
+    let cells = &tables[0].cells;
+    assert_eq!(cells.len(), 8);
+    assert_eq!(cells[0], ["ID", "T", "N", "Speed Min", "Speed Max"]);
+    assert_eq!(cells[1], ["A1", "1", "42", "3.2", "4.5"]);
+    assert_eq!(cells[5], ["B1", "2", "42", "2.9", "5.1"]);
+    assert_eq!(cells[7], ["All", "", "84", "2.9", "5.1"]);
+
+    let ends: Vec<_> = rules[1..].iter().collect();
+    assert!(measures::grouped(&rules[0], &ends, &dividers[..1], &parts).is_none());
+    parts.push(centered("18", 80., 41.));
+    assert!(measures::grouped(&rules[0], &ends, &dividers, &parts).is_none());
+}
+
+#[test]
 fn tight_columns_align_across_rule_groups_without_a_clear_gutter() {
     let rules = [30., 46., 76., 106.].map(|y| ruling(y, 20., 180.));
     let mut pieces = vec![

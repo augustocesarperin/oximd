@@ -34,6 +34,21 @@ fn author_emails_are_text_even_in_math_and_listing_fonts() {
 }
 
 #[test]
+fn a_branch_joins_the_listing_but_does_not_start_one() {
+    let lines = [
+        "if (x)",
+        "a = x;",
+        "else",
+        "a = y;",
+        "elsewhere in this chapter",
+    ];
+    let mut signals = lines.map(|s| code_line_signals(s, 0.0));
+    assert!(!signals[2].is_code);
+    oximd_markdown::take_in_notation_beside_code(&mut signals);
+    assert_eq!(signals.map(|s| s.is_code), [true, true, true, true, false]);
+}
+
+#[test]
 fn preprocessor_and_shebang_lines_are_code_and_not_headings() {
     let flags = |line: &str| {
         let code = code_line_signals(line, 0.0);

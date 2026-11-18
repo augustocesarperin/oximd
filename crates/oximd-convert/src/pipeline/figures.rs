@@ -193,7 +193,164 @@ fn chart(page: &mut StructuredPageRecord, b: Bbox) -> Option<Bbox> {
     Some((area.0 - 3., area.1 - 3., area.2 + 3., area.3 + 3.))
 }
 
+fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
+    let Some(sheet) = signal.sheet else { return };
+    let mut groups = Vec::<(Bbox, Bbox, usize)>::new();
+    for block in page.iter() {
+        if block.semantic_role.as_deref() != Some(oximd_core::DIAGRAM_LABELS_ROLE) {
+            continue;
+        }
+        let Some(b) = block.bbox else { continue };
+        let Some(caption) = caption_below(page, b) else {
+            continue;
+        };
+        if let Some((_, area, count)) = groups.iter_mut().find(|(cap, _, _)| *cap == caption) {
+            *count += 1;
+            *area = bbox_union(*area, b);
+        } else {
+            groups.push((caption, b, 1));
+        }
+    }
+    for (cap, mut b, count) in groups {
+        let overlaps = |a: Bbox| a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1;
+        if signal.images.iter().any(|im| overlaps(im.bbox))
+            || page.iter().any(|block| {
+                block.bbox.is_some_and(overlaps)
+                    && block.semantic_role.as_deref() != Some(oximd_core::DIAGRAM_LABELS_ROLE)
+            })
+        {
+            continue;
+        }
+        if count > 1 {
+            if let Some(labels) = page.iter_mut().find(|block| {
+                block
+                    .bbox
+                    .is_some_and(|a| a.1 >= b.3 && a.3 < cap.1 && a.0 >= cap.0 && a.2 <= cap.2)
+                    && block.table_grid.is_none()
+                    && block.lines.len() == 1
+                    && block.text.trim_start().starts_with("(a)")
+                    && block
+                        .text
+                        .split_whitespace()
+                        .filter(|s| matches!(s.as_bytes(), [b'(', b'a'..=b'z', b')']))
+                        .count()
+                        == count
+            }) {
+                b = bbox_union(b, labels.bbox.unwrap());
+                labels.semantic_role = Some(oximd_core::DIAGRAM_LABELS_ROLE.into());
+            }
+        }
+        let crop = (
+            (b.0 - 4.).max(sheet.0),
+            (b.1 - 4.).max(sheet.1),
+            (b.2 + 4.).min(sheet.2),
+            (b.3 + 4.).min(cap.1),
+        );
+        if oximd_core::bbox_contains(crop, b) {
+            signal.composite_figures.push(crop);
+        }
+    }
+}
+
+pub(super) fn settle_labels(
+    pages: &mut [StructuredPageRecord],
+    signals: &[PageSignals],
+    exports: &[Vec<oximd_document::ExportedImage>],
+) {
+    for (i, page) in pages.iter_mut().enumerate() {
+        if !page
+            .iter()
+            .any(|b| b.semantic_role.as_deref() == Some(oximd_core::DIAGRAM_LABELS_ROLE))
+        {
+            continue;
+        }
+        let mut index = 0;
+        page.retain_mut(|block| {
+            if block.semantic_role.as_deref() == Some(oximd_core::DIAGRAM_LABELS_ROLE) {
+                if let (Some(b), Some(images)) = (block.bbox, exports.get(i)) {
+                    if images.iter().any(|im| {
+                        oximd_core::bbox_contains(im.bbox, b)
+                            && signals
+                                .get(i)
+                                .is_some_and(|s| s.composite_figures.contains(&im.bbox))
+                    }) {
+                        return false;
+                    }
+                }
+                block.semantic_role = Some(FIGURE_TEXT_ROLE.to_owned());
+            }
+            block.index = index;
+            index += 1;
+            true
+        });
+    }
+}
+
+fn image_grid(page: &StructuredPageRecord, signal: &PageSignals) -> Option<Bbox> {
+    let sheet = signal.sheet?;
+    if signal.images.len() < 4 || !signal.composite_figures.is_empty() {
+        return None;
+    }
+    let boxes = || signal.images.iter().map(|image| image.bbox);
+    let area = boxes().reduce(bbox_union)?;
+    if !oximd_core::bbox_contains(sheet, area) {
+        return None;
+    }
+    let caption = caption_below(page, area);
+    let mut crop = if let Some(cap) = caption {
+        let gap = cap.1 - area.3;
+        if area.0 < cap.0 - gap || area.2 > cap.2 + gap {
+            return None;
+        }
+        (
+            area.0.min(cap.0).max(sheet.0),
+            (area.1 - gap).max(sheet.1),
+            area.2.max(cap.2).min(sheet.2),
+            area.3.max(cap.1 - 2.),
+        )
+    } else {
+        if signal.images.len() <= oximd_document::MAX_IMAGES_PER_PAGE
+            || boxes().any(|b| b.2 - b.0 < 24. || b.3 - b.1 < 24.)
+        {
+            return None;
+        }
+        area
+    };
+    let left = boxes().map(|b| b.0).fold(f64::NEG_INFINITY, f64::max);
+    let top = boxes().map(|b| b.1).fold(f64::NEG_INFINITY, f64::max);
+    if !boxes().any(|b| b.2 <= left && b.3 <= top) {
+        return None;
+    }
+    for block in page {
+        let Some(b) = block.bbox else { continue };
+        if b.0 >= crop.2 || b.2 <= crop.0 || b.1 >= crop.3 || b.3 <= crop.1 {
+            continue;
+        }
+        let line_height = (b.3 - b.1) / block.lines.len().max(1) as f64;
+        if area.1 - b.3 > line_height * 0.5 {
+            crop.1 = crop.1.max((area.1 + b.3) * 0.5);
+            continue;
+        }
+        if caption.is_none()
+            || !oximd_core::bbox_contains(crop, b)
+            || block.table_grid.is_some()
+            || has_caption_label(&block.text)
+            || block.lines.len() > 2
+            || block
+                .lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .filter_map(|span| span.bbox)
+                .any(|s| s.2 - s.0 > (crop.2 - crop.0) / 2.)
+        {
+            return None;
+        }
+    }
+    Some(crop)
+}
+
 pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
+    panels(page, signal);
     for &region in &signal.vector_forms {
         let overlaps =
             |b: Bbox| b.0 < region.2 && b.2 > region.0 && b.1 < region.3 && b.3 > region.1;
@@ -214,7 +371,11 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
             signal.composite_figures.push(region);
         }
     }
-    if signal.images.is_empty() || signal.images.len() > 40 {
+    if let Some(grid) = image_grid(page, signal) {
+        signal.composite_figures.push(grid);
+        return;
+    }
+    if signal.images.is_empty() || signal.images.len() > oximd_document::MAX_IMAGES_PER_PAGE {
         return;
     }
     for i in 0..page.len() {
@@ -252,6 +413,69 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
 }
 
 #[test]
+fn captioned_panels_stay_together_without_absorbing_prose() {
+    let mut signal = PageSignals {
+        sheet: Some((0., 0., 500., 600.)),
+        ..Default::default()
+    };
+    for (x, y) in [(40., 40.), (140., 40.), (40., 100.), (140., 100.)] {
+        signal.images.push(oximd_core::PlacedImage {
+            bbox: (x, y, x + 80., y + 50.),
+            object: (1, 0),
+        });
+    }
+    let mut page = vec![StructuredBlockRecord {
+        text: "Figure 2: Overview".into(),
+        bbox: Some((30., 160., 250., 170.)),
+        ..Default::default()
+    }];
+    assert_eq!(image_grid(&page, &signal), Some((30., 30., 250., 158.)));
+    page.push(StructuredBlockRecord {
+        text: "Authors".into(),
+        bbox: Some((40., 26., 120., 34.)),
+        ..Default::default()
+    });
+    page.push(StructuredBlockRecord {
+        text: "(right-split wave 4)".into(),
+        bbox: Some((40., 91., 120., 99.)),
+        ..Default::default()
+    });
+    identify(&mut page, &mut signal);
+    assert_eq!(signal.composite_figures, [(30., 37., 250., 158.)]);
+    assert!(page.iter().all(|block| block.semantic_role.is_none()));
+    signal.composite_figures.clear();
+    page.push(StructuredBlockRecord {
+        text: "A paragraph across the page".into(),
+        bbox: Some((30., 92., 470., 99.)),
+        ..Default::default()
+    });
+    assert!(image_grid(&page, &signal).is_none());
+    assert!(image_grid(&vec![], &signal).is_none());
+}
+
+#[test]
+fn dense_gallery_is_not_discarded_or_confused_with_tiny_glyphs() {
+    let mut signal = PageSignals {
+        sheet: Some((0., 0., 500., 600.)),
+        ..Default::default()
+    };
+    for i in 0..=oximd_document::MAX_IMAGES_PER_PAGE {
+        let x = 40. * (i % 8) as f64;
+        let y = 40. * (i / 8) as f64;
+        signal.images.push(oximd_core::PlacedImage {
+            bbox: (x, y, x + 35., y + 35.),
+            object: (i as u32 + 1, 0),
+        });
+    }
+    let page = Vec::new();
+    assert!(image_grid(&page, &signal).is_some());
+    for image in &mut signal.images {
+        image.bbox.2 = image.bbox.0 + 5.;
+    }
+    assert!(image_grid(&page, &signal).is_none());
+}
+
+#[test]
 fn caption_selects_a_vector_figure_without_raster_images() {
     let mut page = vec![StructuredBlockRecord {
         bbox: Some((50., 220., 240., 232.)),
@@ -270,4 +494,41 @@ fn caption_selects_a_vector_figure_without_raster_images() {
     signal.composite_figures.clear();
     identify(&mut page, &mut signal);
     assert!(signal.composite_figures.is_empty());
+}
+
+#[test]
+fn keep_labels_until_the_diagram_has_been_exported() {
+    let mut page = vec![
+        StructuredBlockRecord {
+            text: "A · B · C · D".into(),
+            semantic_role: Some(oximd_core::DIAGRAM_LABELS_ROLE.into()),
+            bbox: Some((40., 40., 180., 150.)),
+            ..Default::default()
+        },
+        StructuredBlockRecord {
+            text: "Figure 1: Map".into(),
+            bbox: Some((30., 160., 250., 170.)),
+            ..Default::default()
+        },
+    ];
+    let mut signal = PageSignals {
+        sheet: Some((0., 0., 500., 600.)),
+        ..Default::default()
+    };
+    identify(&mut page, &mut signal);
+    let bbox = signal.composite_figures[0];
+    let mut pages = vec![page.clone()];
+    settle_labels(&mut pages, std::slice::from_ref(&signal), &[]);
+    assert_eq!(pages[0][0].text, "A · B · C · D");
+    let mut pages = vec![page];
+    settle_labels(
+        &mut pages,
+        &[signal],
+        &[vec![oximd_document::ExportedImage {
+            bbox,
+            path: "map.png".into(),
+        }]],
+    );
+    assert_eq!(pages[0].len(), 1);
+    assert_eq!(pages[0][0].text, "Figure 1: Map");
 }

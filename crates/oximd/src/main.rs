@@ -381,7 +381,7 @@ fn convert_guarded(
     .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())))
 }
 
-fn cache_allowed(args: &Args, options: &Options) -> bool {
+fn cache_allowed(input: &Path, args: &Args, options: &Options) -> bool {
     let needs_side_outputs = options.export_images
         || options.export_json
         || options.export_chunks
@@ -391,7 +391,11 @@ fn cache_allowed(args: &Args, options: &Options) -> bool {
         .as_deref()
         .is_some_and(|password| !password.is_empty());
     let external_ocr = oximd_convert::extraction::ocr::uses_external_reader(options);
-    !args.no_cache && !needs_side_outputs && !protected && !external_ocr
+    if args.no_cache || needs_side_outputs || protected || external_ocr {
+        return false;
+    }
+    options.ocr_mode == "off"
+        || !oximd_convert::extraction::html::file_looks_like_html(&input.to_string_lossy())
 }
 
 fn convert_one(
@@ -409,7 +413,7 @@ fn convert_one(
         fs::create_dir_all(parent)?;
     }
 
-    let options_hash = if cache_allowed(args, options) {
+    let options_hash = if cache_allowed(input_path, args, options) {
         options_cache_hash(options, build_fingerprint())
     } else {
         None

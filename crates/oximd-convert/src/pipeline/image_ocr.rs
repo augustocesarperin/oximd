@@ -1,5 +1,6 @@
 mod glyphs;
 mod listing;
+mod scan_symbols;
 pub(super) use glyphs::recover_unmapped_runs;
 
 use std::collections::HashMap;

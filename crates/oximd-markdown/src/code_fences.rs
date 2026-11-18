@@ -323,7 +323,9 @@ pub(crate) fn vet_rendered_fences(rendered: Vec<String>, set_in_code_font: bool)
             FenceLine::Closing => {}
         }
         let fence = open.take().unwrap_or_default();
-        let reads_as_prose = (fence.trim() == "```" && short_fenced_body_looks_like_prose(&body))
+        let reads_as_prose = (fence.trim() == "```"
+            && short_fenced_body_looks_like_prose(&body)
+            && !(set_in_code_font && body.iter().any(|line| monospaced_expression(line.trim()))))
             || (!set_in_code_font && buffer_looks_like_wrapped_prose(&body));
         if reads_as_prose {
             out.extend(body.drain(..).map(|line| escape_block_start(&line)));
@@ -393,6 +395,17 @@ pub(crate) fn tidy_fenced_blocks(text: &str) -> String {
     }
 
     out.join("\n")
+}
+
+fn monospaced_expression(line: &str) -> bool {
+    CODE_OPERATOR_RE.is_match(line)
+        || line
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .and_then(|inner| inner.split_once(char::is_whitespace))
+            .is_some_and(|(head, args)| {
+                !head.is_empty() && args.trim_start().starts_with('(') && args.contains(')')
+            })
 }
 
 fn short_fenced_body_looks_like_prose(lines: &[String]) -> bool {

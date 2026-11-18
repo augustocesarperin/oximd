@@ -317,11 +317,17 @@ pub(super) fn grow_column_run(
     let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut parts: Vec<(&[&TextSpanOut], &[&TextSpanOut])> = Vec::new();
     let mut prev_y = lines[start].0;
-    for (y, spans) in &lines[start..] {
-        if !parts.is_empty()
-            && (spans.iter().all(|span| span.text.trim().is_empty())
-                || (prev_y - y).abs() > size * COLUMN_MAX_LINE_GAP_EM)
-        {
+    let mut end = start;
+    let mut offset_rows = 0;
+    for (index, (y, spans)) in lines.iter().enumerate().skip(start) {
+        if (prev_y - y).abs() > size * COLUMN_MAX_LINE_GAP_EM {
+            break;
+        }
+        if spans.iter().all(|span| span.text.trim().is_empty()) {
+            let (x0, x1) = side_extent(spans);
+            if x1 <= band.left || x0 >= band.right {
+                continue;
+            }
             break;
         }
         let (left, right) = spans.split_at(spans.partition_point(|span| span.x < band.center()));
@@ -342,6 +348,8 @@ pub(super) fn grow_column_run(
         x_min = x_min.min(x0);
         x_max = x_max.max(x1);
         parts.push((left, right));
+        end = index + 1;
+        offset_rows += usize::from(staggered[index].is_some());
         prev_y = *y;
     }
 
@@ -351,10 +359,6 @@ pub(super) fn grow_column_run(
             .filter(|(left, right)| !left.is_empty() && !right.is_empty())
     };
     let right_margins: Vec<f64> = both_sides().map(|(_, right)| right[0].x).collect();
-    let offset_rows = staggered[start..start + parts.len()]
-        .iter()
-        .filter(|row| row.is_some())
-        .count();
     let offset = offset_rows * 2 >= parts.len();
     let left_words = prose_words_for(band.left - x_min, size, offset);
     let right_words = prose_words_for(x_max - band.right, size, offset);
@@ -400,8 +404,11 @@ pub(super) fn grow_column_run(
     accepted.then(|| ColumnRun {
         index: index_columns && !looks_like_columns && !notes_in_a_margin,
         start,
-        end: start + parts.len(),
-        splits: parts.iter().map(|(left, _)| left.len()).collect(),
+        end,
+        splits: lines[start..end]
+            .iter()
+            .map(|(_, spans)| spans.partition_point(|span| span.x < band.center()))
+            .collect(),
         gutter: band.center(),
     })
 }
@@ -492,11 +499,7 @@ pub(super) fn reads_as_running_text(
 }
 
 pub(super) fn side_text(spans: &[&TextSpanOut]) -> String {
-    let word_gaps = WordGaps::new(
-        dominant_line_style(spans).size,
-        spans.iter().map(|span| span.text.as_str()),
-        spans.windows(2).map(|pair| pair[1].x - span_end(pair[0])),
-    );
+    let word_gaps = WordGaps::for_spans(dominant_line_style(spans).size, spans);
     let mut text = String::new();
     for (at, span) in spans.iter().enumerate() {
         if at > 0 && word_gaps.separates(span.x - span_end(spans[at - 1]), &text, &span.text) {

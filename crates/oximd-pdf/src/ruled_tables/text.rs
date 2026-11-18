@@ -746,6 +746,7 @@ pub(super) fn cell_text(mut pieces: Vec<&TextPiece>) -> String {
             line[0].size,
             line.iter().map(|piece| piece.text),
             line.windows(2).map(|pair| pair[1].bbox.0 - pair[0].bbox.2),
+            false,
         );
         let mut previous: Option<&TextPiece> = None;
         for piece in line {

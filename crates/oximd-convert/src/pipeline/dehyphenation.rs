@@ -59,11 +59,19 @@ fn join_cell_breaks(text: &str, vocabulary: &Vocabulary) -> String {
 pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize {
     let vocabulary = vocabulary_of(pages);
     let mut joined = 0;
-    for block in pages
-        .iter_mut()
-        .flatten()
-        .filter(|block| holds_words(block))
-    {
+    for block in pages.iter_mut().flatten() {
+        if !holds_words(block) {
+            if block.semantic_role.as_deref() == Some("code")
+                && block
+                    .lines
+                    .iter()
+                    .any(|l| ends_with_attached_hyphen(&l.text))
+                && oximd_core::is_numbered_algorithm(block.lines.iter().map(|l| l.text.as_str()))
+            {
+                joined += join_wrapped_steps(block, &vocabulary);
+            }
+            continue;
+        }
         if let Some(grid) = block.table_grid.as_mut() {
             for cell in grid.iter_mut().flatten() {
                 *cell = join_cell_breaks(cell, &vocabulary);
@@ -92,6 +100,36 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
             }
             index += 1;
         }
+    }
+    joined
+}
+
+fn join_wrapped_steps(block: &mut StructuredBlockRecord, vocabulary: &Vocabulary) -> usize {
+    let aligned = block.raw_lines.len() == block.lines.len();
+    let mut joined = 0;
+    for index in (1..block.lines.len()).rev() {
+        let (before, after) = block.lines.split_at_mut(index);
+        let (line, next) = (&mut before[index - 1], &mut after[0]);
+        if !next.text.starts_with(char::is_whitespace)
+            || !vocabulary.confirms_join(&line.text, &next.text)
+        {
+            continue;
+        }
+        let (Some(last), Some(first)) = (line.spans.last_mut(), next.spans.first_mut()) else {
+            continue;
+        };
+        if !last.text.trim_end().ends_with(HYPHENS) || last.is_monospace || first.is_monospace {
+            continue;
+        }
+        attach_tail(&mut line.text, next.text.trim_start(), false);
+        attach_tail(&mut last.text, "", false);
+        first
+            .text
+            .drain(..first.text.len() - first.text.trim_start().len());
+        line.spans.append(&mut next.spans);
+        next.text.clear();
+        settle_lines(block, index, aligned);
+        joined += 1;
     }
     joined
 }
@@ -349,6 +387,42 @@ mod tests {
             .into_iter()
             .map(|block| block.text)
             .collect()
+    }
+
+    #[test]
+    fn only_a_confirmed_word_joins_an_unnumbered_algorithm_continuation() {
+        let mut algorithm = paragraph(&[
+            "1: Input: a prepro-",
+            "   cessor for data",
+            "2: x ← start-",
+            "   offset",
+            "3: y ← next-",
+            "4: return y",
+        ]);
+        algorithm.semantic_role = Some("code".into());
+        let mut pages = vec![vec![paragraph(&["Use a preprocessor."]), algorithm]];
+        assert_eq!(join_line_end_hyphens(&mut pages), 1);
+        let block = &pages[0][1];
+        assert_eq!(
+            block.raw_lines,
+            [
+                "1: Input: a preprocessor for data",
+                "2: x ← start-",
+                "   offset",
+                "3: y ← next-",
+                "4: return y"
+            ]
+        );
+        assert_eq!(block.text, block.raw_lines.join("\n"));
+        assert_eq!(block.lines.len(), block.line_sizes.len());
+        assert_eq!(
+            block.lines[0]
+                .spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>(),
+            block.raw_lines[0]
+        );
     }
 
     fn code_span(text: &str) -> StructuredSpanRecord {

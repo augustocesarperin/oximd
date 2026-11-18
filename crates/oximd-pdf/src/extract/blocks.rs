@@ -266,13 +266,7 @@ impl BlockBuilder<'_> {
         line_spans: &[&TextSpanOut],
         size: f64,
     ) -> Option<(oximd_core::StructuredLineRecord, Bbox)> {
-        let word_gaps = WordGaps::new(
-            size,
-            line_spans.iter().map(|span| span.text.as_str()),
-            line_spans
-                .windows(2)
-                .map(|pair| pair[1].x - span_end(pair[0])),
-        );
+        let word_gaps = WordGaps::for_spans(size, line_spans);
         let mut text = String::new();
         let mut spans: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
         let mut bbox: Option<Bbox> = None;
@@ -684,27 +678,47 @@ fn draws_word_by_word<'a>(pieces: impl IntoIterator<Item = &'a str>, gaps: &[f64
     has_letters && chars >= words * WHOLE_WORD_CHARS
 }
 
-fn sets_words_close(size: f64, gaps: &[f64]) -> bool {
-    let mut between_words: Vec<f64> = gaps
-        .iter()
-        .copied()
-        .filter(|&gap| gap >= size * TRACKED_WORD_GAP_EM)
-        .collect();
-    between_words.sort_by(f64::total_cmp);
-    between_words.len() >= MIN_CLOSE_WORD_GAPS
-        && between_words[between_words.len() / 2] < size * WORD_GAP_EM
+fn close_word_gap(size: f64, gaps: &[f64], typeset: bool) -> Option<f64> {
+    let ordinary = size * WORD_GAP_EM;
+    let tolerance = size * 1.5 / 1000.0;
+    let (mut total, mut close, mut near) = (0, 0, 0);
+    for &gap in gaps {
+        if gap >= size * TRACKED_WORD_GAP_EM {
+            total += 1;
+            close += usize::from(gap < ordinary);
+            near += usize::from((gap - ordinary).abs() <= tolerance);
+        }
+    }
+    if total >= MIN_CLOSE_WORD_GAPS && close * 2 > total {
+        Some(size * TRACKED_WORD_GAP_EM)
+    } else if typeset && near >= MIN_CLOSE_WORD_GAPS {
+        Some(ordinary - tolerance)
+    } else {
+        None
+    }
 }
 
 pub(crate) struct WordGaps {
-    pub(super) size: f64,
-    pub(super) letter_gap: Option<f64>,
+    size: f64,
+    threshold: f64,
+    letter_gap: f64,
 }
 
 impl WordGaps {
+    pub(super) fn for_spans(size: f64, spans: &[&TextSpanOut]) -> Self {
+        Self::new(
+            size,
+            spans.iter().map(|span| span.text.as_str()),
+            spans.windows(2).map(|pair| pair[1].x - span_end(pair[0])),
+            spans.iter().all(|s| !s.invisible),
+        )
+    }
+
     pub(crate) fn new<'a>(
         size: f64,
         pieces: impl IntoIterator<Item = &'a str>,
         gaps: impl IntoIterator<Item = f64>,
+        typeset: bool,
     ) -> Self {
         let gaps: Vec<f64> = gaps.into_iter().collect();
         let mut tight: Vec<f64> = gaps
@@ -712,13 +726,22 @@ impl WordGaps {
             .copied()
             .filter(|gap| gap.abs() < size * MIN_WORD_GAP_EM)
             .collect();
-        tight.sort_by(f64::total_cmp);
-        let letter_gap = if tight.len() >= MIN_LETTER_GAPS {
-            Some(tight[tight.len() / 2])
+        let ordinary = size * WORD_GAP_EM;
+        let (threshold, letter_gap) = if tight.len() >= MIN_LETTER_GAPS {
+            let mid = tight.len() / 2;
+            let (_, gap, _) = tight.select_nth_unstable_by(mid, f64::total_cmp);
+            (size * TRACKED_WORD_GAP_EM, *gap)
         } else {
-            (sets_words_close(size, &gaps) && draws_word_by_word(pieces, &gaps)).then_some(0.0)
+            let gap = close_word_gap(size, &gaps, typeset)
+                .filter(|_| draws_word_by_word(pieces, &gaps))
+                .unwrap_or(ordinary);
+            (gap, 0.)
         };
-        Self { size, letter_gap }
+        Self {
+            size,
+            threshold,
+            letter_gap,
+        }
     }
 
     pub(crate) fn separates(&self, gap: f64, left: &str, right: &str) -> bool {
@@ -726,10 +749,7 @@ impl WordGaps {
             return false;
         }
         gap > self.size * MIN_WORD_GAP_EM
-            && (gap >= self.size * WORD_GAP_EM
-                || self
-                    .letter_gap
-                    .is_some_and(|letters| gap - letters >= self.size * TRACKED_WORD_GAP_EM))
+            && (gap >= self.size * WORD_GAP_EM || gap - self.letter_gap >= self.threshold)
     }
 }
 

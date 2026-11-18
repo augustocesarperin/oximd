@@ -89,6 +89,10 @@ pub(crate) fn pdf_of_pages(pages: &[Vec<TextRun>]) -> Vec<u8> {
             content.len()
         ));
     }
+    pdf_of_objects(&objects)
+}
+
+pub(crate) fn pdf_of_objects(objects: &[String]) -> Vec<u8> {
     let mut pdf = String::from("%PDF-1.4\n");
     let mut offsets = Vec::with_capacity(objects.len());
     for (index, object) in objects.iter().enumerate() {

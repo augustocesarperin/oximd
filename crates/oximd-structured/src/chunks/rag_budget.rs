@@ -66,6 +66,12 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
             push(text, tokens, None);
         } else {
             let body = if chunk.kind == ChunkKind::Code {
+                if let Some(parts) = algorithm_parts(encoding, &chunk.text, tokens, limit) {
+                    for (code, count) in parts {
+                        push(code, count, None);
+                    }
+                    continue;
+                }
                 &chunk.text
             } else {
                 &text
@@ -74,6 +80,62 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
         }
     }
     result
+}
+
+fn algorithm_parts(
+    enc: &CoreBpe,
+    text: &str,
+    tokens: usize,
+    limit: usize,
+) -> Option<[(String, usize); 2]> {
+    if tokens > limit.saturating_mul(2) || !oximd_core::is_numbered_algorithm(text.lines()) {
+        return None;
+    }
+    let mut offset = 0;
+    let mut comment = None;
+    let mut outer = None;
+    let mut nested = false;
+    let mut split = None;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        if line.trim_start().starts_with("//") {
+            comment.get_or_insert(start);
+            continue;
+        }
+        let at = comment.take().unwrap_or(start);
+        if !line.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let body = rest.trim_start();
+        if body.is_empty() {
+            continue;
+        }
+        let column = line.len() - body.len();
+        let root = *outer.get_or_insert(column);
+        if column == root
+            && nested
+            && split.is_none_or(|prev: usize| {
+                at.abs_diff(text.len() / 2) < prev.abs_diff(text.len() / 2)
+            })
+        {
+            split = Some(at);
+        }
+        nested = column > root;
+    }
+    let (left, right) = text.split_at(split?);
+    let parts = [left.strip_suffix('\n')?, right].map(|part| {
+        let code = fenced_code(part);
+        let count = enc.count(&code);
+        (code, count)
+    });
+    parts
+        .iter()
+        .all(|(_, count)| *count <= limit)
+        .then_some(parts)
 }
 
 fn link_labels(text: &str) -> Cow<'_, str> {

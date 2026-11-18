@@ -88,15 +88,13 @@ fn add_line_text_spacing_audit(audit: &mut TextSpacingAudit, line_text: &str, en
     let repaired_line_text = repair_bare_apostrophe_suffixes(repaired_line_text.as_str());
     let line_text = repaired_line_text.as_str();
     let tokens = text_spacing_tokens(line_text);
-    if tokens.len() < 2 {
-        if let Some(token) = tokens.first() {
-            add_fused_spacing_signal(audit, token.text);
-        }
-        return;
-    }
-
     for token in &tokens {
-        add_fused_spacing_signal(audit, token.text);
+        if suspicious_lowercase_to_titlecase_fusion(token.text)
+            && !is_inline_identifier(line_text, token)
+        {
+            audit.suspicious_fused_count += 1;
+            push_spacing_sample(audit, format!("fused:'{}'", token.text));
+        }
     }
 
     for pair in tokens.windows(2) {
@@ -151,11 +149,12 @@ fn is_word_apostrophe_char(ch: char) -> bool {
     matches!(ch, '\'' | '’' | '‘' | 'ʼ' | '`')
 }
 
-fn add_fused_spacing_signal(audit: &mut TextSpacingAudit, token: &str) {
-    if suspicious_lowercase_to_titlecase_fusion(token) {
-        audit.suspicious_fused_count += 1;
-        push_spacing_sample(audit, format!("fused:'{token}'"));
-    }
+fn is_inline_identifier(line: &str, token: &TextSpacingToken<'_>) -> bool {
+    line[token.end..].starts_with('(')
+        || line[..token.start]
+            .strip_suffix(['.', '_'])
+            .and_then(|prefix| prefix.chars().next_back())
+            .is_some_and(char::is_alphanumeric)
 }
 
 fn suspicious_lowercase_to_titlecase_fusion(token: &str) -> bool {

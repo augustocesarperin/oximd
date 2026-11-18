@@ -475,11 +475,18 @@ fn interpret_page<'a>(
     font_cache: &'a FontCache,
 ) -> Result<(Interpreter<'a>, usize), String> {
     let content_data = crate::stream::page_content(doc, page_id);
-    let page = content_stream::decode(&content_data)?;
+    let page = content_stream::decode(&content_data.bytes)?;
     let mut interpreter = Interpreter::new(doc, page_id, font_cache);
     interpreter.ctm = ctm;
     for op in &page.operations {
         let _ = interpreter.handle(op);
+    }
+    if content_data.filter_failed
+        && interpreter.spans.is_empty()
+        && interpreter.images_drawn == 0
+        && page.inline_images == 0
+    {
+        return Err("could not decode the PDF page content stream".into());
     }
     Ok((interpreter, page.inline_images))
 }

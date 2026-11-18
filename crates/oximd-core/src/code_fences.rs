@@ -70,6 +70,28 @@ pub fn closing_fence(opening: &str) -> String {
     "`".repeat(backtick_run(opening).max(MIN_FENCE_LEN))
 }
 
+pub fn is_numbered_algorithm<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut count, mut assignments) = (0usize, 0);
+    let mut last_numbered = false;
+    for line in lines {
+        last_numbered = false;
+        if line.starts_with(char::is_whitespace) || line.starts_with("//") {
+            continue;
+        }
+        let label = line.split_whitespace().next().unwrap_or_default();
+        let digits = label.strip_suffix(':').unwrap_or(label);
+        if digits.parse::<usize>().ok() != Some(count + 1) {
+            return false;
+        }
+        count += 1;
+        last_numbered = true;
+        if line.contains(['←', '⟵', '≔']) || line.contains(":=") || line.contains("∶=") {
+            assignments += 1;
+        }
+    }
+    last_numbered && count >= 4 && assignments >= 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

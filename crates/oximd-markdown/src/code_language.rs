@@ -1,6 +1,7 @@
+use std::ops::Range;
 use std::sync::LazyLock;
 
-use oximd_core::{CodeFences, FenceLine, backtick_run, closing_fence};
+use oximd_core::{CodeFences, FenceLine, backtick_run};
 use regex::bytes::{RegexSet, RegexSetBuilder};
 
 use crate::code_detection::looks_like_shell_command_signal;
@@ -97,7 +98,7 @@ const RULES: &[Rule] = &[
         4,
         &[Rust],
     ),
-    rule(r"\b[a-z_][a-z0-9_]*!\s*[(\[{]", 4, &[Rust]),
+    rule(r"\b[a-z_][a-z0-9_]*!(?:[({]|\[(?:[^/]|$))", 4, &[Rust]),
     rule(r"&'[a-z_]+\b|<'[a-z_]+[,>]|'static\b", 4, &[Rust]),
     rule(
         r"::<|\?;\s*$|\bString::|\b(Vec|Box|Rc|Arc|Option|Result)<",
@@ -107,7 +108,7 @@ const RULES: &[Rule] = &[
     rule(r"\bmatch\s+.+\{\s*$|\)\s*->\s*[^{:]+\{\s*$", 3, &[Rust]),
     rule(r"\b(Some|Ok|Err)\(", 2, &[Rust]),
     rule(r"^\s*let\s+[\w$]+\s*=", 1, &[Rust, JavaScript]),
-    rule(r"=>", 1, &[Rust, JavaScript, CSharp]),
+    rule(r"=>([^=]|$)", 1, &[Rust, JavaScript, CSharp]),
     rule(
         r"^\s*(export\s+)?type\s+\w+(<[^>]*>)?\s*=",
         2,
@@ -131,7 +132,7 @@ const RULES: &[Rule] = &[
         4,
         &[Go],
     ),
-    rule(r"\[\][A-Za-z*][\w.]*\{|<-|\bchan\b", 2, &[Go]),
+    rule(r"\[\][A-Za-z*][\w.]*\{|<-|\bchan\b|^\s*for\s*\{", 2, &[Go]),
     rule(r":=", 2, &[Go]),
     rule(r"\bnil\b", 1, &[Go]),
     rule(
@@ -231,12 +232,13 @@ const RULES: &[Rule] = &[
         &[CSharp],
     ),
     rule(
-        r"\b(string|bool|decimal|object)\s+\w+\s*[=;,)]|\basync\s+Task\b|\b(Task|IEnumerable|IList|Dictionary|Func|Action|Span)<|\$\x22",
+        r"\b(decimal|object)\s+\w+\s*[=;,)]|\basync\s+Task\b|\b(Task|IEnumerable|IList|Dictionary|Func|Action|Span)<|\$\x22",
         3,
         &[CSharp],
     ),
+    rule(r"\b(string|bool)\s+\w+\s*[=;,)]", 3, &[CSharp, Cpp]),
     rule(
-        r"^\s*(export\s+)?(default\s+)?(async\s+)?function\b",
+        r"^\s*(async\s+function\b|function\b\s*\w*\s*\(\s*[a-zA-Z_]\w*\s*[,)=])",
         4,
         &[JavaScript],
     ),
@@ -245,17 +247,21 @@ const RULES: &[Rule] = &[
         5,
         &[JavaScript],
     ),
-    rule(r"=\s*(async\s+)?(\([^)]*\)|\w+)\s*=>", 4, &[JavaScript]),
     rule(
-        r"===|!==|^\s*export\s+(default|const|function|class)\b",
+        r"=\s*(async\s+)?(\([^)]*\)|\w+)\s*=>([^=]|$)",
         4,
         &[JavaScript],
     ),
-    rule(r"\(\s*(\([^)]*\)|\w+)\s*=>", 3, &[JavaScript]),
+    rule(
+        r"^\s*export\s+(default|const|function|class)\b",
+        4,
+        &[JavaScript],
+    ),
+    rule(r"\(\s*(\([^)]*\)|\w+)\s*=>([^=]|$)", 3, &[JavaScript]),
     rule(r"\b(document|window)\.\w|\bundefined\b", 3, &[JavaScript]),
     rule(r"^\s*(const|var)\s+[\w$]+\s*=|\.then\(", 2, &[JavaScript]),
     rule(
-        r":\s*(string|number|boolean|any|unknown|never|void)\b|\w\?:\s*\w",
+        r"[\w?!)\]]\s*:\s*(string|number|boolean|any|unknown|never|void)\b|\w\?:\s*\w",
         4,
         &[TypeScript],
     ),
@@ -299,12 +305,12 @@ const RULES: &[Rule] = &[
     ),
     rule(r"\w->\w", 2, &[C]),
     rule(
-        r"^\s*((static|extern|const|register)\s+)*(int|char|void|long|short|float|double)\s*\**\s*\w+\s*(\[|=|;|,|\()",
+        r"^\s*((static|extern|const|register)\s+)*(int|char|void|long|short|float|double)\b\s*\**\s*\w+\s*(\[|=|;|,|\()",
         3,
         &[C, Java, CSharp],
     ),
     rule(
-        r"\bstd::(vector|unique_ptr|shared_ptr|cout|cerr|endl|pair|make_\w+)\b|\b(cout|cin|cerr|endl)\b|^\s*template\s*<|^\s*using\s+namespace\b",
+        r"\bstd::(vector|unique_ptr|shared_ptr|cout|cerr|endl|pair|make_\w+)\b|\bstd::string\b([^:]|$)|\b(cout|cin|cerr|endl)\b|^\s*template\s*<|^\s*using\s+namespace\b",
         5,
         &[Cpp],
     ),
@@ -321,7 +327,7 @@ const RULES: &[Rule] = &[
     rule(r"^\s*\$\s+\S", 5, &[Shell]),
     rule(r"^\s*#!\s*/(usr/)?bin/(env\s+)?(ba|z|da)?sh\b", 6, &[Shell]),
     rule(
-        r"^\s*(fi|done|esac)\s*$|;\s*then\s*$|\s\|\s*(grep|sort|uniq|wc|head|tail|awk|sed|xargs)\b",
+        r"^\s*(for|while|until)\s+.+;\s*do\s*$|;\s*then\s*$|\s\|\s*(grep|sort|uniq|wc|head|tail|awk|sed|xargs)\b",
         4,
         &[Shell],
     ),
@@ -373,28 +379,66 @@ static RULE_SET: LazyLock<RegexSet> = LazyLock::new(|| {
 const SHELL_COMMAND_WEIGHT: u32 = 3;
 const CONFIDENT_SCORE: u32 = 4;
 const CONFIDENT_MARGIN: u32 = 3;
-const PRIOR_SLACK: u32 = 2;
 const MIN_PRIOR_BLOCKS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct LanguageScores([u32; LANGUAGES.len()]);
 
+fn numbered_line(line: &str) -> Option<(u32, &str)> {
+    if !line.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    let (label, body) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    Some((label.parse().ok()?, body))
+}
+
+fn syntax_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    let mut lines = lines
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    let mut expected = None;
+    std::iter::from_fn(move || {
+        let line = lines.next()?;
+        let Some((n, body)) = numbered_line(line) else {
+            expected = None;
+            return Some(line);
+        };
+        let follows = expected == Some(n);
+        expected = n.checked_add(1);
+        let numbered = follows
+            || lines
+                .peek()
+                .and_then(|s| numbered_line(s))
+                .is_some_and(|(next, _)| Some(next) == expected);
+        Some(if numbered { body.trim_start() } else { line })
+    })
+    .filter(|line| !line.is_empty())
+}
+
 impl LanguageScores {
     fn of<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
         let mut scores = [0u32; LANGUAGES.len()];
-        let mut lines = lines
-            .into_iter()
-            .filter(|line| !line.trim().is_empty())
-            .peekable();
-        if lines
-            .peek()
-            .is_some_and(|line| opens_with_a_shell_prompt(line))
-        {
-            scores[Shell as usize] = CONFIDENT_SCORE + CONFIDENT_MARGIN;
+        let mut lines = syntax_lines(lines).peekable();
+        let first = lines.peek().copied().unwrap_or_default();
+        let opener = match first.split_whitespace().next() {
+            Some("<?php") => Some(Php),
+            Some("<?xml") => Some(Xml),
+            Some("<input" | "<img" | "<meta" | "<link") if first.contains('>') => Some(Html),
+            _ if opens_with_a_shell_prompt(first) => Some(Shell),
+            _ => None,
+        };
+        if let Some(language) = opener {
+            scores[language as usize] = CONFIDENT_SCORE;
             return Self(scores);
         }
-        let closing_tag = lines.peek().and_then(|line| {
-            let tag = line.trim().strip_prefix('<')?.strip_suffix('>')?;
+        let closing_tag = first.strip_prefix('<').and_then(|line| {
+            let (opening, _) = line.split_once('>')?;
+            if opening.ends_with('/') {
+                return None;
+            }
+            let tag = opening.split_whitespace().next()?;
             (tag.starts_with(|ch: char| ch.is_ascii_alphabetic())
                 && tag
                     .bytes()
@@ -402,9 +446,18 @@ impl LanguageScores {
             .then(|| format!("</{tag}>"))
         });
         let mut paired = false;
+        let mut seen = [false; RULES.len()];
+        let mut last = "";
         for line in lines {
-            paired |= closing_tag.as_deref().is_some_and(|tag| tag == line.trim());
+            last = line;
+            if line.starts_with("//") && !line.starts_with("///") {
+                continue;
+            }
+            paired |= closing_tag.as_deref().is_some_and(|tag| line.contains(tag));
             for index in RULE_SET.matches(line.as_bytes()).iter() {
+                if std::mem::replace(&mut seen[index], true) {
+                    continue;
+                }
                 let rule = &RULES[index];
                 for &language in rule.languages {
                     scores[language as usize] += rule.weight;
@@ -413,6 +466,9 @@ impl LanguageScores {
             if looks_like_shell_command_signal(line) {
                 scores[Shell as usize] += SHELL_COMMAND_WEIGHT;
             }
+        }
+        if scores[Json as usize] > 0 && first == "{" && last == "}" {
+            scores[Json as usize] += 1;
         }
         if paired {
             for language in LANGUAGES {
@@ -451,22 +507,21 @@ impl LanguageScores {
     }
 
     fn confident(&self) -> Option<CodeLanguage> {
-        let (language, best, runner_up) = self.ranked();
-        (best >= CONFIDENT_SCORE && best >= runner_up + CONFIDENT_MARGIN).then_some(language)
+        self.resolve(None)
     }
 
     fn resolve(&self, prior: Option<CodeLanguage>) -> Option<CodeLanguage> {
-        if let Some(language) = self.confident() {
+        let (language, best, runner_up) = self.ranked();
+        if best >= CONFIDENT_SCORE && best >= runner_up + CONFIDENT_MARGIN {
             return Some(language);
         }
-        let (language, best, runner_up) = self.ranked();
-        if let Some(prior) = prior {
-            let prior_score = self.score(prior);
-            if prior_score > 0 && prior_score + PRIOR_SLACK >= best {
-                return Some(prior);
-            }
+        let prior = prior?;
+        if best == 0 || self.score(prior) != best {
+            return None;
         }
-        (best >= CONFIDENT_SCORE && best > runner_up).then_some(language)
+        let two_way_tie = runner_up == best && self.0.iter().filter(|&&s| s == best).count() == 2;
+        (runner_up == 0 || two_way_tie || (best >= CONFIDENT_SCORE && runner_up < CONFIDENT_SCORE))
+            .then_some(prior)
     }
 }
 
@@ -484,22 +539,37 @@ pub(crate) fn detect_code_language<'a>(
 }
 
 struct Fence {
-    open: usize,
-    body_end: usize,
+    tag: Range<usize>,
+    scores: LanguageScores,
 }
 
-fn find_fences(lines: &[&str]) -> Option<Vec<Fence>> {
+fn find_fences(markdown: &str) -> Option<Vec<Fence>> {
     let mut fences = Vec::new();
     let mut tracker = CodeFences::default();
-    let mut open = 0;
-    for (index, line) in lines.iter().enumerate() {
+    let mut marker_len = 0;
+    let mut tag = 0..0;
+    let mut body_start = 0;
+    let mut offset = 0;
+    for line in markdown.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
         match tracker.classify(line) {
-            FenceLine::Opening => open = index,
-            FenceLine::Closing => fences.push(Fence {
-                open,
-                body_end: index,
-            }),
-            FenceLine::Code if backtick_run(line) >= backtick_run(lines[open]) => return None,
+            FenceLine::Opening => {
+                marker_len = backtick_run(line);
+                let end = start + line.trim_end().len();
+                let info = line.trim()[marker_len..].trim_start();
+                tag = end - info.len()..end;
+                body_start = offset;
+            }
+            FenceLine::Closing => {
+                if tag.is_empty() || CodeLanguage::from_tag(&markdown[tag.clone()]).is_some() {
+                    fences.push(Fence {
+                        tag: tag.clone(),
+                        scores: LanguageScores::of(markdown[body_start..start].lines()),
+                    });
+                }
+            }
+            FenceLine::Code if backtick_run(line) >= marker_len => return None,
             FenceLine::Code | FenceLine::Text => {}
         }
     }
@@ -521,37 +591,25 @@ fn dominant_language(labels: impl Iterator<Item = CodeLanguage>) -> Option<CodeL
 }
 
 pub fn label_code_fences(markdown: &str) -> String {
-    let lines: Vec<&str> = markdown.split('\n').collect();
-    let Some(fences) = find_fences(&lines) else {
+    if !markdown.contains("```") {
+        return markdown.to_string();
+    }
+    let Some(fences) = find_fences(markdown).filter(|fences| !fences.is_empty()) else {
         return markdown.to_string();
     };
-    let fences: Vec<(Fence, LanguageScores)> = fences
-        .into_iter()
-        .filter(|fence| {
-            let info = lines[fence.open].trim().trim_start_matches('`').trim();
-            info.is_empty() || CodeLanguage::from_tag(info).is_some()
-        })
-        .map(|fence| {
-            let scores = LanguageScores::of(lines[fence.open + 1..fence.body_end].iter().copied());
-            (fence, scores)
-        })
-        .collect();
-    if fences.is_empty() {
-        return markdown.to_string();
+    let prior = dominant_language(fences.iter().filter_map(|f| f.scores.confident()));
+    let mut out = String::with_capacity(markdown.len());
+    let mut cursor = 0;
+    for Fence { tag, scores } in fences {
+        let new = scores.resolve(prior).map_or("", CodeLanguage::tag);
+        if &markdown[tag.clone()] != new {
+            out.push_str(&markdown[cursor..tag.start]);
+            out.push_str(new);
+            cursor = tag.end;
+        }
     }
-    let prior = dominant_language(fences.iter().filter_map(|(_, scores)| scores.confident()));
-
-    let mut relabeled: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
-    for (fence, scores) in &fences {
-        let indent: String = lines[fence.open]
-            .chars()
-            .take_while(|ch| ch.is_whitespace())
-            .collect();
-        let marker = closing_fence(lines[fence.open]);
-        let tag = scores.resolve(prior).map_or("", CodeLanguage::tag);
-        relabeled[fence.open] = format!("{indent}{marker}{tag}");
-    }
-    relabeled.join("\n")
+    out.push_str(&markdown[cursor..]);
+    out
 }
 
 #[cfg(test)]
@@ -560,6 +618,138 @@ mod tests {
 
     fn detect(code: &str) -> Option<&'static str> {
         detect_code_language(code.lines()).map(CodeLanguage::tag)
+    }
+
+    #[test]
+    fn repeated_punctuation_and_calls_do_not_identify_a_language() {
+        for body in [
+            "====================\nWARNING: DATA RACE\n  main.run()\n====================",
+            "if (user === other) { return a !== b; }",
+            "items.append(a);\nitems.append(b);\nitems.append(c);",
+            "function render() {\n    display();\n}",
+            "Save now![/notice]",
+        ] {
+            assert_eq!(detect(body), None, "{body}");
+            let wrapped = format!("```\n{body}\n```");
+            assert_eq!(label_code_fences(&wrapped), wrapped);
+        }
+    }
+
+    #[test]
+    fn shared_type_names_do_not_identify_csharp_or_typescript() {
+        assert_eq!(detect("std::string name;"), Some("cpp"));
+        assert_eq!(
+            detect("struct Row {\n  string name;\n  int count;\n};"),
+            None
+        );
+        assert_eq!(detect("float x;\nbool ok;"), None);
+        assert_eq!(detect("let size: number = 1;"), Some("typescript"));
+        assert_eq!(detect("let key!: string"), Some("typescript"));
+        assert_eq!(detect("const label: string = 'x';"), Some("typescript"));
+    }
+
+    #[test]
+    fn symbolic_calls_and_output_are_not_macros_or_shell_scripts() {
+        assert_eq!(detect("(set-first! (tail x) y)"), None);
+        assert_eq!(detect("(assert! (valid x))"), None);
+        assert_eq!(detect("(perform action)\ndone"), None);
+        assert_eq!(
+            detect("while read line; do\n  echo $line\ndone"),
+            Some("bash")
+        );
+    }
+
+    #[test]
+    fn comments_and_name_prefixes_are_not_type_declarations() {
+        assert_eq!(
+            detect("// rate as number of events\nfunc Rate() int"),
+            Some("go")
+        );
+        assert_eq!(
+            detect("for {\n  intVal := values[0]\n  intList = intList[1:]\n}"),
+            Some("go")
+        );
+        assert_eq!(
+            detect("<script type=\"module\">\nvar x = 1;\n</script>"),
+            Some("html")
+        );
+        let book = "```\nSystem.out.println(1);\n```\n".repeat(3)
+            + "```\n1 void release() {\n2   free_buffer();\n3 }\n```";
+        assert!(label_code_fences(&book).contains("```\n1 void release()"));
+    }
+
+    #[test]
+    fn the_outer_language_is_checked_after_removing_a_line_number_gutter() {
+        let code =
+            "1 <?php\n2 namespace Tools;\n3\n4 public function run() {\n5 $this->save();\n6 }";
+        assert_eq!(detect(code), Some("php"));
+        assert_eq!(
+            detect("9\n10 <?xml version=\"1.0\"?>\n11 <root/>"),
+            Some("xml")
+        );
+        assert_eq!(detect("1 $ cargo run\n2 fn main() {}"), Some("bash"));
+        assert_eq!(detect("1 $ cargo run\n81 rows"), None);
+        let md = format!("```\n{code}\n```");
+        assert_eq!(label_code_fences(&md), md.replacen("```", "```php", 1));
+    }
+
+    #[test]
+    fn html_survives_an_embedded_script_on_the_same_or_later_lines() {
+        for code in [
+            "<p>Hello</p>\n<script>\nlet el = document.body;\nconsole.log(el);\n</script>",
+            "<input type=\"text\">\n<script>console.log(document.body)</script>",
+            "<button id=\"b\">Run</button>\n<script>console.log(document.body)</script>",
+            "10 <div class=\"main\">Text</div>\n11 <script>console.log(document.body)</script>",
+        ] {
+            assert_eq!(detect(code), Some("html"), "{code}");
+        }
+        assert_eq!(
+            detect("const el = '<p>test</p>';\nconsole.log(el);"),
+            Some("javascript")
+        );
+    }
+
+    #[test]
+    fn consecutive_line_numbers_are_not_part_of_the_syntax() {
+        assert_eq!(
+            detect("7 SELECT field\n8 FROM data\n9 WHERE amount > 5"),
+            Some("sql")
+        );
+        assert_eq!(detect("7 SELECT field\n41 rows"), None);
+        assert_eq!(
+            detect("8 class Derived : public Base {\n9 public:\n10 void run();\n11 };"),
+            Some("cpp")
+        );
+        assert_eq!(
+            detect("read:\n    for {\n        n := next()\n    }"),
+            Some("go")
+        );
+    }
+
+    #[test]
+    fn distinctive_syntax_survives_embedded_or_repeated_fragments() {
+        assert_eq!(
+            detect(
+                "<?php\nfunction one() {}\nfunction two() {}\n<div>first</div>\n<div>second</div>"
+            ),
+            Some("php")
+        );
+        assert_eq!(
+            detect("function save($obj) {\n    $obj->write();\n}"),
+            Some("php")
+        );
+        assert_eq!(
+            detect(
+                "CREATE TABLE events (\n  id INTEGER NOT NULL,\n  code INTEGER NOT NULL,\n  label TEXT NOT NULL\n);"
+            ),
+            Some("sql")
+        );
+        assert_eq!(detect("{\n  \"a\": 1,\n  \"b\": 2\n}"), Some("json"));
+        assert_eq!(detect("log![42];"), Some("rust"));
+        assert_eq!(
+            detect("if (a === b) { console.log(a); }"),
+            Some("javascript")
+        );
     }
 
     #[test]
@@ -716,6 +906,17 @@ mod tests {
     fn a_wrong_heuristic_tag_is_replaced() {
         let markdown = "```cpp\nlet mut names = Vec::new();\nnames.push(\"a\");\n```";
         assert!(label_code_fences(markdown).starts_with("```rust\n"));
+    }
+
+    #[test]
+    fn only_the_tag_bytes_change() {
+        let markdown = "préface\r\n  ````  \r\nfn run() {}\r\n```\r\n  ````\r\n\r\n```  cpp \r\nfn end() {}\r\n```";
+        let expected = markdown
+            .replacen("````", "````rust", 1)
+            .replace("cpp", "rust");
+        assert_eq!(label_code_fences(markdown), expected);
+        let broken = format!("{markdown}\n```\nfn half()");
+        assert_eq!(label_code_fences(&broken), broken);
     }
 
     #[test]

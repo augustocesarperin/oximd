@@ -1956,6 +1956,27 @@ fn rag_keeps_distinct_table_headers_with_their_own_rows() {
 }
 
 #[test]
+fn rag_keeps_the_next_procedure_with_its_comment_and_body() {
+    let first = "1 Main(s):\n2   value := h(s)\n3   return Search(value)";
+    let second = "  // Recursion\n4 Search(s):\n5   best := h(s)\n6   if best > 0 then\n7     visit(s)\n8   return best";
+    let mut code = paragraph("p1-b1", 1, &[], &format!("{first}\n{second}"));
+    code.kind = BlockKind::Code;
+    let chunks = chunks_of(
+        &document_of(vec![code]),
+        &ChunkOptions {
+            rag: true,
+            max_tokens: 48,
+            ..Default::default()
+        },
+    );
+    assert_eq!(chunks.len(), 2);
+    for (chunk, part) in chunks.iter().zip([first, second]) {
+        assert_eq!(chunk["answer_text"], format!("```\n{part}\n```"));
+        assert!(chunk["dense_token_estimate"].as_u64().unwrap() <= 48);
+    }
+}
+
+#[test]
 fn rag_budget_covers_context_fences_and_indented_source() {
     let mut code = paragraph("p1-b1", 1, &["Readers", "Examples"], "");
     code.kind = BlockKind::Code;

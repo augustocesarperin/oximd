@@ -81,6 +81,99 @@ fn close_up_line(line: &mut StructuredLineRecord, vocabulary: &Vocabulary) -> bo
     true
 }
 
+fn qualifier<'a>(text: &'a str, at: usize, sep: &str) -> Option<(&'a str, &'a str)> {
+    let delim = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let scope = text[..at].rsplit(delim).next()?;
+    let member = text[at + sep.len()..].split(delim).next()?;
+    let letter = |c: char| c.is_ascii_alphabetic() || c == '_';
+    (scope.starts_with(letter) && member.starts_with(letter)).then_some((scope, member))
+}
+
+pub(super) fn rejoin_scanned_scopes(
+    pages: &mut [StructuredPageRecord],
+    signals: &[oximd_core::PageSignals],
+) {
+    use std::collections::{HashMap, HashSet};
+    let scanned = |s: &oximd_core::PageSignals| s.text_from_ocr || s.image_coverage >= 0.9;
+    let lines = || {
+        pages
+            .iter()
+            .zip(signals)
+            .filter(|(_, s)| scanned(s))
+            .flat_map(|(page, _)| page)
+            .flat_map(|b| &b.raw_lines)
+    };
+    if !lines().any(|line| line.contains(": :")) {
+        return;
+    }
+    let mut names: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for text in lines() {
+        for (pos, sep) in text.match_indices("::") {
+            if let Some((prefix, member)) = qualifier(text, pos, sep) {
+                names.entry(prefix).or_default().insert(member);
+            }
+        }
+    }
+    let mut scopes = HashSet::new();
+    for text in lines() {
+        for (pos, sep) in text.match_indices(": :") {
+            if let Some((prefix, member)) = qualifier(text, pos, sep) {
+                if names
+                    .get(prefix)
+                    .is_some_and(|words| words.len() >= 2 && words.contains(member))
+                {
+                    scopes.insert(prefix.to_owned());
+                }
+            }
+        }
+    }
+    if scopes.is_empty() {
+        return;
+    }
+    for (page, _) in pages.iter_mut().zip(signals).filter(|(_, s)| scanned(s)) {
+        for block in page {
+            if !block.text.contains(": :")
+                || block.table_grid.is_some()
+                || block.raw_lines.len() != block.lines.len()
+                || !block.lines_in_step()
+            {
+                continue;
+            }
+            let mut changed = false;
+            for (line, raw) in block.lines.iter_mut().zip(&mut block.raw_lines) {
+                if !raw.contains(": :") || raw.contains(['"', '\'', '\x60']) || line.text != *raw {
+                    continue;
+                }
+                let gaps: Vec<_> = raw
+                    .match_indices(": :")
+                    .filter_map(|(pos, sep)| {
+                        let (scope, _) = qualifier(raw, pos, sep)?;
+                        scopes.contains(scope).then_some(pos + 1)
+                    })
+                    .collect();
+                if gaps.is_empty()
+                    || !line
+                        .spans
+                        .iter()
+                        .flat_map(|span| span.text.bytes())
+                        .eq(raw.bytes())
+                {
+                    continue;
+                }
+                for &gap in gaps.iter().rev() {
+                    raw.remove(gap);
+                }
+                line.text.clone_from(raw);
+                remove_gaps_from_spans(&mut line.spans, &gaps);
+                changed = true;
+            }
+            if changed {
+                block.text = block.raw_lines.join("\n");
+            }
+        }
+    }
+}
+
 fn fixed_width_ranges(spans: &[StructuredSpanRecord]) -> Vec<Range<usize>> {
     let mut start = 0;
     let mut ranges = Vec::new();
@@ -319,6 +412,26 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn scanned_scope_repairs_need_an_unbroken_peer() {
+        let source = block(&[
+            "lib::Item lib::Record",
+            "lib: :Item foo: :Item lib: :Pair",
+            "print(\"lib: :Pair\")",
+        ]);
+        let mut pages = vec![vec![source.clone()], vec![source.clone()]];
+        let mut signals = [
+            oximd_core::PageSignals::default(),
+            oximd_core::PageSignals::default(),
+        ];
+        signals[0].image_coverage = 1.0;
+        rejoin_scanned_scopes(&mut pages, &signals);
+        assert_eq!(pages[0][0].lines[1].text, "lib::Item foo: :Item lib::Pair");
+        assert_eq!(pages[0][0].lines[1].spans[0].text, pages[0][0].raw_lines[1]);
+        assert_eq!(pages[0][0].lines[2].text, source.lines[2].text);
+        assert_eq!(pages[1][0].text, source.text);
     }
 
     fn closed_up(spaced: StructuredBlockRecord, prose: &str) -> StructuredBlockRecord {

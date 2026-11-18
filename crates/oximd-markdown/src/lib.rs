@@ -36,12 +36,15 @@ pub use self::finalize::{
     repair_plain_text_for_structured_output,
 };
 pub use code_detection::{
-    CodeLineSignals, code_line_signals, is_web_reference, line_monospace_ratio,
+    CodeLineSignals, code_line_signals, is_logic_clause, is_web_reference, line_monospace_ratio,
     looks_like_c_family_code_line, looks_like_c_preprocessor_line,
     looks_like_code_continuation_line, looks_like_shebang_line, looks_like_shell_command_signal,
     quotes_code_inline, set_in_code_font, take_in_notation_beside_code,
 };
 pub use code_language::label_code_fences;
+pub fn code_language_tag(code: &str) -> Option<&'static str> {
+    code_language::detect_code_language(code.lines()).map(code_language::CodeLanguage::tag)
+}
 pub use document::{Block, append_blocks, render_blocks};
 pub(crate) use heading_markdown::*;
 pub use inline_math::{display_tex, math_share};

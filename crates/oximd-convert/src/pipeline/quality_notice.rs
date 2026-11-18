@@ -14,6 +14,9 @@ pub(super) fn strict_quality_error(
         return None;
     }
     let audit = audit?;
+    if let Some(reason) = audit.no_text_notice() {
+        return Some(format!("strict quality gate failed: {reason}"));
+    }
     let signals = strict_quality_blocking_signals(audit);
     if signals.is_empty() {
         return None;
@@ -110,6 +113,14 @@ pub(super) fn prepend_extraction_quality_notice(
     audit: &DocumentAudit,
     options: &oximd_core::Options,
 ) -> String {
+    if let Some(reason) = audit.no_text_notice() {
+        let notice = format!("> OxiMD: {reason}");
+        return if markdown.trim().is_empty() {
+            notice
+        } else {
+            format!("{notice}\n\n{}", markdown.trim_start())
+        };
+    }
     let mut notice = String::new();
     let affected_pages = |code: &str| {
         let pages = audit

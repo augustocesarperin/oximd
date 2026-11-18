@@ -313,6 +313,22 @@ fn positioned_code(lines: &[(&str, f64, f64)]) -> Vec<StructuredLineRecord> {
 }
 
 #[test]
+fn repeated_margins_survive_a_scan_without_font_metrics() {
+    let mut lines = positioned_code(&[
+        ("if (flag)", 40.0, 100.0),
+        ("x = a;", 65.0, 112.0),
+        ("else", 41.0, 124.0),
+        ("x = b;", 64.0, 136.0),
+    ]);
+    for l in &mut lines {
+        l.spans[0].is_monospace = false;
+    }
+    assert_eq!(listing_indents(&lines), [0, 4, 0, 4]);
+    lines[3].spans[0].bbox.as_mut().unwrap().0 = 76.;
+    assert_eq!(listing_indents(&lines), [0; 4]);
+}
+
+#[test]
 fn a_listing_indented_by_position_keeps_its_indentation() {
     let lines = positioned_code(&[
         ("fn main() {", 72.0, 100.0),
@@ -1051,6 +1067,26 @@ fn a_listing_below_a_sentence_is_fenced_though_its_lines_end_in_the_text_font() 
     assert!(
         rendered[open + 1].starts_with("let mut total"),
         "{rendered:?}"
+    );
+}
+
+#[test]
+fn monospaced_diagnostics_keep_their_lines_without_a_language() {
+    let lines = [
+        "Check failed: (received == expected),",
+        "function compareResults, file example.cc, line 16.",
+    ]
+    .map(|text| line_of_fonts(&[(text, true)]));
+    let rendered = render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None);
+    assert_eq!(
+        rendered,
+        [
+            "```",
+            lines[0].text.as_str(),
+            lines[1].text.as_str(),
+            "```",
+            ""
+        ]
     );
 }
 
@@ -3633,6 +3669,37 @@ fn render_code_block(texts: &[&str], monospace: bool) -> String {
 }
 
 #[test]
+fn a_numbered_algorithm_is_one_fence_even_in_a_text_font() {
+    let lines = [
+        "   // Loop",
+        "1  Input: a collection of items with weights and values",
+        "2  best ∶= 0",
+        "3  while more do",
+        "4    best ∶= max(best, value)",
+        "5  return best",
+    ];
+    assert_eq!(
+        render_code_block(&lines, false).trim(),
+        format!("```\n{}\n```", lines.join("\n"))
+    );
+    assert!(!oximd_core::is_numbered_algorithm([
+        "1: x ← y",
+        "2: if x",
+        "4: x ← 0",
+        "5: return"
+    ]));
+}
+
+#[test]
+fn nested_symbolic_calls_keep_their_block_without_a_language() {
+    let form = "(assert! (rule (parent ?x ?y) (child ?y ?x)))";
+    assert_eq!(
+        render_code_block(&[form], true).trim(),
+        format!("```\n{form}\n```")
+    );
+}
+
+#[test]
 fn short_labels_are_unfenced_even_in_a_typewriter_face() {
     for label in ["for beginners", "Python PDF"] {
         let rendered = render_code_block(&[label], true);
@@ -3852,6 +3919,14 @@ fn prose_naming_a_tool_is_not_a_shell_command() {
     assert!(looks_like_shell_command_signal("python main.py"));
     assert!(looks_like_shell_command_signal("docker run -it ubuntu"));
     assert!(looks_like_shell_command_signal("cd src"));
+    assert!(looks_like_shell_command_signal("PS> cargo CHECK"));
+    assert!(looks_like_shell_command_signal("(git status && echo ok)"));
+    assert!(!looks_like_shell_command_signal("Cargo check"));
+    assert!(!looks_like_shell_command_signal("python"));
+    assert!(!looks_like_shell_command_signal("docker images are useful"));
+    assert!(looks_like_shell_command_signal(
+        "docker run image cmd --help"
+    ));
 }
 
 #[test]

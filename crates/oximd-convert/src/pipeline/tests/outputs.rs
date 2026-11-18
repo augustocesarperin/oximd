@@ -157,6 +157,37 @@ fn exported_code_keeps_the_same_indentation_as_markdown() {
 }
 
 #[test]
+fn forced_ocr_keeps_requested_page_images() {
+    let dir = create_temp_dir("tp_force_images").unwrap();
+    let input = dir.join("page.pdf");
+    let output = dir.join("page.md");
+    let draw = "q 48 0 0 48 16 16 cm /Im Do Q\n";
+    let pdf = crate::test_pdf::pdf_of_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>".into(),
+        format!("<< /Type /XObject /Subtype /Image /Width 24 /Height 24 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 576 >>\nstream\n{}\nendstream", "a".repeat(576)),
+        format!("<< /Length {} >>\nstream\n{draw}endstream", draw.len()),
+    ]);
+    fs::write(&input, pdf).unwrap();
+    let md = crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
+        Options {
+            ocr_mode: "force".into(),
+            export_images: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let image = "page_assets/img_001_01.png";
+    assert!(dir.join(image).is_file());
+    assert!(md.contains(image), "{md}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn markup_can_show_quality_warnings_without_writing_sidecars() {
     let dir = create_temp_dir("tp_markup_quality").unwrap();
     let input = dir.join("empty.html");
@@ -177,6 +208,32 @@ fn markup_can_show_quality_warnings_without_writing_sidecars() {
     let _ = fs::remove_dir_all(&dir);
     assert!(md.starts_with("> [!WARNING]\n"), "{md}");
     assert!(md.ends_with("Not loaded."), "{md}");
+}
+
+#[test]
+fn html_scope_keeps_peer_sections_and_honors_preserve() {
+    let dir = create_temp_dir("tp_html_scope").unwrap();
+    let input = dir.join("full.html");
+    let output = dir.join("full.md");
+    let render = |html: &str, mode: &str| {
+        fs::write(&input, html).unwrap();
+        crate::convert_path(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            None,
+            Options {
+                content_mode: mode.into(),
+                ..Options::default()
+            },
+        )
+        .unwrap()
+    };
+    let main = "<p>Before</p><main>Middle</main><p>After</p>";
+    assert_eq!(render(main, "smart"), "Middle");
+    assert_eq!(render(main, "preserve"), "Before\n\nMiddle\n\nAfter");
+    let paper = "<section>Intro</section><article>Study</article><section>Data</section>";
+    assert_eq!(render(paper, "llm"), "Intro\n\nStudy\n\nData");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

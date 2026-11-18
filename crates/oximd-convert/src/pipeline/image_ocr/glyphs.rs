@@ -22,7 +22,7 @@ fn recognize(image: &PageImage, sheet: Bbox, (x, y, r, b): Bbox, len: usize) -> 
 
 pub(in crate::pipeline) fn recover_unmapped_runs(
     pages: &mut [StructuredPageRecord],
-    signals: &[PageSignals],
+    signals: &mut [PageSignals],
     input: &str,
     password: Option<&str>,
 ) {
@@ -30,10 +30,20 @@ pub(in crate::pipeline) fn recover_unmapped_runs(
     let mut seen = HashMap::new();
     for (idx, (page, signal)) in pages.iter_mut().zip(signals).enumerate() {
         let Some(sheet) = signal.sheet else { continue };
+        let image = OnceLock::new();
+        if signal.image_coverage >= 0.9
+            && super::scan_symbols::repair(page, sheet, || {
+                let pdf = source
+                    .get_or_init(|| PageImages::open(input, password, 360.).ok())
+                    .as_ref()?;
+                image.get_or_init(|| pdf.image(idx).ok()).as_ref()
+            })
+        {
+            signal.ocr_listing = true;
+        }
         if signal.unmapped_runs.is_empty() {
             continue;
         }
-        let image = OnceLock::new();
         let key = |(x, y, u, v): Bbox| [x, y, u, v].map(f64::to_bits);
         let candidates: HashMap<_, _> = signal
             .unmapped_runs

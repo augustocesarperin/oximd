@@ -70,6 +70,7 @@ impl Label {
 }
 
 pub(super) struct Plot {
+    panel: bool,
     first: usize,
     last: usize,
     count: usize,
@@ -147,11 +148,78 @@ pub(super) fn identify(spans: &[TextSpanOut], start: usize, ends: &[usize]) -> O
         }
     }
     Some(Plot {
+        panel: false,
         first: form.first()?.seq,
         last: form.last()?.seq,
         count: form.len(),
         size: x.size,
         text: parts.join(" · "),
+    })
+}
+
+fn coordinate(label: &str) -> bool {
+    let label = label.trim();
+    let Some(inner) = label
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| label.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+    else {
+        return false;
+    };
+    inner.contains(',')
+        && inner.split(',').all(|s| {
+            let s = s.trim();
+            s.strip_prefix('−')
+                .unwrap_or(s)
+                .parse::<f64>()
+                .is_ok_and(f64::is_finite)
+        })
+}
+
+pub(super) fn panel(
+    spans: &[TextSpanOut],
+    paths: &super::PathCollector,
+    start: usize,
+) -> Option<Plot> {
+    if !(4..=MAX_LABELS).contains(&spans.len()) || paths.stroke_count() < start + 3 {
+        return None;
+    }
+    let em = spans[0].size;
+    let mut labels = Vec::<String>::new();
+    let mut last: Option<&TextSpanOut> = None;
+    let mut bounds = None;
+    for s in spans {
+        if s.invisible || s.mcid.is_some() || s.sideways.is_some() || s.text.len() > 64 {
+            return None;
+        }
+        let b = (s.x, s.y, s.end_x, s.y + s.size);
+        bounds = Some(bounds.map_or(b, |a| bbox_union(a, b)));
+        if last.is_none_or(|l| (l.y - s.y).abs() > 0.65 * em || (s.x - l.end_x).abs() > em) {
+            labels.push(String::new());
+        }
+        let value = labels.last_mut()?;
+        value.push_str(&s.text);
+        if value.chars().count() > 28 || value.split_whitespace().count() > 5 {
+            return None;
+        }
+        last = Some(s);
+    }
+    let b = bounds?;
+    if labels.len() < 4
+        || b.2 - b.0 < 4. * em
+        || b.3 - b.1 < 3. * em
+        || labels.iter().filter(|s| coordinate(s)).nth(1).is_none()
+        || !paths.diagram_inside(start, b, em)
+    {
+        return None;
+    }
+    Some(Plot {
+        first: spans[0].seq,
+        last: last?.seq,
+        count: spans.len(),
+        size: em,
+        text: labels.join(" · "),
+        panel: true,
     })
 }
 
@@ -189,7 +257,14 @@ pub(super) fn detach(
             }],
             text,
             bbox,
-            semantic_role: Some(oximd_core::FIGURE_TEXT_ROLE.into()),
+            semantic_role: Some(
+                if plot.panel {
+                    oximd_core::DIAGRAM_LABELS_ROLE
+                } else {
+                    oximd_core::FIGURE_TEXT_ROLE
+                }
+                .into(),
+            ),
             ..Default::default()
         });
         spans.drain(start..start + plot.count);

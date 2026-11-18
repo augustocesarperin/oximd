@@ -39,6 +39,43 @@ pub(crate) struct PathCollector {
 }
 
 impl PathCollector {
+    pub(crate) fn stroke_count(&self) -> usize {
+        self.segments.len()
+    }
+
+    pub(crate) fn diagram_inside(&self, start: usize, labels: Bbox, em: f64) -> bool {
+        let Some(strokes) = self.segments.get(start..) else {
+            return false;
+        };
+        if strokes.len() > MAX_SEGMENTS || !em.is_finite() || em <= 0. {
+            return false;
+        }
+        let mut oblique = 0;
+        let mut ink = None;
+        for segment in strokes {
+            let ((x, y), (u, v)) = (segment.from, segment.to);
+            let b = (x.min(u), y.min(v), x.max(u), y.max(v));
+            if b.2 - b.0 < em && b.3 - b.1 < em {
+                continue;
+            }
+            if b.0 < labels.0 - em
+                || b.1 < labels.1 - em
+                || b.2 > labels.2 + em
+                || b.3 > labels.3 + em
+            {
+                return false;
+            }
+            if b.2 - b.0 > em && b.3 - b.1 > em {
+                oblique += 1;
+            }
+            ink = Some(ink.map_or(b, |a| bbox_union(a, b)));
+        }
+        oblique >= 2
+            && ink.is_some_and(|b| {
+                b.2 - b.0 >= (labels.2 - labels.0) * 0.5 && b.3 - b.1 >= (labels.3 - labels.1) * 0.5
+            })
+    }
+
     pub(crate) fn edge_count(&self) -> usize {
         self.segments.len() + self.fill_edges
     }

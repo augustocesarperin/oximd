@@ -400,6 +400,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
             request.paths.output_md.as_str(),
             request.options.export_images,
             read_glyphs(),
+            request.options.content_mode == "preserve",
         )?;
         return write_markup_outputs(source, request);
     }
@@ -513,7 +514,7 @@ fn extract_native_document_with_text_fallback(
             {
                 image_ocr::recover_unmapped_runs(
                     &mut document.pages,
-                    &document.page_signals,
+                    &mut document.page_signals,
                     input_pdf,
                     pdf_password,
                 );
@@ -765,6 +766,7 @@ fn compile_prepared_document_outputs(
         routing
     });
     let phase = Instant::now();
+    letter_spacing::rejoin_scanned_scopes(&mut prepared.transformed, &prepared.page_images);
     let omitted = prepare_render_pages(
         &mut prepared.transformed,
         &prepared.page_images,
@@ -802,6 +804,7 @@ fn compile_prepared_document_outputs(
         HeadingRules::of(options),
         pdf_outline,
     );
+    ocr_routing::mark_ocr_listings(&mut prepared.page_images, &plan);
     let assembly = PageAssembly::new(
         &processed,
         &plan,
@@ -1134,7 +1137,8 @@ fn compile_pdf_document_outputs_from_path_to_files(
     paths: ConvertPathsBorrowed<'_>,
     options: &oximd_core::Options,
 ) -> Result<String, Error> {
-    let document = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
+    let mut document =
+        extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
     let exported_images = export_page_images(
         input_pdf,
         pdf_password,
@@ -1142,6 +1146,11 @@ fn compile_pdf_document_outputs_from_path_to_files(
         options,
         &document.page_signals,
     )?;
+    figures::settle_labels(
+        &mut document.pages,
+        &document.page_signals,
+        &exported_images,
+    );
     let outputs = compile_extracted_document_outputs_for_request_with_outline(
         document.pages,
         document.page_signals,
@@ -1191,6 +1200,7 @@ fn write_outputs(
     } = outputs;
     let notice = audit.as_ref().filter(|audit| {
         options.quality_notice
+            || audit.no_text_notice().is_some()
             || has_blocking_ocr_need(audit)
             || audit.has_ocr_code()
             || audit.has_unread_table()

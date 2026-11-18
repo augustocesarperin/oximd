@@ -1,6 +1,20 @@
 use super::{CODE_OPERATOR_RE, CODE_PROMPT_RE, starts_with_code_keyword};
 use oximd_core::{StructuredLineRecord, StructuredSpanRecord, starts_with_list_marker};
 
+pub fn is_logic_clause(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static CLAUSE: LazyLock<Regex> = LazyLock::new(|| {
+        let atom = r"[a-z][A-Za-z_0-9]*(?:\(\s*[A-Za-z_0-9]+(?:\s*,\s*[A-Za-z_0-9]+)*\s*\))?";
+        let term = format!(r"(?:not\s+)?{atom}");
+        let rule = format!(r"{atom}\s*:[−-]\s*{term}(?:\s*,\s*{term})*\.");
+        let fact = format!(r"(?:0(?:\.\d+)?|1(?:\.0+)?)\s*::\s*{atom}\.");
+        Regex::new(&format!(r"^(?:{rule}|{fact}(?:\s+{fact})*)$")).unwrap()
+    });
+    let line = text.trim();
+    line.ends_with('.') && line.contains(':') && CLAUSE.is_match(line)
+}
+
 pub fn line_monospace_ratio(line: &StructuredLineRecord) -> f64 {
     let mut mono_chars = 0usize;
     let mut total_chars = 0usize;
@@ -188,6 +202,12 @@ pub struct CodeLineSignals {
 
 pub fn code_line_signals(line: &str, mono_ratio: f64) -> CodeLineSignals {
     let stripped = line.trim();
+    if matches!(stripped, "else" | "else:") {
+        return CodeLineSignals {
+            notation: true,
+            ..CodeLineSignals::default()
+        };
+    }
     if super::is_email_line(stripped) {
         return CodeLineSignals::default();
     }
@@ -530,44 +550,43 @@ pub fn looks_like_shell_command_signal(line: &str) -> bool {
     let Some(raw_command) = parts.next() else {
         return false;
     };
-    let command = normalize_shell_command_token(raw_command);
-    let rest: Vec<&str> = parts.take(6).collect();
-    if rest.is_empty() || raw_command.chars().any(char::is_uppercase) {
-        return false;
-    }
-
-    match command.as_str() {
+    match raw_command.trim_matches([';', '|', '&', '(', ')']) {
         "go" => shell_subcommand_signal(
-            rest.first().copied(),
+            parts.next(),
             &[
                 "build", "run", "test", "mod", "env", "fmt", "vet", "tool", "generate", "list",
             ],
         ),
         "cargo" => shell_subcommand_signal(
-            rest.first().copied(),
+            parts.next(),
             &[
                 "build", "run", "test", "bench", "check", "fmt", "clippy", "doc", "clean", "add",
                 "update",
             ],
         ),
         "git" => shell_subcommand_signal(
-            rest.first().copied(),
+            parts.next(),
             &[
                 "status", "clone", "pull", "push", "checkout", "switch", "branch", "commit",
                 "fetch", "diff", "show", "log", "grep",
             ],
         ),
         "npm" | "pnpm" | "yarn" => shell_subcommand_signal(
-            rest.first().copied(),
+            parts.next(),
             &["install", "run", "test", "build", "add", "exec", "dlx"],
         ),
         "python" | "python3" | "pip" | "pip3" | "node" | "docker" | "kubectl" | "helm"
         | "terraform" | "jq" | "curl" | "wget" | "ssh" | "scp" | "rsync" | "grep" | "sed"
         | "awk" | "tar" | "unzip" | "zip" | "ls" | "pwd" | "cd" | "chmod" | "chown" | "mkdir"
         | "rm" | "cp" | "mv" => {
-            let ends_a_sentence = command_line.ends_with(['.', '!', '?', ',', ';', ':']);
-            rest.iter().copied().any(looks_like_command_argument)
-                || (rest.len() <= 2 && !ends_a_sentence)
+            let mut count = 0;
+            for arg in parts.take(6) {
+                if looks_like_command_argument(arg) {
+                    return true;
+                }
+                count += 1;
+            }
+            (1..=2).contains(&count) && !command_line.ends_with(['.', '!', '?', ',', ';', ':'])
         }
         _ => false,
     }
@@ -590,19 +609,12 @@ fn names_sized_integer(name: &str) -> bool {
     width.is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn normalize_shell_command_token(raw_command: &str) -> String {
-    raw_command
-        .trim_matches(|ch: char| matches!(ch, ';' | '|' | '&' | '(' | ')'))
-        .to_ascii_lowercase()
-}
-
 fn shell_subcommand_signal(first: Option<&str>, expected: &[&str]) -> bool {
-    first
-        .map(|token| {
-            let normalized = token.to_ascii_lowercase();
-            expected.iter().any(|candidate| *candidate == normalized)
-        })
-        .unwrap_or(false)
+    first.is_some_and(|token| {
+        expected
+            .iter()
+            .any(|candidate| token.eq_ignore_ascii_case(candidate))
+    })
 }
 
 pub fn looks_like_code_continuation_line(line: &str) -> bool {

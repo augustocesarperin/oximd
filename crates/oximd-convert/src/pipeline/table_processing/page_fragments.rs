@@ -90,14 +90,20 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
     left: &StructuredBlockRecord,
     right: &StructuredBlockRecord,
 ) -> Option<AdjacentFragmentMergeKind> {
-    let furniture =
-        |block: &StructuredBlockRecord| block.semantic_role.as_deref() == Some("furniture");
+    let protected = |block: &StructuredBlockRecord| match block.semantic_role.as_deref() {
+        Some("furniture") => true,
+        Some("code") => block
+            .raw_lines
+            .first()
+            .is_some_and(|s| oximd_markdown::is_logic_clause(s)),
+        _ => false,
+    };
     if left.table_grid.is_some()
         || right.table_grid.is_some()
         || left.table_type.is_some()
         || right.table_type.is_some()
-        || furniture(left)
-        || furniture(right)
+        || protected(left)
+        || protected(right)
     {
         return None;
     }

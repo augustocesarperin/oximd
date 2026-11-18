@@ -10,6 +10,12 @@ pub fn render_structured_payload_markdown(
     table_grid: Option<&Vec<Vec<String>>>,
 ) -> Vec<String> {
     let rendered = render_payload_lines(kind, heading_level, heading_line_count, lines, table_grid);
+    if kind == BlockKind::Code
+        && (oximd_core::is_numbered_algorithm(lines.iter().map(|l| l.text.as_str()))
+            || lines.iter().all(|l| is_logic_clause(&l.text)))
+    {
+        return rendered;
+    }
     code_fences::vet_rendered_fences(rendered, kind == BlockKind::Code && set_in_code_font(lines))
 }
 
@@ -648,6 +654,13 @@ pub fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
         return indents;
     }
     let Some(advance) = monospace_advance(lines) else {
+        if lines.len() >= 4
+            && lines
+                .iter()
+                .any(|l| super::starts_with_code_keyword(&l.text))
+        {
+            repeated_code_margins(lines, &mut indents);
+        }
         return indents;
     };
     let listing_size = size_of_most_characters(lines);
@@ -705,6 +718,66 @@ pub fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
 }
 
 const MAX_LISTING_INDENT: usize = 40;
+
+fn repeated_code_margins(lines: &[StructuredLineRecord], indents: &mut [usize]) {
+    let Some(em) = size_of_most_characters(lines).filter(|em| *em > 0.) else {
+        return;
+    };
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut pitches = Vec::with_capacity(lines.len());
+    let mut last_top = f64::NEG_INFINITY;
+    for (index, line) in lines.iter().enumerate() {
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        let Some((left, top, _, _)) = line.spans.first().and_then(|s| s.bbox) else {
+            return;
+        };
+        if top <= last_top
+            || line.text.starts_with(char::is_whitespace)
+            || !line.has_exact_positioned_text()
+        {
+            return;
+        }
+        last_top = top;
+        starts.push((left, index));
+        let cells = line.text.trim_end().chars().count();
+        if cells >= 4 {
+            if let Some((_, _, right, _)) = line.spans.last().and_then(|s| s.bbox) {
+                let width = (right - left) / cells as f64;
+                if (0.3 * em..=0.8 * em).contains(&width) {
+                    pitches.push(width);
+                }
+            }
+        }
+    }
+    if starts.len() < 4 {
+        return;
+    }
+    starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let columns = || starts.chunk_by(|a, b| b.0 - a.0 < em);
+    if columns().any(|c| c.len() < 2 || c[c.len() - 1].0 - c[0].0 > em * 0.5) {
+        return;
+    }
+    let center = |c: &[(f64, usize)]| (c[0].0 + c[c.len() - 1].0) / 2.;
+    let mut groups = columns();
+    let Some(first) = groups.next() else { return };
+    let margin = center(first);
+    let middle = pitches.len() / 2;
+    let advance = if pitches.len() >= 3 {
+        *pitches.select_nth_unstable_by(middle, f64::total_cmp).1
+    } else {
+        em * 0.5
+    };
+    for column in groups {
+        let spaces = ((center(column) - margin) / advance).round() as usize;
+        if spaces <= MAX_LISTING_INDENT {
+            for &(_, index) in column {
+                indents[index] = spaces;
+            }
+        }
+    }
+}
 
 fn size_of_most_characters(lines: &[StructuredLineRecord]) -> Option<f64> {
     let mut chars_at: BTreeMap<i64, usize> = BTreeMap::new();

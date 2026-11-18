@@ -20,7 +20,7 @@ pub(super) fn structured_document_from_blocks(
 ) -> StructuredDocumentOut {
     let mut sections = Vec::new();
     let mut blocks = Vec::new();
-    append_blocks(source, &mut sections, &mut blocks);
+    append_blocks(source, &mut sections, &mut blocks, false);
     let text = blocks
         .iter()
         .map(|block| block.text.as_str())
@@ -174,10 +174,14 @@ fn append_blocks(
     source: impl IntoIterator<Item = Block>,
     sections: &mut Vec<(usize, String)>,
     blocks: &mut Vec<StructuredBlockOut>,
+    nested: bool,
 ) {
     for item in source {
         let index = blocks.len() + 1;
         let record = match item {
+            Block::Heading { text, .. } if nested => {
+                block(index, BlockKind::Paragraph, vec![text], sections)
+            }
             Block::Heading { level, text } => {
                 while sections.last().is_some_and(|(open, _)| *open >= level) {
                     sections.pop();
@@ -213,7 +217,7 @@ fn append_blocks(
                 sections,
             ),
             Block::Quote(inner) | Block::Detail(inner) => {
-                append_blocks(inner, sections, blocks);
+                append_blocks(inner, sections, blocks, true);
                 continue;
             }
             Block::Paragraph(text) | Block::Term(text) => {
@@ -261,7 +265,7 @@ mod tests {
 
     fn from_html(html: &str) -> StructuredDocumentOut {
         let blocks =
-            crate::extraction::html::page_blocks(html, false, "page.html", &mut |_, _| None);
+            crate::extraction::html::page_blocks(html, false, "page.html", false, &mut |_, _| None);
         structured_document_from_blocks(blocks, None, &oximd_core::Options::default())
     }
 
@@ -294,6 +298,22 @@ mod tests {
                 .unwrap()
                 .ocr_recommended
         );
+    }
+
+    #[test]
+    fn quoted_headings_are_content_not_document_sections() {
+        let doc = from_html(
+            "<h1>Chapter</h1><blockquote><h1>Quoted</h1><p>Inside</p></blockquote><p>After</p>",
+        );
+        let blocks = &doc.pages[0].blocks;
+        assert_eq!(blocks[1].text, "Quoted");
+        assert_eq!(blocks[3].text, "After");
+        assert!(
+            blocks
+                .iter()
+                .all(|b| b.section_title.as_deref() == Some("Chapter"))
+        );
+        assert_eq!(doc.metadata.table_of_contents.len(), 1);
     }
 
     #[test]

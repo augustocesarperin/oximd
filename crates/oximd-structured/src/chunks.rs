@@ -305,8 +305,12 @@ fn build_ai_rag_document(
                 .map(|audit| audit.confidence),
             warnings,
             processing_state: Some(readiness.as_str().to_string()),
-            recommended_next_steps: readiness
-                .next_step()
+            recommended_next_steps: document
+                .metadata
+                .audit
+                .as_ref()
+                .and_then(|audit| audit.no_text_notice())
+                .or_else(|| readiness.next_step())
                 .map(str::to_string)
                 .into_iter()
                 .collect(),
@@ -352,6 +356,9 @@ fn rag_readiness(
     let too_little_text = audit_text_chars.max(page_text_chars) < 800;
 
     if chunk_count == 0 {
+        if has_warning(oximd_core::NO_TEXT_EXTRACTED) && !ocr_recommended {
+            return RagReadiness::Unusable;
+        }
         return if needs_ocr || ocr_recommended || mostly_needs_ocr || too_little_text {
             RagReadiness::NeedsOcr
         } else {

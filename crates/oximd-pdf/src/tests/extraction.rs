@@ -328,6 +328,30 @@ fn a_zero_and_slash_occupying_one_cell_compose_an_empty_set() {
 }
 
 #[test]
+fn a_tex_stroke_in_the_space_slot_is_not_a_word_break() {
+    let mut widths = vec![Object::Integer(500); 95];
+    widths[0] = Object::Integer(278);
+    let pages = extract_page_with_resources(
+        |_| {
+            dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "ABCDEF+CMR10",
+                        "FirstChar" => 32, "LastChar" => 126, "Widths" => widths,
+                        "Encoding" => dictionary! {
+                            "BaseEncoding" => "WinAnsiEncoding",
+                            "Differences" => vec![Object::Integer(32), Object::Name(b"suppress".to_vec())],
+                        },
+                    },
+                },
+            }
+        },
+        b"BT /F1 10 Tf 72 700 Td [( )338(Luk)-330(ma)( )278(l)4(y)-330(Ll)]TJ ET",
+    );
+    assert_eq!(text_of(pages), "Łuk mały Ll");
+}
+
+#[test]
 fn a_slash_or_a_bar_drawn_over_a_sign_reads_as_one_sign_with_it() {
     let mut widths = vec![Object::Integer(500); 30];
     widths[54 - 33] = Object::Integer(0);
@@ -1051,6 +1075,27 @@ fn a_plot_beside_a_caption_does_not_break_the_page_gutter() {
     );
     assert!(position("Figure 1:") < position("right column"));
     assert!(position("right column") < position("Group A"));
+}
+
+#[test]
+fn a_space_inside_one_column_does_not_interrupt_reading_order() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf \
+          40 740 Td (Intro sentence that runs across the full width of this page here.) Tj \
+          0 -30 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (until the left column ends.) Tj 280 0 Td (until the right column ends.) Tj ET \
+          BT /F1 10 Tf 390 689 Td ( ) Tj ET",
+    );
+    let text = pages[0]
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.find("left column ends").unwrap() < text.find("right column opens").unwrap(),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2588,6 +2633,39 @@ fn whole_words_set_close_by_justification_keep_their_spaces() {
 }
 
 #[test]
+fn justified_gaps_straddling_the_word_threshold_keep_kerning() {
+    let pages = extract_stream(
+        b"BT /F1 9.9626 Tf 54 700 Td \
+          [(The)-200(tie-breaking)-199(strate)15(gy)-200(using)-200(the)-199(perfect)-200(heuristic)] TJ ET",
+    );
+    assert_eq!(
+        text_of(pages),
+        "The tie-breaking strategy using the perfect heuristic"
+    );
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td [(Provi)-150(de)-200(simple)-199(classes)-200(here)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "Provide simple classes here");
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td [(The)-171(guides)-199(and)-199(the)-200(examples)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "The guides and the examples");
+}
+
+#[test]
+fn invisible_text_positions_do_not_imply_typesetting_adjustments() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 3 Tr 40 700 Td [(value)-200(ABCD)-199(EFGH)-200(here)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "value ABCDEFGH here");
+    let pages = extract_page_with_resources(
+        |_| dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
+        b"BT /F1 10 Tf 3 Tr 40 700 Td [(here )268(now)] TJ ET",
+    );
+    assert_eq!(text_of(pages), "here now");
+}
+
+#[test]
 fn kerned_citations_keep_the_narrow_spaces_between_names_and_years() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 40 700 Td \
@@ -2916,7 +2994,8 @@ fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
         };
         line("F2", 530 - row * 4, text)
     });
-    let content: String = prose.chain(code).collect();
+    let mut content: String = prose.chain(code).collect();
+    content.push_str("BT /F2 3 Tf 40 82 Td [(siz )290(e_t)-300(count;)] TJ ET");
 
     let pages = extract_page_with_resources(
         |_| {
@@ -2934,6 +3013,7 @@ fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
             .flat_map(|line| &line.spans)
     };
     assert!(spans().any(|span| span.text.contains("sales")));
+    assert!(pages[0].iter().any(|b| b.text.contains("size_t count;")));
     for span in spans().filter(|span| !span.text.trim().is_empty()) {
         assert_eq!(
             span.is_monospace,
@@ -2964,6 +3044,24 @@ fn labelled_axes_form() -> Stream {
           BT /F9 10 Tf 154 120 Td (Control) Tj ET"
             .to_vec(),
     )
+}
+
+#[test]
+fn drawn_labels_are_grouped_only_within_their_graphics_scope() {
+    let labels = "BT /F1 10 Tf 146 614 Td (A) Tj ET BT /F1 10 Tf 90 510 Td (B) Tj ET BT /F1 10 Tf 200 510 Td (C) Tj ET BT /F1 10 Tf 150 557 Td (D) Tj ET";
+    let points = labels.replace("(A)", "([0,1])").replace("(B)", "([1,0])");
+    let triangle = "150 610 m 100 520 l 200 520 l h S";
+    for (labels, path, expected) in [
+        (points.as_str(), triangle, true),
+        (points.as_str(), "100 520 100 90 re S", false),
+        (labels, triangle, false),
+    ] {
+        let pages = extract_stream(format!("q q {labels} {path} Q Q").as_bytes());
+        assert_eq!(
+            pages[0].iter().any(|b| b.text.contains(" · C · D")),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -3116,6 +3214,20 @@ fn word_gaps_follow_glyph_geometry_not_space_characters() {
         b"BT /F1 10 Tf 72 700 Td (b) Tj 3 Tc (y) Tj 0 Tc -5 Tw (cal ling) Tj 0 Tw ( the) Tj ET",
     );
     assert_eq!(text_of(pages), "by calling the");
+}
+
+#[test]
+fn a_tj_backstep_can_cancel_a_trailing_space_without_moving_text() {
+    let extract = |stream: &[u8]| {
+        extract_page_with_resources(
+            |_| dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
+            stream,
+        )
+    };
+    let pages = extract(b"BT /F1 10 Tf 40 700 Td [(siz )268(e_t)-278(and )40(more)] TJ ET");
+    let reference = extract(b"BT /F1 10 Tf 40 700 Td [(siz)-10(e_t)-278(and )40(more)] TJ ET");
+    assert_eq!(pages[0][0].text, "size_t and more");
+    assert!((pages[0][0].bbox.unwrap().2 - reference[0][0].bbox.unwrap().2).abs() < 0.001);
 }
 
 #[test]
@@ -3778,6 +3890,58 @@ fn aligned_numbers_and_wide_spaces_do_not_make_prose_code() {
     );
     assert!(
         page[0]
+            .iter()
+            .all(|b| b.semantic_role.as_deref() != Some("code"))
+    );
+}
+
+#[test]
+fn aligned_fixed_width_data_has_no_nested_code_columns() {
+    let page = extract_stream(
+        b"BT /F3 10 Tf 40 700 Td 12 Tw (1) Tj ( North) Tj \
+        0 -12 Td (2) Tj 13 Tw ( East) Tj 0 -12 Td (3) Tj 12 Tw ( West) Tj ET",
+    );
+    assert!(
+        page[0]
+            .iter()
+            .all(|b| b.semantic_role.as_deref() != Some("code"))
+    );
+}
+
+#[test]
+fn a_typeset_algorithm_keeps_its_gutter_scripts_and_nested_body() {
+    let pages = extract_stream(
+        b"BT /F1 7 Tf 40 700 Td (1:) Tj 0 -12 Td (2:) Tj 0 -12 Td (3:) Tj \
+          0 -12 Td (4:) Tj 0 -12 Td (5:) Tj ET \
+          BT /F1 10 Tf 53 700 Td (Input: x) Tj 0 -24 Td (while x) Tj \
+          10 -12 Td (x := y) Tj /F1 7 Tf -2 Ts (i) Tj 0 Ts \
+          /F1 10 Tf -10 -12 Td (z := x) Tj 0 -12 Td (Ordinary prose.) Tj ET",
+    );
+    let block = &pages[0][0];
+    assert_eq!(block.semantic_role.as_deref(), Some("code"));
+    assert_eq!(
+        block.raw_lines,
+        [
+            "1: Input: x",
+            "2:",
+            "3: while x",
+            "4:   x := y_i",
+            "5: z := x"
+        ]
+    );
+    assert!(block.lines.iter().all(|l| l.has_exact_positioned_text()));
+    assert_eq!(pages[0][1].text, "Ordinary prose.");
+}
+
+#[test]
+fn numbered_prose_with_a_nested_item_is_not_an_algorithm() {
+    let pages = extract_stream(
+        b"BT /F1 7 Tf 40 700 Td (1:) Tj 0 -12 Td (2:) Tj 0 -12 Td (3:) Tj 0 -12 Td (4:) Tj ET \
+          BT /F1 10 Tf 53 700 Td (Examples.) Tj 12 -12 Td (A := B.) Tj \
+          0 -12 Td (Discussion.) Tj -12 -12 Td (Conclusion.) Tj ET",
+    );
+    assert!(
+        pages[0]
             .iter()
             .all(|b| b.semantic_role.as_deref() != Some("code"))
     );

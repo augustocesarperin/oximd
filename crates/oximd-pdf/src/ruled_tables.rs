@@ -7,6 +7,7 @@ mod bands;
 mod grids;
 mod headed;
 mod joining;
+mod measures;
 mod paths;
 mod text;
 

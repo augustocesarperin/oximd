@@ -73,7 +73,13 @@ fn a_page_with_one_section_keeps_its_heading_tags() {
 }
 
 fn markdown(source: &str) -> String {
-    oximd_markdown::render_blocks(&page_blocks(source, false, "page.html", &mut |_, _| None))
+    oximd_markdown::render_blocks(&page_blocks(
+        source,
+        false,
+        "page.html",
+        false,
+        &mut |_, _| None,
+    ))
 }
 
 #[test]
@@ -84,7 +90,7 @@ fn code_images_only_request_a_reading_without_useful_alternate_text() {
         r#"<code>sum = <img src='b.jpg' alt='Image'> + <img src='c.jpg' alt='Image'></code>"#,
         r#"<pre><img src='d.jpg' alt='text'><img src='e.jpg' alt=''></pre>"#,
     );
-    let blocks = page_blocks(source, false, "page.html", &mut |src, usage| {
+    let blocks = page_blocks(source, false, "page.html", false, &mut |src, usage| {
         assert_eq!(usage, ImageUse::Code);
         calls.push(src.to_string());
         match src {
@@ -450,6 +456,20 @@ fn a_docbook_entry_bracketed_by_navigation_is_content_not_the_site_shell() {
     assert!(markdown(&two).contains("Both references"));
     let article = markdown(r#"<p>First</p><div class="refentry"><p>Second</p></div>"#);
     assert_eq!(article, "First\n\nSecond");
+}
+
+#[test]
+fn skip_radio_menus_and_sign_in_controls_but_keep_disclosures_and_links() {
+    let s = r#"<main><details><summary>Language</summary>
+    <a role="menuitemradio" href="?lang=all">Any</a></details>
+    <article><h2>Star</h2><a class="btn" rel="nofollow" href="/auth?return_to=/a">Sign in</a>
+    <details><summary>Example</summary><p>Keep the explanation.</p></details>
+    <a rel="nofollow" class="button" href="https://example.org/paper">Read</a></article></main>"#;
+    let md = markdown(s);
+    assert_eq!(
+        md,
+        "## Star\n\nExample\n\nKeep the explanation.\n\n[Read](https://example.org/paper)"
+    );
 }
 
 #[test]

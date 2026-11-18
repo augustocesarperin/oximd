@@ -13,7 +13,9 @@ mod structure_words;
 mod typography;
 pub use block_kind::BlockKind;
 pub use chunk_kind::ChunkKind;
-pub use code_fences::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
+pub use code_fences::{
+    CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing, is_numbered_algorithm,
+};
 pub use error::Error;
 pub use geometry::{Bbox, bbox_union};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
@@ -165,6 +167,8 @@ pub struct PageSignals {
     #[serde(skip)]
     pub internal_links: Vec<Bbox>,
     #[serde(skip)]
+    pub text_from_ocr: bool,
+    #[serde(skip)]
     pub ocr_listing: bool,
     #[serde(skip)]
     pub unmapped_runs: Vec<(Bbox, (u32, u16))>,
@@ -234,8 +238,17 @@ pub struct DocumentAudit {
 pub const IMAGE_TABLE_UNREAD: &str = "image_table_unread";
 pub const OCR_CODE_REVIEW: &str = "ocr_code_review";
 pub const EPUB_MISSING_CHAPTER: &str = "epub_missing_chapter";
+pub const PAGE_EXTRACTION_FAILED: &str = "page_extraction_failed";
+pub const NO_TEXT_EXTRACTED: &str = "no_text_extracted";
 
 impl DocumentAudit {
+    pub fn no_text_notice(&self) -> Option<&str> {
+        self.warnings
+            .iter()
+            .find(|w| w.code == NO_TEXT_EXTRACTED)
+            .map(|w| w.message.as_str())
+    }
+
     pub fn has_missing_chapter(&self) -> bool {
         self.warnings.iter().any(|w| w.code == EPUB_MISSING_CHAPTER)
     }
@@ -252,7 +265,7 @@ impl DocumentAudit {
 const RELIABLE_PAGE_CONFIDENCE: f64 = 0.75;
 
 pub fn compute_readiness_score(audit: &DocumentAudit) -> f64 {
-    if audit.has_missing_chapter() {
+    if audit.has_missing_chapter() || audit.no_text_notice().is_some() {
         return 0.0;
     }
     let mut score = audit.confidence;
@@ -329,6 +342,9 @@ pub fn audit_low_confidence_pages(audit: &DocumentAudit) -> Vec<usize> {
 }
 
 pub fn audit_confidence_adjustment_reason(audit: &DocumentAudit) -> Option<&'static str> {
+    if audit.no_text_notice().is_some() {
+        return Some(NO_TEXT_EXTRACTED);
+    }
     let average = audit_average_page_confidence(audit)?;
     if average <= audit.confidence + 0.01 {
         return None;
@@ -444,6 +460,7 @@ fn default_chunk_merge_peers() -> bool {
     true
 }
 
+pub const DIAGRAM_LABELS_ROLE: &str = "diagram_labels";
 pub const FIGURE_TEXT_ROLE: &str = "figure_text";
 
 pub fn bbox_contains(a: Bbox, b: Bbox) -> bool {

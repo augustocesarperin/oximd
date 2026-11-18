@@ -351,6 +351,17 @@ fn audit_tracks_suspicious_spacing_decisions_without_rewriting_text() {
 }
 
 #[test]
+fn audit_distinguishes_inline_identifiers_from_fused_prose() {
+    let line =
+        "Call client.fetchRecords or db_getResult and readStatus() before reading theseWords.";
+    let page = vec![record_block(0, line, vec![line], None, None, 0.0)];
+    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let spacing = &audit.pages[0].spacing;
+    assert_eq!(spacing.suspicious_fused_count, 1, "{spacing:?}");
+    assert!(spacing.samples.iter().any(|s| s == "fused:'theseWords'"));
+}
+
+#[test]
 fn audit_tracks_dense_intra_word_pdf_spacing_fragments() {
     let page = vec![record_block(
         0,
@@ -1050,6 +1061,49 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
 }
 
 #[test]
+fn only_code_on_pages_accepted_from_ocr_requires_symbol_review() {
+    use oximd_core::{OCR_CODE_REVIEW, PageSignals};
+    let code = vec![monospace_block(
+        0,
+        vec!["fn main() {", "    report();", "}"],
+        None,
+    )];
+    let scan = PageSignals {
+        text_from_ocr: true,
+        ..Default::default()
+    };
+    let result = compile_extracted_document_outputs_for_request_with_outline(
+        vec![
+            code.clone(),
+            code,
+            prose_page(
+                0,
+                "The last page is only prose, with no source code to check.",
+            ),
+        ],
+        vec![PageSignals::default(), scan.clone(), scan],
+        Vec::new(),
+        &Options {
+            ocr_mode: "auto".into(),
+            ..Default::default()
+        },
+        false,
+        &[],
+        false,
+    )
+    .unwrap();
+    let audit = result.audit.unwrap();
+    assert!(audit.has_ocr_code());
+    let flagged: Vec<_> = audit
+        .pages
+        .iter()
+        .filter(|p| p.warnings.iter().any(|w| w.code == OCR_CODE_REVIEW))
+        .map(|p| p.page)
+        .collect();
+    assert_eq!(flagged, [2]);
+}
+
+#[test]
 fn code_read_from_pixels_needs_symbol_review_not_another_ocr_pass() {
     let text =
         "Every chapter contains demonstrations with different possible outcomes and explanations.";
@@ -1103,6 +1157,58 @@ fn a_failed_table_search_is_flagged_without_costing_the_page_its_confidence() {
             .any(|warning| warning.code == "table_detection_failed")
     );
     assert_eq!(audit.pages_requiring_attention, [1]);
+}
+
+#[test]
+fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
+    use oximd_core::{PageClass, PageSignals};
+    let scan = PageSignals {
+        image_count: 1,
+        image_coverage: 1.,
+        ..PageSignals::default()
+    };
+    let unreadable = PageSignals {
+        extraction_error: Some("bad stream".into()),
+        ..PageSignals::default()
+    };
+    let output = |signals: Vec<PageSignals>, mode: &str| {
+        let mut audit = build_document_audit_records_with_images(
+            &vec![Vec::new(); signals.len()],
+            &vec![11.; signals.len()],
+            None,
+            &signals,
+        );
+        finish_document_audit(&mut audit, &Vec::new(), false, mode);
+        let options = Options {
+            ocr_mode: mode.into(),
+            strict_quality: true,
+            ..Options::default()
+        };
+        assert_eq!((audit.confidence, audit.readiness_score), (0., 0.));
+        let md = prepend_extraction_quality_notice("![](cover.jpg)", &audit, &options);
+        assert!(!md.contains("confidence"));
+        assert!(md.ends_with("![](cover.jpg)"));
+        assert!(md.lines().count() <= 3);
+        let error = strict_quality_error(Some(&audit), &options).unwrap();
+        assert_eq!(error.contains("--ocr auto"), md.contains("--ocr auto"));
+        (md, audit)
+    };
+    let (md, _) = output(vec![scan.clone()], "off");
+    assert!(md.contains("--ocr auto"));
+    let (md, _) = output(vec![scan.clone()], "auto");
+    assert!(!md.contains("--ocr auto"));
+    let (md, _) = output(vec![PageSignals::default()], "off");
+    assert!(!md.contains("OCR") && !md.contains("--ocr"));
+    let (md, audit) = output(
+        vec![scan.clone(), unreadable.clone(), unreadable, scan],
+        "off",
+    );
+    assert!(md.contains("2 pages") && !md.contains("--ocr"));
+    assert!(!audit.ocr_recommended);
+    assert_eq!(
+        audit.page_router.unwrap().pages[1].class,
+        PageClass::Garbled
+    );
 }
 
 #[test]

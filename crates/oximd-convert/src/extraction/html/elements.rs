@@ -80,6 +80,39 @@ pub(super) fn is_hidden(el: &Element) -> bool {
         })
 }
 
+pub(super) fn is_return_action(href: &str) -> bool {
+    href.split_once('?').is_some_and(|(_, query)| {
+        url::form_urlencoded::parse(query.as_bytes()).any(|(key, value)| {
+            matches!(
+                key.as_ref(),
+                "return_to" | "return_url" | "returnUrl" | "redirect_to"
+            ) && !value.is_empty()
+        })
+    })
+}
+
+pub(super) fn is_choice_menu(dom: &Dom, id: NodeId) -> bool {
+    let mut choice = false;
+    for node in dom.descendants(id) {
+        let Some(el) = dom.element(node) else {
+            continue;
+        };
+        match el.name() {
+            "p" | "pre" | "article" | "section" | "table" | "blockquote" | "details" => {
+                return false;
+            }
+            "a" | "button" => {
+                if !matches!(el.attr("role"), Some("menuitemradio" | "menuitemcheckbox")) {
+                    return false;
+                }
+                choice = true;
+            }
+            _ => {}
+        }
+    }
+    choice
+}
+
 pub(super) fn is_note(el: &Element) -> bool {
     ["footnote", "endnote", "rearnote"]
         .iter()

@@ -149,8 +149,12 @@ pub(super) fn annotate_math_document_records(
     pages
         .into_par_iter()
         .map(|mut page| {
+            super::listings::separate_clauses(&mut page);
             for block in &mut page {
-                if block.table_grid.is_some() || oximd_markdown::is_email_line(&block.text) {
+                if block.table_grid.is_some()
+                    || block.semantic_role.as_deref() == Some("code")
+                    || oximd_markdown::is_email_line(&block.text)
+                {
                     continue;
                 }
                 if is_display_math_block(block) {
@@ -389,6 +393,31 @@ fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<&'static str> {
 #[cfg(test)]
 mod dollar_tests {
     use super::contains_explicit_latex;
+
+    #[test]
+    fn mathematical_steps_do_not_turn_an_explicit_listing_into_an_equation() {
+        use oximd_core::{StructuredBlockRecord, StructuredLineRecord};
+        let mut block = StructuredBlockRecord {
+            semantic_role: Some("code".into()),
+            ..Default::default()
+        };
+        for text in [
+            "1: procedure",
+            "2:   if g[w_i] < p_i then",
+            "$$x = y$$",
+            "3: end",
+        ] {
+            block.lines.push(StructuredLineRecord {
+                text: text.into(),
+                ..Default::default()
+            });
+            block.raw_lines.push(text.into());
+            block.line_sizes.push(10.);
+        }
+        block.text = block.raw_lines.join("\n");
+        let pages = super::annotate_math_document_records(vec![vec![block.clone()]]);
+        assert_eq!(pages[0][0], block);
+    }
 
     #[test]
     fn the_tag_between_halves_of_an_equation_goes_after_it() {

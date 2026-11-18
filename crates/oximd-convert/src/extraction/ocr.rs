@@ -1,4 +1,7 @@
+mod assignments;
+mod punctuation;
 mod rows;
+mod tokens;
 
 use std::panic::resume_unwind;
 use std::path::Path;
@@ -114,6 +117,10 @@ pub(crate) fn read_image(
     let lines = if options.built_in_reader_will_do() {
         let reader = page_reader()?;
         let mut lines = reader.read(pixels, FINDER_SIDE)?;
+        let reread = |place| reader.read_line_in(pixels, place).ok().flatten();
+        assignments::recheck(&mut lines, reread);
+        tokens::verify(&mut lines, reread);
+        punctuation::verify(&mut lines, pixels);
         rows::recover(&mut lines, pixels, |row| {
             reader.read_line(row).ok().flatten()
         });

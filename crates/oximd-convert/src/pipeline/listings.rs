@@ -6,7 +6,9 @@ use oximd_core::{
 };
 
 mod algorithms;
+mod logic;
 pub(super) use algorithms::group_typeset_algorithms;
+pub(super) use logic::separate_clauses;
 
 const LINE_PITCH_EM: RangeInclusive<f64> = 0.8..=1.9;
 const BLANK_LINE_STEPS: RangeInclusive<f64> = 1.3..=2.7;
@@ -324,6 +326,15 @@ pub(super) fn rejoin_listings_split_at_blank_lines(pages: &mut [StructuredPageRe
 }
 
 fn append(above: &mut StructuredBlockRecord, below: StructuredBlockRecord, blank_lines: usize) {
+    append_lines(above, below, blank_lines);
+    above.text = above.raw_lines.join("\n");
+}
+
+fn append_lines(
+    above: &mut StructuredBlockRecord,
+    below: StructuredBlockRecord,
+    blank_lines: usize,
+) {
     let size = above.line_sizes.last().copied().unwrap_or_default();
     above
         .raw_lines
@@ -338,8 +349,83 @@ fn append(above: &mut StructuredBlockRecord, below: StructuredBlockRecord, blank
     above.raw_lines.extend(below.raw_lines);
     above.line_sizes.extend(below.line_sizes);
     above.lines.extend(below.lines);
-    above.text = above.raw_lines.join("\n");
     above.bbox = above.bbox.zip(below.bbox).map(|(a, b)| bbox_union(a, b));
+}
+
+pub(super) fn join_scanned_code(page: StructuredPageRecord) -> StructuredPageRecord {
+    if !page.iter().any(|b| b.text.contains('{')) {
+        return page;
+    }
+    let mut blocks = page.into_iter();
+    let mut result = Vec::with_capacity(blocks.len());
+    while let Some(mut first) = blocks.next() {
+        if let Some(count) = scanned_body(&first, blocks.as_slice()) {
+            for next in blocks.by_ref().take(count) {
+                append_lines(&mut first, next, 0);
+            }
+            first.text = first.raw_lines.join("\n");
+            first.semantic_role = Some("code".into());
+        }
+        first.index = result.len();
+        result.push(first);
+    }
+    result
+}
+
+fn scanned_body(first: &StructuredBlockRecord, rest: &[StructuredBlockRecord]) -> Option<usize> {
+    if !first.text.contains('{') {
+        return None;
+    }
+    let mut levels = Vec::new();
+    let mut previous = None;
+    let mut statements = 0;
+    let mut anchor = false;
+    for (index, block) in std::iter::once(first).chain(rest).enumerate() {
+        if block.table_grid.is_some()
+            || block.raw_lines.len() != block.lines.len()
+            || block.lines.is_empty()
+        {
+            return None;
+        }
+        for (n, line) in block.lines.iter().enumerate() {
+            let text = line.text.trim();
+            let span = line.spans.first()?;
+            let (left, _, _, baseline) = span.bbox?;
+            let em = span.size;
+            if let Some(y) = previous {
+                if !(0.4..=2.5).contains(&((baseline - y) / em)) {
+                    return None;
+                }
+            }
+            previous = Some(baseline);
+            let signal = oximd_markdown::code_line_signals(text, 0.);
+            anchor |= signal.is_strong && signal.structural;
+            if text.starts_with('}') {
+                let margin: f64 = levels.pop()?;
+                if (margin - left).abs() > em {
+                    return None;
+                }
+                if levels.is_empty() && !text.ends_with('{') {
+                    return (anchor
+                        && statements >= 2
+                        && n + 1 == block.lines.len()
+                        && matches!(text, "}" | "};"))
+                    .then_some(index);
+                }
+            }
+            if text.ends_with('{') {
+                levels.push(left);
+            } else if text.ends_with(';') {
+                statements += 1;
+            } else if !(signal.is_code || signal.notation || text.ends_with("*/")) {
+                return None;
+            }
+        }
+        if levels.is_empty() {
+            return None;
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -551,6 +637,29 @@ mod tests {
                 assert_eq!(page[1].bbox.unwrap().1, 78.);
             }
         }
+    }
+
+    #[test]
+    fn a_scanned_function_ends_at_its_matching_brace() {
+        let mut page = vec![
+            block(
+                "paragraph",
+                &[(20., 10., "while (active) {"), (40., 20., "if (more) {")],
+            ),
+            block("paragraph", &[(60., 30., "++index;")]),
+            block("paragraph", &[(40., 40., "}"), (40., 50., "consume();")]),
+            block("paragraph", &[(20., 60., "}")]),
+            block("paragraph", &[(20., 70., "Now consider the next example.")]),
+        ];
+        let joined = join_scanned_code(page.clone());
+        assert_eq!(joined.len(), 2);
+        assert!(is_listing(&joined[0]) && joined[0].lines_in_step());
+        assert_eq!(joined[0].lines.len(), 6);
+        page[1] = block(
+            "paragraph",
+            &[(20., 30., "A paragraph interrupts this listing.")],
+        );
+        assert_eq!(join_scanned_code(page).len(), 5);
     }
 
     #[test]

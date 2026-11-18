@@ -761,7 +761,7 @@ fn page_warnings(
 
     if let Some(error) = extraction_error {
         warnings.push(audit_warning(
-            "page_extraction_failed",
+            oximd_core::PAGE_EXTRACTION_FAILED,
             AuditSeverity::Critical,
             format!("This page could not be read and was left empty: {error}"),
             number,
@@ -976,8 +976,50 @@ pub(super) fn attach_table_honesty_audit(
     });
 }
 
+pub(super) fn flag_empty_pdf(audit: &mut DocumentAudit, ocr_mode: &str) {
+    if audit.pages.is_empty() || audit.pages.iter().any(|p| p.text_chars > 0) {
+        return;
+    }
+    let failed = audit
+        .pages
+        .iter()
+        .filter(|p| {
+            p.warnings
+                .iter()
+                .any(|w| w.code == oximd_core::PAGE_EXTRACTION_FAILED)
+        })
+        .count();
+    let read = matches!(ocr_mode, "auto" | "force" | "tesseract");
+    let scan = audit.pages.iter().any(|page| page.needs_ocr);
+    audit.ocr_recommended = scan && !read && failed == 0;
+    let message = if failed > 0 {
+        let unit = if failed == 1 { "page" } else { "pages" };
+        format!("No text extracted. {failed} {unit} could not be read. Check the source PDF.")
+    } else if audit.ocr_recommended {
+        "No text extracted. Try `--ocr auto` to read page images.".to_string()
+    } else if read {
+        "No text recovered with OCR enabled. Check the source PDF.".to_string()
+    } else {
+        "No text extracted. Check the source PDF.".to_string()
+    };
+    audit
+        .warnings
+        .retain(|w| !matches!(w.code.as_str(), "document_ocr_recommended" | "needs_ocr"));
+    audit.warnings.push(audit_warning(
+        oximd_core::NO_TEXT_EXTRACTED,
+        AuditSeverity::Critical,
+        &message,
+        None,
+    ));
+    audit.recommendations = vec![message];
+}
+
 pub(crate) fn normalize_document_audit_confidence(audit: &mut DocumentAudit) {
-    audit.confidence = audit.confidence.clamp(0.05, 0.99);
+    audit.confidence = if audit.no_text_notice().is_some() {
+        0.
+    } else {
+        audit.confidence.clamp(0.05, 0.99)
+    };
     audit.pages_requiring_attention.sort_unstable();
     audit.pages_requiring_attention.dedup();
     for page in &mut audit.pages {

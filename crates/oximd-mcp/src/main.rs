@@ -263,7 +263,7 @@ fn read_tool(args: &Value) -> Result<Value, ToolFailure> {
     let max_chars = usize_arg(args, "max_chars")
         .unwrap_or(DEFAULT_READ_CHARS)
         .clamp(1, MAX_READ_CHARS);
-    let markdown = remembered_read(path, password(args), options)?;
+    let markdown = remembered_read(path, password(args), options, offset)?;
     Ok(text_result(markdown.window(offset, max_chars)))
 }
 
@@ -279,6 +279,7 @@ fn remembered_read(
     path: &str,
     password: Option<&str>,
     options: Options,
+    offset: usize,
 ) -> Result<Arc<WindowedText>, Error> {
     let info = std::fs::metadata(path)?;
     let read =
@@ -296,7 +297,11 @@ fn remembered_read(
         bytes: info.len(),
         options: options.clone(),
     };
-    let remembered = LAST_READ.lock().ok().and_then(|last| {
+    let remembered = LAST_READ.lock().ok().and_then(|mut last| {
+        if offset == 0 {
+            *last = None;
+            return None;
+        }
         last.as_ref()
             .filter(|(seen, _)| *seen == key)
             .map(|(_, text)| Arc::clone(text))
@@ -554,6 +559,28 @@ mod tests {
         };
         assert_eq!(ask("2024-11-05"), "2024-11-05");
         assert_eq!(ask("1999-01-01"), "2025-06-18");
+    }
+
+    #[test]
+    fn restarting_a_read_refreshes_same_size_same_time_files() {
+        let file = std::env::temp_dir().join(format!("tp-read-{}.html", std::process::id()));
+        std::fs::write(&file, "<p>First</p>").unwrap();
+        let stamp = file.metadata().unwrap().modified().unwrap();
+        let read = || {
+            remembered_read(file.to_str().unwrap(), None, Options::default(), 0)
+                .unwrap()
+                .window(0, 128)
+        };
+        assert_eq!(read(), "First");
+        std::fs::write(&file, "<p>Other</p>").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        assert_eq!(read(), "Other");
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

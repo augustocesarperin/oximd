@@ -248,7 +248,24 @@ fn text_route(signals: &PageRouteSignals) -> Route {
 pub fn classify_pages_from_audits(pages: &[crate::PageAudit]) -> PageRouterAuditOut {
     let routes = pages
         .iter()
-        .map(|page| classify_page(page.page, &signals_from_page_audit(page)))
+        .map(|page| {
+            let signals = signals_from_page_audit(page);
+            if page.text_chars == 0
+                && page
+                    .warnings
+                    .iter()
+                    .any(|w| w.code == crate::PAGE_EXTRACTION_FAILED)
+            {
+                return route(
+                    page.page,
+                    PageClass::Garbled,
+                    OcrDecision::Skip,
+                    vec![crate::PAGE_EXTRACTION_FAILED],
+                    &signals,
+                );
+            }
+            classify_page(page.page, &signals)
+        })
         .collect();
     PageRouterAuditOut::from_routes(routes)
 }

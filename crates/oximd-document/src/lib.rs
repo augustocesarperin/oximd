@@ -19,7 +19,7 @@ pub use page_images::{PageImage, PageImages};
 
 const GARBLED_TEXT_RATIO: f64 = 0.05;
 const MIN_IMAGE_DIMENSION: i64 = 24;
-const MAX_IMAGES_PER_PAGE: usize = 40;
+pub const MAX_IMAGES_PER_PAGE: usize = 40;
 const MAX_IMAGES_PER_DOCUMENT: usize = 2000;
 const DECORATION_MIN_PAGES: usize = 3;
 
@@ -606,7 +606,11 @@ pub fn export_pdf_images(
                     .iter()
                     .any(|figure| oximd_core::bbox_contains(figure.bbox, placed.bbox))
             })
-            .filter(|placed| drawn.insert(placed.object) && !decoration.contains(&placed.object))
+            .filter(|placed| {
+                (!decoration.contains(&placed.object)
+                    || large_placement(signals.sheet, placed.bbox))
+                    && drawn.insert(placed.object)
+            })
             .filter(|placed| {
                 ImageObject::read(&doc, placed.object).is_some_and(|image| image.is_content())
             })
@@ -640,6 +644,16 @@ pub fn export_pdf_images(
         exported.push(page_images);
     }
     Ok(exported)
+}
+
+fn large_placement(sheet: Option<Bbox>, image: Bbox) -> bool {
+    let Some((x0, y0, x1, y1)) = sheet else {
+        return false;
+    };
+    let width = image.2.min(x1) - image.0.max(x0);
+    let height = image.3.min(y1) - image.1.max(y0);
+    let full_bleed = width.round() >= (x1 - x0).round() && height.round() >= (y1 - y0).round();
+    !full_bleed && width > 0. && height > 0. && width * height >= (x1 - x0) * (y1 - y0) * 0.3
 }
 
 fn repeated_images(pages: &[PageSignals]) -> HashSet<ObjectId> {
@@ -933,6 +947,22 @@ mod tests {
             ]
         );
         assert_eq!(fs::read_dir(dir.join("out_assets")).unwrap().count(), 1);
+        let mut repeated = vec![pages[0].clone(); 3];
+        for page in &mut repeated {
+            page.sheet = Some((0., 0., 612., 792.));
+        }
+        repeated[0].images[0].bbox = (0., 0., 612., 792.);
+        repeated[1].images[1].bbox = (20., 80., 580., 600.);
+        let figures = export_pdf_images(
+            input.to_str().unwrap(),
+            None,
+            dir.join("again.md").to_str().unwrap(),
+            &repeated,
+        )
+        .unwrap();
+        assert!(figures[0].is_empty() && figures[2].is_empty());
+        assert_eq!(figures[1].len(), 1);
+        assert_eq!(figures[1][0].bbox, repeated[1].images[1].bbox);
         let selected = write_selected_images_for_ocr(
             input.to_str().unwrap(),
             None,

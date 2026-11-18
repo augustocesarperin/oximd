@@ -104,7 +104,17 @@ impl DrawnGlyph {
         }
         let on_the_sign = (self.start_x - sign.start_x).abs() <= self.size * OVERLAY_MAX_SHIFT_EM
             && (self.y - sign.y).abs() <= self.size * ACCENT_MAX_RISE_EM;
-        on_the_sign.then(|| overlaid(self.ch, sign.ch)).flatten()
+        if !on_the_sign {
+            return None;
+        }
+        if self.ch == '\u{337}' && self.end_x > sign.start_x && self.start_x < sign.end_x {
+            return match sign.ch {
+                'L' => Some("Ł".into()),
+                'l' => Some("ł".into()),
+                _ => None,
+            };
+        }
+        overlaid(self.ch, sign.ch)
     }
 
     pub(super) fn as_accent_of(&self, letter: &DrawnGlyph) -> Option<String> {
@@ -217,6 +227,9 @@ pub(super) struct Interpreter<'a> {
 }
 
 pub(super) struct GraphicsState {
+    span_start: usize,
+    stroke_start: usize,
+    plots: usize,
     pub(super) ctm: [f64; 6],
     pub(super) font_name: Option<String>,
     pub(super) font_size: f64,
@@ -276,6 +289,9 @@ impl<'a> Interpreter<'a> {
 
     pub(super) fn save_graphics_state(&self) -> GraphicsState {
         GraphicsState {
+            span_start: self.spans.len(),
+            stroke_start: self.paths.stroke_count(),
+            plots: self.plots.len(),
             ctm: self.ctm,
             font_name: self.font_name.clone(),
             font_size: self.font_size,
@@ -315,6 +331,16 @@ impl<'a> Interpreter<'a> {
             "q" => self.graphics_stack.push(self.save_graphics_state()),
             "Q" => {
                 if let Some(m) = self.graphics_stack.pop() {
+                    if self.form_depth == 0
+                        && self.plots.len() == m.plots
+                        && self.plots.len() < MAX_PLACED_IMAGES
+                    {
+                        self.plots.extend(plots::panel(
+                            &self.spans[m.span_start..],
+                            &self.paths,
+                            m.stroke_start,
+                        ));
+                    }
                     self.restore_graphics_state(m);
                 }
             }
@@ -414,14 +440,14 @@ impl<'a> Interpreter<'a> {
                     self.line_matrix = self.text_matrix;
                 }
                 if let Some(obj) = op.operands.last() {
-                    self.show_text(obj)?;
+                    self.show_text(obj, &[])?;
                 }
             }
             "TJ" => {
                 if let Some(Object::Array(items)) = op.operands.first() {
-                    for item in items {
+                    for (index, item) in items.iter().enumerate() {
                         match item {
-                            Object::String(_, _) => self.show_text(item)?,
+                            Object::String(_, _) => self.show_text(item, &items[index + 1..])?,
                             Object::Integer(offset) => self.apply_tj_offset(*offset as f64),
                             Object::Real(offset) => self.apply_tj_offset(*offset),
                             _ => {}
@@ -537,7 +563,7 @@ impl<'a> Interpreter<'a> {
         self.marked_content.push(scope);
     }
 
-    pub(super) fn show_text(&mut self, obj: &Object) -> Result<(), String> {
+    fn show_text(&mut self, obj: &Object, following: &[Object]) -> Result<(), String> {
         if !self.in_text {
             return Ok(());
         }
@@ -571,8 +597,26 @@ impl<'a> Interpreter<'a> {
                     scope.actual_text.clone().unwrap_or_default()
                 }
             });
-        if actual_text.is_some() || self.sets_monospace(&font) {
+        if actual_text.is_some() {
             self.show_glyphs(&font, &glyphs, actual_text);
+            return Ok(());
+        }
+        if let (Some((code, glyph)), [offset, Object::String(next, _), ..]) =
+            (glyphs.last_mut(), following)
+        {
+            if glyph == " " && !next.is_empty() && !self.draws_invisibly() {
+                let units = self.fonts.advance_units(&font, *code);
+                let width = units / 1000.0 * self.font_size;
+                let back = as_f64(offset).unwrap_or_default() / 1000.0 * self.font_size;
+                let net = width + self.glyph_spacing(&font, *code) - back;
+                let em = self.font_size.abs() * self.fonts.em_scale(&font);
+                if back > 0. && net.abs() <= Self::minimum_space_width(em, width) {
+                    glyph.clear();
+                }
+            }
+        }
+        if self.sets_monospace(&font) {
+            self.show_glyphs(&font, &glyphs, None);
             return Ok(());
         }
         let mut rest = glyphs.as_slice();
@@ -740,6 +784,10 @@ impl<'a> Interpreter<'a> {
         true
     }
 
+    fn minimum_space_width(em: f64, width: f64) -> f64 {
+        (MIN_WORD_GAP_EM * em).min(width * MIN_DRAWN_SPACE_SHARE)
+    }
+
     pub(super) fn lay_out_glyphs(&self, font: &str, glyphs: &[(u32, String)]) -> GlyphLayout {
         let scale = self.horizontal_scaling / 100.0;
         let em = self.font_size.abs() * self.fonts.em_scale(font);
@@ -753,7 +801,7 @@ impl<'a> Interpreter<'a> {
                 if layout.text.is_empty() && self.word_spacing > 0. {
                     layout.leading_space = (width + spacing) * scale;
                 }
-                let narrowest = (MIN_WORD_GAP_EM * em).min(width * MIN_DRAWN_SPACE_SHARE);
+                let narrowest = Self::minimum_space_width(em, width);
                 if width + spacing > narrowest
                     && (spaces_are_columns || !layout.text.ends_with(' '))
                 {

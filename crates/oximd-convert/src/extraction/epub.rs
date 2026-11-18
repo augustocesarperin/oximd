@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::Path;
@@ -95,7 +95,18 @@ pub(crate) fn extract_epub(
         return Err("EPUB has an empty spine (no readable chapters).".into());
     }
 
-    let style = book_style(&mut doc);
+    let css_ids: HashMap<_, _> = doc
+        .resources
+        .iter()
+        .filter(|(_, item)| item.mime.contains("css"))
+        .map(|(id, item)| {
+            (
+                html::normalize_path(&item.path.to_string_lossy().replace('\\', "/")),
+                id.clone(),
+            )
+        })
+        .collect();
+    let mut styles = ChapterStyles::default();
     let mut titles = HashMap::new();
     toc_titles(&doc.toc, 1, &mut titles);
     let mut assets = Assets::new(output_md, export_images, read_glyphs);
@@ -121,21 +132,23 @@ pub(crate) fn extract_epub(
         };
         let page = &page;
         let path = path.as_str();
-        let inline = html::style_sources(page);
-        let mut chapter_style = style.clone();
-        chapter_style.extend(inline.iter().map(String::as_str));
-        let dir = html::parent_dir(path).to_string();
+        let dir = html::parent_dir(path);
+        let style = styles.for_page(page, dir, |file| {
+            doc.get_resource(css_ids.get(file)?).map(|(bytes, _)| bytes)
+        });
         let mut images = |reference: &str, usage| {
-            assets.resolve(&dir, reference, usage, |file| {
+            assets.resolve(dir, reference, usage, |file| {
                 doc.get_resource_by_path(file)
                     .or_else(|| image_by_name(&mut doc, file))
             })
         };
+        let contents = titles.get(path).map_or(&[][..], Vec::as_slice);
         let mut blocks = html::convert(
             page,
             html::body(page),
             Page {
-                style: &chapter_style,
+                contents,
+                style,
                 path,
                 web_page: false,
                 notes: &mut notes,
@@ -146,8 +159,10 @@ pub(crate) fn extract_epub(
         if blocks.is_empty() {
             continue;
         }
-        if let Some(entry) = titles.get(path) {
-            head_with_contents_title(&mut blocks, entry);
+        if let Some(entry) = contents.first() {
+            if contents.len() == 1 || !html::is_print_export(page) {
+                head_with_contents_title(&mut blocks, entry);
+            }
         }
         if first_heading.is_none() {
             first_heading = blocks.iter().find_map(|block| match block {
@@ -188,8 +203,8 @@ fn open_epub(input_path: &str) -> Result<EpubDoc<io::BufReader<File>>, Error> {
     })?)
 }
 
-fn head_with_contents_title(blocks: &mut Vec<Block>, (depth, title): &(usize, String)) {
-    align_headings_to_depth(blocks, *depth);
+fn head_with_contents_title(blocks: &mut Vec<Block>, entry: &html::ContentsTitle) {
+    align_headings_to_depth(blocks, entry.level);
     let headed = blocks
         .iter()
         .take(4)
@@ -198,8 +213,8 @@ fn head_with_contents_title(blocks: &mut Vec<Block>, (depth, title): &(usize, St
         blocks.insert(
             0,
             Block::Heading {
-                level: *depth,
-                text: title.clone(),
+                level: entry.level,
+                text: entry.text.clone(),
             },
         );
     }
@@ -239,20 +254,111 @@ fn front_matter<R: Read + Seek>(doc: &EpubDoc<R>) -> (Option<String>, Vec<Block>
     (Some(title), front)
 }
 
-fn book_style<R: Read + Seek>(doc: &mut EpubDoc<R>) -> Stylesheet {
-    let mut sheets: Vec<(String, String)> = doc
-        .resources
-        .iter()
-        .filter(|(_, item)| item.mime.contains("css"))
-        .map(|(id, item)| (item.path.to_string_lossy().into_owned(), id.clone()))
-        .collect();
-    sheets.sort();
-    let sources: Vec<String> = sheets
-        .iter()
-        .filter_map(|(_, id)| doc.get_resource(id))
-        .map(|(sheet, _)| decode_markup(&sheet).into_owned())
-        .collect();
-    Stylesheet::parse(sources.iter().map(String::as_str))
+#[derive(PartialEq)]
+enum StyleSource {
+    Linked(String),
+    Inline(String),
+}
+
+#[derive(Default)]
+struct ChapterStyles {
+    files: HashMap<String, (String, Vec<String>)>,
+    previous: Vec<StyleSource>,
+    parsed: Stylesheet,
+}
+
+impl ChapterStyles {
+    fn for_page(
+        &mut self,
+        page: &dom::Dom,
+        dir: &str,
+        mut load: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> &Stylesheet {
+        let mut pending: Vec<_> = page
+            .descendants(page.document())
+            .filter_map(|node| {
+                let el = page.element(node)?;
+                if el.attr("disabled").is_some() {
+                    return None;
+                }
+                match el.name() {
+                    "style" => Some(StyleSource::Inline(page.text_content(node))),
+                    "link" => {
+                        let rel = el.attr("rel")?;
+                        let has = |name| {
+                            rel.split_ascii_whitespace()
+                                .any(|t| t.eq_ignore_ascii_case(name))
+                        };
+                        if !has("stylesheet") || has("alternate") {
+                            return None;
+                        }
+                        html::resource_path(dir, el.attr("href")?).map(StyleSource::Linked)
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let mut sources = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(source) = pending.pop() {
+            match &source {
+                StyleSource::Inline(css) => {
+                    pending.extend(imports(css, dir).into_iter().map(StyleSource::Linked))
+                }
+                StyleSource::Linked(path) => {
+                    if !seen.insert(path.clone()) {
+                        continue;
+                    }
+                    let (_, children) = self.files.entry(path.clone()).or_insert_with(|| {
+                        let css = load(path)
+                            .map(|data| decode_markup(&data).into_owned())
+                            .unwrap_or_default();
+                        let children = imports(&css, html::parent_dir(path));
+                        (css, children)
+                    });
+                    pending.extend(children.iter().cloned().map(StyleSource::Linked));
+                }
+            }
+            sources.push(source);
+        }
+        if sources != self.previous {
+            self.parsed = Stylesheet::parse(sources.iter().rev().map(|source| match source {
+                StyleSource::Linked(path) => self.files[path].0.as_str(),
+                StyleSource::Inline(css) => css.as_str(),
+            }));
+            self.previous = sources;
+        }
+        &self.parsed
+    }
+}
+
+fn imports(css: &str, dir: &str) -> Vec<String> {
+    let header = css.split('{').next().unwrap_or("");
+    if !header.contains('@') {
+        return Vec::new();
+    }
+    super::css::strip_comments(header)
+        .split(';')
+        .filter_map(|rule| {
+            let rule = rule.trim();
+            if !rule.get(..7)?.eq_ignore_ascii_case("@import") {
+                return None;
+            }
+            let value = rule[7..].trim();
+            let quoted = if value
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("url("))
+            {
+                value[4..].strip_suffix(')')?.trim()
+            } else if value.starts_with(['\'', '"']) && value.ends_with(value.as_bytes()[0] as char)
+            {
+                value
+            } else {
+                return None;
+            };
+            html::resource_path(dir, quoted.trim_matches(['\'', '"']))
+        })
+        .collect()
 }
 
 fn align_headings_to_depth(blocks: &mut [Block], depth: usize) {
@@ -273,19 +379,25 @@ fn align_headings_to_depth(blocks: &mut [Block], depth: usize) {
     }
 }
 
-fn toc_titles(points: &[NavPoint], depth: usize, titles: &mut HashMap<String, (usize, String)>) {
+fn toc_titles(
+    points: &[NavPoint],
+    depth: usize,
+    titles: &mut HashMap<String, Vec<html::ContentsTitle>>,
+) {
     if depth > MAX_TOC_DEPTH {
         return;
     }
     for point in points {
         let content = point.content.to_string_lossy().replace('\\', "/");
-        let file = content.split('#').next().unwrap_or_default();
+        let (file, fragment) = content.split_once('#').unwrap_or((&content, ""));
         let path = html::normalize_path(file);
         let label = point.label.trim();
         if !path.is_empty() && !label.is_empty() {
-            titles
-                .entry(path)
-                .or_insert_with(|| (depth.min(6), label.to_string()));
+            titles.entry(path).or_default().push(html::ContentsTitle {
+                fragment: fragment.to_owned(),
+                level: depth.min(6),
+                text: label.to_owned(),
+            });
         }
         toc_titles(&point.children, depth + 1, titles);
     }
@@ -307,6 +419,38 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn chapter_styles_follow_local_links_in_document_order() {
+        use super::super::css::FontSize;
+        let mut styles = ChapterStyles::default();
+        let mut loaded = Vec::new();
+        let mut size = |tags: &str| {
+            let page = dom::parse(&format!("<html><head>{tags}</head></html>"), true);
+            styles
+                .for_page(&page, "book/text", |path| {
+                    loaded.push(path.to_owned());
+                    Some(match path {
+                        "book/main.css" => b"@import url(lib/base.css);".to_vec(),
+                        "book/lib/base.css" => {
+                            b"@import '../main.css'; .summary {font-size: 12pt}".to_vec()
+                        }
+                        "book/cover.css" => b".summary {font-size: 0}".to_vec(),
+                        _ => panic!("unexpected stylesheet: {path}"),
+                    })
+                })
+                .class_size("p", "summary")
+        };
+        let book = "<link rel='StyleSheet' href='../main.css'/>";
+        let cover = "<link rel='stylesheet' href='../cover.css'/>";
+        let inline = "<style>.summary {font-size:0}</style>";
+        assert_eq!(size(cover), Some(FontSize::Zero));
+        assert_eq!(size(book), Some(FontSize::Sized));
+        assert_eq!(size(&format!("{inline}{book}")), Some(FontSize::Sized));
+        assert_eq!(size(&format!("{book}{inline}")), Some(FontSize::Zero));
+        assert_eq!(size(""), None);
+        assert_eq!(loaded.len(), 3);
+    }
 
     fn write_epub(path: &Path, chapters: &[(&str, &str)]) {
         write_encoded_epub(path, chapters, |text| text.as_bytes().to_vec());

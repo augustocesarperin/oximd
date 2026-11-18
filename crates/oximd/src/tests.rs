@@ -42,9 +42,22 @@ fn setup_prefers_the_bundled_server_over_another_installation() {
 fn a_conversion_with_a_password_never_uses_the_cache() {
     let options = Options::default();
     let mut args = base_args();
-    assert!(cache_allowed(&args, &options));
+    assert!(cache_allowed(Path::new("book.pdf"), &args, &options));
     args.password = Some("secret".to_string());
-    assert!(!cache_allowed(&args, &options));
+    assert!(!cache_allowed(Path::new("book.pdf"), &args, &options));
+}
+
+#[test]
+fn ocr_of_external_html_assets_is_not_keyed_by_the_html_alone() {
+    let args = base_args();
+    let mut options = Options::default();
+    let html = Path::new("chapter.xhtml");
+    assert!(cache_allowed(html, &args, &options));
+    for mode in ["glyphs", "auto", "force"] {
+        options.ocr_mode = mode.into();
+        assert!(!cache_allowed(html, &args, &options));
+        assert!(cache_allowed(Path::new("book.epub"), &args, &options));
+    }
 }
 
 #[test]
@@ -65,15 +78,15 @@ fn changing_external_ocr_models_cannot_leave_stale_markdown() {
         ocr_mode: "auto".into(),
         ..Options::default()
     };
-    assert!(!cache_allowed(&args, &options));
+    assert!(!cache_allowed(Path::new("book.pdf"), &args, &options));
     options.ocr_mode = "off".into();
-    assert!(cache_allowed(&args, &options));
+    assert!(cache_allowed(Path::new("book.pdf"), &args, &options));
     options.ocr_mode = "auto".into();
     options.ocr_backend = "auto".into();
     options.ocr_language = Some("por+eng".into());
-    assert!(cache_allowed(&args, &options));
+    assert!(cache_allowed(Path::new("book.pdf"), &args, &options));
     options.ocr_language = Some("jpn".into());
-    assert!(!cache_allowed(&args, &options));
+    assert!(!cache_allowed(Path::new("book.pdf"), &args, &options));
 }
 
 #[test]

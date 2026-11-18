@@ -31,6 +31,7 @@ pub(super) fn rule_bounded_tables(
         .map_or(0.0, |(left, right)| right - left);
     let mut rules: Vec<&Ruling> = horizontal.iter().collect();
     rules.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    let rotated = pieces.iter().any(|p| p.sideways.is_some());
     let mut tables: Vec<NativeTable> = Vec::new();
     let mut tests = 0usize;
     let mut scanned = 0usize;
@@ -58,6 +59,16 @@ pub(super) fn rule_bounded_tables(
                     && (rule.end - top.end).abs() <= BAND_EXTENT_TOLERANCE
             })
             .collect();
+        if rotated && same_width.len() >= MIN_ROW_RULES {
+            scanned += pieces.len();
+            if scanned > MAX_BAND_RULE_SCAN {
+                return tables;
+            }
+            if let Some(table) = measures::grouped(top, &same_width, vertical, pieces) {
+                tables.push(table);
+                continue;
+            }
+        }
         for (inner_rules, bottom) in same_width.iter().enumerate().rev() {
             tests += 1;
             if tests > MAX_BAND_TESTS {
@@ -370,9 +381,16 @@ fn aligned_bands<'p>(
     })
 }
 
-fn side_label(mut parts: Vec<&TextPiece>, left: f64) -> Option<String> {
+pub(super) fn side_label(mut parts: Vec<&TextPiece>, left: f64) -> Option<String> {
     let direction = parts.first()?.sideways?;
-    parts.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+    let letters = parts
+        .iter()
+        .all(|p| (p.bbox.0 - parts[0].bbox.0).abs() <= SNAP && p.text.trim().chars().count() == 1);
+    if letters {
+        parts.sort_by(|a, b| b.bbox.3.total_cmp(&a.bbox.3));
+    } else {
+        parts.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
+    }
     if direction == SidewaysText::RunsDown {
         parts.reverse();
     }
@@ -381,7 +399,7 @@ fn side_label(mut parts: Vec<&TextPiece>, left: f64) -> Option<String> {
         if part.sideways != Some(direction) || part.bbox.0 + SNAP > left {
             return None;
         }
-        if !label.is_empty() && !label.ends_with('-') {
+        if !letters && !label.is_empty() && !label.ends_with('-') {
             label.push(' ');
         }
         label.push_str(part.text.trim());

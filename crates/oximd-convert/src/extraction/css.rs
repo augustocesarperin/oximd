@@ -31,7 +31,7 @@ impl Stylesheet {
         sheet
     }
 
-    pub(crate) fn extend<'a>(&mut self, sources: impl IntoIterator<Item = &'a str>) {
+    fn extend<'a>(&mut self, sources: impl IntoIterator<Item = &'a str>) {
         let sources: Vec<String> = sources.into_iter().map(strip_comments).collect();
         let mut rules = Vec::new();
         for source in &sources {
@@ -198,7 +198,7 @@ pub(crate) fn font_size_of(declarations: &str) -> Option<FontSize> {
     })
 }
 
-fn strip_comments(css: &str) -> String {
+pub(super) fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(start) = rest.find("/*") {

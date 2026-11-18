@@ -111,15 +111,23 @@ impl PageReader {
 
     pub fn read_line(&self, image: &RgbImage) -> Result<Option<ReadLine>, Error> {
         let (width, height) = image.dimensions();
-        if width == 0 || height == 0 {
-            return Ok(None);
-        }
         let place = LineBox {
             center: (width as f32 / 2.0, height as f32 / 2.0),
             along: (1.0, 0.0),
             length: width as f32,
             height: height as f32,
         };
+        self.read_line_in(image, place)
+    }
+
+    pub fn read_line_in(
+        &self,
+        image: &RgbImage,
+        place: LineBox,
+    ) -> Result<Option<ReadLine>, Error> {
+        if image.width() == 0 || image.height() == 0 || place.height <= 0.0 || place.length <= 0.0 {
+            return Ok(None);
+        }
         let line = rten::thread_pool()
             .run(|| read::look_at_line(&self.reader, &self.alphabet, image, &place))?;
         let allowed = self.alphabet.allowed_on_page(&[&line.steps]);

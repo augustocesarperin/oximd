@@ -308,6 +308,8 @@ pub(super) const DISPLAY_GLYPH_MAX_CHARS: usize = 4;
 pub(super) fn beside_row(span: &TextSpanOut, row_y: f64, row: &[&TextSpanOut]) -> bool {
     let gutter = span.size * STAGGERED_GUTTER_EM;
     (span.y - row_y).abs() <= span.size * STAGGERED_ROW_EM
+        && !span.text.trim().is_empty()
+        && row.iter().any(|other| !other.text.trim().is_empty())
         && row
             .iter()
             .all(|other| span.x - span_end(other) >= gutter || other.x - span_end(span) >= gutter)

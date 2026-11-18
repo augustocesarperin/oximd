@@ -17,7 +17,9 @@ mod converter;
 mod elements;
 mod inline;
 mod links;
+mod print_layout;
 pub(crate) use links::Links;
+pub(super) use print_layout::is_print_export;
 
 pub(crate) use assets::{Assets, ImageUse, normalize_path, parent_dir, resource_path};
 
@@ -46,7 +48,14 @@ impl Notes {
     }
 }
 
+pub(crate) struct ContentsTitle {
+    pub fragment: String,
+    pub level: usize,
+    pub text: String,
+}
+
 pub(crate) struct Page<'p> {
+    pub(crate) contents: &'p [ContentsTitle],
     pub(crate) style: &'p Stylesheet,
     pub(crate) path: &'p str,
     pub(crate) web_page: bool,
@@ -81,7 +90,7 @@ pub fn convert_html_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
-    Ok(extract_html(input_path, output_md, export_images, false)?.markdown())
+    Ok(extract_html(input_path, output_md, export_images, false, false)?.markdown())
 }
 
 pub(crate) fn extract_html(
@@ -89,6 +98,7 @@ pub(crate) fn extract_html(
     output_md: &str,
     export_images: bool,
     read_glyphs: bool,
+    preserve: bool,
 ) -> Result<MarkupDocument, Error> {
     let raw = fs::read(input_path).map_err(|err| format!("Failed to read HTML file: {err}"))?;
     let source = decode_markup(&raw);
@@ -113,7 +123,7 @@ pub(crate) fn extract_html(
             read_within(root.as_deref()?, file, usage)
         })
     };
-    let blocks = page_blocks(&source, xhtml, &name, &mut images);
+    let blocks = page_blocks(&source, xhtml, &name, preserve, &mut images);
     if blocks.is_empty() {
         return Err("HTML document contained no convertible content.".into());
     }
@@ -157,6 +167,7 @@ pub(crate) fn page_blocks(
     source: &str,
     xhtml: bool,
     path: &str,
+    preserve: bool,
     images: &mut dyn FnMut(&str, ImageUse) -> Option<String>,
 ) -> Vec<Block> {
     let dom = dom::parse(source, xhtml);
@@ -165,6 +176,7 @@ pub(crate) fn page_blocks(
     let mut notes = Notes::default();
     let mut links = Links::default();
     let page = Page {
+        contents: &[],
         style: &style,
         path,
         web_page: true,
@@ -172,7 +184,12 @@ pub(crate) fn page_blocks(
         links: &mut links,
         images,
     };
-    let content = dom.children(content_root(&dom));
+    let root = if preserve {
+        body(&dom)
+    } else {
+        content_root(&dom)
+    };
+    let content = dom.children(root);
     let mut blocks = convert_groups(&dom, [&title_nodes(&dom), content], page);
     links.resolve(&[path.to_owned()], std::slice::from_mut(&mut blocks));
     blocks
@@ -255,9 +272,14 @@ fn convert_groups<'d>(
         in_note: false,
         zero_size: false,
     };
+    let printed = print_layout::is_print_export(dom);
     for nodes in groups {
-        for &node in nodes {
-            converter.walk(node);
+        if printed {
+            print_layout::walk(&mut converter, nodes);
+        } else {
+            for &node in nodes {
+                converter.walk(node);
+            }
         }
         converter.flush();
     }
@@ -341,7 +363,15 @@ fn content_root(dom: &Dom) -> NodeId {
     };
     only(&|el| el.name() == "main")
         .or_else(|| only(&|el| el.attr("role").is_some_and(|role| role.trim() == "main")))
-        .or_else(|| only(&|el| el.name() == "article"))
+        .or_else(|| {
+            let article = only(&|el| el.name() == "article")?;
+            let siblings = dom.children(dom.parent(article)?);
+            let has_peer_section = siblings.iter().any(|&node| {
+                dom.element(node)
+                    .is_some_and(|el| el.name() == "section" && !is_ignored(el))
+            });
+            (!has_peer_section).then_some(article)
+        })
         .or_else(|| docbook_content(dom))
         .unwrap_or_else(|| body(dom))
 }

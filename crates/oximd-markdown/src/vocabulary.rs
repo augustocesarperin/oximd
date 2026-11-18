@@ -72,6 +72,10 @@ impl Vocabulary {
         self.words.contains(word) || self.compound_parts.contains(word)
     }
 
+    pub fn confirms_join(&self, line: &str, next: &str) -> bool {
+        line_end_break(line, next).is_some_and(|cut| cut.soft || self.writes_whole(&cut))
+    }
+
     pub fn cut_word(&self, line: &str, next: &str) -> Option<CutWord> {
         let found = line_end_break(line, next)?;
         let whole = found.soft || self.writes_whole(&found);

@@ -1,12 +1,19 @@
 use super::*;
 use oximd_core::bbox_union;
 
+mod algorithms;
+
 pub(super) fn push_listing(
     builder: &mut BlockBuilder,
     rows: &[Row],
     staggered: &[Option<f64>],
 ) -> Option<usize> {
     let (first, body) = rows.first()?.1.split_first()?;
+    if matches!(first.text.trim(), "1" | "1:" | "//") {
+        if let Some(count) = algorithms::push_algorithm(builder, rows, staggered) {
+            return Some(count);
+        }
+    }
     let first_number = number(first)?;
     let code = body.first()?;
     let size = code.size;
@@ -141,12 +148,7 @@ fn push_spaced_listing(
         return None;
     }
     let tolerance = size * 0.5;
-    let mut columns = positions.clone();
-    columns.sort_unstable_by(f64::total_cmp);
-    columns.dedup_by(|a, b| (*a - *b).abs() <= tolerance);
-    if columns.len() > 21 {
-        return None;
-    }
+    let columns = indent_columns(positions.clone(), tolerance)?;
     let mut lines = Vec::with_capacity(count);
     for ((_, spans), x) in rows.iter().zip(positions) {
         let (mut record, bbox) = builder.line_record(spans, size)?;
@@ -174,6 +176,12 @@ fn push_spaced_listing(
     builder.push_block(lines);
     builder.blocks.last_mut()?.semantic_role = Some("code".into());
     Some(count)
+}
+
+fn indent_columns(mut columns: Vec<f64>, tolerance: f64) -> Option<Vec<f64>> {
+    columns.sort_unstable_by(f64::total_cmp);
+    columns.dedup_by(|a, b| (*a - *b).abs() <= tolerance);
+    (2..=21).contains(&columns.len()).then_some(columns)
 }
 
 fn number(span: &TextSpanOut) -> Option<u32> {

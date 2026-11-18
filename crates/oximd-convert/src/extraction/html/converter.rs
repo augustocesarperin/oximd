@@ -181,10 +181,23 @@ impl<'d> Converter<'d, '_> {
     }
 
     pub(super) fn is_chrome(&self, id: NodeId, el: &Element) -> bool {
+        if !self.page.web_page {
+            return false;
+        }
         let role = el.attr("role").map_or("", str::trim);
+        if el.name() == "a"
+            && el.has_token("rel", "nofollow")
+            && (role == "button" || el.classes().any(|class| matches!(class, "btn" | "button")))
+            && el.attr("href").is_some_and(is_return_action)
+        {
+            return true;
+        }
+        if el.name() == "details" {
+            return is_choice_menu(self.dom, id);
+        }
         let chrome = matches!(el.name(), "header" | "footer" | "aside")
             || matches!(role, "banner" | "contentinfo" | "complementary" | "search");
-        self.page.web_page && chrome && !inside_content(self.dom, id)
+        chrome && !inside_content(self.dom, id)
     }
 
     fn preserve_whitespace(&self, el: &Element) -> bool {

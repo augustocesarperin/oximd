@@ -16,8 +16,14 @@ pub(crate) fn decoded_stream_bytes_up_to(stream: &Stream, cap: usize) -> Vec<u8>
     decode(stream, cap.min(MAX_DECODED_STREAM_BYTES))
 }
 
-pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> Vec<u8> {
+pub(crate) struct PageContent {
+    pub bytes: Vec<u8>,
+    pub filter_failed: bool,
+}
+
+pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> PageContent {
     let mut content = Vec::new();
+    let mut filter_failed = false;
     for stream in doc
         .get_page_contents(page_id)
         .into_iter()
@@ -29,25 +35,41 @@ pub(crate) fn page_content(doc: &Document, page_id: ObjectId) -> Vec<u8> {
         if !content.is_empty() {
             content.push(b'\n');
         }
-        content.extend(decoded_stream_bytes(stream));
+        let decoded = decode_filters(stream, MAX_DECODED_STREAM_BYTES);
+        filter_failed |= decoded.filter_failed;
+        content.extend(decoded.bytes);
     }
     content.truncate(MAX_PAGE_CONTENT_BYTES);
-    content
+    PageContent {
+        bytes: content,
+        filter_failed,
+    }
 }
 
 fn decode(stream: &Stream, cap: usize) -> Vec<u8> {
+    decode_filters(stream, cap).bytes
+}
+
+fn decode_filters(stream: &Stream, cap: usize) -> PageContent {
     let filters = stream.filters().unwrap_or_default();
     let params = filter_params(&stream.dict, filters.len());
     let mut data = Cow::Borrowed(stream.content.as_slice());
+    let mut filter_failed = false;
     for (filter, params) in filters.iter().zip(params) {
         match apply_filter(filter, &data, params, cap) {
             Some(decoded) => data = Cow::Owned(decoded),
-            None => break,
+            None => {
+                filter_failed = true;
+                break;
+            }
         }
     }
     let mut data = data.into_owned();
     data.truncate(cap);
-    data
+    PageContent {
+        bytes: data,
+        filter_failed,
+    }
 }
 
 fn filter_params(dict: &Dictionary, count: usize) -> Vec<Option<&Dictionary>> {
@@ -67,13 +89,7 @@ fn apply_filter(
     cap: usize,
 ) -> Option<Vec<u8>> {
     let decoded = match name {
-        b"FlateDecode" | b"Fl" => {
-            let inflated = inflate(data, cap);
-            if inflated.is_empty() && !data.is_empty() {
-                return None;
-            }
-            undo_predictor(inflated, params)
-        }
+        b"FlateDecode" | b"Fl" => undo_predictor(inflate(data, cap)?, params),
         b"LZWDecode" | b"LZW" => undo_predictor(lzw(data, early_change(params), cap), params),
         b"ASCII85Decode" | b"A85" => ascii85(data),
         b"ASCIIHexDecode" | b"AHx" => ascii_hex(data),
@@ -83,12 +99,12 @@ fn apply_filter(
     Some(decoded)
 }
 
-fn inflate(data: &[u8], cap: usize) -> Vec<u8> {
+fn inflate(data: &[u8], cap: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let _ = ZlibDecoder::new(data)
+    let read = ZlibDecoder::new(data)
         .take(cap as u64)
         .read_to_end(&mut out);
-    out
+    (read.is_ok() || !out.is_empty()).then_some(out)
 }
 
 fn early_change(params: Option<&Dictionary>) -> bool {
@@ -424,5 +440,9 @@ mod tests {
         assert_eq!(decoded_stream_bytes(&plain), b"BT ET");
         let garbage = flate_stream(b"not zlib".to_vec());
         assert_eq!(decoded_stream_bytes(&garbage), b"not zlib");
+        assert!(decode_filters(&garbage, 64).filter_failed);
+        let blank = decode_filters(&flate_stream(zlib(b"")), 64);
+        assert!(!blank.filter_failed);
+        assert!(blank.bytes.is_empty());
     }
 }

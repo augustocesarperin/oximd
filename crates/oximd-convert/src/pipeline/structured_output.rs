@@ -774,6 +774,7 @@ pub(super) fn finish_document_audit(
     {
         append_force_page_unresolved_reasons(audit);
     }
+    super::audit::flag_empty_pdf(audit, &mode);
     super::normalize_document_audit_confidence(audit);
     audit.readiness_score = compute_readiness_score(audit);
 }

@@ -663,6 +663,7 @@ mod tests {
     #[test]
     fn glyph_names_of_tex_mathematica_and_callout_fonts_resolve() {
         assert_eq!(glyph_name_to_char("barex"), Some('|'));
+        assert_eq!(glyph_name_to_char("bardblex"), Some('‖'));
         assert_eq!(glyph_name_to_char("planckover2pi1"), Some('\u{210F}'));
         assert_eq!(glyph_name_to_char("supersetnoteql"), Some('\u{228B}'));
         assert_eq!(glyph_name_to_char("LParen1"), Some('('));
@@ -782,6 +783,21 @@ mod tests {
         let src = b"beginbfchar ) <41> <0042> endbfchar";
         assert_eq!(tokenize_cmap(src).len(), 4);
         assert_eq!(parse_cmap(src).lookup(0x41).as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn only_the_tex_libertine_alternate_maps_italic_de_to_latin_g() {
+        for (name, expected) in [
+            ("TeX-fxlri-7alt-libertinealt-0", "g"),
+            ("TeX-fxlri-cyrillic-0", "д"),
+            ("Ordinary", "д"),
+        ] {
+            let src =
+                format!("/CMapName /{name} def beginbfchar <67> <0434> <68> <0434> endbfchar");
+            let cmap = parse_cmap(src.as_bytes());
+            assert_eq!(cmap.lookup(0x67).as_deref(), Some(expected));
+            assert_eq!(cmap.lookup(0x68).as_deref(), Some("д"));
+        }
     }
 
     #[test]

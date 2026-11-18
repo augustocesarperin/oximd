@@ -15,6 +15,7 @@ struct Style {
     mono: Option<bool>,
     size: Option<FontSize>,
     preserve: Option<bool>,
+    margins: Margins,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,63 @@ pub(crate) enum FontSize {
     Zero,
     Sized,
     Relative,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Margins {
+    pub start: Option<bool>,
+    pub end: Option<bool>,
+}
+
+impl Margins {
+    fn apply(&mut self, other: Self) {
+        self.start = other.start.or(self.start);
+        self.end = other.end.or(self.end);
+    }
+
+    fn parse(declarations: &str) -> Self {
+        let mut gaps = Self::default();
+        for (name, value) in declarations.split(';').filter_map(|s| s.split_once(':')) {
+            let name = name.trim();
+            if !name
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("margin"))
+            {
+                continue;
+            }
+            let value = value.trim().to_ascii_lowercase();
+            let mut parts = value
+                .trim_end_matches("!important")
+                .split_ascii_whitespace();
+            let Some(first) = parts.next() else { continue };
+            match name.to_ascii_lowercase().as_str() {
+                "margin-left" | "margin-inline-start" => gaps.start = Some(positive_length(first)),
+                "margin-right" | "margin-inline-end" => gaps.end = Some(positive_length(first)),
+                "margin-inline" => {
+                    gaps.start = Some(positive_length(first));
+                    gaps.end = Some(positive_length(parts.next().unwrap_or(first)));
+                }
+                "margin" => {
+                    let right = parts.next().unwrap_or(first);
+                    gaps.end = Some(positive_length(right));
+                    gaps.start = Some(positive_length(parts.nth(1).unwrap_or(right)));
+                }
+                _ => {}
+            }
+        }
+        gaps
+    }
+}
+
+fn positive_length(value: &str) -> bool {
+    let Some(pos) = value.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '+' | '-'))
+    else {
+        return false;
+    };
+    matches!(
+        &value[pos..],
+        "em" | "rem" | "px" | "pt" | "ch" | "ex" | "%" | "mm" | "cm" | "in"
+    ) && value[..pos].parse::<f64>().is_ok_and(|n| n > 0.)
 }
 
 impl Stylesheet {
@@ -49,7 +107,12 @@ impl Stylesheet {
             let monospace = self.font_of(block);
             let size = font_size_of(block);
             let preserve = preserves_space(block);
-            if monospace.is_none() && size.is_none() && preserve.is_none() {
+            let margins = Margins::parse(block);
+            if monospace.is_none()
+                && size.is_none()
+                && preserve.is_none()
+                && margins == Margins::default()
+            {
                 continue;
             }
             for (tag, class) in prelude.split(',').filter_map(subject_class) {
@@ -62,6 +125,7 @@ impl Stylesheet {
                 style.mono = monospace.or(style.mono);
                 style.size = size.or(style.size);
                 style.preserve = preserve.or(style.preserve);
+                style.margins.apply(margins);
             }
         }
     }
@@ -84,6 +148,27 @@ impl Stylesheet {
 
     pub(crate) fn class_preserves_space(&self, tag: &str, class: &str) -> Option<bool> {
         self.property(tag, class, |s| s.preserve)
+    }
+
+    pub(crate) fn span_margins<'a>(
+        &self,
+        classes: impl Iterator<Item = &'a str>,
+        style: Option<&str>,
+    ) -> Margins {
+        let mut margins = Margins::default();
+        for class in classes {
+            if let Some(rules) = self.classes.get(class) {
+                for name in ["", "span"] {
+                    if let Some(rule) = rules.get(name) {
+                        margins.apply(rule.margins);
+                    }
+                }
+            }
+        }
+        if let Some(style) = style {
+            margins.apply(Margins::parse(style));
+        }
+        margins
     }
 
     pub(crate) fn font_of(&self, declarations: &str) -> Option<bool> {

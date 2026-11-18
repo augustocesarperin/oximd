@@ -250,12 +250,32 @@ fn extract_page(
         || highest_span_top(&interpreter.spans),
         |[_, y0, _, y1]| y0.max(y1),
     );
+    let screen_down = |(x0, y0, x1, y1): Bbox| (x0, page_top - y1, x1, page_top - y0);
+    let node_diagrams: Vec<_> = interpreter
+        .paths
+        .node_diagrams()
+        .into_iter()
+        .map(screen_down)
+        .collect();
     let images = PageSignals {
         vector_forms: interpreter
             .vector_forms
             .iter()
-            .map(|&(x0, y0, x1, y1)| (x0, page_top - y1, x1, page_top - y0))
+            .copied()
+            .map(screen_down)
             .collect(),
+        node_frames: if node_diagrams.is_empty() {
+            Vec::new()
+        } else {
+            interpreter
+                .paths
+                .node_frames()
+                .iter()
+                .copied()
+                .map(screen_down)
+                .collect()
+        },
+        node_diagrams,
         images: interpreter
             .placed_images
             .iter()

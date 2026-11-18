@@ -34,6 +34,7 @@ pub(crate) struct PathCollector {
     pub(super) fills: Vec<(Bbox, Vec<Segment>)>,
     pub(super) fill_edges: usize,
     pub(super) curved: bool,
+    pub(super) node_boxes: Vec<Bbox>,
     pub(super) dots: Vec<Bbox>,
     pub(super) dots_overflowed: bool,
 }
@@ -173,8 +174,15 @@ impl PathCollector {
 
     pub(crate) fn stroke(&mut self) {
         self.curved = false;
-        for subpath in std::mem::take(&mut self.subpaths) {
-            self.push_edges(&subpath);
+        let start = self.segments.len();
+        let paths = std::mem::take(&mut self.subpaths);
+        for subpath in &paths {
+            self.push_edges(subpath);
+        }
+        if self.node_boxes.len() < MAX_SEGMENTS / 4 {
+            if let Some(b) = diagrams::node_box(&paths, &self.segments[start..]) {
+                self.node_boxes.push(b);
+            }
         }
     }
 

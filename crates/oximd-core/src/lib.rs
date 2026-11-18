@@ -175,6 +175,10 @@ pub struct PageSignals {
     #[serde(skip)]
     pub vector_forms: Vec<Bbox>,
     #[serde(skip)]
+    pub node_diagrams: Vec<Bbox>,
+    #[serde(skip)]
+    pub node_frames: Vec<Bbox>,
+    #[serde(skip)]
     pub composite_figures: Vec<Bbox>,
 }
 

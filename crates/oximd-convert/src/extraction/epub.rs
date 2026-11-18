@@ -174,6 +174,7 @@ pub(crate) fn extract_epub(
         book.chapters.push(blocks);
     }
 
+    assets.finish()?;
     if book.chapters.is_empty() {
         return Err("EPUB spine contained no convertible XHTML chapters.".into());
     }

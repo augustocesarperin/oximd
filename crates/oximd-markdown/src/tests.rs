@@ -329,6 +329,24 @@ fn repeated_margins_survive_a_scan_without_font_metrics() {
 }
 
 #[test]
+fn a_single_nested_statement_follows_the_scanned_column_grid() {
+    let mut lines = positioned_code(&[
+        ("void update() {", 20., 10.),
+        ("int k = 0;", 43., 22.),
+        ("while (k < n)", 45., 34.),
+        ("k += step;", 69., 46.),
+        ("return;", 44., 58.),
+        ("}", 21., 70.),
+    ]);
+    for line in &mut lines {
+        line.spans[0].is_monospace = false;
+    }
+    assert_eq!(listing_indents(&lines), [0, 4, 4, 8, 4, 0]);
+    lines[3].spans[0].bbox.as_mut().unwrap().0 = 82.;
+    assert_eq!(listing_indents(&lines), [0; 6]);
+}
+
+#[test]
 fn a_listing_indented_by_position_keeps_its_indentation() {
     let lines = positioned_code(&[
         ("fn main() {", 72.0, 100.0),

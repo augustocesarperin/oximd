@@ -57,6 +57,24 @@ fn blank_math_alternatives_do_not_erase_the_expression() {
 }
 
 #[test]
+fn heading_spans_keep_the_gap_specified_by_the_stylesheet() {
+    let md = markdown(
+        r##"<style>.part { margin-right: .8em } .title {margin-left: 1ex}</style>
+    <h1><span>1</span><span class="title">Foundations</span></h1>
+    <h2><span>2</span><span style="margin:0 0 0 1rem">Graphs</span></h2>
+    <h2 id="intro"><span class="part">5.5</span><span>Compilation</span></h2>
+    <h2><span style="margin-inline-end: 6px">A</span>  Title</h2>
+    <h2><span class="part" style="margin:0">3</span>D</h2>
+    <h2><span>H</span><span>TML</span></h2>
+    <p><a href="#intro">See</a> <span class="part">5</span>V</p>"##,
+    );
+    assert_eq!(
+        md,
+        "# 1 Foundations\n\n## 2 Graphs\n\n## 5.5 Compilation\n\n## A Title\n\n## 3D\n\n## HTML\n\n[See](#55-compilation) 5V"
+    );
+}
+
+#[test]
 fn headings_take_their_level_from_nested_sections() {
     let md = markdown(
         "<section><h1>Chapter</h1><p>Intro.</p><section><h1>Part</h1><p>Body.</p><section><h2>Detail</h2><p>More.</p></section></section></section>",

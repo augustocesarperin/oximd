@@ -26,7 +26,7 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
     }
     let source = with_compared_numbers(&line.spans);
     let mut base = main_baseline(&source);
-    let roles: Vec<Role> = source
+    let mut roles: Vec<Role> = source
         .iter()
         .map(|span| {
             let current = role(span, base);
@@ -38,6 +38,7 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
             current
         })
         .collect();
+    group_fenced_variables(&source, &mut roles);
     let mut spans: Vec<StructuredSpanRecord> = Vec::with_capacity(source.len());
     let mut index = 0;
     let mut formulas = 0;
@@ -66,6 +67,53 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
         spans,
         ..line.clone()
     })
+}
+
+fn group_fenced_variables(spans: &[StructuredSpanRecord], roles: &mut [Role]) {
+    let mut open = None;
+    let mut norm = None;
+    for (i, span) in spans.iter().enumerate() {
+        if roles[i] != Role::Math {
+            continue;
+        }
+        let start = match span.text.trim() {
+            "⟨" => {
+                open = Some(i);
+                continue;
+            }
+            "⟩" => {
+                let Some(start) = open.take() else { continue };
+                if !spans[start..i].iter().any(|s| s.text.trim() == "|") {
+                    continue;
+                }
+                start
+            }
+            "∥" | "‖" => {
+                let Some(start) = norm.take() else {
+                    norm = Some(i);
+                    continue;
+                };
+                start
+            }
+            _ => continue,
+        };
+        let parts = &mut roles[start..=i];
+        let variables = parts.iter().zip(&spans[start..=i]).all(|(role, s)| {
+            let mut chars = s.text.trim().chars();
+            *role != Role::Text
+                || chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
+        });
+        if !variables && span.text.trim() != "⟩" {
+            continue;
+        }
+        for part in parts {
+            if !variables {
+                *part = Role::Text;
+            } else if *part == Role::Text {
+                *part = Role::Math;
+            }
+        }
+    }
 }
 
 fn with_compared_numbers(spans: &[StructuredSpanRecord]) -> Vec<StructuredSpanRecord> {
@@ -376,7 +424,12 @@ fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
     }
     let text = span.text.trim();
     let (a, b) = text.split_once('⁄')?;
-    let atom = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '∂');
+    let atom = |s: &str| {
+        let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '∂')
+            || s.split_once('.')
+                .is_some_and(|(a, b)| digits(a) && digits(b))
+    };
     if atom(a) && atom(b) {
         return Some(format!("\\frac{{{}}}{{{}}}", latex(a), latex(b)));
     }
@@ -392,20 +445,103 @@ fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
             if !atom(a) || !atom(b) {
                 return None;
             }
-            result.push_str(&latex(prefix));
+            fraction_scripts(prefix, &mut result)?;
             result.push_str(&format!("\\frac{{{}}}{{{}}}", latex(a), latex(b)));
             raw = tail;
         }
-        while let Some((before, after)) = raw.split_once("^(") {
-            let (script, tail) = after.split_once(')')?;
-            result.push_str(&latex(before));
-            result.push_str(&format!("^{{({})}}", latex(script)));
-            raw = tail;
-        }
-        result.push_str(&latex(raw));
+        fraction_scripts(raw, &mut result)?;
         (!result.is_empty()).then_some(result)
     };
     Some(format!("\\frac{{{}}}{{{}}}", group(top)?, group(bottom)?))
+}
+
+fn fraction_scripts(mut raw: &str, out: &mut String) -> Option<()> {
+    while let Some(i) = raw.find(['^', '_']) {
+        out.push_str(&latex(&raw[..i]));
+        let rest = &raw[i + 1..];
+        let (script, tail) = if let Some(group) = rest.strip_prefix('{') {
+            group.split_once('}')?
+        } else if rest.starts_with('(') {
+            rest.split_at(rest.find(')')? + 1)
+        } else {
+            return None;
+        };
+        out.push(raw.as_bytes()[i] as char);
+        out.push('{');
+        out.push_str(&latex(script));
+        out.push('}');
+        raw = tail;
+    }
+    out.push_str(&latex(raw));
+    Some(())
+}
+
+#[test]
+fn the_norm_and_the_inner_product_stay_in_one_expression() {
+    let spans = ["∥", "v", "∥", " = ", "⟨", "v", "|", "v", "⟩"].map(|s| StructuredSpanRecord {
+        text: s.into(),
+        is_math: !matches!(s, "v" | " = "),
+        ..Default::default()
+    });
+    let line = StructuredLineRecord {
+        spans: spans.into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        with_inline_math(&line).unwrap().text,
+        r"$\|v\|=\langle v|v\rangle$"
+    );
+}
+
+#[test]
+fn an_inner_product_in_prose_keeps_its_unmarked_variables() {
+    let line = |variable: &str| StructuredLineRecord {
+        spans: [
+            ("evaluate ", false),
+            ("⟨", true),
+            ("1 ", false),
+            ("| ", true),
+            (variable, false),
+            ("⟩ ", true),
+            ("first", false),
+        ]
+        .into_iter()
+        .map(|(text, is_math)| StructuredSpanRecord {
+            text: text.into(),
+            is_math,
+            ..Default::default()
+        })
+        .collect(),
+        ..Default::default()
+    };
+    assert_eq!(
+        with_inline_math(&line("q")).unwrap().text,
+        r"evaluate $\langle1|q\rangle$ first"
+    );
+    assert!(with_inline_math(&line("another phrase")).is_none());
+}
+
+#[test]
+fn a_decimal_fraction_retains_the_point() {
+    let span = StructuredSpanRecord {
+        text: "3.5⁄K".into(),
+        is_math: true,
+        ..Default::default()
+    };
+    assert_eq!(fraction_tex(&span).unwrap(), r"\frac{3.5}{K}");
+}
+
+#[test]
+fn a_fraction_preserves_scripts_inside_its_operands() {
+    let span = StructuredSpanRecord {
+        text: "(4^{2.5})⁄(⟨x|y_{ij}⟩)".into(),
+        is_math: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        compact_tex(&fraction_tex(&span).unwrap()),
+        r"\frac{4^{2.5}}{\langle x|y_{ij}\rangle}"
+    );
 }
 
 #[test]
@@ -453,7 +589,12 @@ fn write_script<'a>(
             }
             nested = next;
         }
-        let piece = latex(span.text.trim());
+        let text = span.text.trim();
+        if level == Role::Raised && text.chars().all(|c| plain_superscript(c).is_some()) {
+            body.extend(text.chars().filter_map(plain_superscript));
+            continue;
+        }
+        let piece = latex(text);
         if ends_with_command(body) && piece.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
             body.push(' ');
         }
@@ -501,6 +642,18 @@ fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<Structur
     .collect()
 }
 
+fn superscript_value(ch: char) -> Option<usize> {
+    "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|c| c == ch)
+}
+
+fn plain_superscript(c: char) -> Option<char> {
+    match c {
+        '⁺' => Some('+'),
+        '⁻' => Some('-'),
+        _ => superscript_value(c).map(|d| char::from(b'0' + d as u8)),
+    }
+}
+
 fn math_variable(ch: char) -> char {
     match ch {
         '𝐴'..='𝑧' | 'ℎ' => oximd_core::unstyled_char(ch),
@@ -536,13 +689,10 @@ fn latex(text: &str) -> String {
         }
         let ch = math_variable(ch);
         if !ch.is_ascii() && ch.is_numeric() {
-            if let Some(digit) = "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|c| c == ch) {
+            if let Some(digit) = superscript_value(ch) {
                 out.push_str("^{");
                 out.push((b'0' + digit as u8) as char);
-                while let Some(next) = chars
-                    .peek()
-                    .and_then(|next| "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|c| c == *next))
-                {
+                while let Some(next) = chars.peek().and_then(|next| superscript_value(*next)) {
                     chars.next();
                     out.push((b'0' + next as u8) as char);
                 }
@@ -744,4 +894,15 @@ mod tests {
             "\\oint \\bigcup \\bigcap \\coprod \\bigwedge \\bigvee \\bigoplus \\bigotimes \\bigodot \\biguplus \\bigsqcup \\lfloor \\rfloor \\lceil \\rceil "
         );
     }
+}
+
+#[test]
+fn raised_unicode_digits_get_only_one_script() {
+    let spans = [StructuredSpanRecord {
+        text: "⁻¹²".into(),
+        ..Default::default()
+    }];
+    let mut tex = String::from("10");
+    write_script(&mut tex, Role::Raised, spans.iter());
+    assert_eq!(tex, "10^{-12}");
 }

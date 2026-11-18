@@ -120,10 +120,12 @@ pub(super) fn tokenize_cmap(bytes: &[u8]) -> Vec<Tok<'_>> {
                 }
             }
             b'/' => {
+                let start = i;
                 i += 1;
                 while i < bytes.len() && !is_delim_or_ws(bytes[i]) {
                     i += 1;
                 }
+                toks.push(Tok::Word(&bytes[start..i]));
             }
             _ if c.is_ascii_whitespace() => i += 1,
             _ => {
@@ -147,9 +149,15 @@ pub(super) fn parse_cmap(bytes: &[u8]) -> CMap {
     let mut single = FxHashMap::default();
     let mut ranges = Vec::new();
     let mut order = 0usize;
+    let mut libertine_alt = false;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
+            Tok::Word(b"/CMapName") => {
+                libertine_alt = matches!(toks.get(i + 1), Some(Tok::Word(name))
+                    if name.starts_with(b"/TeX-") && name.ends_with(b"-libertinealt-0"));
+                i += 1;
+            }
             Tok::Word(b"beginbfchar") => {
                 i += 1;
                 while i < toks.len() && toks[i] != Tok::Word(b"endbfchar") {
@@ -217,7 +225,12 @@ pub(super) fn parse_cmap(bytes: &[u8]) -> CMap {
             _ => i += 1,
         }
     }
-    CMap { single, ranges }
+    let mut map = CMap { single, ranges };
+    let g = u32::from(b'g');
+    if libertine_alt && map.lookup(g).as_deref() == Some("д") {
+        map.single.insert(g, (usize::MAX, "g".into()));
+    }
+    map
 }
 
 pub(super) fn hex_to_bytes(hex: &[u8]) -> Vec<u8> {

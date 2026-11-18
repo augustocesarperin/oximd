@@ -10,6 +10,7 @@ pub(crate) struct Assets {
     pub(super) dir: PathBuf,
     pub(super) dir_name: String,
     enabled: bool,
+    write_error: Option<std::io::Error>,
     read_glyphs: bool,
     glyphs: HashMap<String, Option<String>>,
     pub(super) written: HashMap<String, String>,
@@ -28,6 +29,7 @@ impl Assets {
             dir,
             dir_name,
             enabled,
+            write_error: None,
             read_glyphs,
             glyphs: HashMap::new(),
             written: HashMap::new(),
@@ -60,19 +62,27 @@ impl Assets {
         }
     }
 
+    pub(crate) fn finish(self) -> std::io::Result<()> {
+        self.write_error.map_or(Ok(()), Err)
+    }
+
     fn save(&mut self, key: &str, load: impl FnOnce() -> Option<Vec<u8>>) -> Option<String> {
         if let Some(link) = self.written.get(key) {
             return Some(link.clone());
         }
         let bytes = load().filter(|bytes| !bytes.is_empty())?;
-        fs::create_dir_all(&self.dir).ok()?;
         let base = key.rsplit('/').next().unwrap_or(key);
         let name = format!(
             "{:03}_{}",
             self.written.len() + 1,
             sanitize_asset_name(base)
         );
-        fs::write(self.dir.join(&name), bytes).ok()?;
+        if let Err(error) =
+            fs::create_dir_all(&self.dir).and_then(|_| fs::write(self.dir.join(&name), bytes))
+        {
+            self.write_error.get_or_insert(error);
+            return None;
+        }
         let link = format!("{}/{name}", self.dir_name);
         self.written.insert(key.to_string(), link.clone());
         Some(link)

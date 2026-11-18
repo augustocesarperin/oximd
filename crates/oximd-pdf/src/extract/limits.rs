@@ -3,6 +3,8 @@
 
 use super::{SCRIPT_MAX_SIZE_RATIO, TextSpanOut, span_end};
 
+const MAX_LIMIT_SPANS: usize = 48;
+
 pub(super) struct Stack {
     first: usize,
     op: usize,
@@ -22,7 +24,7 @@ pub(super) fn stack(ordered: &mut [(f64, &TextSpanOut)], at: usize) -> Option<St
         .iter()
         .take_while(|(_, s)| small(s))
         .count();
-    if lower == 0 || upper + lower > 48 {
+    if lower == 0 || upper + lower > MAX_LIMIT_SPANS {
         return None;
     }
     let start = at - upper;
@@ -70,14 +72,19 @@ pub(super) fn stack(ordered: &mut [(f64, &TextSpanOut)], at: usize) -> Option<St
     let centered = |limits: &[(f64, &TextSpanOut)], sign: f64| {
         let mut min = hi;
         let mut max = lo;
+        let mut clear = true;
         for &(_, s) in limits {
             if !(size * 0.5..=size * 1.8).contains(&((s.y - base) * sign)) {
                 return false;
             }
+            clear &= (s.y - base).abs() >= size;
             min = min.min(s.x);
             max = max.max(span_end(s));
         }
-        min >= lo && max <= hi && (min + max - op.x - span_end(op)).abs() <= size
+        let overhang = if clear { size } else { 0.0 };
+        min >= lo - overhang
+            && max <= hi + overhang
+            && (min + max - op.x - span_end(op)).abs() <= size
     };
     if !centered(&ordered[at + 1..=end], -1.) || upper != 0 && !centered(&ordered[start..at], 1.) {
         return None;
@@ -100,16 +107,32 @@ pub(super) fn put_sign_first(line: &mut [&TextSpanOut], stacks: &[Stack]) {
     if stacks.is_empty() {
         return;
     }
-    for index in 1..line.len() {
+    for index in 0..line.len() {
         let seq = line[index].seq;
         let Ok(n) = stacks.binary_search_by_key(&seq, |stack| stack.op) else {
             continue;
         };
         let stack = &stacks[n];
-        let mut start = index;
-        while start > 0 && (stack.first..=stack.last).contains(&line[start - 1].seq) {
-            start -= 1;
-        }
-        line[start..=index].rotate_right(1);
+        let belongs = |s: &&TextSpanOut| (stack.first..=stack.last).contains(&s.seq);
+        let reach = MAX_LIMIT_SPANS + 2;
+        let lo = index.saturating_sub(reach);
+        let hi = line.len().min(index + reach + 1);
+        let start = lo
+            + line[lo..index]
+                .iter()
+                .position(belongs)
+                .unwrap_or(index - lo);
+        let end = index + line[index..hi].iter().rposition(belongs).unwrap_or(0);
+        line[start..=end].sort_by_key(|s| {
+            if s.seq < stack.first {
+                0
+            } else if s.seq == stack.op {
+                1
+            } else if s.seq <= stack.last {
+                2
+            } else {
+                3
+            }
+        });
     }
 }

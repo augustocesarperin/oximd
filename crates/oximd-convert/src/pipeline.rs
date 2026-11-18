@@ -366,17 +366,6 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
             .as_deref()
             .filter(|_| options.export_audit),
     };
-    for output in [
-        Some(paths.output_md),
-        paths.output_json,
-        paths.output_chunks,
-        paths.output_audit,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        crate::check_output_path(Path::new(&request.input_pdf), Path::new(output))?;
-    }
     let ocr_mode = request.options.ocr_mode.to_ascii_lowercase();
     let built_in =
         crate::extraction::ocr::OcrOptions::of(&request.options).built_in_reader_will_do();

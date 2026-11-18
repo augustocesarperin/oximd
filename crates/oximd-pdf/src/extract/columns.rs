@@ -388,7 +388,16 @@ pub(super) fn grow_column_run(
             && band.left - x_min >= width * 0.25
             && x_max - band.right >= width * 0.25
             && reads_as_running_text(&left_lines, band.left, size)
-            && reads_as_running_text(&right_lines, x_max, size);
+            && reads_as_running_text(&right_lines, x_max, size)
+            && (offset || band.width() >= size || {
+                let ordinary = both_sides()
+                    .filter(|(left, right)| {
+                        ordinary_word_gap(left, band.width(), size)
+                            && ordinary_word_gap(right, band.width(), size)
+                    })
+                    .count();
+                ordinary * 2 < right_margins.len()
+            });
     let notes_in_a_margin =
         sets_notes_in_a_margin(&left_lines, &right_lines, band, x_min, x_max, size);
     let index_columns = width > 0.0
@@ -468,6 +477,16 @@ pub(super) fn dominant_size(lines: &[&[&TextSpanOut]]) -> f64 {
         .into_iter()
         .max_by_key(|&(_, count)| count)
         .map_or(0.0, |(size, _)| size)
+}
+
+fn ordinary_word_gap(spans: &[&TextSpanOut], width: f64, size: f64) -> bool {
+    let mut spaces = 0;
+    let mut as_wide = 0;
+    for (_, gap) in gaps_between_spans(spans, size * 0.2) {
+        spaces += 1;
+        as_wide += usize::from(gap.width() >= width);
+    }
+    spaces >= COLUMN_MIN_WORDS - 1 && as_wide * 2 >= spaces
 }
 
 pub(super) fn reads_as_running_text(

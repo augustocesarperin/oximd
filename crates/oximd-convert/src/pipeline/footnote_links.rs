@@ -24,7 +24,7 @@ fn raised_citations_above(
     blocks: &[StructuredBlockRecord],
     top: f64,
     size: f64,
-) -> impl Iterator<Item = &str> {
+) -> impl Iterator<Item = &StructuredSpanRecord> {
     blocks
         .iter()
         .flat_map(|other| &other.lines)
@@ -34,7 +34,41 @@ fn raised_citations_above(
                 && pair[0].bbox.is_some_and(|b| b.3 < top)
                 && is_raised_mark(&pair[0], &pair[1])
         })
-        .map(|pair| pair[1].text.trim())
+        .map(|pair| &pair[1])
+}
+
+fn cited_label(
+    above: &[StructuredBlockRecord],
+    mark: &StructuredSpanRecord,
+    body: &StructuredSpanRecord,
+) -> bool {
+    let number = mark.text.trim();
+    if !(1..=3).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let (Some(raised), Some(host)) = (mark.bbox, body.bbox) else {
+        return false;
+    };
+    mark.size < body.size
+        && raised.3 > host.1
+        && raised_label_position(raised, host, body.size)
+        && raised_citations_above(above, host.1, body.size).any(|citation| {
+            citation.text.trim() == number
+                && (mark.size <= body.size * MARK_MAX_SIZE_RATIO || mark.size <= citation.size)
+        })
+}
+
+pub(super) fn starts_with_cited_label(
+    above: &[StructuredBlockRecord],
+    block: &StructuredBlockRecord,
+) -> bool {
+    let Some(line) = block.lines.first() else {
+        return false;
+    };
+    let [mark, body, ..] = line.spans.as_slice() else {
+        return false;
+    };
+    note_number(&block.text).is_some() && cited_label(above, mark, body)
 }
 
 pub(super) fn reattach_note_labels(page: &mut StructuredPageRecord) {
@@ -47,7 +81,9 @@ pub(super) fn reattach_note_labels(page: &mut StructuredPageRecord) {
             || label.table_grid.is_some()
             || note.table_grid.is_some()
             || note.raw_lines.is_empty()
-            || !note.text.starts_with(char::is_alphabetic)
+            || !note.text.starts_with(|ch: char| {
+                ch.is_alphabetic() || ('\u{e000}'..='\u{f8ff}').contains(&ch)
+            })
         {
             continue;
         }
@@ -57,13 +93,7 @@ pub(super) fn reattach_note_labels(page: &mut StructuredPageRecord) {
         let Some(body) = note.lines.first().and_then(|l| l.spans.first()) else {
             continue;
         };
-        let (Some(raised), Some(host)) = (mark.bbox, body.bbox) else {
-            continue;
-        };
-        if !is_raised_label(mark, body) || raised.3 <= host.1 || mark.text.trim() != number {
-            continue;
-        }
-        if raised_citations_above(&page[..index], host.1, body.size).any(|n| n == number) {
+        if mark.text.trim() == number && cited_label(&page[..index], mark, body) {
             joins.push(index);
         }
     }
@@ -119,7 +149,9 @@ pub(super) fn separate_cited_notes(page: &mut StructuredPageRecord) {
         if labels.len() < 2 {
             continue;
         }
-        let cited: HashSet<_> = raised_citations_above(&page[..index], top, size).collect();
+        let cited: HashSet<_> = raised_citations_above(&page[..index], top, size)
+            .map(|mark| mark.text.trim())
+            .collect();
         if labels.iter().all(|(_, label)| cited.contains(label)) {
             groups.push((
                 index,
@@ -240,9 +272,12 @@ pub(super) fn is_raised_label(mark: &StructuredSpanRecord, body: &StructuredSpan
     let (Some(host), Some(raised)) = (body.bbox, mark.bbox) else {
         return false;
     };
-    mark.size <= body.size * MARK_MAX_SIZE_RATIO
-        && raised.3 <= host.3 - body.size * MARK_MIN_RISE_RATIO
-        && (host.0 - raised.2).abs() <= body.size * MARK_MAX_GAP_RATIO
+    mark.size <= body.size * MARK_MAX_SIZE_RATIO && raised_label_position(raised, host, body.size)
+}
+
+fn raised_label_position(raised: oximd_core::Bbox, host: oximd_core::Bbox, size: f64) -> bool {
+    raised.3 <= host.3 - size * MARK_MIN_RISE_RATIO
+        && (host.0 - raised.2).abs() <= size * MARK_MAX_GAP_RATIO
 }
 
 pub(super) fn is_raised_mark(before: &StructuredSpanRecord, mark: &StructuredSpanRecord) -> bool {

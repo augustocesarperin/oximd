@@ -4,6 +4,7 @@ use oximd_core::{SCRIPT_MAX_SIZE_RATIO, opens_a_caption, weighted_median};
 
 mod aligned;
 mod bands;
+mod diagrams;
 mod grids;
 mod headed;
 mod joining;

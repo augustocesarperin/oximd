@@ -280,3 +280,37 @@ fn turning_off_header_and_footer_removal_keeps_the_running_head() {
     assert!(!removed.contains("Stream Processing Notes"), "{removed}");
     assert_eq!(kept.matches("Stream Processing Notes").count(), 6, "{kept}");
 }
+
+#[test]
+fn numeric_graph_labels_are_not_running_page_numbers() {
+    let mut pages: Vec<_> = (1..=5)
+        .map(|n| {
+            let mut labels = multiline_block(
+                0,
+                vec![("1 3 5 1 3 5", 10., false)],
+                Some((130., 60., 420., 72.)),
+            );
+            labels.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.into());
+            let body = multiline_block(
+                1,
+                vec![("Discussion of the network and its edges.", 10., false)],
+                Some((80., 120., 500., 620.)),
+            );
+            let page = multiline_block(
+                2,
+                vec![(&n.to_string(), 10., false)],
+                Some((300., 690., 310., 702.)),
+            );
+            vec![labels, body, page]
+        })
+        .collect();
+    crate::pipeline::page_furniture::mark_standalone_page_number_blocks(&mut pages);
+    let pages = crate::pipeline::page_furniture::remove_repeated_page_furniture(pages);
+    for page in pages {
+        assert_eq!(
+            page[0].semantic_role.as_deref(),
+            Some(oximd_core::FIGURE_TEXT_ROLE)
+        );
+        assert_eq!(page[2].semantic_role.as_deref(), Some("furniture"));
+    }
+}

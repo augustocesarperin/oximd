@@ -349,8 +349,9 @@ pub(super) fn tex_extension_glyph(name: &str) -> Option<char> {
         .map(|&(_, ch)| ch)
 }
 
-const TEX_GLYPHS: [(&str, char); 79] = [
+const TEX_GLYPHS: [(&str, char); 80] = [
     ("barex", '|'),
+    ("bardblex", '‖'),
     ("prime", '\u{2032}'),
     ("suppress", '\u{0337}'),
     ("negationslash", '\u{0338}'),

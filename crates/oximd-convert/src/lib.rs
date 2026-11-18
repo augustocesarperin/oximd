@@ -15,6 +15,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub mod extraction;
 mod pipeline;
+mod publication;
+pub use publication::write_cached_markdown;
 #[cfg(test)]
 mod test_pdf;
 
@@ -103,7 +105,7 @@ pub fn conversion_request(
 }
 
 pub fn convert_request(request: &ConvertRequest) -> Result<String, Error> {
-    pipeline::convert_path(request)
+    publication::convert(request)
 }
 
 pub fn read_path(

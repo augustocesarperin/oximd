@@ -4,13 +4,17 @@ use oximd_core::{
 };
 
 fn caption_below(page: &StructuredPageRecord, b: Bbox) -> Option<Bbox> {
+    caption_within(page, b, 64.)
+}
+
+fn caption_within(page: &StructuredPageRecord, b: Bbox, gap: f64) -> Option<Bbox> {
     let mid = (b.0 + b.2) / 2.;
     page.iter()
         .filter_map(|block| {
             let a = block.bbox?;
             (a.0 < mid
                 && mid < a.2
-                && (0.0..64.).contains(&(a.1 - b.3))
+                && (0.0..gap).contains(&(a.1 - b.3))
                 && has_caption_label(&block.text)
                 && block
                     .text
@@ -349,9 +353,75 @@ fn image_grid(page: &StructuredPageRecord, signal: &PageSignals) -> Option<Bbox>
     Some(crop)
 }
 
+fn diagram_area(
+    page: &StructuredPageRecord,
+    nodes: Bbox,
+    caption: Bbox,
+    frames: &[Bbox],
+) -> Option<Bbox> {
+    let mut area = nodes;
+    let mut labels = false;
+    for block in page {
+        let Some(b) = block.bbox else { continue };
+        if b.2 <= nodes.0 || b.0 >= nodes.2 || b.3 <= nodes.1 || b.1 >= nodes.3 {
+            continue;
+        }
+        if b.1 < nodes.1
+            || b.3 > nodes.3
+            || block.table_grid.is_some()
+            || has_caption_label(&block.text)
+        {
+            return None;
+        }
+        area = bbox_union(area, b);
+        labels = true;
+    }
+    if !labels {
+        return None;
+    }
+    let labeled = area;
+    for &(l, t, r, b) in frames {
+        if l < labeled.2 && r > labeled.0 && t < labeled.3 && b > labeled.1 && b < caption.1 {
+            area = bbox_union(area, (l, t - 1., r, b));
+        }
+    }
+    for block in page {
+        let Some(b) = block.bbox else { continue };
+        if b.1 < area.3 || b.1 >= caption.1 || b.0 >= area.2 || b.2 <= area.0 {
+            continue;
+        }
+        let line_height = (b.3 - b.1) / block.lines.len().max(1) as f64;
+        if b.1 - area.3 > line_height
+            || block.table_grid.is_some()
+            || block.raw_lines.is_empty()
+            || !block.raw_lines.iter().all(|s| s.contains('='))
+        {
+            return None;
+        }
+        area = bbox_union(area, b);
+    }
+    let bottom = area.3 + ((caption.1 - area.3) * 0.5).min(6.);
+    Some((area.0 - 2., area.1, area.2 + 2., bottom))
+}
+
 pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
     panels(page, signal);
-    for &region in &signal.vector_forms {
+    let mut graphs: Vec<(Bbox, Bbox)> = Vec::new();
+    for &nodes in &signal.node_diagrams {
+        let Some(cap) = caption_within(page, nodes, 64f64.max((nodes.3 - nodes.1) * 2.)) else {
+            continue;
+        };
+        if let Some((_, area)) = graphs.iter_mut().find(|(c, _)| *c == cap) {
+            *area = bbox_union(*area, nodes);
+        } else {
+            graphs.push((cap, nodes));
+        }
+    }
+    let regions: Vec<_> = graphs
+        .into_iter()
+        .filter_map(|(cap, b)| diagram_area(page, b, cap, &signal.node_frames))
+        .collect();
+    for &region in signal.vector_forms.iter().chain(&regions) {
         let overlaps =
             |b: Bbox| b.0 < region.2 && b.2 > region.0 && b.1 < region.3 && b.3 > region.1;
         if region.2 - region.0 < 36.
@@ -367,8 +437,24 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
         {
             continue;
         }
-        if caption_below(page, region).is_some() {
+        if let Some(cap) = caption_below(page, region) {
             signal.composite_figures.push(region);
+            let Some(graph) = regions
+                .iter()
+                .copied()
+                .find(|&b| overlaps(b) && caption_below(page, b) == Some(cap))
+            else {
+                continue;
+            };
+            for block in page.iter_mut().filter(|b| b.semantic_role.is_none()) {
+                if block.bbox == Some(cap) && has_caption_label(&block.text) {
+                    block.semantic_role = Some("caption".into());
+                } else if block.bbox.is_some_and(|b| {
+                    oximd_core::bbox_contains(region, b) || oximd_core::bbox_contains(graph, b)
+                }) {
+                    block.semantic_role = Some(FIGURE_TEXT_ROLE.into());
+                }
+            }
         }
     }
     if let Some(grid) = image_grid(page, signal) {
@@ -482,6 +568,11 @@ fn caption_selects_a_vector_figure_without_raster_images() {
         text: "Fig. 2. Measurements".into(),
         ..Default::default()
     }];
+    page.push(StructuredBlockRecord {
+        bbox: Some((80., 100., 210., 116.)),
+        text: "Activity".into(),
+        ..Default::default()
+    });
     let plot = (60., 60., 230., 210.);
     let mut signal = PageSignals {
         sheet: Some((0., 0., 612., 792.)),
@@ -490,6 +581,7 @@ fn caption_selects_a_vector_figure_without_raster_images() {
     };
     identify(&mut page, &mut signal);
     assert_eq!(signal.composite_figures, [plot]);
+    assert!(page[1].semantic_role.is_none());
     page[0].text = "Table 2. Measurements".into();
     signal.composite_figures.clear();
     identify(&mut page, &mut signal);
@@ -531,4 +623,64 @@ fn keep_labels_until_the_diagram_has_been_exported() {
     );
     assert_eq!(pages[0].len(), 1);
     assert_eq!(pages[0][0].text, "Figure 1: Map");
+}
+
+#[test]
+fn panels_with_a_common_caption_include_their_equations_only() {
+    let blocks = |top: f64, text: &str| StructuredBlockRecord {
+        text: text.into(),
+        raw_lines: vec![text.into()],
+        bbox: Some((40., top, 280., top + 12.)),
+        ..Default::default()
+    };
+    let mut page = vec![
+        blocks(32., "first second"),
+        blocks(69., "third fourth"),
+        blocks(102., "P(A) = 0.5"),
+        blocks(124., "Figure 1: Network"),
+        blocks(151., "Next paragraph"),
+    ];
+    let mut signal = PageSignals {
+        sheet: Some((0., 0., 400., 700.)),
+        node_diagrams: vec![(30., 24., 100., 58.), (140., 65., 290., 95.)],
+        node_frames: vec![(272., 60., 300., 86.), (30., 18., 101., 60.)],
+        ..Default::default()
+    };
+    identify(&mut page, &mut signal);
+    assert_eq!(signal.composite_figures, [(28., 17., 302., 119.)]);
+    assert!(
+        page[..3]
+            .iter()
+            .all(|b| b.semantic_role.as_deref() == Some(FIGURE_TEXT_ROLE))
+    );
+    assert!(page[4].semantic_role.is_none());
+}
+
+#[test]
+fn an_existing_form_keeps_titles_outside_the_network() {
+    let title = (100., 85., 210., 94.);
+    let nodes = (75., 100., 245., 172.);
+    let frame = (70., 82., 250., 175.);
+    let mut page: Vec<_> = [
+        (title, "Time"),
+        ((68., 104., 222., 116.), "hour minute"),
+        ((50., 184., 260., 196.), "Figure 1: State"),
+    ]
+    .into_iter()
+    .map(|(bbox, text)| StructuredBlockRecord {
+        bbox: Some(bbox),
+        text: text.into(),
+        ..Default::default()
+    })
+    .collect();
+    let mut signal = PageSignals {
+        sheet: Some((0., 0., 300., 400.)),
+        vector_forms: vec![frame],
+        node_diagrams: vec![nodes],
+        ..Default::default()
+    };
+    identify(&mut page, &mut signal);
+    assert_eq!(signal.composite_figures, [frame]);
+    assert_eq!(page[0].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
+    assert_eq!(page[1].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
 }

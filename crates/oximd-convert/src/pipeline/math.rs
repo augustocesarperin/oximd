@@ -143,6 +143,82 @@ fn is_delimited_display_math(text: &str) -> bool {
     })
 }
 
+pub(super) fn superscript_digit(c: char) -> char {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    c.to_digit(10).map_or(c, |d| DIGITS[d as usize])
+}
+
+fn closes_arithmetic_group(spans: &[oximd_core::StructuredSpanRecord]) -> bool {
+    let mut chars = spans.iter().rev().flat_map(|s| s.text.chars().rev());
+    if chars.next() != Some(')') {
+        return false;
+    }
+    let mut operator = false;
+    let mut operand = false;
+    for c in chars {
+        match c {
+            '(' => return operator && operand,
+            '+' | '−' | '×' | '÷' | '±' if operand => {
+                operator = true;
+                operand = false;
+            }
+            c if c.is_alphanumeric() => operand = true,
+            c if c.is_whitespace() => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn preserve_raised_numbers(block: &mut StructuredBlockRecord) {
+    let mut updated = false;
+    for (line, raw) in block.lines.iter_mut().zip(&mut block.raw_lines) {
+        if line.math_kind.is_some() {
+            continue;
+        }
+        let mut changed = false;
+        for i in 1..line.spans.len() {
+            let base = &line.spans[i - 1];
+            let raised = &line.spans[i];
+            if base.is_math
+                || base.is_monospace
+                || raised.is_monospace
+                || !super::footnote_links::is_raised_mark(base, raised)
+                || (!base.text.as_bytes().last().is_some_and(u8::is_ascii_digit)
+                    && !closes_arithmetic_group(&line.spans[..i]))
+            {
+                continue;
+            }
+            let number = raised.text.trim_end();
+            let digits = number.strip_prefix(['-', '−', '+']).unwrap_or(number);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if !changed && !line.has_exact_positioned_text() {
+                break;
+            }
+            line.spans[i].text = raised
+                .text
+                .chars()
+                .map(|c| match c {
+                    '−' | '-' => '⁻',
+                    '+' => '⁺',
+                    _ => superscript_digit(c),
+                })
+                .collect();
+            changed = true;
+        }
+        if changed {
+            line.text = line.spans.iter().map(|s| s.text.as_str()).collect();
+            *raw = line.text.trim().to_owned();
+            updated = true;
+        }
+    }
+    if updated {
+        block.text = block.raw_lines.join("\n");
+    }
+}
+
 pub(super) fn annotate_math_document_records(
     pages: StructuredDocumentRecord,
 ) -> StructuredDocumentRecord {
@@ -177,6 +253,9 @@ pub(super) fn annotate_math_document_records(
                     }
                 }
                 let code_like = block_looks_like_code_for_routing(block);
+                if !code_like {
+                    preserve_raised_numbers(block);
+                }
                 for line in block
                     .lines
                     .iter_mut()

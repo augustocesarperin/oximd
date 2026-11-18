@@ -598,3 +598,54 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
     let fence = markdown[..commands].rfind("```").expect("opening fence");
     assert!(!markdown[fence..commands].contains("\n\n"), "{markdown}");
 }
+
+#[test]
+fn raised_digits_after_numbers_survive_markdown_and_search() {
+    let block = spans_block(
+        0,
+        &[
+            ("There are 2", 11., false, 0.),
+            ("5 ", 8., false, -4.),
+            ("options and 2", 11., false, 0.),
+            ("5 ", 8., false, 0.),
+            ("observations at 10", 11., false, 0.),
+            ("−12", 8., false, -4.),
+            (".", 11., false, 0.),
+        ],
+        80.,
+    );
+    let (md, json, chunks) = compile_extracted_document_outputs(
+        vec![vec![block]],
+        &Options {
+            export_json: true,
+            export_chunks: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    for s in [md, json, chunks] {
+        assert!(s.contains("2⁵ options and 25 observations at 10⁻¹²"), "{s}");
+    }
+}
+
+#[test]
+fn a_raised_power_after_a_group_is_not_a_citation_mark() {
+    let block = spans_block(
+        0,
+        &[
+            ("Use the expression (", 11., false, 0.),
+            ("x ", 11., false, 0.),
+            ("− 5)", 11., false, 0.),
+            ("2 ", 8., false, -4.),
+            ("as in (Smith, 2020)", 11., false, 0.),
+            ("3", 8., false, -4.),
+            (".", 11., false, 0.),
+        ],
+        74.,
+    );
+    let pages = annotate_math_document_records(vec![vec![block]]);
+    assert_eq!(
+        pages[0][0].text,
+        "Use the expression (x − 5)² as in (Smith, 2020)3."
+    );
+}

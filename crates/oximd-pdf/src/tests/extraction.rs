@@ -1371,6 +1371,17 @@ fn an_operator_with_a_long_index_at_its_side_stays_inline() {
 }
 
 #[test]
+fn wide_limits_do_not_interleave_with_the_next_operand() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 40 700 Td (y=) Tj \
+        1 0 0 1 61 709 Tm /Span << /ActualText <FEFF2211> >> BDC (xx) Tj EMC \
+        /F7 7 Tf 1 0 0 1 47 688 Tm (i=first) Tj 1 0 0 1 78 688 Tm (mn) Tj \
+        /F7 10 Tf 1 0 0 1 76 700 Tm (w) Tj ET",
+    );
+    assert_eq!(text_of(pages).replace(' ', ""), "y=∑i=firstmnw");
+}
+
+#[test]
 fn tx_math_extension_delimiters_keep_their_math_font() {
     let pages = extract_page_with_resources(
         |_| {
@@ -1457,6 +1468,40 @@ fn stacked_math_bar_segments_read_as_one_delimiter_but_not_in_a_listing() {
 }
 
 #[test]
+fn tall_norm_fences_stay_with_the_middle_row() {
+    let mut stream = String::from("BT /F7 10 Tf 40 700 Td (A=) Tj ");
+    for (x, dy) in [(52, -5), (62, 5)] {
+        for n in -3..=3 {
+            stream.push_str(&format!(
+                "1 0 0 1 {x} {} Tm /Span << /ActualText <FEFF2016> >> BDC (x) Tj EMC ",
+                700 + n * dy
+            ));
+        }
+        if x == 52 {
+            stream.push_str("1 0 0 1 57 700 Tm (x) Tj ");
+        }
+    }
+    stream.push_str("ET");
+    assert_eq!(
+        text_of(extract_stream(stream.as_bytes())).replace(' ', ""),
+        "A=‖x‖"
+    );
+}
+
+#[test]
+fn a_mixed_fraction_in_prose_requires_a_drawn_bar() {
+    let read = |bar: &str| {
+        let stream = format!(
+            "BT /F1 11 Tf 50 700 Td (1) Tj /F1 8 Tf 7 5 Td (1) Tj ET {bar} BT /F1 8 Tf 57 695 Td (2) Tj /F1 11 Tf 8 5 Td (feet) Tj ET"
+        );
+        text_of(extract_stream(stream.as_bytes()))
+    };
+    let text = read("57 702 m 61.45 702 l S");
+    assert!(text.contains("1 1⁄2"), "{text}");
+    assert!(!read("").contains('⁄'));
+}
+
+#[test]
 fn math_bars_do_not_migrate_to_the_neighbouring_column() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 30 703 Td (Printed at left.) Tj ET \
@@ -1514,6 +1559,59 @@ fn a_drawn_fraction_follows_the_expression_not_the_two_nearest_rows() {
     assert_eq!(spans[0].text.trim(), "dv⁄dt");
     assert!(spans[0].is_math);
     assert_eq!(spans[1].text.trim(), "=a");
+}
+
+#[test]
+fn a_series_may_start_with_a_fraction_before_the_first_operator() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 55 707 Td (1) Tj ET 50 702.5 m 65 702.5 l S \
+          BT /F1 10 Tf 50 693 Td (2) Tj /F7 10 Tf 5 0 Td (+) Tj /F1 10 Tf 5 0 Td (3) Tj \
+          8 7 Td (+) Tj ET",
+    );
+    assert!(
+        pages[0]
+            .iter()
+            .flat_map(|b| &b.raw_lines)
+            .any(|s| s.contains("(1)⁄(2+3)"))
+    );
+}
+
+#[test]
+fn decimal_fractions_can_use_unmarked_text_fonts() {
+    let read = |rule: &str| {
+        let stream = format!(
+            "BT /F1 10 Tf 50 704.5 Td (3.5) Tj ET {rule} \
+             BT /F1 10 Tf 55 695.5 Td (K) Tj /F1 12 Tf 12 4.5 Td (,) Tj ET"
+        );
+        extract_stream(stream.as_bytes())[0]
+            .iter()
+            .flat_map(|b| &b.lines)
+            .flat_map(|l| &l.spans)
+            .any(|s| s.is_math && s.text.trim() == "3.5⁄K")
+    };
+    assert!(read("50 702.5 m 65 702.5 l S"));
+    assert!(!read("50 702.5 m 80 702.5 l S"));
+    assert!(!read(""));
+}
+
+#[test]
+fn a_centered_fraction_has_two_local_script_baselines() {
+    let extract = |left: f64, rule: &str| {
+        let stream = format!(
+            "BT /F7 10 Tf 42 700 Td (=) Tj ET {rule} \
+             BT /F7 10 Tf {left} 707 Td (4) Tj /F7 8 Tf 5 3 Td (2.5) Tj ET \
+             BT /F7 10 Tf 50 693 Td (a+b+c) Tj /F7 8 Tf 25 -2 Td (ij) Tj ET"
+        );
+        extract_stream(stream.as_bytes())[0]
+            .iter()
+            .flat_map(|b| &b.raw_lines)
+            .map(|s| s.replace(' ', ""))
+            .collect::<String>()
+    };
+    let rule = "50 702.5 m 83 702.5 l S";
+    assert_eq!(extract(58., rule), "=(4^{2.5})⁄(a+b+c_{ij})");
+    assert!(!extract(51., rule).contains('⁄'));
+    assert!(!extract(58., "").contains('⁄'));
 }
 
 #[test]
@@ -2212,6 +2310,19 @@ fn word_gaps_that_line_up_inside_one_of_two_columns_do_not_split_it() {
         )),
         "{texts:?}"
     );
+}
+
+#[test]
+fn word_spaces_as_wide_as_the_shared_gutter_stay_in_one_column() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td [(left) -510 (side) -510 (has) -510 (text) -470 (and) -510 (more) -510 (words) -510 (here)] TJ \
+          0 -12 Td [(left) -510 (side) -510 (has) -510 (text) -470 (so) -510 (more) -510 (words) -510 (fit)] TJ \
+          0 -12 Td [(left) -510 (side) -510 (has) -510 (text) -470 (to) -510 (show) -510 (the) -510 (point.)] TJ ET",
+    );
+    let text = text_of(pages);
+    assert!(text.contains("has text and more words here"), "{text}");
+    assert!(text.contains("has text to show the point."), "{text}");
 }
 
 #[test]

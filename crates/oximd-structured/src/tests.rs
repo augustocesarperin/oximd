@@ -2418,6 +2418,50 @@ fn audited_document(readiness: f64) -> StructuredDocumentOut {
     document
 }
 
+#[test]
+fn standard_chunk_budget_checks_intact_code_and_short_prose() {
+    let mut document = audited_document(0.96);
+    let export = |doc: &StructuredDocumentOut, max_chars, max_tokens| {
+        let opts = ChunkOptions {
+            max_chars,
+            max_tokens,
+            ..ChunkOptions::default()
+        };
+        let ChunkExport::Standard(chunks) = build_chunks(doc, &opts) else {
+            panic!("expected standard chunks");
+        };
+        chunks
+    };
+    let prose = export(&document, 0, 64);
+    assert_eq!(prose.chunk_quality.unwrap().in_budget_count, 1);
+    assert!(prose.embed_gate.unwrap().ready_to_embed);
+
+    let code = "let preço = 12345;\n".repeat(32);
+    let mut block = paragraph("p1-b1", 1, &[], &code);
+    block.kind = BlockKind::Code;
+    document.pages[0].blocks = vec![block];
+    let full = export(&document, 0, 0);
+    let chars = full.chunks[0].text.chars().count();
+    let tokens = full.chunks[0].token_estimate;
+    assert!(
+        export(&document, chars, tokens)
+            .embed_gate
+            .unwrap()
+            .ready_to_embed
+    );
+    for (max_chars, max_tokens) in [(chars - 1, 0), (0, tokens - 1)] {
+        let result = export(&document, max_chars, max_tokens);
+        assert_eq!(result.chunks.len(), 1);
+        assert_eq!(result.chunks[0].text, code.trim());
+        assert_eq!(result.chunks[0].warnings, ["chunk_over_budget"]);
+        assert_eq!(result.chunk_quality.unwrap().in_budget_count, 0);
+        let gate = result.embed_gate.unwrap();
+        assert!(!gate.ready_to_embed);
+        assert!(!gate.refuse_to_embed);
+        assert_eq!(gate.reason_codes, ["chunk_over_budget"]);
+    }
+}
+
 fn exported(document: &StructuredDocumentOut, rag: bool) -> Value {
     let options = ChunkOptions {
         rag,

@@ -138,6 +138,16 @@ impl<'d> Converter<'d, '_> {
                     styled: true,
                 });
             }
+            "span" if self.in_heading && !self.zero_size => {
+                let gaps = self.page.style.span_margins(el.classes(), el.attr("style"));
+                if gaps.start == Some(true) {
+                    self.inline.space();
+                }
+                self.inline_element(id, font);
+                if gaps.end == Some(true) {
+                    self.inline.space();
+                }
+            }
             "a" => self.anchor(id, el),
             "em" | "i" | "dfn" | "var" => self.emphasis(id, "*"),
             "strong" | "b" => self.emphasis(id, "**"),

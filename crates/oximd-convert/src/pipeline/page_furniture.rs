@@ -164,7 +164,9 @@ fn page_furniture_candidate(
     geometry: &PageBandGeometry,
     index_page: bool,
 ) -> Option<FurnitureCandidate> {
-    if index_page && super::table_processing::closes_an_index_entry(block) {
+    if super::image_ocr::is_figure_text(block)
+        || index_page && super::table_processing::closes_an_index_entry(block)
+    {
         return None;
     }
     furniture_candidate(block, geometry)
@@ -312,7 +314,11 @@ fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry)
     };
     let text = block.text.trim();
     let at_edge = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
-    if !at_edge || text.chars().count() > MAX_FURNITURE_CHARS || block.raw_lines.len() != 1 {
+    if !at_edge
+        || super::image_ocr::is_figure_text(block)
+        || text.chars().count() > MAX_FURNITURE_CHARS
+        || block.raw_lines.len() != 1
+    {
         return Vec::new();
     }
     let words: Vec<&str> = text
@@ -404,6 +410,7 @@ pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageReco
         for at in 0..page.len() {
             let block = &page[at];
             if block.semantic_role.as_deref() == Some("furniture")
+                || super::image_ocr::is_figure_text(block)
                 || block.table_grid.is_some()
                 || !looks_standalone_page_number_block(block)
                 || is_part_of_an_index_entry(page, at)

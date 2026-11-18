@@ -1,6 +1,84 @@
 use super::*;
 
 #[test]
+fn publication_keeps_the_last_good_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("book.html");
+    let output = dir.path().join("book.md");
+    let image = dir.path().join("map.png");
+    let files = [
+        "book.md",
+        "book.structured.json",
+        "book.chunks.json",
+        "book.audit.json",
+        "book_assets/001_map.png",
+    ];
+    let snapshot = || files.map(|name| fs::read(dir.path().join(name)).unwrap());
+    let convert = |body: &str, data: &[u8]| {
+        fs::write(&image, data).unwrap();
+        fs::write(
+            &input,
+            format!(r#"<h1>Guide</h1><img src="map.png" alt="Map"><p>{body}</p>"#),
+        )
+        .unwrap();
+        crate::convert_path(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            None,
+            Options {
+                export_images: true,
+                export_chunks: true,
+                export_json: true,
+                export_audit: true,
+                strict_quality: true,
+                ..Options::default()
+            },
+        )
+    };
+    let body = "Readable text stays readable. ".repeat(20);
+    convert(&body, b"original").unwrap();
+    let old = snapshot();
+    let note = dir.path().join("book_assets/notes.txt");
+    fs::write(&note, "mine").unwrap();
+    let error = convert("End.", b"rejected").unwrap_err();
+    assert!(error.to_string().contains("strict quality"), "{error}");
+    for (i, contents) in snapshot().iter().enumerate() {
+        assert_eq!(contents, &old[i], "changed {}", files[i]);
+    }
+    convert(&body.replace("Readable", "Updated"), b"new").unwrap();
+    assert_eq!(snapshot()[4], b"new");
+    assert_eq!(fs::read_to_string(note).unwrap(), "mine");
+    assert!(fs::read_to_string(output).unwrap().contains("Updated"));
+}
+
+#[test]
+fn publication_does_not_truncate_markdown_if_a_sidecar_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("book.html");
+    let output = dir.path().join("book.md");
+    fs::write(&input, "<p>New version</p>").unwrap();
+    fs::write(&output, "Previous version").unwrap();
+    let audit = dir.path().join("book.audit.json");
+    fs::write(&audit, "Previous audit").unwrap();
+    fs::create_dir(dir.path().join("book.structured.json")).unwrap();
+    let result = crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
+        Options {
+            export_chunks: true,
+            export_audit: true,
+            export_json: true,
+            ..Options::default()
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(output).unwrap(), "Previous version");
+    assert!(!dir.path().join("book.chunks.json").exists());
+    assert_eq!(fs::read_to_string(audit).unwrap(), "Previous audit");
+}
+
+#[test]
 fn conversion_never_writes_through_a_link_to_the_source() {
     let dir = create_temp_dir("tp_original").unwrap();
     let input = dir.join("book.html");

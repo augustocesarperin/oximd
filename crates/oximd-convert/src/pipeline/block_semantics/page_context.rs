@@ -221,13 +221,36 @@ pub(in crate::pipeline) fn is_compact_toc_list_block(
     bullet_lines >= 3 && dotted_lines >= 2
 }
 
+fn numbered_run_in(block: &StructuredBlockRecord, body: f64) -> bool {
+    if block.lines.len() < 2 || oximd_core::has_caption_label(&block.text) {
+        return false;
+    }
+    let spans = &block.lines[0].spans;
+    let n = spans.iter().take_while(|s| s.bold).count();
+    n > 0
+        && spans[n - 1].text.trim_end().ends_with('.')
+        && spans[..n]
+            .iter()
+            .any(|s| s.text.bytes().any(|c| c.is_ascii_digit()))
+        && spans[n..].iter().any(|s| {
+            !s.bold && !s.text.trim().is_empty() && s.size >= body * 0.92 && s.size <= body * 1.08
+        })
+}
+
 pub(in crate::pipeline) fn normalize_page_semantics_for_document_context(
     page: &StructuredPageRecord,
     page_semantics: &mut [BlockSemantics],
     scale: PageHeadingScale,
 ) {
     for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
-        if let Some(normalized) = normalize_leading_mixed_heading_block(block, semantics, scale) {
+        if semantics.kind == BlockKind::Caption
+            && block.semantic_role.is_none()
+            && numbered_run_in(block, scale.page_body_size)
+        {
+            *semantics = BlockSemantics::default();
+        } else if let Some(normalized) =
+            normalize_leading_mixed_heading_block(block, semantics, scale)
+        {
             *semantics = normalized;
         }
     }

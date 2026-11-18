@@ -235,7 +235,6 @@ fn label(line: &StructuredLineRecord) -> Option<&str> {
 }
 
 fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
-    const SUPERSCRIPT: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
     block.semantic_role = Some(role.to_string());
     for (line, raw) in block.lines.iter_mut().zip(&mut block.raw_lines) {
         if !line.has_exact_positioned_text() {
@@ -264,7 +263,7 @@ fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
             span.text = span
                 .text
                 .chars()
-                .map(|c| c.to_digit(10).map_or(c, |d| SUPERSCRIPT[d as usize]))
+                .map(super::math::superscript_digit)
                 .collect();
         }
         if role == BYLINE {

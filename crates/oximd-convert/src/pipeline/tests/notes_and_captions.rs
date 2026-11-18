@@ -31,6 +31,14 @@ fn detached_note_numbers_survive_page_number_removal() {
     let mut uncited = vec![label.clone(), note.clone()];
     footnote_links::reattach_note_labels(&mut uncited);
     assert_eq!(uncited.len(), 2);
+    let mut small_note = note.clone();
+    small_note.lines[0].spans[0].size = 7.;
+    small_note.lines[0].math_kind = Some("inline".into());
+    let mut cited = vec![body.clone(), label.clone(), small_note];
+    footnote_links::reattach_note_labels(&mut cited);
+    assert_eq!(cited.len(), 2);
+    let annotated = annotate_pre_repair_semantic_roles(vec![cited]);
+    assert_eq!(annotated[0][1].semantic_role.as_deref(), Some("footnote"));
     let mut far = vec![
         body.clone(),
         label.clone(),
@@ -705,5 +713,50 @@ fn table_adjacent_caption_and_footnote_are_typed_before_rendering() {
     assert!(
         markdown.contains("> Source: benchmark run"),
         "markdown={markdown}"
+    );
+}
+
+#[test]
+fn a_numbered_run_in_continues_past_a_figure_on_the_next_page() {
+    let mut example = multiline_block(
+        0,
+        vec![
+            ("Example 6. Consider the dependency graph", 10., false),
+            ("of this program. This graph can be", 10., false),
+        ],
+        None,
+    );
+    example.lines[0].spans = spans_block(
+        0,
+        &[
+            ("Example 6. ", 10., false, 0.),
+            ("Consider the dependency graph", 10., false, 0.),
+        ],
+        700.,
+    )
+    .lines
+    .remove(0)
+    .spans;
+    example.lines[0].spans[0].bold = true;
+    let mut labels = multiline_block(0, vec![("node one node two", 10., false)], None);
+    labels.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.into());
+    let caption = multiline_block(1, vec![("Figure 2: A dependency graph.", 10., false)], None);
+    let tail = multiline_block(2, vec![("interpreted as a network.", 10., false)], None);
+    let md = render_document_markdown_records(
+        &[vec![example], vec![labels, caption, tail]],
+        &[10., 10.],
+        4,
+        1.15,
+        true,
+        false,
+        &[],
+    );
+    assert!(
+        md.contains("This graph can be interpreted as a network."),
+        "{md}"
+    );
+    assert!(
+        md.contains("node one node two") && md.contains("*Figure 2:"),
+        "{md}"
     );
 }

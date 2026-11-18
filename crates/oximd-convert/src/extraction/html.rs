@@ -124,6 +124,7 @@ pub(crate) fn extract_html(
         })
     };
     let blocks = page_blocks(&source, xhtml, &name, preserve, &mut images);
+    assets.finish()?;
     if blocks.is_empty() {
         return Err("HTML document contained no convertible content.".into());
     }

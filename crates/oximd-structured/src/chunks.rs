@@ -6,6 +6,7 @@ use oximd_core::{ChunkPageBox, bbox_union};
 
 use super::*;
 
+const OVER_BUDGET: &str = "chunk_over_budget";
 const MIN_PROSE_CHUNK_TOKENS: usize = 100;
 const MIN_CODE_CHUNK_TOKENS: usize = 48;
 const CHUNK_SEPARATOR: &str = "\n\n";
@@ -76,30 +77,39 @@ pub fn build_chunks(document: &StructuredDocumentOut, options: &ChunkOptions) ->
             options.max_tokens,
         )));
     }
-    for chunk in &mut chunks {
-        chunk.full_text = build_chunk_full_text(&chunk.heading_path, &chunk.text);
+    let quality = finish_standard_chunks(&mut chunks, budget, tables_intact);
+    let mut gate = build_embed_gate(document, chunks.len(), None);
+    if quality.in_budget_count < quality.chunk_count {
+        gate.ready_to_embed = false;
+        gate.reason_codes.push(OVER_BUDGET.into());
     }
     ChunkExport::Standard(Box::new(AiChunkDocumentOut {
         schema_version: AI_CHUNKS_SCHEMA_VERSION.to_string(),
         document_type: "ai_chunks".to_string(),
         metadata: document.metadata.clone(),
         chunk_count: chunks.len(),
-        embed_gate: Some(build_embed_gate(document, chunks.len(), None)),
-        chunk_quality: Some(build_chunk_quality(&chunks, budget, tables_intact)),
+        embed_gate: Some(gate),
+        chunk_quality: Some(quality),
         chunks,
     }))
 }
 
-fn build_chunk_quality(
-    chunks: &[AiChunkOut],
+fn finish_standard_chunks(
+    chunks: &mut [AiChunkOut],
     budget: ChunkBudget,
     tables_intact: bool,
 ) -> ChunkQualityOut {
-    let in_budget_count = chunks
-        .iter()
-        .filter(|chunk| within_size_budget(chunk, budget))
-        .count();
-    let table_chunks = chunks.iter().filter(|chunk| chunk.kind == ChunkKind::Table);
+    let mut in_budget_count = 0;
+    let mut table_chunk_count = 0;
+    for chunk in chunks.iter_mut() {
+        chunk.full_text = build_chunk_full_text(&chunk.heading_path, &chunk.text);
+        table_chunk_count += usize::from(chunk.kind == ChunkKind::Table);
+        if budget.admits_counts(chunk.text.chars().count(), chunk.token_estimate) {
+            in_budget_count += 1;
+        } else {
+            chunk.warnings.push(OVER_BUDGET.into());
+        }
+    }
     let size_compliance = if chunks.is_empty() {
         1.0
     } else {
@@ -110,21 +120,7 @@ fn build_chunk_quality(
         table_intact: tables_intact,
         chunk_count: chunks.len(),
         in_budget_count,
-        table_chunk_count: table_chunks.count(),
-    }
-}
-
-fn within_size_budget(chunk: &AiChunkOut, budget: ChunkBudget) -> bool {
-    match chunk.kind {
-        ChunkKind::Code | ChunkKind::Table | ChunkKind::Caption | ChunkKind::Footnote => {
-            !chunk.full_text.trim().is_empty()
-        }
-        ChunkKind::SectionText | ChunkKind::List => {
-            chunk.token_estimate >= MIN_PROSE_CHUNK_TOKENS
-                && budget
-                    .max_tokens()
-                    .is_none_or(|max| chunk.token_estimate <= max)
-        }
+        table_chunk_count,
     }
 }
 

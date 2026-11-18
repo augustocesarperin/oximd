@@ -165,6 +165,7 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
             set_auxiliary_table_semantics(semantics, BlockKind::Table);
         }
         Some("code") => set_auxiliary_code_semantics(semantics),
+        Some("caption") => *semantics = BlockSemantics::of_kind(BlockKind::Caption),
         Some("footnote") => *semantics = BlockSemantics::of_kind(BlockKind::Footnote),
         Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
             *semantics = BlockSemantics::default();
@@ -269,7 +270,12 @@ fn annotate_pre_repair_page_semantic_roles(page: &mut StructuredPageRecord, code
             continue;
         }
         if block_has_math_semantic_role(&page[index]) {
-            page[index].semantic_role = Some("math".to_string());
+            let is_note = page[index].semantic_role.as_deref() == Some("footnote")
+                || crate::pipeline::footnote_links::starts_with_cited_label(
+                    &page[..index],
+                    &page[index],
+                );
+            page[index].semantic_role = Some(if is_note { "footnote" } else { "math" }.into());
             continue;
         }
         if code_flags[index] {

@@ -17,16 +17,16 @@ impl ChunkBudget {
     }
 
     pub(crate) fn admits(self, size: TextSize) -> bool {
-        (self.max_chars == 0 || size.chars <= self.max_chars)
-            && (self.max_tokens == 0 || size.tokens() <= self.max_tokens)
+        self.admits_counts(size.chars, size.tokens())
+    }
+
+    pub(super) fn admits_counts(self, chars: usize, tokens: usize) -> bool {
+        (self.max_chars == 0 || chars <= self.max_chars)
+            && (self.max_tokens == 0 || tokens <= self.max_tokens)
     }
 
     pub(crate) fn fits(self, text: &str) -> bool {
         self.admits(TextSize::of(text))
-    }
-
-    pub(crate) fn max_tokens(self) -> Option<usize> {
-        (self.max_tokens > 0).then_some(self.max_tokens)
     }
 }
 

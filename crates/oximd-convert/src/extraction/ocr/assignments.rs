@@ -29,6 +29,11 @@ fn aligned(a: LineBox, b: LineBox) -> bool {
 // Two tighter crops must agree with an aligned assignment and change only its target.
 pub(super) fn recheck(lines: &mut [ReadLine], mut read: impl FnMut(LineBox) -> Option<ReadLine>) {
     for i in 0..lines.len() {
+        if let Some((from, to)) = verify_case(lines, i, &mut read) {
+            for word in &mut lines[i].words {
+                word.text = word.text.replace(from, &to.to_string());
+            }
+        }
         let line = &lines[i];
         if line.confidence >= UNCERTAIN || !target(line).is_some_and(|c| c.is_ascii_digit()) {
             continue;
@@ -60,6 +65,74 @@ pub(super) fn recheck(lines: &mut [ReadLine], mut read: impl FnMut(LineBox) -> O
                 .replace_range(..1, &char::from(name).to_string());
         }
     }
+}
+
+fn names(line: &ReadLine) -> impl Iterator<Item = char> + '_ {
+    line.words.iter().flat_map(|w| {
+        w.text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| s.len() == 1)
+            .filter_map(|s| s.chars().next().filter(char::is_ascii_alphabetic))
+    })
+}
+
+fn verify_case(
+    lines: &[ReadLine],
+    i: usize,
+    read: &mut impl FnMut(LineBox) -> Option<ReadLine>,
+) -> Option<(char, char)> {
+    let line = &lines[i];
+    let statement = |l: &ReadLine| {
+        l.place.along.0 > 0.98
+            && l.words.last().is_some_and(|w| w.text.ends_with(';'))
+            && !l
+                .words
+                .iter()
+                .any(|w| w.text.contains(['\'', '"', '/', '\\']))
+    };
+    if line.confidence >= 0.9 || !statement(line) {
+        return None;
+    }
+    let peers = &lines[i.saturating_sub(6)..(i + 7).min(lines.len())];
+    let other = peers.iter().filter(|p| {
+        p.confidence >= 0.9
+            && statement(p)
+            && (line.place.center.1 - p.place.center.1).abs() < line.place.height * 6.
+            && (line.place.center.0 - p.place.center.0).abs()
+                < (line.place.length + p.place.length) * 0.5
+    });
+    let mut observed = [false; 128];
+    for name in other.flat_map(names) {
+        observed[name as usize] = true;
+    }
+    let (from, to) = names(line).find_map(|name| {
+        let other = if name.is_ascii_uppercase() {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_ascii_uppercase()
+        };
+        (!observed[name as usize] && observed[other as usize]).then_some((name, other))
+    })?;
+    if names(line).any(|name| name == to)
+        || names(line).filter(|&name| name == from).count()
+            != compact(line).filter(|&c| c == from as u8).count()
+    {
+        return None;
+    }
+    for scale in [0.85, 0.75] {
+        let retry = read(LineBox {
+            height: line.place.height * scale,
+            ..line.place
+        })?;
+        let expected = compact(line).map(|c| if c == from as u8 { to as u8 } else { c });
+        if retry.confidence < 0.85
+            || retry.confidence <= line.confidence
+            || !compact(&retry).eq(expected)
+        {
+            return None;
+        }
+    }
+    Some((from, to))
 }
 
 #[cfg(test)]
@@ -98,6 +171,29 @@ mod tests {
         assert_eq!(check("i= 2;"), "i = 2;");
         for retry in ["1=2;", "j=2;", "i=3;"] {
             assert_eq!(check(retry), "1 = 2;");
+        }
+    }
+
+    #[test]
+    fn case_changes_only_for_isolated_names_confirmed_by_pixels_and_a_peer() {
+        let check = |before: &str, second: &str, peer: &str| {
+            let mut lines = [line(before, 10., 0.82), line(peer, 34., 0.96)];
+            let mut retries = [before.to_ascii_lowercase(), second.into()].into_iter();
+            recheck(&mut lines, |_| Some(line(&retries.next()?, 10., 0.92)));
+            lines[0].text()
+        };
+        assert_eq!(check("X = X*2;", "x=x*2;", "use(x);"), "x = x*2;");
+        assert_eq!(check("int k,X;", "int k,x;", "use(x);"), "int k,x;");
+        for (before, retry, peer) in [
+            ("X = X*2;", "x=x+2;", "use(x);"),
+            ("X = X*2;", "X=X*2;", "use(x);"),
+            ("X = X*2;", "x=x*2;", "use(X);"),
+            ("X = X*2;", "x=x*2;", "use(x,X);"),
+            ("X = 1;", "x=1;", "use(xyz);"),
+            ("X = 1;", "x=1;", "use(x_1);"),
+            ("X = 'X';", "x='x';", "use(x);"),
+        ] {
+            assert_eq!(check(before, retry, peer), before);
         }
     }
 

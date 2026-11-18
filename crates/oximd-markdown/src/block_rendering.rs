@@ -756,7 +756,7 @@ fn repeated_code_margins(lines: &[StructuredLineRecord], indents: &mut [usize]) 
     }
     starts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let columns = || starts.chunk_by(|a, b| b.0 - a.0 < em);
-    if columns().any(|c| c.len() < 2 || c[c.len() - 1].0 - c[0].0 > em * 0.5) {
+    if columns().any(|c| c[c.len() - 1].0 - c[0].0 > em * 0.5) {
         return;
     }
     let center = |c: &[(f64, usize)]| (c[0].0 + c[c.len() - 1].0) / 2.;
@@ -769,8 +769,28 @@ fn repeated_code_margins(lines: &[StructuredLineRecord], indents: &mut [usize]) 
     } else {
         em * 0.5
     };
-    for column in groups {
-        let spaces = ((center(column) - margin) / advance).round() as usize;
+    let grid = if columns().any(|c| c.len() == 1) {
+        let Some((depth, last)) = columns().enumerate().last() else {
+            return;
+        };
+        let step = (center(last) - margin) / depth.max(1) as f64;
+        if columns().take(2).any(|c| c.len() < 2)
+            || pitches.len() < 3
+            || columns()
+                .enumerate()
+                .any(|(i, c)| (center(c) - margin - i as f64 * step).abs() > 0.5 * advance)
+        {
+            return;
+        }
+        Some((step / advance).round() as usize)
+    } else {
+        None
+    };
+    for (i, column) in groups.enumerate() {
+        let spaces = match grid {
+            Some(step) => (i + 1).saturating_mul(step),
+            None => ((center(column) - margin) / advance).round() as usize,
+        };
         if spaces <= MAX_LISTING_INDENT {
             for &(_, index) in column {
                 indents[index] = spaces;

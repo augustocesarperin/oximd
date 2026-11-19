@@ -217,6 +217,7 @@ struct PreparedDocumentRecords {
     body_sizes: Vec<f64>,
     header: Option<String>,
     footer: Option<String>,
+    taken_from_edges: Vec<oximd_core::LeftOutLine>,
     prose_column_demotions: usize,
     large_document_scale: bool,
     page_images: Vec<oximd_core::PageSignals>,
@@ -657,6 +658,7 @@ fn prepare_document_records(
         pages: mut transformed,
         header,
         footer,
+        left_out: taken_from_edges,
     } = transform_owned(
         extracted_records,
         &TransformOptions {
@@ -702,6 +704,7 @@ fn prepare_document_records(
         body_sizes,
         header,
         footer,
+        taken_from_edges,
         prose_column_demotions,
         large_document_scale: large_document && !is_fast_profile(options),
         page_images: Vec::new(),
@@ -832,14 +835,11 @@ fn compile_prepared_document_outputs(
         Some(markdown.as_str()),
     );
     audit.struct_tree_used = struct_tree_used;
-    let furniture: Vec<&str> = [prepared.header.as_deref(), prepared.footer.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
+    let left_out = text_coverage::lines_left_out(&processed, &plan, prepared.taken_from_edges);
     if let Some(coverage) = text_coverage::measure_text_coverage(
         prepared.source_pages.as_slice(),
         &navigation,
-        furniture.as_slice(),
+        left_out,
         markdown.as_str(),
     ) {
         text_coverage::apply_text_coverage(&mut audit, coverage);

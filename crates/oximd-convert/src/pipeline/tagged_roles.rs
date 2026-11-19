@@ -60,10 +60,8 @@ mod tests {
             line_sizes: vec![10.0],
             lines: Vec::new(),
             bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
             semantic_role: role.map(str::to_string),
+            ..Default::default()
         }
     }
 

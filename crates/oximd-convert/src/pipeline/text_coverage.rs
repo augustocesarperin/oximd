@@ -1,8 +1,15 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use oximd_core::{AuditSeverity, AuditWarning, CodeFences, DocumentAudit, TextCoverageAudit};
+use oximd_core::{
+    AuditSeverity, AuditWarning, BlockKind, CodeFences, DocumentAudit, LeftOutLine, LeftOutReason,
+    StructuredPageRecord, TextCoverageAudit,
+};
 use regex::Regex;
+
+use super::page_furniture::looks_page_edge_marker_block;
+use super::structured_output::{DocumentPlan, PlannedBlock};
+use super::text_normalization::squeeze_spaces;
 
 const MIN_RECALL: f64 = 0.97;
 const MIN_PRECISION: f64 = 0.9;
@@ -57,14 +64,66 @@ fn markdown_words(markdown: &str) -> HashMap<String, usize> {
     counts
 }
 
+pub(super) fn lines_left_out(
+    pages: &[StructuredPageRecord],
+    plan: &DocumentPlan,
+    taken_from_edges: Vec<LeftOutLine>,
+) -> Vec<LeftOutLine> {
+    let mut lines = taken_from_edges;
+    for (index, (page, planned)) in pages.iter().zip(plan).enumerate() {
+        let furniture = page
+            .iter()
+            .zip(planned)
+            .filter(|(_, item)| item.kind == BlockKind::Furniture);
+        lines.extend(furniture.filter_map(|(block, _)| {
+            let text = squeeze_spaces(&block.text);
+            let reason = match block.left_out {
+                Some(reason) => reason,
+                None if is_part_of_a_title(&text, planned) => return None,
+                None if looks_page_edge_marker_block(&text) => LeftOutReason::PageNumber,
+                None => LeftOutReason::RepeatedLine,
+            };
+            Some(LeftOutLine {
+                page: index + 1,
+                text,
+                reason,
+            })
+        }));
+    }
+    lines.sort_by_key(|line| line.page);
+    lines
+}
+
+fn is_part_of_a_title(text: &str, planned: &[PlannedBlock]) -> bool {
+    planned
+        .iter()
+        .filter_map(|item| item.heading_text.as_deref())
+        .any(|title| title.contains(text))
+}
+
+fn take_one(counts: &mut HashMap<String, usize>, word: &str) -> bool {
+    match counts.get_mut(word) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn measure_text_coverage(
     source_pages: &[Vec<String>],
     omitted_indexes: &[usize],
-    furniture: &[&str],
+    left_out: Vec<LeftOutLine>,
     markdown: &str,
 ) -> Option<TextCoverageAudit> {
-    let removed_on_purpose: std::collections::HashSet<String> =
-        furniture.iter().flat_map(|text| words(text)).collect();
+    let mut left_out_words: HashMap<usize, HashMap<String, usize>> = HashMap::new();
+    for line in &left_out {
+        let on_page = left_out_words.entry(line.page).or_default();
+        for word in words(&line.text) {
+            *on_page.entry(word).or_insert(0) += 1;
+        }
+    }
     let mut remaining = markdown_words(markdown);
     let output_total: usize = remaining.values().sum();
     let mut source_total = 0usize;
@@ -74,20 +133,15 @@ pub(super) fn measure_text_coverage(
         if omitted_indexes.binary_search(&index).is_ok() {
             continue;
         }
+        let mut left_out_here = left_out_words.remove(&(index + 1)).unwrap_or_default();
         let mut page_words = 0usize;
         let mut page_matched = 0usize;
-        for text in page {
-            for word in source_words(text) {
-                let left_in_output = remaining.get(&word).is_some_and(|count| *count > 0);
-                if removed_on_purpose.contains(&word) && !left_in_output {
-                    continue;
-                }
-                page_words += 1;
-                if let Some(count) = remaining.get_mut(&word).filter(|count| **count > 0) {
-                    *count -= 1;
-                    page_matched += 1;
-                }
+        for word in page.iter().flat_map(|text| source_words(text)) {
+            if take_one(&mut left_out_here, &word) {
+                continue;
             }
+            page_words += 1;
+            page_matched += usize::from(take_one(&mut remaining, &word));
         }
         source_total += page_words;
         matched += page_matched;
@@ -97,13 +151,14 @@ pub(super) fn measure_text_coverage(
             pages_with_loss.push(index + 1);
         }
     }
-    if source_total == 0 {
+    if source_total == 0 && left_out.is_empty() {
         return None;
     }
     Some(TextCoverageAudit {
-        recall: matched as f64 / source_total as f64,
+        recall: matched as f64 / source_total.max(1) as f64,
         precision: matched as f64 / output_total.max(1) as f64,
         pages_with_loss,
+        left_out,
     })
 }
 
@@ -161,6 +216,14 @@ mod tests {
             .collect()
     }
 
+    fn left_out(page: usize, text: &str) -> LeftOutLine {
+        LeftOutLine {
+            page,
+            text: text.to_string(),
+            reason: LeftOutReason::RepeatedLine,
+        }
+    }
+
     const PARAGRAPH: &str = "The quick brown fox jumps over the lazy dog while the farmer \
         watches from the porch and counts the sheep that wander through the open gate \
         before the evening rain begins to fall on the quiet valley below";
@@ -169,7 +232,7 @@ mod tests {
     fn a_faithful_conversion_covers_all_the_text() {
         let source = pages(&[&["Chapter One", PARAGRAPH]]);
         let markdown = format!("# Chapter One\n\n{PARAGRAPH}\n");
-        let coverage = measure_text_coverage(&source, &[], &[], &markdown).unwrap();
+        let coverage = measure_text_coverage(&source, &[], Vec::new(), &markdown).unwrap();
         assert_eq!(coverage.recall, 1.0);
         assert_eq!(coverage.precision, 1.0);
         assert!(coverage.pages_with_loss.is_empty());
@@ -183,7 +246,7 @@ mod tests {
             with lakes, forests, bridges, towns, roads, farms, mills, ports, ships, \
             harbours, lighthouses, cliffs, beaches, dunes, marshes and meadows full of birds \n            singing at dawn above orchards, vineyards, canals and stone walls"],
         ]);
-        let coverage = measure_text_coverage(&source, &[], &[], PARAGRAPH).unwrap();
+        let coverage = measure_text_coverage(&source, &[], Vec::new(), PARAGRAPH).unwrap();
         assert!(coverage.recall < 0.7, "{coverage:?}");
         assert_eq!(coverage.pages_with_loss, vec![2]);
     }
@@ -193,7 +256,7 @@ mod tests {
         let source = pages(&[&["See the guide for details"]]);
         let markdown = "See the [guide](https://example.com/guide/details) for details\n\
             ## noise noise noise noise noise noise\n";
-        let coverage = measure_text_coverage(&source, &[], &[], markdown).unwrap();
+        let coverage = measure_text_coverage(&source, &[], Vec::new(), markdown).unwrap();
         assert_eq!(coverage.recall, 1.0);
         assert!(coverage.precision < 0.5, "{coverage:?}");
     }
@@ -207,7 +270,7 @@ mod tests {
         let complete = TextCoverageAudit {
             recall: 1.0,
             precision: 1.0,
-            pages_with_loss: Vec::new(),
+            ..TextCoverageAudit::default()
         };
         apply_text_coverage(&mut audit, complete.clone());
         assert_eq!(audit.confidence, REVIEW_FLOOR);
@@ -222,11 +285,28 @@ mod tests {
     }
 
     #[test]
-    fn running_heads_removed_on_purpose_are_not_a_loss() {
-        let source = pages(&[&["Field Guide Volume Two", PARAGRAPH]]);
+    fn a_line_left_out_is_no_loss_on_its_own_page_and_a_loss_on_any_other() {
+        let head = "Field Guide Volume Two";
+        let source = pages(&[&[head, PARAGRAPH], &[head, PARAGRAPH]]);
+        let markdown = format!("{PARAGRAPH}\n\n{PARAGRAPH}");
+        let recall = |left_out_of: &[usize]| {
+            let lines = left_out_of.iter().map(|&page| left_out(page, head));
+            measure_text_coverage(&source, &[], lines.collect(), &markdown)
+                .unwrap()
+                .recall
+        };
+        assert_eq!(recall(&[1, 2]), 1.0);
+        assert!(recall(&[1]) < 1.0);
+    }
+
+    #[test]
+    fn a_document_left_out_whole_is_reported_as_lost() {
+        let source = pages(&[&["Hello World"]]);
         let coverage =
-            measure_text_coverage(&source, &[], &["Field Guide Volume Two"], PARAGRAPH).unwrap();
-        assert_eq!(coverage.recall, 1.0);
+            measure_text_coverage(&source, &[], vec![left_out(1, "Hello World")], "").unwrap();
+        assert_eq!(coverage.recall, 0.0);
+        assert_eq!(coverage.left_out.len(), 1);
+        assert!(measure_text_coverage(&pages(&[&[]]), &[], Vec::new(), "").is_none());
     }
 
     #[test]
@@ -241,6 +321,7 @@ mod tests {
                 recall: 0.56,
                 precision: 1.0,
                 pages_with_loss: vec![3],
+                ..TextCoverageAudit::default()
             },
         );
         assert_eq!(audit.confidence, 0.56);

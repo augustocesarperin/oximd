@@ -97,6 +97,11 @@ impl BlockBuilder<'_> {
             .map(|(element, _)| element)
     }
 
+    pub(super) fn is_at_the_page_top(&self) -> bool {
+        let above: usize = self.blocks.iter().map(|block| block.lines.len()).sum();
+        above + self.lines.len() <= 2
+    }
+
     pub(super) fn awaits_page_numbers(&self) -> bool {
         self.index_entries
             && self

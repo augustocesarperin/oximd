@@ -48,14 +48,47 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
                         && stats_of(index).is_some_and(is_primary_code_candidate)))
         })
         .collect();
-    (0..page.len())
+    let mut flags: Vec<bool> = (0..page.len())
         .map(|index| {
             !prose_by_font[index]
                 && (primary[index]
                     || stats_of(index)
                         .is_some_and(|stats| continues_code(page, index, stats, &primary)))
         })
-        .collect()
+        .collect();
+    carry_to_neighbours(&mut flags, |index, beside| {
+        holds_only_remarks(&page[index]) && stand_together(&page[index], &page[beside])
+    });
+    flags
+}
+
+fn carry_to_neighbours(flags: &mut [bool], takes_it_from: impl Fn(usize, usize) -> bool) {
+    for index in 1..flags.len() {
+        flags[index] = flags[index] || flags[index - 1] && takes_it_from(index, index - 1);
+    }
+    for index in (1..flags.len()).rev() {
+        flags[index - 1] = flags[index - 1] || flags[index] && takes_it_from(index - 1, index);
+    }
+}
+
+fn holds_only_remarks(block: &StructuredBlockRecord) -> bool {
+    let mut written = block
+        .lines
+        .iter()
+        .filter(|line| !line.text.trim().is_empty())
+        .peekable();
+    block.table_grid.is_none()
+        && written.peek().is_some()
+        && written.all(oximd_markdown::holds_a_remark)
+}
+
+fn stand_together(block: &StructuredBlockRecord, other: &StructuredBlockRecord) -> bool {
+    let size = average_positive_line_size(&block.line_sizes, 0.0);
+    blocks_are_near(block, other)
+        && block
+            .bbox
+            .zip(other.bbox)
+            .is_some_and(|(a, b)| (a.1 - b.3).max(b.1 - a.3) <= size * REMARK_MAX_GAP_EM)
 }
 
 fn is_primary_code_candidate(stats: &CodeFragmentStats) -> bool {
@@ -215,21 +248,15 @@ pub(in crate::pipeline) fn document_sets_code_in_monospace(pages: &[StructuredPa
 }
 
 const CODE_FONT_MIN_RATIO: f64 = 0.9;
+const REMARK_MAX_GAP_EM: f64 = 1.6;
 
 fn set_in_code_font(block: &StructuredBlockRecord, code_font_known: bool) -> bool {
-    let (monospace, total) = monospace_char_counts(block);
-    code_font_known
-        && block.table_grid.is_none()
-        && total > 0
-        && monospace as f64 >= total as f64 * CODE_FONT_MIN_RATIO
+    code_font_known && block.table_grid.is_none() && oximd_markdown::set_in_code_font(&block.lines)
 }
 
-pub(in crate::pipeline) fn set_in_prose_font(
-    block: &StructuredBlockRecord,
-    code_font_known: bool,
-) -> bool {
+fn set_in_prose_font(block: &StructuredBlockRecord, code_font_known: bool) -> bool {
     let (monospace, total) = monospace_char_counts(block);
-    code_font_known
+    (code_font_known || monospace > 0)
         && total > 0
         && ((monospace as f64) < total as f64 * PROSE_MAX_MONOSPACE_RATIO
             || is_a_sentence_quoting_code(block))
@@ -324,6 +351,9 @@ pub(super) fn split_mixed_code_prose_block(
     };
     let mut classifications = classify_pre_repair_lines(&sources, evidence);
     promote_adjacent_terminal_output_lines(classifications.as_mut_slice(), &sources);
+    if evidence != CodeFontEvidence::None {
+        take_in_remarks_beside_code(&mut classifications, &sources);
+    }
     blank_lines_take_their_neighbours_role(classifications.as_mut_slice(), &sources);
 
     let code_lines = classifications
@@ -518,6 +548,24 @@ fn promote_adjacent_terminal_output_lines(
     }
 }
 
+fn take_in_remarks_beside_code(
+    lines: &mut [PreRepairLineClassification],
+    sources: &[PreRepairLineSource],
+) {
+    let mut code: Vec<bool> = lines
+        .iter()
+        .map(|line| line.role == PreRepairLineRole::Code)
+        .collect();
+    carry_to_neighbours(&mut code, |index, _| {
+        oximd_markdown::holds_a_remark(&sources[index].line)
+    });
+    for (line, code) in lines.iter_mut().zip(code) {
+        if code {
+            line.role = PreRepairLineRole::Code;
+        }
+    }
+}
+
 fn blank_lines_take_their_neighbours_role(
     classifications: &mut [PreRepairLineClassification],
     sources: &[PreRepairLineSource],
@@ -579,10 +627,10 @@ fn build_pre_repair_split_block(
         line_sizes,
         lines,
         bbox: original.bbox,
-        table_grid: None,
-        table_type: None,
         table_score: original.table_score,
         semantic_role,
+        left_out: original.left_out,
+        ..Default::default()
     };
     part.bbox = crate::pipeline::listings::ink_box(&part);
     Some(part)

@@ -205,10 +205,7 @@ mod tests {
                 math_tex: None,
             }],
             bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 

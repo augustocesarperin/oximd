@@ -1,17 +1,26 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord};
 
 const MARK_MAX_SIZE_RATIO: f64 = 0.8;
 const MARK_MIN_RISE_RATIO: f64 = 0.15;
 const MARK_MAX_GAP_RATIO: f64 = 0.5;
-const WORD_SPLIT_MAX_GAP_RATIO: f64 = 0.1;
+const LEAD_CHARS: usize = 12;
+const SURE_LEAD_CHARS: usize = 6;
+const WORD_SIGNS: &str = ".,;:!?()]}>'\"’”»…%*";
 
 struct NoteMark {
-    word: String,
+    lead: Vec<char>,
     number: String,
     label: String,
-    mid_word: bool,
+}
+
+struct Call<'a> {
+    block: usize,
+    lead: Vec<char>,
+    number: &'a str,
+    may_be_a_power: bool,
 }
 
 #[derive(Default)]
@@ -203,41 +212,77 @@ fn link_page(
     if notes.is_empty() {
         return links;
     }
-    for (index, (block, kind)) in page.iter().zip(kinds).enumerate() {
-        if !matches!(
-            kind,
-            BlockKind::Paragraph | BlockKind::List | BlockKind::Caption
-        ) {
+    let calls: Vec<Call> = page
+        .iter()
+        .zip(kinds)
+        .enumerate()
+        .filter(|(_, (_, kind))| {
+            matches!(
+                kind,
+                BlockKind::Paragraph
+                    | BlockKind::List
+                    | BlockKind::Caption
+                    | BlockKind::Heading
+                    | BlockKind::Table
+            )
+        })
+        .flat_map(|(index, (block, _))| calls_in(index, block))
+        .collect();
+    for (number, note) in notes {
+        let Some(call) = calls
+            .iter()
+            .filter(|call| call.number == number)
+            .min_by_key(|call| call.may_be_a_power)
+        else {
             continue;
-        }
-        for line in &block.lines {
-            for (at, pair) in line.spans.windows(2).enumerate() {
-                let (before, mark) = (&pair[0], &pair[1]);
-                let number = mark.text.trim();
-                let Some(&note) = notes.get(number) else {
-                    continue;
-                };
-                let Some(word) = attached_word(before) else {
-                    continue;
-                };
-                let mid_word = at > 0 && spans_touch(&line.spans[at - 1], before);
-                if links.notes.contains_key(&note) || !is_raised_mark(before, mark) {
-                    continue;
-                }
-                let label = unique_label(number, used_labels);
-                links
-                    .notes
-                    .insert(note, (number.to_string(), label.clone()));
-                links.marks.entry(index).or_default().push(NoteMark {
-                    word: word.to_string(),
-                    number: number.to_string(),
-                    label,
-                    mid_word,
-                });
-            }
-        }
+        };
+        let label = unique_label(number, used_labels);
+        links
+            .notes
+            .insert(note, (number.to_string(), label.clone()));
+        links.marks.entry(call.block).or_default().push(NoteMark {
+            lead: call.lead.clone(),
+            number: number.to_string(),
+            label,
+        });
     }
     links
+}
+
+fn calls_in(index: usize, block: &StructuredBlockRecord) -> Vec<Call<'_>> {
+    let mut calls = Vec::new();
+    let mut read = String::new();
+    for line in &block.lines {
+        for (at, span) in line.spans.iter().enumerate() {
+            if at > 0 && ends_in_a_word(&read) && is_raised_mark(&line.spans[at - 1], span) {
+                calls.push(Call {
+                    block: index,
+                    lead: last_letters(&read),
+                    number: span.text.trim(),
+                    may_be_a_power: ends_in_a_symbol(&read),
+                });
+            }
+            read.push_str(&span.text);
+        }
+    }
+    calls
+}
+
+fn last_letters(text: &str) -> Vec<char> {
+    let backwards = text.chars().rev().filter(|ch| ch.is_alphanumeric());
+    let mut letters: Vec<char> = backwards.take(LEAD_CHARS).collect();
+    letters.reverse();
+    letters
+}
+
+fn ends_in_a_word(text: &str) -> bool {
+    text.trim_end()
+        .ends_with(|ch: char| ch.is_alphabetic() || WORD_SIGNS.contains(ch))
+}
+
+fn ends_in_a_symbol(text: &str) -> bool {
+    let letters = text.trim_end().chars().rev();
+    (1..=2).contains(&letters.take_while(|ch| ch.is_alphabetic()).count())
 }
 
 fn note_number(text: &str) -> Option<&str> {
@@ -245,27 +290,7 @@ fn note_number(text: &str) -> Option<&str> {
     let (number, word) = (words.next()?, words.next()?);
     let number = number.strip_suffix('.').unwrap_or(number);
     let numbered = (1..=3).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
-    (numbered && word.starts_with(char::is_alphabetic)).then_some(number)
-}
-
-fn attached_word(before: &StructuredSpanRecord) -> Option<&str> {
-    if before.text.ends_with(char::is_whitespace) {
-        return None;
-    }
-    before
-        .text
-        .split_whitespace()
-        .last()
-        .filter(|word| word.chars().last().is_some_and(|ch| !ch.is_ascii_digit()))
-}
-
-fn spans_touch(left: &StructuredSpanRecord, right: &StructuredSpanRecord) -> bool {
-    let (Some(left_box), Some(right_box)) = (left.bbox, right.bbox) else {
-        return false;
-    };
-    !left.text.ends_with(char::is_whitespace)
-        && !right.text.starts_with(char::is_whitespace)
-        && (right_box.0 - left_box.2).abs() <= left.size * WORD_SPLIT_MAX_GAP_RATIO
+    (numbered && word.contains(char::is_alphabetic)).then_some(number)
 }
 
 pub(super) fn is_raised_label(mark: &StructuredSpanRecord, body: &StructuredSpanRecord) -> bool {
@@ -311,16 +336,7 @@ impl PageNoteLinks {
         marks
             .iter()
             .filter(|mark| notes.contains(&mark.label))
-            .filter(|mark| {
-                let straight = straight_quotes(&mark.word);
-                [mark.word.as_str(), straight.as_str()].iter().any(|word| {
-                    let anchor = format!("{word}{}", mark.number);
-                    let linked = format!("{word}[^{}]", mark.label);
-                    lines
-                        .iter_mut()
-                        .any(|line| replace_anchor(line, &anchor, &linked, mark.mid_word))
-                })
-            })
+            .filter(|mark| lines.iter_mut().any(|line| link_call(line, mark)))
             .map(|mark| mark.label.clone())
             .collect()
     }
@@ -332,29 +348,37 @@ impl PageNoteLinks {
     }
 }
 
-fn straight_quotes(word: &str) -> String {
-    word.chars()
-        .map(|ch| match ch {
-            '\u{2018}' | '\u{2019}' => '\'',
-            '\u{201C}' | '\u{201D}' => '"',
-            other => other,
-        })
-        .collect()
-}
-
-fn replace_anchor(line: &mut String, anchor: &str, linked: &str, mid_word: bool) -> bool {
-    let found = line.match_indices(anchor).find(|(start, _)| {
-        let end = start + anchor.len();
-        let before = line[..*start].chars().next_back();
-        let after = line[end..].chars().next();
-        (mid_word || !before.is_some_and(char::is_alphanumeric))
-            && !after.is_some_and(|ch| ch.is_ascii_digit())
-    });
-    let Some((start, _)) = found else {
+fn link_call(line: &mut String, mark: &NoteMark) -> bool {
+    let Some(place) = place_of(mark, line) else {
         return false;
     };
-    line.replace_range(start..start + anchor.len(), linked);
+    line.replace_range(place, &format!("[^{}]", mark.label));
     true
+}
+
+fn place_of(mark: &NoteMark, line: &str) -> Option<Range<usize>> {
+    let letters: Vec<(usize, char)> = line
+        .char_indices()
+        .filter(|(_, ch)| ch.is_alphanumeric())
+        .collect();
+    (1..=mark.lead.len()).rev().find_map(|length| {
+        let lead = mark.lead[mark.lead.len() - length..].iter().copied();
+        let wanted: Vec<char> = lead.chain(mark.number.chars()).collect();
+        letters
+            .windows(wanted.len())
+            .filter(|run| run.iter().map(|(_, ch)| ch).eq(&wanted))
+            .find_map(|run| {
+                let (letter_at, letter) = run[length - 1];
+                let number = run[length].0..run[length].0 + mark.number.len();
+                let signs = &line[letter_at + letter.len_utf8()..number.start];
+                let is_whole = line.get(number.clone()) == Some(mark.number.as_str())
+                    && !line[number.end..].starts_with(|ch: char| ch.is_ascii_digit());
+                let is_a_power = signs.contains(['^', '_', '{']) || signs.ends_with('$');
+                let is_apart = signs.contains(char::is_whitespace) && length < SURE_LEAD_CHARS;
+                (is_whole && !is_a_power && !is_apart)
+                    .then(|| line[..number.start].trim_end().len()..number.end)
+            })
+    })
 }
 
 pub(super) fn rewritten_note(lines: &[String], number: &str, label: &str) -> Option<Vec<String>> {

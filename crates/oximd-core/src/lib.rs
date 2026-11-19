@@ -6,6 +6,7 @@ mod chunk_kind;
 mod code_fences;
 mod error;
 mod geometry;
+mod left_out;
 mod math_alphabet;
 mod process;
 mod sizes;
@@ -18,6 +19,7 @@ pub use code_fences::{
 };
 pub use error::Error;
 pub use geometry::{Bbox, bbox_union};
+pub use left_out::{LeftOutLine, LeftOutReason};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{path_operand, run_bounded};
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
@@ -209,6 +211,8 @@ pub struct TextCoverageAudit {
     pub recall: f64,
     pub precision: f64,
     pub pages_with_loss: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOutLine>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -521,9 +525,16 @@ pub struct StructuredBlockRecord {
     pub table_type: Option<String>,
     pub table_score: f64,
     pub semantic_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOutReason>,
 }
 
 impl StructuredBlockRecord {
+    pub fn leave_out(&mut self, reason: LeftOutReason) {
+        self.semantic_role = Some("furniture".to_string());
+        self.left_out = Some(reason);
+    }
+
     pub fn split_off_lines(&mut self, at: usize) -> Self {
         let mut tail = Self {
             index: self.index,
@@ -532,6 +543,7 @@ impl StructuredBlockRecord {
             lines: self.lines.split_off(at.min(self.lines.len())),
             bbox: self.bbox,
             semantic_role: self.semantic_role.take(),
+            left_out: self.left_out.take(),
             ..Default::default()
         };
         for part in [&mut *self, &mut tail] {

@@ -897,6 +897,42 @@ fn line_of_fonts(parts: &[(&str, bool)]) -> StructuredLineRecord {
 }
 
 #[test]
+fn a_remark_opens_with_its_mark_apart_from_the_code() {
+    let remarks: [&[(&str, bool)]; 8] = [
+        &[
+            ("(save n) ", true),
+            ("; keep the old value of ", false),
+            ("n", true),
+        ],
+        &[("(save n)", true), ("  ; keep the old value", false)],
+        &[(";; set up the smaller sum", false)],
+        &[("run --all ", true), ("# builds every part", false)],
+        &[("next();", true), (" // the word after it", false)],
+        &[("next(); ", true), ("/", false), ("/ the word", false)],
+        &[("…", false)],
+        &[("done ", true), (". . . ; as before", false)],
+    ];
+    for line in remarks {
+        assert!(holds_a_remark(&line_of_fonts(line)), "{line:?}");
+    }
+    let others: [&[(&str, bool)]; 6] = [
+        &[("sort", true), ("; then read the rest", false)],
+        &[
+            ("La commande ", false),
+            ("sort", true),
+            (" ; puis la suite", false),
+        ],
+        &[("sort ", true), ("reads the whole file", false)],
+        &[("next(); // the word after it", true)],
+        &[("The file #2 is read last", false)],
+        &[("... and the loop ends here", false)],
+    ];
+    for line in others {
+        assert!(!holds_a_remark(&line_of_fonts(line)), "{line:?}");
+    }
+}
+
+#[test]
 fn prose_that_quotes_code_inline_stays_one_paragraph() {
     let lines = vec![
         line_of_fonts(&[("Rust will infer the types of its arguments, along", false)]),

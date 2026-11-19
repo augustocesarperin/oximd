@@ -36,8 +36,8 @@ pub use self::finalize::{
     repair_plain_text_for_structured_output,
 };
 pub use code_detection::{
-    CodeLineSignals, code_line_signals, is_logic_clause, is_web_reference, line_monospace_ratio,
-    looks_like_c_family_code_line, looks_like_c_preprocessor_line,
+    CodeLineSignals, code_line_signals, holds_a_remark, is_logic_clause, is_web_reference,
+    line_monospace_ratio, looks_like_c_family_code_line, looks_like_c_preprocessor_line,
     looks_like_code_continuation_line, looks_like_shebang_line, looks_like_shell_command_signal,
     quotes_code_inline, set_in_code_font, take_in_notation_beside_code,
 };

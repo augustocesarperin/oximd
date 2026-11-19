@@ -12,8 +12,8 @@ mod tables;
 use std::path::Path;
 
 use oximd_core::{
-    Options, StructuredBlockOut, StructuredBlockRecord, StructuredLineOut, StructuredLineRecord,
-    StructuredPageOut, StructuredSpanRecord,
+    LeftOutReason, Options, StructuredBlockOut, StructuredBlockRecord, StructuredLineOut,
+    StructuredLineRecord, StructuredPageOut, StructuredSpanRecord,
 };
 
 use super::*;
@@ -146,9 +146,8 @@ fn record_block(
                 .map(|row| row.into_iter().map(str::to_string).collect())
                 .collect()
         }),
-        table_type: None,
         table_score,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 
@@ -218,10 +217,7 @@ fn multiline_block(
             })
             .collect(),
         bbox,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 
@@ -254,10 +250,7 @@ fn monospace_block(
             })
             .collect(),
         bbox,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 
@@ -430,10 +423,7 @@ fn block_from_lines(index: usize, lines: Vec<StructuredLineRecord>) -> Structure
         raw_lines,
         lines,
         bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 
@@ -473,10 +463,7 @@ fn set_lines(
         line_sizes: vec![size; lines.len()],
         lines: records,
         bbox: Some((left, top, right, top + lines.len() as f64 * leading)),
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 
@@ -532,4 +519,13 @@ fn markdown_of_pdf(pdf: &[u8], options: Options) -> String {
     let markdown = convert_path(&request).expect("convert path");
     let _ = fs::remove_dir_all(temp_dir);
     markdown
+}
+
+fn audit_of_pdf(pdf: &[u8], options: &Options) -> DocumentAudit {
+    let temp_dir = create_temp_dir("oximd_audit_test").expect("temp dir");
+    let input = temp_dir.join("audited.pdf");
+    fs::write(&input, pdf).expect("write pdf");
+    let audit = audit_path(&input.to_string_lossy(), None, options, None).expect("audit");
+    let _ = fs::remove_dir_all(temp_dir);
+    audit
 }

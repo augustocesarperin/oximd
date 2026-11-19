@@ -13,19 +13,31 @@ pub(super) use logic::separate_clauses;
 const LINE_PITCH_EM: RangeInclusive<f64> = 0.8..=1.9;
 const BLANK_LINE_STEPS: RangeInclusive<f64> = 1.3..=2.7;
 const STEP_TOLERANCE: f64 = 0.15;
+const GRID_TOLERANCE: f64 = 0.02;
 const SIZE_TOLERANCE: f64 = 0.15;
+const CODE_SIZE_TOLERANCE: f64 = 0.05;
 const DEFAULT_PITCH_EM: f64 = 1.2;
 const SPREAD_SHARE: f64 = 0.25;
 
 #[derive(Clone, Copy)]
 struct PlacedLine {
     baseline: f64,
-    size: f64,
+    /// None where a remark set in the text font fills the line, which does not tell the size of the
+    /// listing.
+    size: Option<f64>,
+    in_code_font: bool,
 }
 
 impl PlacedLine {
     fn matches_size(self, other: Self) -> bool {
-        (self.size - other.size).abs() <= self.size * SIZE_TOLERANCE
+        let tolerance = if self.in_code_font || other.in_code_font {
+            CODE_SIZE_TOLERANCE
+        } else {
+            SIZE_TOLERANCE
+        };
+        self.size
+            .zip(other.size)
+            .is_none_or(|(one, another)| (one - another).abs() <= one * tolerance)
     }
 }
 
@@ -37,17 +49,24 @@ struct ListingRhythm {
 impl ListingRhythm {
     fn of(pages: &[StructuredPageRecord]) -> Self {
         let listings = || pages.iter().flatten().filter(|block| is_listing(block));
-        let pitches = listings().flat_map(|block| pitches_em(&placed_lines(block)));
+        let pitches = listings().flat_map(|block| {
+            line_steps(&placed_lines(block))
+                .map(|(step, size)| step / size)
+                .collect::<Vec<f64>>()
+        });
         let mut rhythm = Self {
             pitch_em: median(pitches.collect()).unwrap_or(DEFAULT_PITCH_EM),
             blank_steps: 2.0..=2.0,
         };
         let within = listings().flat_map(|block| {
             let lines = placed_lines(block);
-            let pitch = median(pitches_em(&lines)).unwrap_or(rhythm.pitch_em);
+            let pitch = median(line_steps(&lines).map(|(step, _)| step).collect());
             lines
                 .windows(2)
-                .map(|pair| (pair[1].baseline - pair[0].baseline) / (pair[0].size * pitch))
+                .filter_map(|pair| {
+                    let pitch = pitch.or_else(|| Some(pair[0].size? * rhythm.pitch_em))?;
+                    Some((pair[1].baseline - pair[0].baseline) / pitch)
+                })
                 .collect::<Vec<f64>>()
         });
         let between = pages
@@ -90,13 +109,15 @@ impl ListingRhythm {
         }
         let (upper, lower) = (placed_lines(above), placed_lines(below));
         let (last, first) = (*upper.last()?, *lower.first()?);
-        if !last.matches_size(first) {
-            return None;
-        }
-        let mut pitches = pitches_em(&upper);
-        pitches.extend(pitches_em(&lower));
-        let pitch = median(pitches).unwrap_or(self.pitch_em) * last.size;
-        Some((first.baseline - last.baseline) / pitch)
+        let own_steps = line_steps(&upper).chain(line_steps(&lower));
+        let own_pitch = median(own_steps.map(|(step, _)| step).collect());
+        let pitch = own_pitch.or_else(|| Some(last.size.or(first.size)? * self.pitch_em))?;
+        let steps = (first.baseline - last.baseline) / pitch;
+        let is_on_the_next_line = last.in_code_font
+            && first.in_code_font
+            && own_pitch.is_some()
+            && (steps - 1.0).abs() <= GRID_TOLERANCE;
+        (is_on_the_next_line || last.matches_size(first)).then_some(steps)
     }
 
     fn blank_lines_in(&self, steps: f64) -> Option<usize> {
@@ -202,21 +223,26 @@ fn placed_lines(block: &StructuredBlockRecord) -> Vec<PlacedLine> {
                 .spans
                 .iter()
                 .filter(|span| span.bbox.is_some() && !span.text.trim().is_empty())
-                .max_by_key(|span| span.text.trim().len())?;
+                .max_by_key(|span| (span.is_monospace, span.text.trim().len()))?;
+            let is_remark = !main.is_monospace && oximd_markdown::holds_a_remark(line);
             Some(PlacedLine {
                 baseline: main.bbox?.3,
-                size: main.size,
+                size: (!is_remark).then_some(main.size),
+                in_code_font: main.is_monospace || is_remark,
             })
         })
         .collect()
 }
 
-fn pitches_em(lines: &[PlacedLine]) -> Vec<f64> {
+fn line_steps(lines: &[PlacedLine]) -> impl Iterator<Item = (f64, f64)> + '_ {
     lines
         .windows(2)
-        .map(|pair| (pair[1].baseline - pair[0].baseline) / pair[0].size)
-        .filter(|pitch| LINE_PITCH_EM.contains(pitch))
-        .collect()
+        .filter(|pair| pair[0].matches_size(pair[1]))
+        .filter_map(|pair| {
+            let size = pair[0].size.or(pair[1].size)?;
+            Some((pair[1].baseline - pair[0].baseline, size))
+        })
+        .filter(|(step, size)| LINE_PITCH_EM.contains(&(step / size)))
 }
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
@@ -765,6 +791,32 @@ mod tests {
         rejoin_listings_split_at_blank_lines(&mut pages);
         let blocks: Vec<usize> = pages.iter().map(Vec::len).collect();
         assert_eq!(blocks, [1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn the_next_line_of_a_listing_belongs_to_it_in_any_size() {
+        for (gap, blocks) in [(12.0, 1), (24.0, 3)] {
+            let mut cut = block("code", &[(72.0, 112.0 + gap, "--snip--")]);
+            cut.lines[0].spans[0].size = 8.0;
+            let mut page = two_routines(2.0 * gap);
+            page.insert(1, cut);
+            let mut pages = vec![page];
+            rejoin_listings_split_at_blank_lines(&mut pages);
+            assert_eq!(pages[0].len(), blocks, "{gap}");
+        }
+    }
+
+    #[test]
+    fn a_name_in_another_size_over_a_listing_is_no_line_of_it() {
+        let mut name = block("code", &[(72.0, 75.0, "settings.toml")]);
+        name.lines[0].spans[0].size = 11.0;
+        let mut page = two_routines(12.0);
+        page.insert(0, name);
+        let mut pages = vec![page];
+        rejoin_listings_split_at_blank_lines(&mut pages);
+        let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+        let listing = "read();\nsort();\nprint();\nstop();";
+        assert_eq!(texts, ["settings.toml", listing]);
     }
 
     #[test]

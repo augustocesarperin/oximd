@@ -398,6 +398,107 @@ fn a_raised_note_mark_links_to_the_note_at_the_foot_of_its_page() {
 }
 
 #[test]
+fn a_note_that_opens_with_a_sign_links_to_its_mark() {
+    for words in ["“Lifetime” counts", "@entry.age counts", "«entry» counts"] {
+        let calling = spans_block(
+            0,
+            &[
+                ("Each entry has a lifetime", 10.5, false, 0.0),
+                ("1", 6.0, false, -3.5),
+                (" set by the writer.", 10.5, false, 0.0),
+            ],
+            110.0,
+        );
+        let text = format!("1. {words} from the last write.");
+        let place = Some((72.0, 560.0, 432.0, 568.0));
+        let note = multiline_block(1, vec![(&text, 8.0, false)], place);
+        let pages = [vec![calling, note]];
+        let markdown = render_document_markdown_records(&pages, &[10.5], 4, 1.15, true, false, &[]);
+        assert!(
+            markdown.contains("lifetime[^1] set") && markdown.contains("[^1]: "),
+            "{markdown}"
+        );
+    }
+}
+
+fn page_calling_note_two(pieces: &[(&str, f64, bool, f64)]) -> StructuredPageRecord {
+    let note = "2. The readers of an entry do not extend its life.";
+    let place = Some((72.0, 560.0, 432.0, 568.0));
+    vec![
+        spans_block(0, pieces, 110.0),
+        multiline_block(1, vec![(note, 8.0, false)], place),
+    ]
+}
+
+fn markdown_of_page(page: StructuredPageRecord) -> String {
+    render_document_markdown_records(&[page], &[10.5], 4, 1.15, true, false, &[])
+}
+
+#[test]
+fn a_note_mark_links_after_a_word_whatever_marks_it_is_written_with() {
+    let after = " for more of it.";
+    let calling = |word| {
+        page_calling_note_two(&[
+            ("See the book on ", 10.5, false, 0.0),
+            (word, 10.5, false, 0.0),
+            ("2", 6.0, false, -3.5),
+            (after, 10.5, false, 0.0),
+        ])
+    };
+    let mut emphasised = calling("Shared Caches");
+    emphasised[0].lines[0].spans[1].italic = true;
+    let mut in_code = calling("cache.entry");
+    in_code[0].lines[0].spans[1].is_monospace = true;
+    let linked = [
+        (emphasised, "*Shared Caches*[^2] for more"),
+        (in_code, "`cache.entry`[^2] for more"),
+        (calling("shared caches…"), "shared caches...[^2] for more"),
+        (calling("shared caches "), "shared caches[^2] for more"),
+    ];
+    for (page, expected) in linked {
+        let markdown = markdown_of_page(page);
+        assert!(markdown.contains(expected), "{markdown}");
+        assert!(markdown.contains("[^2]: The readers"), "{markdown}");
+    }
+}
+
+#[test]
+fn a_note_mark_in_parentheses_links() {
+    let markdown = markdown_of_page(page_calling_note_two(&[
+        (
+            "The queue holds what the runtime can reach (",
+            10.5,
+            false,
+            0.0,
+        ),
+        ("2", 6.0, false, -3.5),
+        (") from it.", 10.5, false, 0.0),
+    ]));
+    assert!(markdown.contains("can reach ([^2]) from it."), "{markdown}");
+}
+
+#[test]
+fn the_power_of_a_unit_does_not_take_the_link_of_a_note() {
+    let markdown = markdown_of_page(page_calling_note_two(&[
+        ("The lamp gives 25 J/cm", 10.5, false, 0.0),
+        ("2", 6.0, false, -3.5),
+        (" on every side of the plate.", 10.5, false, 0.0),
+        ("2", 6.0, false, -3.5),
+    ]));
+    assert!(markdown.contains("side of the plate.[^2]"), "{markdown}");
+}
+
+#[test]
+fn a_raised_number_after_an_operator_calls_no_note() {
+    let markdown = markdown_of_page(page_calling_note_two(&[
+        ("The bound of the ratio grows with 1 +", 10.5, false, 0.0),
+        ("2", 6.0, false, -3.5),
+        (" and no more.", 10.5, false, 0.0),
+    ]));
+    assert!(!markdown.contains("[^2]"), "{markdown}");
+}
+
+#[test]
 fn a_note_mark_links_when_its_word_is_split_across_spans() {
     let span = |text: &str, size: f64, bbox: (f64, f64, f64, f64)| StructuredSpanRecord {
         text: text.to_string(),
@@ -419,7 +520,8 @@ fn a_note_mark_links_when_its_word_is_split_across_spans() {
             10.0,
             (80.0, 174.5, 330.0, 184.5),
         ),
-        span("tion.", 10.0, (330.0, 174.5, 357.0, 184.5)),
+        span("tion", 10.0, (330.0, 174.5, 356.2, 184.5)),
+        span(".", 10.0, (354.5, 174.5, 357.0, 184.5)),
         span("2", 6.0, (357.0, 175.2, 359.9, 181.2)),
     ];
     let note = multiline_block(

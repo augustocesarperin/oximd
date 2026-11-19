@@ -382,6 +382,7 @@ fn append_text_run(
     let mut block = StructuredBlockRecord {
         lines: std::mem::take(lines),
         semantic_role: source.semantic_role.clone(),
+        left_out: source.left_out,
         table_type: source.table_type.clone(),
         table_score: source.table_score,
         ..Default::default()

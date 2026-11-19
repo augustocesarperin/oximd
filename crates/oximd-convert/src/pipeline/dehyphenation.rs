@@ -2,8 +2,11 @@ use std::collections::HashSet;
 
 use oximd_core::{
     StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
+    bbox_union,
 };
 use oximd_markdown::{HYPHENS, Vocabulary, hyphen_hangs_before};
+
+const SAME_SIZE_TOLERANCE: f64 = 0.05;
 
 pub(super) fn vocabulary_of(pages: &[StructuredPageRecord]) -> Vocabulary {
     Vocabulary::of_lines(
@@ -152,23 +155,59 @@ fn drop_leading_word(text: &mut String, word: &str) -> bool {
     true
 }
 
-fn drop_leading_word_from_spans(spans: &mut Vec<StructuredSpanRecord>, word: &str) -> bool {
+fn take_leading_word(
+    spans: &mut Vec<StructuredSpanRecord>,
+    word: &str,
+) -> Option<Vec<StructuredSpanRecord>> {
     let joined: String = spans.iter().map(|span| span.text.as_str()).collect();
-    let leading = joined.len() - joined.trim_start().len();
-    let Some(after) = joined[leading..].strip_prefix(word) else {
-        return false;
-    };
+    let after = joined.trim_start().strip_prefix(word)?;
     let mut skip = joined.len() - after.trim_start().len();
+    let mut pieces = Vec::new();
     for span in spans.iter_mut() {
         let cut = skip.min(span.text.len());
-        span.text.drain(..cut);
+        let taken: String = span.text.drain(..cut).collect();
+        if !taken.trim().is_empty() {
+            pieces.push(StructuredSpanRecord {
+                text: taken.trim().to_string(),
+                ..span.clone()
+            });
+        }
         skip -= cut;
         if skip == 0 {
             break;
         }
     }
     spans.retain(|span| !span.text.is_empty());
-    true
+    Some(pieces)
+}
+
+fn is_set_alike(piece: &StructuredSpanRecord, next: &StructuredSpanRecord) -> bool {
+    (piece.size - next.size).abs() <= SAME_SIZE_TOLERANCE
+        && (piece.bold, piece.italic, piece.is_monospace)
+            == (next.bold, next.italic, next.is_monospace)
+}
+
+fn end_last_word(spans: &mut Vec<StructuredSpanRecord>, pieces: &[StructuredSpanRecord]) {
+    let mut runs = pieces.chunk_by(is_set_alike);
+    let (Some(last), Some(word)) = (spans.last_mut(), runs.next()) else {
+        return;
+    };
+    last.text
+        .extend(word.iter().map(|piece| piece.text.as_str()));
+    let shift = last
+        .bbox
+        .zip(word.last().and_then(|piece| piece.bbox))
+        .map(|(line, next)| (line.2 - next.2, line.3 - next.3));
+    spans.extend(runs.map(|run| {
+        let bbox = run.iter().filter_map(|piece| piece.bbox).reduce(bbox_union);
+        StructuredSpanRecord {
+            text: run.iter().map(|piece| piece.text.as_str()).collect(),
+            bbox: bbox.zip(shift).map(|((left, top, right, bottom), (x, y))| {
+                (left + x, top + y, right + x, bottom + y)
+            }),
+            ..run[0].clone()
+        }
+    }));
 }
 
 fn move_word_end_up(
@@ -182,23 +221,25 @@ fn move_word_end_up(
     let (Some(previous), Some(current)) = (upper.last_mut(), lower.first_mut()) else {
         return false;
     };
-    let Some(hyphen_span) = previous
+    let Some(hyphen_at) = previous
         .spans
-        .iter_mut()
-        .rev()
-        .find(|span| !span.text.trim().is_empty())
-        .filter(|span| span.text.trim_end().ends_with(HYPHENS))
+        .iter()
+        .rposition(|span| !span.text.trim().is_empty())
+        .filter(|&at| previous.spans[at].text.trim_end().ends_with(HYPHENS))
     else {
         return false;
     };
     let mut rest = current.text.clone();
-    if !drop_leading_word(&mut rest, token)
-        || !drop_leading_word_from_spans(&mut current.spans, token)
-    {
+    if !drop_leading_word(&mut rest, token) {
         return false;
     }
+    let Some(word_end) = take_leading_word(&mut current.spans, token) else {
+        return false;
+    };
 
-    attach_tail(&mut hyphen_span.text, token, keep);
+    previous.spans.truncate(hyphen_at + 1);
+    attach_tail(&mut previous.spans[hyphen_at].text, "", keep);
+    end_last_word(&mut previous.spans, &word_end);
     attach_tail(&mut previous.text, token, keep);
     current.text = rest;
     settle_lines(block, index, aligned);
@@ -323,7 +364,7 @@ fn move_code_end_up(block: &mut StructuredBlockRecord, index: usize, token: &str
     };
     let mut rest = current.text.clone();
     if !drop_leading_word(&mut rest, token)
-        || !drop_leading_word_from_spans(&mut current.spans, token)
+        || take_leading_word(&mut current.spans, token).is_none()
     {
         return false;
     }
@@ -372,10 +413,7 @@ mod tests {
                 })
                 .collect(),
             bbox: None,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 
@@ -709,6 +747,42 @@ mod tests {
             .collect();
         assert_eq!(spans, ["ow", "ns it."]);
         assert_eq!(block.lines[0].spans[1].text, "a process");
+    }
+
+    #[test]
+    fn the_mark_of_a_note_after_a_broken_word_stays_a_raised_mark() {
+        let placed = |text: &str, size: f64, left: f64, right: f64, baseline: f64| {
+            let bbox = Some((left, baseline - size, right, baseline));
+            StructuredSpanRecord {
+                size,
+                bbox,
+                ..span(text)
+            }
+        };
+        let lines = vec![
+            mixed_line(vec![placed(
+                "It calls the decorated func-",
+                10.0,
+                72.0,
+                432.0,
+                110.0,
+            )]),
+            mixed_line(vec![
+                placed("tion).", 10.0, 72.0, 98.0, 122.0),
+                placed("2", 6.0, 98.0, 101.0, 118.0),
+                placed(" The next one waits.", 10.0, 101.0, 200.0, 122.0),
+            ]),
+        ];
+        let mut pages = vec![vec![paragraph(&["One function."]), block_of(lines, None)]];
+        join_line_end_hyphens(&mut pages);
+        let line = &pages[0][1].lines[0];
+        assert_eq!(line.text, "It calls the decorated function).2");
+        let texts: Vec<&str> = line.spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(texts, ["It calls the decorated function).", "2"]);
+        assert!(crate::pipeline::footnote_links::is_raised_mark(
+            &line.spans[0],
+            &line.spans[1]
+        ));
     }
 
     #[test]

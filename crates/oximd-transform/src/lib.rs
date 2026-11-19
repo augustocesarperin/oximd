@@ -1,6 +1,6 @@
 use oximd_core::{
-    Bbox, StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord,
-    StructuredPageRecord, is_bullet_glyph, median,
+    Bbox, LeftOutLine, LeftOutReason, StructuredBlockRecord, StructuredDocumentRecord,
+    StructuredLineRecord, StructuredPageRecord, is_bullet_glyph, median,
 };
 use oximd_markdown::is_footer_noise;
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ pub struct TransformedDocument {
     pub pages: StructuredDocumentRecord,
     pub header: Option<String>,
     pub footer: Option<String>,
+    pub left_out: Vec<LeftOutLine>,
 }
 
 pub fn transform_document(
@@ -63,6 +64,7 @@ pub fn transform_owned(
     let header = edge(true);
     let footer = edge(false);
     let (top_ratio, bottom_ratio) = options.edge_bands();
+    let mut left_out = Vec::new();
     for (number, page) in pages.iter_mut().enumerate() {
         let span = vertical_span(page);
         let last = page.len().saturating_sub(1);
@@ -82,20 +84,26 @@ pub fn transform_owned(
                 && in_edge_band(block.bbox, span, top_ratio, bottom_ratio)
             {
                 let lines = &mut block.lines;
-                if index == last && is_edge(&lines[before - 1], number, footer.as_ref()) {
-                    let closes_entry = before > 1
-                        && lines[before - 2].text.trim_end().ends_with(',')
-                        && oximd_core::is_page_reference_list(lines[before - 1].text.trim());
-                    if !closes_entry {
-                        lines.pop();
+                let mut leave_out = |line: StructuredLineRecord, reason| {
+                    left_out.push(LeftOutLine {
+                        page: number + 1,
+                        text: line.text.trim().to_string(),
+                        reason,
+                    });
+                };
+                let closes_entry = before > 1
+                    && lines[before - 2].text.trim_end().ends_with(',')
+                    && oximd_core::is_page_reference_list(lines[before - 1].text.trim());
+                if index == last && !closes_entry {
+                    if let Some(reason) = edge_reason(&lines[before - 1], number, footer.as_ref()) {
+                        leave_out(lines.remove(before - 1), reason);
                     }
                 }
-                if index == 0
-                    && lines
-                        .first()
-                        .is_some_and(|line| is_edge(line, number, header.as_ref()))
+                let opens_the_page = lines.first().filter(|_| index == 0);
+                if let Some(reason) =
+                    opens_the_page.and_then(|line| edge_reason(line, number, header.as_ref()))
                 {
-                    lines.remove(0);
+                    leave_out(lines.remove(0), reason);
                 }
             }
             join_bullets(&mut block.lines);
@@ -111,16 +119,28 @@ pub fn transform_owned(
         pages,
         header: header.map(|edge| edge.sample),
         footer: footer.map(|edge| edge.sample),
+        left_out,
     }
 }
 
-fn is_edge(line: &StructuredLineRecord, page: usize, edge: Option<&RunningEdge>) -> bool {
+fn edge_reason(
+    line: &StructuredLineRecord,
+    page: usize,
+    edge: Option<&RunningEdge>,
+) -> Option<LeftOutReason> {
     let text = line.text.trim();
-    !line
+    if line
         .spans
         .iter()
         .any(|span| span.is_monospace || span.is_math)
-        && (is_footer_noise(text) || edge.is_some_and(|edge| edge.key == edge_key(text, page)))
+    {
+        return None;
+    }
+    if is_footer_noise(text) {
+        return Some(LeftOutReason::PageNumber);
+    }
+    edge.is_some_and(|edge| edge.key == edge_key(text, page))
+        .then_some(LeftOutReason::RepeatedLine)
 }
 
 fn join_bullets(lines: &mut Vec<StructuredLineRecord>) {
@@ -315,10 +335,7 @@ mod tests {
             line_sizes: vec![11.0; lines.len()],
             lines,
             bbox,
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 

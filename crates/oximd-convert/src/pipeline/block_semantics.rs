@@ -658,10 +658,7 @@ mod tests {
                 math_tex: None,
             }],
             bbox: Some((72.0, 100.0, 400.0, 110.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 
@@ -1072,10 +1069,7 @@ mod tests {
             line_sizes: vec![9.0; lines.len()],
             lines: records,
             bbox: Some((72.0, 100.0, 300.0, 200.0)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 

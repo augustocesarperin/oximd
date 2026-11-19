@@ -818,6 +818,7 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
             .filter(|line| !line.trim().is_empty())
             .flat_map(|line| [line.to_string(), String::new()])
             .collect(),
+        BlockKind::Code => ["```", &block.text, "```", ""].map(str::to_string).into(),
         _ => vec![block.text.clone(), String::new()],
     };
     let reading_kind = match block.kind {
@@ -828,9 +829,11 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
         {
             BlockKind::Math
         }
-        BlockKind::Paragraph | BlockKind::List | BlockKind::Caption | BlockKind::Footnote => {
-            block.kind
-        }
+        BlockKind::Paragraph
+        | BlockKind::List
+        | BlockKind::Caption
+        | BlockKind::Footnote
+        | BlockKind::Code => block.kind,
         _ => BlockKind::Table,
     };
     RenderedBlock {
@@ -1234,6 +1237,20 @@ impl RenderedBlock {
         )
     }
 
+    fn is_a_listing_between(&self, above: &Self, below: &Self) -> bool {
+        let (Some((_, _, _, end)), Some((_, top, _, bottom)), Some((_, start, _, _))) =
+            (above.bbox, self.bbox, below.bbox)
+        else {
+            return false;
+        };
+        let middle = (top + bottom) / 2.0;
+        self.kind == BlockKind::Code
+            && self.has_text()
+            && (end..=start).contains(&middle)
+            && !self.sits_beside(above)
+            && !self.sits_beside(below)
+    }
+
     fn is_a_note_to(&self, text: &Self) -> bool {
         let (Some((_, note)), Some((body, _))) = (self.type_sizes, text.type_sizes) else {
             return false;
@@ -1479,7 +1496,12 @@ fn join_with_sources(
                 .copied()
                 .find(|&(target_page, target_index)| {
                     let (block, earlier) = (&pages[page][index], &pages[target_page][target_index]);
-                    !block.is_a_note_to(earlier)
+                    let leads_to_a_listing = target_page == page
+                        && pages[page][target_index..index]
+                            .iter()
+                            .any(|listing| listing.is_a_listing_between(earlier, block));
+                    !leads_to_a_listing
+                        && !block.is_a_note_to(earlier)
                         && !earlier.is_a_note_to(block)
                         && pages[target_page][target_index].take_continuation(&tail, &vocabulary)
                 });
@@ -1779,6 +1801,44 @@ mod tests {
     }
 
     #[test]
+    fn the_json_keeps_a_listing_between_the_halves_of_its_sentence() {
+        let at = |kind, text: &str, size: f64, top: f64| {
+            let bbox = Some(vec![50.0, top, 290.0, top + 20.0]);
+            let span = StructuredSpanOut {
+                text: text.to_string(),
+                size,
+                bold: false,
+                italic: false,
+                bbox: bbox.clone(),
+            };
+            StructuredBlockOut {
+                bbox,
+                lines: vec![StructuredLineOut {
+                    text: text.to_string(),
+                    spans: vec![span],
+                    math_kind: None,
+                    math_tex: None,
+                }],
+                ..out_block(1, kind, text)
+            }
+        };
+        let texts = [
+            "The shortest form of the call is",
+            "cache.read(key, None)",
+            "which returns nothing for a missing key.",
+        ];
+        let blocks = vec![
+            at(BlockKind::Paragraph, texts[0], 11.0, 600.0),
+            at(BlockKind::Code, texts[1], 9.0, 630.0),
+            at(BlockKind::Paragraph, texts[2], 11.0, 660.0),
+        ];
+        let mut pages = vec![out_page(1, blocks)];
+        join_structured_continuations(&mut pages, false);
+        let read: Vec<&str> = pages[0].blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(read, texts);
+    }
+
+    #[test]
     fn a_captioned_float_at_the_page_turn_can_interrupt_a_word() {
         let mut pages = vec![
             vec![block(
@@ -1910,6 +1970,34 @@ mod tests {
                  place, and then it drops the oldest.",
                 "3 An entry is a row and its key, kept side by side.",
             ]
+        );
+    }
+
+    #[test]
+    fn a_sentence_stops_for_the_listing_set_between_its_halves() {
+        let at = |kind, text, size: f64, left: f64, top: f64| RenderedBlock {
+            type_sizes: Some((size, size)),
+            ..placed(kind, text, (left, top, left + 240.0, top + 20.0))
+        };
+        let blocks_with_the_second_half_at = |left: f64, top: f64| {
+            let first = "The shortest form of the call is";
+            let second = "which returns nothing for a missing key.";
+            let mut pages = vec![vec![
+                at(BlockKind::Paragraph, first, 11.0, 50.0, 600.0),
+                at(BlockKind::Code, "cache.read(key, None)", 9.0, 50.0, 630.0),
+                at(BlockKind::Paragraph, second, 11.0, left, top),
+            ]];
+            join_paragraph_continuations(&mut pages, false);
+            markdown(&pages).len()
+        };
+        let (below_the_listing, atop_the_next_column) = ((50.0, 660.0), (320.0, 60.0));
+        assert_eq!(
+            blocks_with_the_second_half_at(below_the_listing.0, below_the_listing.1),
+            3
+        );
+        assert_eq!(
+            blocks_with_the_second_half_at(atop_the_next_column.0, atop_the_next_column.1),
+            2
         );
     }
 

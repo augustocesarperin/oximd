@@ -33,10 +33,7 @@ fn sized_block(text: &str, size: f64) -> StructuredBlockRecord {
         line_sizes: vec![size],
         lines: Vec::new(),
         bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use oximd_core::LeftOutReason;
+
 use super::*;
 
 const MIN_PAGES_FOR_DETECTION: usize = 4;
@@ -235,23 +237,29 @@ fn mark_found_furniture(
         let Some(geometry) = geometry else {
             continue;
         };
-        let decisions: Vec<bool> = page
+        let reasons: Vec<Option<LeftOutReason>> = page
             .iter()
             .enumerate()
             .map(|(at, block)| {
-                page_furniture_candidate(block, geometry, index).is_some_and(|candidate| {
-                    furniture
-                        .get(&candidate.key)
-                        .is_some_and(|reach| reach.covers(&candidate))
-                        || (reads_as_title(&block.text)
-                            && slots.iter().any(|slot| slot.holds(&candidate))
-                            && stands_apart_from_text_below(page, at, candidate.size))
-                })
+                if block.left_out.is_some() {
+                    return None;
+                }
+                let candidate = page_furniture_candidate(block, geometry, index)?;
+                let repeated = furniture
+                    .get(&candidate.key)
+                    .is_some_and(|reach| reach.covers(&candidate));
+                if repeated {
+                    return Some(LeftOutReason::RepeatedLine);
+                }
+                let titles_the_page = reads_as_title(&block.text)
+                    && slots.iter().any(|slot| slot.holds(&candidate))
+                    && stands_apart_from_text_below(page, at, candidate.size);
+                titles_the_page.then_some(LeftOutReason::RunningTitle)
             })
             .collect();
-        for (block, is_furniture) in page.iter_mut().zip(decisions) {
-            if is_furniture {
-                mark_block_furniture(block);
+        for (block, reason) in page.iter_mut().zip(reasons) {
+            if let Some(reason) = reason {
+                block.leave_out(reason);
                 marked += 1;
             }
         }
@@ -274,7 +282,11 @@ fn mark_numbered_page_edges(
         let number = page_index as i64 + offset;
         for block in page.iter_mut() {
             if edge_page_numbers(block, geometry).contains(&number) {
-                mark_block_furniture(block);
+                block.leave_out(if looks_standalone_page_number_block(block) {
+                    LeftOutReason::PageNumber
+                } else {
+                    LeftOutReason::NumberedEdge
+                });
                 marked += 1;
             }
         }
@@ -389,7 +401,10 @@ pub(super) fn settle_page_edges(pages: &mut [StructuredPageRecord], remove: bool
             let reached = |&&(first, last): &&(f64, f64)| first < bottom && last > top;
             text_reaches.iter().filter(reached).count() <= exceptions
         });
-        block.semantic_role = (remove && in_margin).then(|| "furniture".to_string());
+        block.semantic_role = None;
+        if remove && in_margin {
+            block.leave_out(LeftOutReason::Margin);
+        }
     }
 }
 
@@ -436,7 +451,7 @@ pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageReco
                     continue;
                 }
             }
-            mark_block_furniture(&mut page[at]);
+            page[at].leave_out(LeftOutReason::PageNumber);
             marked += 1;
         }
     }
@@ -473,10 +488,6 @@ pub(in crate::pipeline) fn is_part_of_an_index_entry(
         && at
             .checked_sub(1)
             .is_some_and(|before| page[before].text.trim_end().ends_with(','))
-}
-
-fn mark_block_furniture(block: &mut StructuredBlockRecord) {
-    block.semantic_role = Some("furniture".to_string());
 }
 
 fn looks_standalone_page_number_block(block: &StructuredBlockRecord) -> bool {
@@ -774,10 +785,7 @@ mod running_head_tests {
                 math_tex: None,
             }],
             bbox: Some((72.0, top, 400.0, top + size)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 
@@ -801,6 +809,10 @@ mod running_head_tests {
             .collect()
     }
 
+    fn reasons(pages: &[StructuredPageRecord]) -> Vec<Option<LeftOutReason>> {
+        pages.iter().map(|page| page[0].left_out).collect()
+    }
+
     fn body_page() -> StructuredPageRecord {
         page(line_block("", 40.0, 9.0, false)).split_off(1)
     }
@@ -821,6 +833,7 @@ mod running_head_tests {
 
         assert_eq!(roles(&pages), [false, true]);
         assert_eq!(roles(&alone), [true]);
+        assert_eq!(reasons(&alone), [Some(LeftOutReason::Margin)]);
         assert_eq!(kept[0][0].semantic_role, None);
     }
 
@@ -1074,9 +1087,11 @@ mod running_head_tests {
                 page(line_block(&head, 40.0, 9.0, false))
             })
             .collect();
+        pages[5] = page(line_block("Shapes in Motion | 17", 40.0, 9.0, false));
         pages[5][1] = line_block("Chapter 17 opens here.", 40.0, 9.0, false);
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages).iter().all(|marked| *marked));
+        assert_eq!(reasons(&pages)[5], Some(LeftOutReason::NumberedEdge));
         assert_eq!(pages[5][1].semantic_role, None);
     }
 

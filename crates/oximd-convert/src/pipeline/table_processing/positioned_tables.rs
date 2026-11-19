@@ -107,10 +107,8 @@ pub(in crate::pipeline) fn rebuild_plain_block_text(
             })
             .collect(),
         bbox: block.bbox,
-        table_grid: None,
-        table_type: None,
         table_score: block.table_score,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 

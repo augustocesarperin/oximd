@@ -3077,8 +3077,7 @@ fn helvetica() -> lopdf::Dictionary {
     }
 }
 
-#[test]
-fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
+fn page_with_code_in_a_text_font(more: &str) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     let font = |name: &str| {
         let widths: Vec<Object> = (0..95).map(|code| (300 + code * 37 % 400).into()).collect();
         dictionary! {
@@ -3106,16 +3105,24 @@ fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
         line("F2", 530 - row * 4, text)
     });
     let mut content: String = prose.chain(code).collect();
-    content.push_str("BT /F2 3 Tf 40 82 Td [(siz )290(e_t)-300(count;)] TJ ET");
-
-    let pages = extract_page_with_resources(
+    content.push_str(more);
+    extract_page_with_resources(
         |_| {
             dictionary! {
-                "Font" => dictionary! { "F1" => font("Georgia"), "F2" => font("LiberationSerif-Bold") },
+                "Font" => dictionary! {
+                    "F1" => font("Georgia"), "F2" => font("LiberationSerif-Bold"),
+                    "F3" => font("Georgia-Bold"),
+                },
             }
         },
         content.as_bytes(),
-    );
+    )
+}
+
+#[test]
+fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
+    let pages =
+        page_with_code_in_a_text_font("BT /F2 3 Tf 40 82 Td [(siz )290(e_t)-300(count;)] TJ ET");
 
     let spans = || {
         pages[0]
@@ -3133,6 +3140,27 @@ fn the_font_most_code_is_written_in_is_the_code_font_whatever_its_widths() {
             span.text
         );
     }
+}
+
+#[test]
+fn a_title_set_in_the_family_of_the_code_is_no_code() {
+    let pages = page_with_code_in_a_text_font(
+        "BT /F2 4 Tf 1 0 0 1 40 74 Tm (A Small Experiment) Tj ET \
+         BT /F2 4 Tf 1 0 0 1 40 58 Tm ($ find . | sort -n) Tj ET \
+         BT /F3 4 Tf 1 0 0 1 40 42 Tm (How the ) Tj /F2 4 Tf (sorting) Tj /F3 4 Tf ( goes) Tj ET",
+    );
+    let set_as_code = |text: &str| {
+        pages[0]
+            .iter()
+            .flat_map(|block| &block.lines)
+            .flat_map(|line| &line.spans)
+            .find(|span| span.text.contains(text))
+            .map(|span| span.is_monospace)
+    };
+    assert_eq!(set_as_code("Experiment"), Some(false));
+    assert_eq!(set_as_code("find"), Some(true));
+    assert_eq!(set_as_code("sorting"), Some(true));
+    assert_eq!(set_as_code("update_sales_data"), Some(true));
 }
 
 fn labelled_axes_form() -> Stream {
@@ -4082,6 +4110,195 @@ fn a_numbered_listing_uses_the_gutter_to_recover_logical_lines() {
     assert_eq!(page[0].semantic_role.as_deref(), Some("code"));
     assert_eq!(page[0].lines[1].spans[0].bbox.unwrap().0, 84.0);
     assert_eq!(page[1].text, "The output is five.");
+}
+
+#[test]
+fn line_numbers_as_large_as_the_code_leave_it_and_its_blank_lines_stay() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj 0 -12 Td (4) Tj \
+          0 -12 Td (5) Tj ET \
+          BT /F3 10 Tf 54.99 700 Td (fn total\\(\\) {) Tj 12 -12 Td (let count = 0;) Tj \
+          0 -24 Td (count) Tj -12 -12 Td (}) Tj ET \
+          BT /F1 10 Tf 40 626 Td (The total is zero.) Tj ET",
+    );
+    let page = &pages[0];
+    assert_eq!(
+        page[0].raw_lines,
+        ["fn total() {", "let count = 0;", "", "count", "}"]
+    );
+    assert_eq!(page[0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(page[1].text, "The total is zero.");
+}
+
+#[test]
+fn a_blank_first_line_keeps_the_listing_that_goes_on_from_the_page_before() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 45 700 Td (8) Tj 0 -12 Td (9) Tj -5 -12 Td (10) Tj 0 -12 Td (11) Tj ET \
+          BT /F3 10 Tf 60 688 Td (open\\(\\);) Tj 0 -12 Td (read\\(\\);) Tj \
+          0 -12 Td (close\\(\\);) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+    assert_eq!(
+        pages[0][0].raw_lines,
+        ["", "open();", "read();", "close();"]
+    );
+}
+
+#[test]
+fn a_line_of_code_too_long_for_its_listing_is_one_line_again() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -24 Td (2) Tj 0 -24 Td (3) Tj ET \
+          BT /F3 10 Tf 55 700 Td (total = add\\(first, second,) Tj 20 -12 Td (third\\)) Tj \
+          -20 -12 Td (send\\(total, \"monthly report.) Tj 20 -12 Td (txt\"\\)) Tj \
+          -20 -12 Td (close\\(\\)) Tj ET",
+    );
+    assert_eq!(
+        pages[0][0].raw_lines,
+        [
+            "total = add(first, second, third)",
+            "send(total, \"monthly report.txt\")",
+            "close()",
+        ]
+    );
+}
+
+#[test]
+fn a_number_left_over_from_a_line_of_code_is_not_a_line_number() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -24 Td (2) Tj 0 -12 Td (3) Tj ET \
+          BT /F3 10 Tf 55 700 Td (train --classes) Tj 20 -12 Td (700) Tj \
+          -20 -12 Td (train --depth 18) Tj 0 -12 Td (train --help) Tj ET",
+    );
+    assert_eq!(
+        text_of(pages),
+        "train --classes 700\ntrain --depth 18\ntrain --help"
+    );
+}
+
+#[test]
+fn a_word_that_runs_over_the_edge_does_not_widen_its_listing() {
+    let numbers: String = (3..=9)
+        .map(|line| format!(" 0 -12 Td ({line}) Tj"))
+        .collect();
+    let calls = " 0 -12 Td (total\\(\\);) Tj".repeat(7);
+    let stream = format!(
+        "BT /F1 10 Tf 40 700 Td (1) Tj 0 -24 Td (2) Tj{numbers} ET \
+         BT /F3 10 Tf 60 700 Td (// The totals are kept) Tj 20 -12 Td (between runs.) Tj \
+         -20 0 Td{calls} 0 -12 Td (https://example.org/a/very/long/path) Tj ET"
+    );
+    let pages = extract_stream(stream.as_bytes());
+    assert_eq!(pages[0].len(), 1);
+    assert_eq!(pages[0][0].raw_lines.len(), 9);
+    assert_eq!(
+        pages[0][0].raw_lines[0],
+        "// The totals are kept between runs."
+    );
+}
+
+#[test]
+fn a_comment_broken_word_by_word_at_the_edge_stays_in_its_line_of_code() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -60 Td (2) Tj 0 -12 Td (3) Tj ET \
+          BT /F3 10 Tf 60 700 Td (store\\(total, amount\\) // keep) Tj \
+          160 -12 Td (everything) Tj 0 -12 Td (to) Tj 0 -12 Td (5) Tj 0 -12 Td (digits) Tj \
+          -160 -12 Td (print\\(total\\)) Tj 0 -12 Td (close\\(\\)) Tj ET",
+    );
+    assert_eq!(
+        text_of(pages),
+        "store(total, amount) // keep everything to 5 digits\nprint(total)\nclose()"
+    );
+}
+
+#[test]
+fn lines_with_room_above_them_are_not_the_rest_of_a_numbered_step() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -24 Td (2) Tj 0 -24 Td (3) Tj ET \
+          BT /F3 10 Tf 55 700 Td (FROM golang) Tj 0 -12 Td (WORKDIR /app) Tj \
+          0 -12 Td (COPY . .) Tj 0 -12 Td (RUN go build ./cmd/server) Tj \
+          0 -12 Td (CMD ./app) Tj ET",
+    );
+    let lines: Vec<&String> = pages[0].iter().flat_map(|block| &block.raw_lines).collect();
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines[1], "WORKDIR /app");
+}
+
+#[test]
+fn a_listing_of_one_line_loses_its_number_too() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 730 Td (Install the tool first:) Tj 0 -30 Td (1) Tj \
+          0 -30 Td (Then run it once.) Tj ET \
+          BT /F3 10 Tf 55 700 Td (npm install -g tool) Tj ET",
+    );
+    let blocks: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        blocks,
+        [
+            "Install the tool first:",
+            "npm install -g tool",
+            "Then run it once.",
+        ]
+    );
+    assert_eq!(pages[0][1].semantic_role.as_deref(), Some("code"));
+}
+
+#[test]
+fn the_end_of_a_listing_on_top_of_the_next_page_loses_its_numbers() {
+    let rows = "BT /F1 10 Tf 40 700 Td (41) Tj 0 -12 Td (42) Tj 0 -30 Td (Then run it.) Tj ET \
+                BT /F3 10 Tf 85 700 Td (close the_report;) Tj -20 -12 Td (}) Tj ET";
+    let under = |text: &str| extract_stream(format!("{text} {rows}").as_bytes());
+    let head = "BT /F1 10 Tf 40 760 Td (The tool) Tj 400 0 Td (March 2020) Tj ET";
+    let pages = under(head);
+    let listing = pages[0]
+        .iter()
+        .find(|block| block.text.contains("the_report"))
+        .expect("the listing");
+    assert_eq!(listing.text, "close the_report;\n}");
+    assert_eq!(listing.semantic_role.as_deref(), Some("code"));
+
+    let paragraph = "BT /F1 10 Tf 40 760 Td (Rows of the table are told) Tj \
+                     0 -12 Td (by their number, and each) Tj 0 -12 Td (has a value.) Tj ET";
+    assert!(text_of(under(paragraph)).contains("41 close the_report;"));
+}
+
+#[test]
+fn the_page_number_under_a_listing_of_one_line_is_not_its_next_line() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 40 70 Td (1) Tj 480 -40 Td (2) Tj ET \
+          BT /F3 10 Tf 74 70 Td (npm install -g tool) Tj ET",
+    );
+    let blocks: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(blocks, ["npm install -g tool", "2"]);
+}
+
+#[test]
+fn a_numbered_list_that_opens_with_commands_keeps_its_numbers() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj \
+          15 0 Td (Write what the change does and save it.) Tj ET \
+          BT /F3 10 Tf 55 700 Td (git add src) Tj 0 -12 Td (git commit) Tj ET",
+    ));
+    assert!(
+        text.contains("1 git add src") && text.contains("2 git commit"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_bold_number_before_a_name_in_the_code_face_is_a_heading_number() {
+    let text = text_of(extract_stream(
+        b"BT /F2 10 Tf 40 700 Td (1) Tj ET BT /F6 10 Tf 55 700 Td (git commit) Tj ET \
+          BT /F1 10 Tf 40 680 Td (This command saves the change.) Tj ET",
+    ));
+    assert!(text.contains("1 git commit"), "{text}");
+}
+
+#[test]
+fn numbers_beside_single_names_are_values_not_line_numbers() {
+    let text = text_of(extract_stream(
+        b"BT /F1 10 Tf 40 700 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj ET \
+          BT /F3 10 Tf 60 700 Td (EPERM) Tj 0 -12 Td (ENOENT) Tj 0 -12 Td (ESRCH) Tj ET",
+    ));
+    assert!(text.contains("2 ENOENT"), "{text}");
 }
 
 #[test]

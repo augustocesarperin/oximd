@@ -671,7 +671,10 @@ pub fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {
     let origins: Vec<(usize, f64, f64, Option<f64>)> = lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| !line.text.trim().is_empty() && line_monospace_ratio(line) >= 0.5)
+        .filter(|(_, line)| {
+            !line.text.trim().is_empty()
+                && (line_monospace_ratio(line) >= 0.5 || holds_a_remark(line))
+        })
         .filter_map(|(index, line)| {
             let boxes = line.spans.iter().filter_map(|span| span.bbox);
             let left = boxes.clone().map(|bbox| bbox.0).reduce(f64::min)?;

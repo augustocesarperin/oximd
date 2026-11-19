@@ -422,7 +422,7 @@ fn a_row_that_opens_with_code_between_two_listings_stays_code() {
     let listing = [
         "report := Report{",
         "    Quarter: \"spring\",",
-        "    Totals: map[string]int{\"north\": 12, \"south\": 30},",
+        "    Totals: map[string]int{\"north\": 12, \"south\": 30, \"east\": 21, \"west\": 18},",
         "}",
     ];
     let mono_block = |index, lines: &[&str]| {
@@ -434,7 +434,7 @@ fn a_row_that_opens_with_code_between_two_listings_stays_code() {
                 .collect(),
         )
     };
-    let row = "Lookup finds the entry kept for a key table.Get(key)";
+    let row = "Lookup finds the entry for table.Get(key)";
     let mut page: Vec<StructuredBlockRecord> = (0..6)
         .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
         .collect();
@@ -443,7 +443,7 @@ fn a_row_that_opens_with_code_between_two_listings_stays_code() {
         7,
         vec![styled_line(&[
             ("Lookup", true),
-            (" finds the entry kept for a key ", false),
+            (" finds the entry for ", false),
             ("table.Get(key)", true),
         ])],
     ));
@@ -647,5 +647,117 @@ fn a_raised_power_after_a_group_is_not_a_citation_mark() {
     assert_eq!(
         pages[0][0].text,
         "Use the expression (x − 5)² as in (Smith, 2020)3."
+    );
+}
+
+#[test]
+fn a_paragraph_with_one_word_in_a_code_font_is_no_code_in_a_document_without_listings() {
+    let block = block_from_lines(
+        0,
+        vec![
+            styled_line(&[(
+                "For the priors we take log a = N(-2.7, 0.6), log b = N(0.1, 0.4);",
+                false,
+            )]),
+            styled_line(&[
+                ("the draws are kept in ", false),
+                ("simpar", true),
+                (" = 1000n = 9000 rows.", false),
+            ]),
+            styled_line(&[(
+                "We set d = 0.25 (this is not d(0), which stays the same);",
+                false,
+            )]),
+        ],
+    );
+    let page = &annotate_pre_repair_semantic_roles(vec![vec![block]])[0];
+    assert_eq!(page.len(), 1, "{page:?}");
+    assert_ne!(page[0].semantic_role.as_deref(), Some("code"));
+}
+
+fn fences_of_a_listing_under_prose(
+    listing: &[&[(crate::test_pdf::Font, f64, &str)]],
+) -> Vec<String> {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let mut runs: Vec<_> = (0..12)
+        .map(|line| {
+            let words = "Each step of the machine reads one word of the store and sets another.";
+            text(
+                Font::Helvetica,
+                10.0,
+                72.0,
+                80.0 + 13.0 * line as f64,
+                words,
+            )
+        })
+        .collect();
+    for (at, line) in listing.iter().enumerate() {
+        for &(font, x, words) in *line {
+            runs.push(text(font, 9.0, x, 260.0 + 11.0 * at as f64, words));
+        }
+    }
+    let markdown = markdown_of_pdf(&pdf_of_pages(&[runs]), Options::default());
+    let fences = markdown.split("```").skip(1).step_by(2);
+    fences.map(str::to_string).collect()
+}
+
+#[test]
+fn the_remarks_of_a_listing_set_in_the_text_font_stay_in_it() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let fences = fences_of_a_listing_under_prose(&[
+        &[(Courier, 90.0, "(controller")],
+        &[(Courier, 101.0, "(assign next (label done))")],
+        &[(Helvetica, 101.0, ";; set up the smaller sum")],
+        &[(Courier, 101.0, "(save next)")],
+        &[
+            (Courier, 101.0, "(save n)"),
+            (Helvetica, 220.0, "; keep the old value of n"),
+        ],
+        &[
+            (Courier, 101.0, "(goto (label loop))"),
+            (Helvetica, 220.0, "; run it again"),
+        ],
+        &[(Courier, 101.0, "(restore n)")],
+        &[(Courier, 90.0, "done)")],
+    ]);
+    assert_eq!(fences.len(), 1, "{fences:?}");
+    for remark in [
+        ";; set up",
+        "(save n)",
+        "; keep the old value",
+        "; run it again",
+    ] {
+        assert!(fences[0].contains(remark), "{remark} in {fences:?}");
+    }
+}
+
+#[test]
+fn the_dots_that_stand_for_lines_left_out_stay_in_their_listing() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let step = [(
+        Courier,
+        101.0,
+        "(assign total (op +) (reg total) (reg next))",
+    )];
+    let end = [
+        (Courier, 90.0, "done"),
+        (Helvetica, 118.0, "... ; as before"),
+    ];
+    let fences = fences_of_a_listing_under_prose(&[
+        &[(Courier, 90.0, "(controller")],
+        &step,
+        &step,
+        &step,
+        &[(Helvetica, 101.0, "...")],
+        &step,
+        &step,
+        &step,
+        &end,
+    ]);
+    assert_eq!(fences.len(), 1, "{fences:?}");
+    assert!(fences[0].contains("\n  ...\n"), "{fences:?}");
+    assert!(
+        fences[0].ends_with("\ndone ... ; as before\n"),
+        "{fences:?}"
     );
 }

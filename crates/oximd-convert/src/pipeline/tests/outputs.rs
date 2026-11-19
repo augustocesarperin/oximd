@@ -545,8 +545,8 @@ fn coverage_measures_the_markdown_that_is_actually_saved() {
     let audit: DocumentAudit =
         serde_json::from_slice(&fs::read(output.with_extension("audit.json")).unwrap()).unwrap();
     let _ = fs::remove_dir_all(&dir);
-    let expected =
-        text_coverage::measure_text_coverage(&[words.map(str::to_string).to_vec()], &[], &[], &md);
+    let source = [words.map(str::to_string).to_vec()];
+    let expected = text_coverage::measure_text_coverage(&source, &[], Vec::new(), &md);
     assert_eq!(audit.text_coverage, expected);
 }
 

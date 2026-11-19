@@ -1,3 +1,4 @@
+use oximd_core::StructuredBlockRecord;
 use rustc_hash::FxHashMap;
 
 use super::*;
@@ -35,6 +36,25 @@ pub(super) fn shows_code_in_no_code_font(pages: &[ExtractedPage]) -> bool {
             .filter(|line| reads_as_code(&line.text))
             .nth(MIN_CODE_LINES - 1)
             .is_some()
+}
+
+/// The family a document writes its code in may set its titles too, so there the font alone is no
+/// proof of code.
+pub(super) fn set_titles_apart(pages: &mut [ExtractedPage]) {
+    let blocks = pages.iter_mut().flat_map(|page| &mut page.blocks);
+    for title in blocks.filter(|block| is_title(block)) {
+        for span in title.lines.iter_mut().flat_map(|line| &mut line.spans) {
+            span.is_monospace = false;
+        }
+    }
+}
+
+fn is_title(block: &StructuredBlockRecord) -> bool {
+    let mut spans = block.lines.iter().flat_map(|line| &line.spans);
+    spans.all(|span| span.text.trim().is_empty() || span.is_monospace && span.bold)
+        && block.lines.iter().all(|line| {
+            line.text.trim_start().starts_with(char::is_alphanumeric) && !reads_as_code(&line.text)
+        })
 }
 
 pub(super) fn font_use(spans: &[TextSpanOut]) -> FontUse {

@@ -855,10 +855,8 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         line_sizes,
         lines,
         bbox: merged_bbox(left.bbox, right.bbox),
-        table_grid: None,
-        table_type: None,
         table_score: left.table_score.max(right.table_score),
-        semantic_role: None,
+        ..Default::default()
     }
 }
 

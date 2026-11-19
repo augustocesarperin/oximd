@@ -164,6 +164,33 @@ const COLUMN_GAP: &str = "   ";
 
 const COMMENT_MARKERS: [&str; 4] = ["//", "/*", "#", "--"];
 
+const REMARK_OPENINGS: [&str; 4] = [";", "//", "/*", "# "];
+
+const DOTS_FOR_WHAT_IS_LEFT_OUT: [&str; 3] = ["...", ". . .", "…"];
+
+pub fn holds_a_remark(line: &StructuredLineRecord) -> bool {
+    let in_text_font =
+        |span: &StructuredSpanRecord| !span.is_monospace && !span.text.trim().is_empty();
+    let Some(start) = line.spans.iter().position(in_text_font) else {
+        return false;
+    };
+    let (code, text) = line.spans.split_at(start);
+    let text: String = text.iter().map(|span| span.text.as_str()).collect();
+    let stands_apart = text.starts_with(char::is_whitespace)
+        || code
+            .iter()
+            .rfind(|span| !span.text.is_empty())
+            .is_none_or(|span| span.text.ends_with(char::is_whitespace));
+    let text = text.trim_start();
+    let is_remark = |text: &str| REMARK_OPENINGS.iter().any(|mark| text.starts_with(mark));
+    let after_dots = DOTS_FOR_WHAT_IS_LEFT_OUT
+        .iter()
+        .find_map(|dots| text.strip_prefix(dots))
+        .map(str::trim);
+    stands_apart
+        && (is_remark(text) || after_dots.is_some_and(|rest| rest.is_empty() || is_remark(rest)))
+}
+
 fn text_font_words_in_a_row(line: &StructuredLineRecord) -> Vec<usize> {
     let is_code = |span: &StructuredSpanRecord| span.is_monospace && !span.text.trim().is_empty();
     line.spans
@@ -183,7 +210,12 @@ const CODE_FONT_MIN_RATIO: f64 = 0.9;
 pub fn set_in_code_font(lines: &[StructuredLineRecord]) -> bool {
     let (mono, total) = lines
         .iter()
-        .flat_map(|line| &line.spans)
+        .flat_map(|line| {
+            let has_remark = holds_a_remark(line);
+            line.spans
+                .iter()
+                .filter(move |span| span.is_monospace || !has_remark)
+        })
         .map(|span| {
             let count = span.text.chars().filter(|ch| !ch.is_whitespace()).count();
             (if span.is_monospace { count } else { 0 }, count)

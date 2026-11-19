@@ -1237,3 +1237,59 @@ fn a_page_that_failed_to_extract_is_flagged_and_the_rest_keep_their_confidence()
     assert!(audit.pages[0].confidence > 0.75);
     assert!(audit.pages[2].confidence > 0.75);
 }
+
+#[test]
+fn the_audit_lists_every_line_left_out_and_does_not_count_it_as_lost() {
+    let pdf = pdf_with_a_running_head_and_page_numbers(8);
+    let coverage = |options: &Options| audit_of_pdf(&pdf, options).text_coverage.unwrap();
+
+    let cleaned = coverage(&Options::default());
+    let page_six: Vec<(&str, LeftOutReason)> = cleaned
+        .left_out
+        .iter()
+        .filter(|line| line.page == 6)
+        .map(|line| (line.text.as_str(), line.reason))
+        .collect();
+    assert_eq!(
+        page_six,
+        [
+            ("Stream Processing Notes", LeftOutReason::RepeatedLine),
+            ("6", LeftOutReason::PageNumber),
+        ]
+    );
+    assert_eq!(cleaned.left_out.len(), 16);
+    assert_eq!(cleaned.recall, 1.0);
+
+    let untouched = coverage(&Options {
+        remove_headers_footers: false,
+        ..Options::default()
+    });
+    assert!(
+        !untouched
+            .left_out
+            .iter()
+            .any(|line| line.text == "Stream Processing Notes"),
+        "{:?}",
+        untouched.left_out
+    );
+}
+
+#[test]
+fn a_title_drawn_in_two_blocks_is_not_listed_as_left_out() {
+    let page = vec![
+        set_lines(0, &["Slow Rivers and"], 20.0, true, (60.0, 60.0, 380.0)),
+        set_lines(1, &["Their Bridges"], 20.0, true, (60.0, 90.0, 340.0)),
+        set_lines(2, &RUNNING_TEXT, 11.0, false, (60.0, 200.0, 500.0)),
+        set_lines(3, &RUNNING_TEXT, 11.0, false, (60.0, 300.0, 500.0)),
+    ];
+    let outputs =
+        compile_extracted_document_outputs_for_request(vec![page], &Options::default(), false)
+            .expect("compiled");
+    assert!(
+        outputs.markdown.contains("Slow Rivers and Their Bridges"),
+        "{}",
+        outputs.markdown
+    );
+    let coverage = outputs.audit.unwrap().text_coverage.unwrap();
+    assert_eq!(coverage.left_out, []);
+}

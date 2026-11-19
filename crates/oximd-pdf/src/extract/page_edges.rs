@@ -130,10 +130,7 @@ mod tests {
             line_sizes: vec![size],
             lines: Vec::new(),
             bbox: Some((72.0, top, 400.0, top + size)),
-            table_grid: None,
-            table_type: None,
-            table_score: 0.0,
-            semantic_role: None,
+            ..Default::default()
         }
     }
 

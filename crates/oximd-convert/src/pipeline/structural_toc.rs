@@ -292,10 +292,7 @@ fn build_structured_toc_heading_block(index: usize, heading: &str) -> Structured
             math_tex: None,
         }],
         bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 
@@ -327,10 +324,7 @@ fn build_structured_toc_list_block(
             })
             .collect(),
         bbox: None,
-        table_grid: None,
-        table_type: None,
-        table_score: 0.0,
-        semantic_role: None,
+        ..Default::default()
     }
 }
 

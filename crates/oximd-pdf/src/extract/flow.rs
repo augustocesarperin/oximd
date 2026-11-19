@@ -58,7 +58,7 @@ pub(super) fn spans_to_blocks(
     }
     let mut blocks = builder.finish();
     for block in &mut blocks[flow_blocks..] {
-        block.semantic_role = Some("furniture".to_string());
+        block.leave_out(oximd_core::LeftOutReason::Margin);
     }
     blocks
 }

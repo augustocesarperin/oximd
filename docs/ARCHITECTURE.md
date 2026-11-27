@@ -55,12 +55,16 @@ and gap, lines become blocks by leading and indentation. Ruled tables are read f
 rules, tagged PDFs lend their structure, and bookmarks become the outline.
 
 The service then reorders each page for reading and marks page furniture: running heads and
-footers that repeat at the same height, and page numbers that follow the pages. A series of
-titles numbered one after another is not furniture. A line alone in the top or bottom margin is
-taken for a running title or page number, unless it reads as a sentence, a caption or a heading.
-Short documents, where nothing repeats, also ask a small layout model built into the program
-(`pipeline/seen_edges.rs`) which text sits at the page edge. `--no-remove-headers-footers` keeps all
-of it.
+footers that repeat at the same height, and page numbers that follow the pages. A line that repeats
+is part of the text, and stays, when it has text above and below it, is set in bold right above the
+text it opens, or stands where the text of other pages does without heading page after page
+(`pipeline/page_furniture/page_text.rs`). A line with words that carries the number of its page is a
+title, and stays, where it is set large, where the page has its number elsewhere, or where other
+pages have no number at its height. A series of titles numbered one after another is not furniture
+either. A line alone in the top or bottom margin is taken for a running title or page number, unless
+it reads as a sentence, a caption or a heading. Short documents, where nothing repeats, also ask a
+small layout model built into the program (`pipeline/seen_edges.rs`) which text sits at the page
+edge. `--no-remove-headers-footers` keeps all of it.
 
 ## 2. Preparation (`prepare_document_records`)
 
@@ -75,8 +79,11 @@ In order:
    first role.
 6. Text repairs on the whole document: private-use glyphs, line-end hyphens (with the document's
    own vocabulary), identifiers split across lines, words whose letters are spaced apart.
-7. Diagram labels mistaken for tables are demoted, standalone page numbers are marked, and the
-   body text size of each page is estimated.
+7. Diagram labels mistaken for tables are demoted, and numbers alone at the top or the foot of a
+   page are marked as its number. Small numbers that stand apart from their line (exponents, note
+   marks, labels on an axis) are left out, and the audit lists them and counts them as lost text.
+   Any other number is text: only this stage, which knows where a line stands and how large it is
+   set, takes a number out. The body text size of each page is estimated.
 
 ## 3. Compilation (`compile_prepared_document_outputs`)
 

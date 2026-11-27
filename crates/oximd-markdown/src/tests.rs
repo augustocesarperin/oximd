@@ -13,7 +13,7 @@ fn a_literal_pipe_is_escaped_only_when_writing_the_table() {
 #[test]
 fn prose_retains_numbers_and_horizontal_rules() {
     use super::text_repair::normalize_simple_rendered_line_text as normalize;
-    for value in ["2024", "150", "-----"] {
+    for value in ["2024", "150", "-5", "Page 12", "-----"] {
         assert_eq!(normalize(value, BlockKind::Paragraph), value);
     }
     assert_eq!(normalize("-", BlockKind::Paragraph), "");
@@ -1943,7 +1943,7 @@ fn render_structured_payload_skips_furniture_like_blocks() {
 }
 
 #[test]
-fn an_index_next_to_display_math_is_not_a_paragraph() {
+fn a_number_next_to_display_math_stays_beside_it() {
     let mut lines = [
         styled_line(&[("2", false)]),
         StructuredLineRecord {
@@ -1954,7 +1954,7 @@ fn an_index_next_to_display_math_is_not_a_paragraph() {
         },
     ];
     let rendered = render_structured_payload_markdown(BlockKind::Math, None, 0, &lines, None);
-    assert_eq!(rendered, ["$$x = y$$", ""]);
+    assert_eq!(rendered, ["2", "", "$$x = y$$", ""]);
     lines[0].spans.clear();
     let value =
         render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines[..1], None);
@@ -3054,6 +3054,17 @@ fn an_index_entry_that_starts_with_a_hash_does_not_close_the_index() {
     let finalized = finalize_markdown_output(&document, true, 40);
     assert!(!finalized.contains("```"), "{finalized}");
     assert!(finalized.contains("\\# operator, 14"), "{finalized}");
+}
+
+#[test]
+fn a_number_alone_on_a_line_stays_in_its_paragraph() {
+    for number in ["163", "-5", "on page", "page 12"] {
+        let lines = ["The library holds", number, "maps of the coast."].map(str::to_string);
+        assert_eq!(
+            normalize_rendered_lines_text(&lines, BlockKind::Paragraph),
+            format!("The library holds {number} maps of the coast.")
+        );
+    }
 }
 
 #[test]

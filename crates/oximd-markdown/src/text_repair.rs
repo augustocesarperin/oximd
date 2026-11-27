@@ -3,9 +3,9 @@ use std::borrow::Cow;
 
 use super::vocabulary::{JOINING_WORDS, hyphen_hangs_before};
 use super::{
-    ALPHA_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, MARKDOWN_LIST_RE, NUMBERED_PREFIX_RE,
-    SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE,
-    is_footer_noise, line_has_hard_code_signal_for_reflow,
+    ALPHA_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, LONE_DASH_RE, MARKDOWN_LIST_RE,
+    NUMBERED_PREFIX_RE, SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE,
+    STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::{
     StructuredLineRecord, is_list_marker_glyph, needs_space_between, starts_with_list_marker,
@@ -441,12 +441,7 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
             lines.push(String::new());
             continue;
         }
-        let awaits_pages = lines
-            .iter()
-            .rev()
-            .find(|kept| !kept.is_empty())
-            .is_some_and(|kept| kept.ends_with(','));
-        if is_footer_noise(line) && !(awaits_pages && is_page_reference_list(line.trim())) {
+        if LONE_DASH_RE.is_match(line.trim()) {
             continue;
         }
         if kind == BlockKind::List {
@@ -802,8 +797,7 @@ pub(crate) fn is_plain_line_record(line: &StructuredLineRecord) -> bool {
 pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -> String {
     let trimmed = text.trim();
     let stray_quote = STRAY_QUOTE_RE.is_match(trimmed) && !trimmed.starts_with("```");
-    let footer = is_footer_noise(trimmed) && !trimmed.bytes().all(|ch| ch.is_ascii_digit());
-    if trimmed.is_empty() || footer || stray_quote {
+    if trimmed.is_empty() || LONE_DASH_RE.is_match(trimmed) || stray_quote {
         return String::new();
     }
     let para = if kind == BlockKind::List {

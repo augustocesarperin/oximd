@@ -1275,6 +1275,86 @@ fn the_audit_lists_every_line_left_out_and_does_not_count_it_as_lost() {
 }
 
 #[test]
+fn a_page_number_right_under_the_last_line_of_the_text_is_listed() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let rooms = ["library", "kitchen", "cellar", "attic", "stable", "garden"];
+    let pages: Vec<_> = (0..6)
+        .map(|page| {
+            let sentence =
+                |baseline: f64, words: String| text(Font::Helvetica, 11.0, 72.0, baseline, words);
+            let room = rooms[page];
+            vec![
+                sentence(90.0, format!("Nobody had asked about the {room} before.")),
+                sentence(690.0, format!("The {room} was counted twice, first by day")),
+                sentence(703.0, "and then by night, by two people who did".into()),
+                sentence(716.0, "not know of each other.".into()),
+                sentence(729.0, (page + 41).to_string()),
+            ]
+        })
+        .collect();
+
+    let audit = audit_of_pdf(&pdf_of_pages(&pages), &Options::default());
+
+    let listed: Vec<_> = audit
+        .text_coverage
+        .unwrap()
+        .left_out
+        .into_iter()
+        .map(|line| (line.page, line.text, line.reason))
+        .collect();
+    let numbers = (0..6).map(|page| {
+        let number = (page + 41).to_string();
+        (page + 1, number, LeftOutReason::PageNumber)
+    });
+    assert_eq!(listed, Vec::from_iter(numbers));
+}
+
+#[test]
+fn a_small_number_apart_from_its_line_is_listed_and_counts_as_lost() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let pdf = pdf_of_pages(&[vec![
+        text(
+            Font::Helvetica,
+            12.0,
+            65.0,
+            130.0,
+            "The area grows as the side does.",
+        ),
+        text(Font::Helvetica, 6.0, 300.0, 300.0, "23"),
+        text(
+            Font::Helvetica,
+            12.0,
+            65.0,
+            480.0,
+            "Nothing else grows with it.",
+        ),
+        text(
+            Font::Helvetica,
+            12.0,
+            65.0,
+            620.0,
+            "The next page has the proof.",
+        ),
+    ]]);
+    for remove_headers_footers in [true, false] {
+        let options = Options {
+            remove_headers_footers,
+            ..Options::default()
+        };
+
+        let coverage = audit_of_pdf(&pdf, &options).text_coverage.unwrap();
+
+        let listed: Vec<(&str, LeftOutReason)> = coverage
+            .left_out
+            .iter()
+            .map(|line| (line.text.as_str(), line.reason))
+            .collect();
+        assert_eq!(listed, [("23", LeftOutReason::DetachedScript)]);
+        assert!(coverage.recall < 1.0, "{coverage:?}");
+    }
+}
+
+#[test]
 fn a_title_drawn_in_two_blocks_is_not_listed_as_left_out() {
     let page = vec![
         set_lines(0, &["Slow Rivers and"], 20.0, true, (60.0, 60.0, 380.0)),

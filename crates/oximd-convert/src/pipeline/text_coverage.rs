@@ -7,7 +7,6 @@ use oximd_core::{
 };
 use regex::Regex;
 
-use super::page_furniture::looks_page_edge_marker_block;
 use super::structured_output::{DocumentPlan, PlannedBlock};
 use super::text_normalization::squeeze_spaces;
 
@@ -67,9 +66,9 @@ fn markdown_words(markdown: &str) -> HashMap<String, usize> {
 pub(super) fn lines_left_out(
     pages: &[StructuredPageRecord],
     plan: &DocumentPlan,
-    taken_from_edges: Vec<LeftOutLine>,
+    taken_from_blocks: Vec<LeftOutLine>,
 ) -> Vec<LeftOutLine> {
-    let mut lines = taken_from_edges;
+    let mut lines = taken_from_blocks;
     for (index, (page, planned)) in pages.iter().zip(plan).enumerate() {
         let furniture = page
             .iter()
@@ -80,7 +79,6 @@ pub(super) fn lines_left_out(
             let reason = match block.left_out {
                 Some(reason) => reason,
                 None if is_part_of_a_title(&text, planned) => return None,
-                None if looks_page_edge_marker_block(&text) => LeftOutReason::PageNumber,
                 None => LeftOutReason::RepeatedLine,
             };
             Some(LeftOutLine {
@@ -118,7 +116,7 @@ pub(super) fn measure_text_coverage(
     markdown: &str,
 ) -> Option<TextCoverageAudit> {
     let mut left_out_words: HashMap<usize, HashMap<String, usize>> = HashMap::new();
-    for line in &left_out {
+    for line in left_out.iter().filter(|line| !line.reason.is_lost_text()) {
         let on_page = left_out_words.entry(line.page).or_default();
         for word in words(&line.text) {
             *on_page.entry(word).or_insert(0) += 1;

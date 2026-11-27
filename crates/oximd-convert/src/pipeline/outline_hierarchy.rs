@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use oximd_core::{
     BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
@@ -465,47 +465,6 @@ pub(super) fn late_demote_numbering_covered_by_bookmarks(
             if item.kind == BlockKind::Heading
                 && item.heading_source == Some("numbering")
                 && anchored.contains(&heading_key(&block.text))
-            {
-                demote(item);
-                demoted += 1;
-            }
-        }
-    }
-    demoted
-}
-
-pub(super) fn late_demote_furniture_style_headings(
-    pages: &[Vec<StructuredBlockRecord>],
-    all_page_semantics: &mut [Vec<BlockSemantics>],
-) -> usize {
-    let mut occurrences: HashMap<String, HashSet<usize>> = HashMap::new();
-    for (page_index, (blocks, semantics)) in pages.iter().zip(all_page_semantics.iter()).enumerate()
-    {
-        for (block, item) in blocks.iter().zip(semantics.iter()) {
-            if item.kind == BlockKind::Heading
-                && item.heading_source == Some("style")
-                && block
-                    .bbox
-                    .is_some_and(|(_, y0, _, _)| (0.0..=72.0).contains(&y0))
-            {
-                occurrences
-                    .entry(heading_key(&block.text))
-                    .or_default()
-                    .insert(page_index);
-            }
-        }
-    }
-    let mut demoted = 0;
-    for (blocks, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
-        for (block, item) in blocks.iter().zip(semantics.iter_mut()) {
-            if item.kind == BlockKind::Heading
-                && item.heading_source == Some("style")
-                && block
-                    .bbox
-                    .is_some_and(|(_, y0, _, _)| (0.0..=72.0).contains(&y0))
-                && occurrences
-                    .get(&heading_key(&block.text))
-                    .is_some_and(|pages| pages.len() >= 3)
             {
                 demote(item);
                 demoted += 1;

@@ -589,6 +589,31 @@ fn structured_plan_promotes_repeated_heading_style_across_pages() {
 }
 
 #[test]
+fn a_title_that_opens_several_pages_is_a_heading_on_each() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+
+    let pages: Vec<_> = (1..=12)
+        .map(|page| {
+            let opens_with_a_title = matches!(page, 3 | 6 | 10);
+            (0..30)
+                .map(|line| {
+                    let baseline = 66.0 + 14.0 * f64::from(line);
+                    if line == 0 && opens_with_a_title {
+                        return text(Font::HelveticaBold, 13.0, 72.0, baseline, "Summary");
+                    }
+                    let words = format!("Line {line} of page {page} carries ordinary prose.");
+                    text(Font::Helvetica, 11.0, 72.0, baseline, words)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    let markdown = markdown_of_pdf(&pdf_of_pages(&pages), Options::default());
+
+    assert_eq!(markdown.matches("# Summary\n").count(), 3, "{markdown}");
+}
+
+#[test]
 fn adjacent_fragment_assembly_merges_heading_fragments_before_classification() {
     let mut left = record_block(
         0,

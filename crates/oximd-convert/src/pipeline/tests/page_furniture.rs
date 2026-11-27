@@ -261,6 +261,104 @@ fn numeric_values_in_the_body_survive_but_the_page_number_does_not() {
 }
 
 #[test]
+fn numbers_alone_on_their_lines_inside_the_text_are_not_page_numbers() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let sentence = |baseline: f64, words: &str| text(Font::Helvetica, 12.0, 65.0, baseline, words);
+    let pdf = pdf_of_pages(&[vec![
+        sentence(130.0, "The program prints two seeds and ends."),
+        text(Font::Courier, 9.6, 65.0, 200.0, "5577006791947779410"),
+        text(Font::Courier, 9.6, 65.0, 212.0, "8674665223082153551"),
+        sentence(270.0, "The chart gives the end of every process."),
+        text(Font::Helvetica, 10.0, 65.0, 310.0, "0 24 27 30"),
+        sentence(370.0, "The scores of the two runs follow."),
+        sentence(410.0, "69 86 86"),
+        sentence(424.0, "66 84 84"),
+        sentence(620.0, "Both runs ended without an error."),
+        text(Font::Helvetica, 9.0, 300.0, 752.0, "37"),
+    ]]);
+
+    let md = markdown_of_pdf(&pdf, Options::default());
+
+    for value in [
+        "5577006791947779410",
+        "8674665223082153551",
+        "0 24 27 30",
+        "69 86 86",
+        "66 84 84",
+    ] {
+        assert!(md.contains(value), "{value} is missing from {md}");
+    }
+    assert!(!md.contains("37"), "{md}");
+}
+
+#[test]
+fn a_small_number_between_the_lines_of_a_paragraph_is_taken_out_of_it() {
+    use super::super::page_furniture::leave_out_detached_scripts;
+    let set = |index: usize, top: f64, lines: Vec<(&str, f64, bool)>| {
+        let bottom = top + 12.0 * lines.len() as f64;
+        multiline_block(index, lines, Some((72.0, top, 400.0, bottom)))
+    };
+    let text = |line| (line, 10.0, false);
+    let mut pages = vec![vec![
+        set(0, 100.0, RUNNING_TEXT.map(text).to_vec()),
+        set(
+            1,
+            220.0,
+            vec![
+                text("The square of the side n"),
+                ("2", 6.0, false),
+                text("grows faster than the side."),
+            ],
+        ),
+        set(
+            2,
+            300.0,
+            vec![
+                ("A note is set small, and", 7.0, false),
+                ("1994", 7.0, false),
+                ("is as large as its words.", 7.0, false),
+            ],
+        ),
+        set(
+            3,
+            380.0,
+            vec![("1", 12.0, true), ("The Way Home", 24.0, true)],
+        ),
+        set(4, 460.0, vec![("30", 5.0, false), ("20", 5.0, false)]),
+        set(5, 560.0, RUNNING_TEXT.map(text).to_vec()),
+    ]];
+
+    let taken = leave_out_detached_scripts(&mut pages);
+
+    let script = LeftOutReason::DetachedScript;
+    let lines: Vec<_> = taken
+        .iter()
+        .map(|line| (line.page, line.text.as_str(), line.reason))
+        .collect();
+    assert_eq!(lines, [(1, "2", script)]);
+    let texts: Vec<_> = pages[0][1..5]
+        .iter()
+        .map(|block| (block.text.as_str(), block.left_out))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (
+                "The square of the side n\ngrows faster than the side.",
+                None
+            ),
+            (
+                "A note is set small, and\n1994\nis as large as its words.",
+                None
+            ),
+            ("1\nThe Way Home", None),
+            ("30\n20", Some(script)),
+        ]
+    );
+    assert!(pages[0].iter().all(StructuredBlockRecord::lines_in_step));
+}
+
+#[test]
 fn turning_off_header_and_footer_removal_keeps_the_running_head() {
     let pdf = pdf_with_a_running_head_and_page_numbers(6);
 

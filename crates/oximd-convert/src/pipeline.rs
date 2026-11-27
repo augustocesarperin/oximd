@@ -217,7 +217,7 @@ struct PreparedDocumentRecords {
     body_sizes: Vec<f64>,
     header: Option<String>,
     footer: Option<String>,
-    taken_from_edges: Vec<oximd_core::LeftOutLine>,
+    taken_from_blocks: Vec<oximd_core::LeftOutLine>,
     prose_column_demotions: usize,
     large_document_scale: bool,
     page_images: Vec<oximd_core::PageSignals>,
@@ -658,7 +658,7 @@ fn prepare_document_records(
         pages: mut transformed,
         header,
         footer,
-        left_out: taken_from_edges,
+        left_out: mut taken_from_blocks,
     } = transform_owned(
         extracted_records,
         &TransformOptions {
@@ -696,6 +696,9 @@ fn prepare_document_records(
     if options.remove_headers_footers {
         page_furniture::mark_standalone_page_number_blocks(transformed.as_mut_slice());
     }
+    taken_from_blocks.extend(page_furniture::leave_out_detached_scripts(
+        transformed.as_mut_slice(),
+    ));
     normalize_structural_table_metadata_in_place(transformed.as_mut_slice());
     check_lines_in_step(&transformed, "page numbers and table metadata");
     let body_sizes = estimate_body_sizes_from_structured_document_records(transformed.as_slice());
@@ -704,7 +707,7 @@ fn prepare_document_records(
         body_sizes,
         header,
         footer,
-        taken_from_edges,
+        taken_from_blocks,
         prose_column_demotions,
         large_document_scale: large_document && !is_fast_profile(options),
         page_images: Vec::new(),
@@ -835,7 +838,7 @@ fn compile_prepared_document_outputs(
         Some(markdown.as_str()),
     );
     audit.struct_tree_used = struct_tree_used;
-    let left_out = text_coverage::lines_left_out(&processed, &plan, prepared.taken_from_edges);
+    let left_out = text_coverage::lines_left_out(&processed, &plan, prepared.taken_from_blocks);
     if let Some(coverage) = text_coverage::measure_text_coverage(
         prepared.source_pages.as_slice(),
         &navigation,

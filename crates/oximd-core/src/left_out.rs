@@ -8,6 +8,13 @@ pub enum LeftOutReason {
     RepeatedLine,
     RunningTitle,
     Margin,
+    DetachedScript,
+}
+
+impl LeftOutReason {
+    pub fn is_lost_text(self) -> bool {
+        self == Self::DetachedScript
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

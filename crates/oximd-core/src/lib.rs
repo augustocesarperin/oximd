@@ -559,6 +559,14 @@ impl StructuredBlockRecord {
         tail
     }
 
+    pub fn take_line(&mut self, at: usize) -> String {
+        self.lines.remove(at);
+        self.line_sizes.remove(at);
+        let taken = self.raw_lines.remove(at);
+        self.text = self.raw_lines.join("\n");
+        taken
+    }
+
     pub fn lines_in_step(&self) -> bool {
         if self.table_grid.is_some() {
             return true;

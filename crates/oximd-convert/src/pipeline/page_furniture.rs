@@ -1,8 +1,12 @@
-use std::collections::HashSet;
+mod page_text;
 
-use oximd_core::LeftOutReason;
+use std::collections::{BTreeMap, HashSet};
 
+use oximd_core::{LeftOutLine, LeftOutReason};
+
+use super::broken_items::line_box;
 use super::*;
+use page_text::{PAGE_AFTER_PAGE, PageText};
 
 const MIN_PAGES_FOR_DETECTION: usize = 4;
 const BAND_FRACTION: f64 = 0.12;
@@ -10,8 +14,9 @@ const MAX_FURNITURE_CHARS: usize = 120;
 const MAX_FURNITURE_LINES: usize = 3;
 const MIN_FURNITURE_LETTERS: usize = 3;
 const RUNNING_HEAD_MIN_PAGES: usize = 3;
-const BODY_FURNITURE_MIN_PAGES: usize = 6;
-const BODY_FURNITURE_MIN_WORDS: usize = 5;
+const STAMP_MIN_PAGES: usize = 6;
+const LARGE_SIZE_RATIO: f64 = 1.35;
+const OTHER_PAGES_NUMBERED_LEVEL: usize = 2;
 const RUNNING_HEAD_HEIGHT_TOLERANCE_EM: f64 = 0.5;
 const RUNNING_HEAD_SIZE_TOLERANCE: f64 = 0.1;
 const RUNNING_HEAD_SLOT_PAGE_SHARE: usize = 4;
@@ -21,23 +26,35 @@ const NUMBERED_PAGES_MIN_SHARE: usize = 4;
 pub(super) const PAGES_PER_FRAME_EXCEPTION: usize = 10;
 const PAGE_NUMBER_STEPS: [u64; 2] = [1, 2];
 const CHAPTER_NUMBER_MIN_SIZE: f64 = 1.5;
+const LONE_SCRIPT_MAX_SIZE: f64 = 0.76;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PageBand {
     Top,
     Bottom,
-    Body,
-    BodyDisplay,
-    Mark,
+    Stamp,
 }
 
 type FurnitureKey = (PageBand, String);
 
-struct FurnitureCandidate {
-    key: FurnitureKey,
+struct Sighting {
+    page: usize,
+    block: usize,
+    left: f64,
     top: f64,
+    right: f64,
+    bottom: f64,
     size: f64,
+    is_set_as_title: bool,
     numbers: Vec<u64>,
+}
+
+struct RepeatedLine<'a> {
+    line: &'a Sighting,
+    reason: LeftOutReason,
+    is_stamp: bool,
+    pages_in_a_row: usize,
+    pages_word_for_word: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -61,10 +78,6 @@ impl RunningHeadSlot {
             && (top - self.top).abs() <= self.tolerance
             && (size - self.size).abs() <= self.size * RUNNING_HEAD_SIZE_TOLERANCE
     }
-
-    fn holds(&self, candidate: &FurnitureCandidate) -> bool {
-        self.fits(candidate.key.0, candidate.top, candidate.size)
-    }
 }
 
 fn occupied_slots(slots: &[RunningHeadSlot], min_pages: usize) -> Vec<RunningHeadSlot> {
@@ -83,130 +96,160 @@ fn occupied_slots(slots: &[RunningHeadSlot], min_pages: usize) -> Vec<RunningHea
 }
 
 impl FurnitureReach {
-    fn covers(self, candidate: &FurnitureCandidate) -> bool {
+    fn covers(self, sighting: &Sighting) -> bool {
         match self {
             Self::Everywhere => true,
-            Self::AtHeight { top, tolerance } => (candidate.top - top).abs() <= tolerance,
+            Self::AtHeight { top, tolerance } => (sighting.top - top).abs() <= tolerance,
         }
     }
 }
 
-pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) -> usize {
+pub(super) fn mark_repeated_page_furniture(pages: &mut [StructuredPageRecord]) {
     if pages.len() < MIN_PAGES_FOR_DETECTION {
-        return 0;
+        return;
     }
 
-    let geometries: Vec<Option<PageBandGeometry>> =
-        pages.iter().map(|page| page_band_geometry(page)).collect();
-    let numbered = mark_numbered_page_edges(pages, &geometries);
+    let geometries = page_band_geometries(pages);
+    let numbers = page_numbers(pages, &geometries);
+    set_page_numbers_apart(pages, &geometries, &numbers);
+    mark_numbered_page_edges(pages, &geometries, &numbers);
 
-    let index_pages: Vec<bool> = pages
-        .iter()
-        .map(|page| super::table_processing::is_index_page(page))
-        .collect();
-    let (sightings, mut numbers_seen) = furniture_sightings(pages, &geometries, &index_pages);
+    let lines = furniture_lines(pages, &geometries);
+    let candidates = repeated_lines(pages, &lines);
+    let text = PageText::without(&candidates, pages);
+    for repeated in candidates {
+        if repeated.is_stamp || !text.holds(&repeated) {
+            let line = repeated.line;
+            pages[line.page][line.block].leave_out(repeated.reason);
+        }
+    }
+}
 
+fn furniture_lines(
+    pages: &[StructuredPageRecord],
+    geometries: &[Option<PageBandGeometry>],
+) -> Vec<(FurnitureKey, Sighting)> {
+    let mut lines = Vec::new();
+    for (page, (blocks, geometry)) in pages.iter().zip(geometries).enumerate() {
+        let Some(geometry) = geometry else {
+            continue;
+        };
+        let is_index = super::table_processing::is_index_page(blocks);
+        for (block, record) in blocks.iter().enumerate() {
+            if super::image_ocr::is_figure_text(record)
+                || is_index && super::table_processing::closes_an_index_entry(record)
+            {
+                continue;
+            }
+            let (Some(key), Some((left, top, right, bottom))) =
+                (furniture_key(record, geometry), record.bbox)
+            else {
+                continue;
+            };
+            let size = largest_line_size(record);
+            let line = Sighting {
+                page,
+                block,
+                left,
+                top,
+                right,
+                bottom,
+                size,
+                is_set_as_title: geometry.is_as_large_as_text(size) && block_is_all_bold(record),
+                numbers: numbers_in(&record.text),
+            };
+            lines.push((key, line));
+        }
+    }
+    lines
+}
+
+fn repeated_lines<'a>(
+    pages: &[StructuredPageRecord],
+    lines: &'a [(FurnitureKey, Sighting)],
+) -> Vec<RepeatedLine<'a>> {
+    let sightings = sightings_of(lines);
     let rules = RepeatRules::for_pages(pages.len());
     let mut slots: Vec<RunningHeadSlot> = Vec::new();
-    let furniture: HashMap<FurnitureKey, FurnitureReach> = sightings
-        .into_iter()
-        .filter_map(|(key, seen)| {
-            let numbers = numbers_seen.remove(&key).unwrap_or_default();
-            if is_numbered_series(&seen, &numbers) {
-                return None;
-            }
-            rules
-                .reach(key.0, &seen, &mut slots)
-                .map(|reach| (key, reach))
-        })
+    let furniture: HashMap<&FurnitureKey, FurnitureReach> = sightings
+        .iter()
+        .filter(|(_, seen)| !is_numbered_series(seen))
+        .filter_map(|(key, seen)| Some((*key, rules.reach(key.0, seen, &mut slots)?)))
         .collect();
-    if furniture.is_empty() {
-        return numbered;
-    }
     let slots = occupied_slots(
         &slots,
         (pages.len() / RUNNING_HEAD_SLOT_PAGE_SHARE).max(RUNNING_HEAD_MIN_PAGES),
     );
-    numbered + mark_found_furniture(pages, &geometries, index_pages, &furniture, &slots)
+    lines
+        .iter()
+        .filter(|(_, line)| pages[line.page][line.block].left_out.is_none())
+        .filter_map(|(key, line)| {
+            let page = &pages[line.page];
+            let is_furniture = furniture.get(key).is_some_and(|reach| reach.covers(line));
+            let titles_the_page = reads_as_title(&page[line.block].text)
+                && slots
+                    .iter()
+                    .any(|slot| slot.fits(key.0, line.top, line.size))
+                && stands_apart_from_text_below(page, line.block, line.size);
+            let reason = match (is_furniture, titles_the_page) {
+                (true, _) => LeftOutReason::RepeatedLine,
+                (_, true) => LeftOutReason::RunningTitle,
+                _ => return None,
+            };
+            let seen = &sightings[key];
+            Some(RepeatedLine {
+                line,
+                reason,
+                is_stamp: key.0 == PageBand::Stamp,
+                pages_in_a_row: most_pages_in_a_row(seen),
+                pages_word_for_word: seen
+                    .iter()
+                    .filter(|other| other.numbers == line.numbers)
+                    .count(),
+            })
+        })
+        .collect()
 }
 
-type Sightings = HashMap<FurnitureKey, Vec<(usize, f64, f64)>>;
-type NumbersSeen = HashMap<FurnitureKey, Vec<Vec<u64>>>;
-
-fn furniture_sightings(
-    pages: &[StructuredPageRecord],
-    geometries: &[Option<PageBandGeometry>],
-    index_pages: &[bool],
-) -> (Sightings, NumbersSeen) {
-    let mut sightings: Sightings = HashMap::new();
-    let mut numbers_seen: NumbersSeen = HashMap::new();
-    for (page_index, (page, geometry)) in pages.iter().zip(geometries).enumerate() {
-        let Some(geometry) = geometry else {
-            continue;
-        };
-        for candidate in page
-            .iter()
-            .filter_map(|block| page_furniture_candidate(block, geometry, index_pages[page_index]))
-        {
-            let seen = sightings.entry(candidate.key.clone()).or_default();
-            if seen.last().map(|sighting| sighting.0) != Some(page_index) {
-                seen.push((page_index, candidate.top, candidate.size));
-                numbers_seen
-                    .entry(candidate.key)
-                    .or_default()
-                    .push(candidate.numbers);
-            }
+fn sightings_of(lines: &[(FurnitureKey, Sighting)]) -> HashMap<&FurnitureKey, Vec<&Sighting>> {
+    let mut sightings: HashMap<&FurnitureKey, Vec<&Sighting>> = HashMap::new();
+    for (key, line) in lines {
+        let seen = sightings.entry(key).or_default();
+        if seen.last().is_none_or(|last| last.page != line.page) {
+            seen.push(line);
         }
     }
-    (sightings, numbers_seen)
+    sightings
 }
 
-fn page_furniture_candidate(
-    block: &StructuredBlockRecord,
-    geometry: &PageBandGeometry,
-    index_page: bool,
-) -> Option<FurnitureCandidate> {
-    if super::image_ocr::is_figure_text(block)
-        || index_page && super::table_processing::closes_an_index_entry(block)
-    {
-        return None;
-    }
-    furniture_candidate(block, geometry)
+fn most_pages_in_a_row(seen: &[&Sighting]) -> usize {
+    seen.chunk_by(|line, next| next.page - line.page <= 2)
+        .map(<[_]>::len)
+        .max()
+        .unwrap_or(0)
 }
 
 struct RepeatRules {
-    pages: usize,
     everywhere: usize,
-    body_repeats: usize,
+    stamps: usize,
 }
 
 impl RepeatRules {
     fn for_pages(pages: usize) -> Self {
         RepeatRules {
-            pages,
             everywhere: (pages / 8).max(RUNNING_HEAD_MIN_PAGES),
-            body_repeats: (pages / 20).max(BODY_FURNITURE_MIN_PAGES),
+            stamps: (pages / 2).max(STAMP_MIN_PAGES),
         }
     }
 
     fn reach(
         &self,
         band: PageBand,
-        seen: &[(usize, f64, f64)],
+        seen: &[&Sighting],
         slots: &mut Vec<RunningHeadSlot>,
     ) -> Option<FurnitureReach> {
-        match band {
-            PageBand::Body => {
-                return steady_height(seen, self.body_repeats);
-            }
-            PageBand::Mark => {
-                return steady_height(seen, (self.pages / 2).max(BODY_FURNITURE_MIN_PAGES));
-            }
-            PageBand::BodyDisplay => {
-                let reach = steady_height(seen, RUNNING_HEAD_MIN_PAGES)?;
-                return (seen.len() >= BODY_FURNITURE_MIN_PAGES).then_some(reach);
-            }
-            PageBand::Top | PageBand::Bottom => {}
+        if band == PageBand::Stamp {
+            return steady_height(seen, self.stamps);
         }
         let steady = steady_height(seen, RUNNING_HEAD_MIN_PAGES.max(seen.len().div_ceil(2)));
         if let Some(FurnitureReach::AtHeight { top, tolerance }) = steady {
@@ -214,7 +257,7 @@ impl RepeatRules {
                 band,
                 top,
                 tolerance,
-                size: seen.iter().map(|sighting| sighting.2).fold(0.0, f64::max),
+                size: largest_size_seen(seen),
                 pages: seen.len(),
             });
         }
@@ -225,99 +268,162 @@ impl RepeatRules {
     }
 }
 
-fn mark_found_furniture(
+struct NumberedLine {
+    page: usize,
+    block: usize,
+    top: f64,
+    size: f64,
+    is_large: bool,
+    has_words: bool,
+    is_number_alone: bool,
+}
+
+impl NumberedLine {
+    fn is_level_with(&self, other: &Self) -> bool {
+        let size = self.size.max(other.size).max(1.0);
+        (self.top - other.top).abs() <= size * RUNNING_HEAD_HEIGHT_TOLERANCE_EM
+    }
+
+    fn numbers_its_page(&self, on_its_page: &[Self], lines: &[Self]) -> bool {
+        if self.is_number_alone || !self.has_words {
+            return true;
+        }
+        let numbered_elsewhere = on_its_page
+            .iter()
+            .any(|other| other.is_number_alone && !self.is_level_with(other));
+        let level = lines
+            .iter()
+            .filter(|other| other.page != self.page && self.is_level_with(other))
+            .take(OTHER_PAGES_NUMBERED_LEVEL)
+            .count();
+        !self.is_large && !numbered_elsewhere && level == OTHER_PAGES_NUMBERED_LEVEL
+    }
+}
+
+fn set_page_numbers_apart(
     pages: &mut [StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-    index_pages: Vec<bool>,
-    furniture: &HashMap<FurnitureKey, FurnitureReach>,
-    slots: &[RunningHeadSlot],
-) -> usize {
-    let mut marked = 0;
-    for ((page, geometry), index) in pages.iter_mut().zip(geometries).zip(index_pages) {
-        let Some(geometry) = geometry else {
+    numbers: &[Option<i64>],
+) {
+    for ((blocks, geometry), number) in pages.iter_mut().zip(geometries).zip(numbers) {
+        let (Some(geometry), Some(number)) = (geometry, number) else {
             continue;
         };
-        let reasons: Vec<Option<LeftOutReason>> = page
-            .iter()
-            .enumerate()
-            .map(|(at, block)| {
-                if block.left_out.is_some() {
-                    return None;
-                }
-                let candidate = page_furniture_candidate(block, geometry, index)?;
-                let repeated = furniture
-                    .get(&candidate.key)
-                    .is_some_and(|reach| reach.covers(&candidate));
-                if repeated {
-                    return Some(LeftOutReason::RepeatedLine);
-                }
-                let titles_the_page = reads_as_title(&block.text)
-                    && slots.iter().any(|slot| slot.holds(&candidate))
-                    && stands_apart_from_text_below(page, at, candidate.size);
-                titles_the_page.then_some(LeftOutReason::RunningTitle)
-            })
-            .collect();
-        for (block, reason) in page.iter_mut().zip(reasons) {
-            if let Some(reason) = reason {
-                block.leave_out(reason);
-                marked += 1;
-            }
+        let closes_with_it =
+            |block: &StructuredBlockRecord| closing_number(block, geometry) == Some(*number);
+        if let Some(at) = blocks.iter().position(closes_with_it) {
+            let text = &mut blocks[at];
+            let mut number = text.split_off_lines(text.lines.len() - 1);
+            text.semantic_role = number.semantic_role.take();
+            blocks.insert(at + 1, number);
         }
     }
-    marked
 }
 
 fn mark_numbered_page_edges(
     pages: &mut [StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-) -> usize {
-    let Some(offset) = page_number_offset(pages, geometries) else {
-        return 0;
-    };
-    let mut marked = 0;
-    for (page_index, (page, geometry)) in pages.iter_mut().zip(geometries).enumerate() {
-        let Some(geometry) = geometry else {
-            continue;
-        };
-        let number = page_index as i64 + offset;
-        for block in page.iter_mut() {
-            if edge_page_numbers(block, geometry).contains(&number) {
-                block.leave_out(if looks_standalone_page_number_block(block) {
+    numbers: &[Option<i64>],
+) {
+    let lines = numbered_lines(pages, geometries, numbers);
+    for on_its_page in lines.chunk_by(|line, next| line.page == next.page) {
+        for line in on_its_page {
+            if line.numbers_its_page(on_its_page, &lines) {
+                pages[line.page][line.block].leave_out(if line.is_number_alone {
                     LeftOutReason::PageNumber
                 } else {
                     LeftOutReason::NumberedEdge
                 });
-                marked += 1;
             }
         }
     }
-    marked
 }
 
-fn page_number_offset(
+fn numbered_lines(
     pages: &[StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-) -> Option<i64> {
-    let mut votes: HashMap<i64, usize> = HashMap::new();
+    numbers: &[Option<i64>],
+) -> Vec<NumberedLine> {
+    let mut lines = Vec::new();
+    for (page, ((blocks, geometry), number)) in
+        pages.iter().zip(geometries).zip(numbers).enumerate()
+    {
+        let (Some(geometry), Some(number)) = (geometry, number) else {
+            continue;
+        };
+        for (block, record) in blocks.iter().enumerate() {
+            let Some((_, top, _, _)) = record.bbox else {
+                continue;
+            };
+            if edge_page_numbers(record, geometry).contains(number) {
+                let size = largest_line_size(record);
+                lines.push(NumberedLine {
+                    page,
+                    block,
+                    top,
+                    size,
+                    is_large: geometry.is_large(size),
+                    has_words: has_words(&record.text),
+                    is_number_alone: looks_standalone_page_number_block(record),
+                });
+            }
+        }
+    }
+    lines
+}
+
+fn page_numbers(
+    pages: &[StructuredPageRecord],
+    geometries: &[Option<PageBandGeometry>],
+) -> Vec<Option<i64>> {
+    let seen = offsets_seen(pages, geometries);
+    let needed = (pages.len() / NUMBERED_PAGES_MIN_SHARE).max(MIN_PAGES_FOR_DETECTION);
+    let throughout = seen
+        .iter()
+        .filter(|(_, on)| on.len() >= needed)
+        .max_by_key(|(offset, on)| (on.len(), -offset.abs()))
+        .map(|(offset, _)| *offset);
+    let mut stretches: Vec<(i64, &[usize])> = seen
+        .iter()
+        .flat_map(|(offset, on)| {
+            on.chunk_by(|page, next| next - page <= 2)
+                .map(move |stretch| (*offset, stretch))
+        })
+        .filter(|(_, stretch)| stretch.len() >= PAGE_AFTER_PAGE)
+        .collect();
+    stretches.sort_by_key(|(offset, stretch)| (stretch.len(), -offset.abs()));
+    let mut offsets = vec![throughout; pages.len()];
+    for (offset, stretch) in stretches {
+        offsets[stretch[0]..=stretch[stretch.len() - 1]].fill(Some(offset));
+    }
+    (0..)
+        .zip(offsets)
+        .map(|(page, offset): (i64, _)| offset.map(|offset| page + offset))
+        .collect()
+}
+
+fn offsets_seen(
+    pages: &[StructuredPageRecord],
+    geometries: &[Option<PageBandGeometry>],
+) -> BTreeMap<i64, Vec<usize>> {
+    let mut seen: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (page_index, (page, geometry)) in pages.iter().zip(geometries).enumerate() {
         let Some(geometry) = geometry else {
             continue;
         };
         let offsets: HashSet<i64> = page
             .iter()
-            .flat_map(|block| edge_page_numbers(block, geometry))
+            .flat_map(|block| {
+                let numbers = edge_page_numbers(block, geometry).into_iter();
+                numbers.chain(closing_number(block, geometry))
+            })
             .map(|number| number - page_index as i64)
             .collect();
         for offset in offsets {
-            *votes.entry(offset).or_default() += 1;
+            seen.entry(offset).or_default().push(page_index);
         }
     }
-    let needed = (pages.len() / NUMBERED_PAGES_MIN_SHARE).max(MIN_PAGES_FOR_DETECTION);
-    votes
-        .into_iter()
-        .filter(|&(_, count)| count >= needed)
-        .max_by_key(|&(offset, count)| (count, -offset.abs()))
-        .map(|(offset, _)| offset)
+    seen
 }
 
 fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry) -> Vec<i64> {
@@ -340,11 +446,24 @@ fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry)
     [words.first(), words.last()]
         .into_iter()
         .flatten()
-        .filter(|word| {
-            word.len() <= PAGE_NUMBER_MAX_DIGITS && word.bytes().all(|b| b.is_ascii_digit())
-        })
-        .filter_map(|word| word.parse().ok())
+        .filter_map(|word| page_number(word))
         .collect()
+}
+
+fn closing_number(block: &StructuredBlockRecord, geometry: &PageBandGeometry) -> Option<i64> {
+    let is_text = block.table_grid.is_none() && block.lines.len() == block.raw_lines.len();
+    let line = block
+        .lines
+        .last()
+        .filter(|_| is_text && block.lines.len() > 1)?;
+    let (_, top, _, _) = line_box(line)?;
+    page_number(line.text.trim()).filter(|_| top >= geometry.bottom_limit)
+}
+
+fn page_number(word: &str) -> Option<i64> {
+    let is_number =
+        word.len() <= PAGE_NUMBER_MAX_DIGITS && word.bytes().all(|b| b.is_ascii_digit());
+    is_number.then_some(word)?.parse().ok()
 }
 
 fn reads_as_title(text: &str) -> bool {
@@ -361,15 +480,18 @@ fn stands_apart_from_text_below(page: &[StructuredBlockRecord], at: usize, size:
         .all(|(_, other_top, _, _)| other_top - bottom >= size * RUNNING_HEAD_GAP_EM)
 }
 
-fn steady_height(seen: &[(usize, f64, f64)], min_pages: usize) -> Option<FurnitureReach> {
+fn largest_size_seen(seen: &[&Sighting]) -> f64 {
+    seen.iter().map(|line| line.size).fold(0.0, f64::max)
+}
+
+fn steady_height(seen: &[&Sighting], min_pages: usize) -> Option<FurnitureReach> {
     if seen.len() < min_pages {
         return None;
     }
-    let mut tops: Vec<f64> = seen.iter().map(|sighting| sighting.1).collect();
+    let mut tops: Vec<f64> = seen.iter().map(|line| line.top).collect();
     tops.sort_by(f64::total_cmp);
     let top = tops[tops.len() / 2];
-    let size = seen.iter().map(|sighting| sighting.2).fold(0.0, f64::max);
-    let tolerance = size.max(1.0) * RUNNING_HEAD_HEIGHT_TOLERANCE_EM;
+    let tolerance = largest_size_seen(seen).max(1.0) * RUNNING_HEAD_HEIGHT_TOLERANCE_EM;
     let steady = tops
         .iter()
         .filter(|candidate| (**candidate - top).abs() <= tolerance)
@@ -416,49 +538,102 @@ pub(super) fn remove_repeated_page_furniture(
     pages
 }
 
-pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageRecord]) -> usize {
-    let mut marked = 0usize;
+pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageRecord]) {
     for page in pages.iter_mut() {
         let Some(geometry) = page_band_geometry(page) else {
             continue;
         };
         for at in 0..page.len() {
             let block = &page[at];
-            if block.semantic_role.as_deref() == Some("furniture")
-                || super::image_ocr::is_figure_text(block)
-                || block.table_grid.is_some()
-                || !looks_standalone_page_number_block(block)
-                || is_part_of_an_index_entry(page, at)
+            if is_text_of_its_page(block)
+                && looks_standalone_page_number_block(block)
+                && geometry.is_at_an_edge(block)
+                && geometry.size_of(block) < CHAPTER_NUMBER_MIN_SIZE
+                && !is_part_of_an_index_entry(page, at)
+            {
+                page[at].leave_out(LeftOutReason::PageNumber);
+            }
+        }
+    }
+}
+
+pub(super) fn leave_out_detached_scripts(pages: &mut [StructuredPageRecord]) -> Vec<LeftOutLine> {
+    let geometries = page_band_geometries(pages);
+    let mut taken = Vec::new();
+    for (index, (page, geometry)) in pages.iter_mut().zip(geometries).enumerate() {
+        let Some(geometry) = geometry else {
+            continue;
+        };
+        for at in 0..page.len() {
+            if !is_text_of_its_page(&page[at]) || page[at].semantic_role.as_deref() == Some("code")
             {
                 continue;
             }
-            let Some((x0, y0, x1, y1)) = block.bbox else {
-                continue;
-            };
-            let in_band = y1 <= geometry.top_limit || y0 >= geometry.bottom_limit;
-            let size = average_positive_line_size(&block.line_sizes, geometry.median_size);
-            if size >= geometry.median_size * CHAPTER_NUMBER_MIN_SIZE {
+            if is_a_detached_script(page, at, &geometry) {
+                page[at].leave_out(LeftOutReason::DetachedScript);
                 continue;
             }
-            if !in_band {
-                let text = block.text.trim();
-                if block.raw_lines.len() > 1 || !text.contains(|ch: char| ch.is_ascii_digit()) {
-                    continue;
-                }
-                let body_value = size >= geometry.median_size * oximd_core::SCRIPT_MAX_SIZE_RATIO
-                    && text.bytes().all(|ch| ch.is_ascii_digit());
-                if body_value && !inside_another_block(page, at, (x0 + x1) / 2.0, (y0 + y1) / 2.0) {
-                    continue;
-                }
+            for line in script_lines(&page[at], geometry.text_size)
+                .into_iter()
+                .rev()
+            {
+                taken.push(LeftOutLine {
+                    page: index + 1,
+                    text: page[at].take_line(line),
+                    reason: LeftOutReason::DetachedScript,
+                });
             }
-            page[at].leave_out(LeftOutReason::PageNumber);
-            marked += 1;
         }
     }
-    marked
+    taken
 }
 
-fn inside_another_block(page: &[StructuredBlockRecord], at: usize, x: f64, y: f64) -> bool {
+fn is_a_detached_script(
+    page: &[StructuredBlockRecord],
+    at: usize,
+    geometry: &PageBandGeometry,
+) -> bool {
+    let size = geometry.size_of(&page[at]);
+    looks_page_edge_marker_block(&page[at].text)
+        && !geometry.is_at_an_edge(&page[at])
+        && (size <= LONE_SCRIPT_MAX_SIZE
+            || size < oximd_core::SCRIPT_MAX_SIZE_RATIO && inside_another_block(page, at))
+}
+
+fn script_lines(block: &StructuredBlockRecord, text_size: f64) -> Vec<usize> {
+    let count = block.lines.len();
+    if block.raw_lines.len() != count || block.line_sizes.len() != count {
+        return Vec::new();
+    }
+    let is_number = |at: usize| looks_page_edge_marker_block(&block.raw_lines[at]);
+    let words_beside = |at: usize| {
+        (0..at)
+            .rev()
+            .chain(at + 1..count)
+            .find(|&other| !is_number(other))
+    };
+    let is_small = |at: usize, words: f64| block.line_sizes[at] <= words * LONE_SCRIPT_MAX_SIZE;
+    (0..count)
+        .filter(|&at| {
+            is_number(at)
+                && is_small(at, text_size)
+                && words_beside(at).is_some_and(|words| is_small(at, block.line_sizes[words]))
+                && !oximd_markdown::set_in_code_font(&block.lines[at..=at])
+        })
+        .collect()
+}
+
+fn is_text_of_its_page(block: &StructuredBlockRecord) -> bool {
+    block.semantic_role.as_deref() != Some("furniture")
+        && !super::image_ocr::is_figure_text(block)
+        && block.table_grid.is_none()
+}
+
+fn inside_another_block(page: &[StructuredBlockRecord], at: usize) -> bool {
+    let Some((left, top, right, bottom)) = page[at].bbox else {
+        return false;
+    };
+    let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
     page.iter().enumerate().any(|(other, block)| {
         other != at
             && block
@@ -467,10 +642,7 @@ fn inside_another_block(page: &[StructuredBlockRecord], at: usize, x: f64, y: f6
     })
 }
 
-pub(in crate::pipeline) fn is_part_of_an_index_entry(
-    page: &[StructuredBlockRecord],
-    at: usize,
-) -> bool {
+fn is_part_of_an_index_entry(page: &[StructuredBlockRecord], at: usize) -> bool {
     let text = page[at].text.trim();
     let mut letters = text.chars();
     if let (Some(letter), None) = (letters.next(), letters.next()) {
@@ -526,7 +698,38 @@ fn looks_standalone_page_number_block(block: &StructuredBlockRecord) -> bool {
 struct PageBandGeometry {
     top_limit: f64,
     bottom_limit: f64,
-    median_size: f64,
+    text_size: f64,
+}
+
+impl PageBandGeometry {
+    fn is_at_an_edge(&self, block: &StructuredBlockRecord) -> bool {
+        block
+            .bbox
+            .is_some_and(|(_, top, _, bottom)| bottom <= self.top_limit || top >= self.bottom_limit)
+    }
+
+    fn size_of(&self, block: &StructuredBlockRecord) -> f64 {
+        average_positive_line_size(&block.line_sizes, self.text_size) / self.text_size
+    }
+
+    fn is_large(&self, size: f64) -> bool {
+        size > self.text_size * LARGE_SIZE_RATIO
+    }
+
+    fn is_as_large_as_text(&self, size: f64) -> bool {
+        size >= self.text_size * (1.0 - RUNNING_HEAD_SIZE_TOLERANCE)
+    }
+}
+
+fn page_band_geometries(pages: &[StructuredPageRecord]) -> Vec<Option<PageBandGeometry>> {
+    pages
+        .iter()
+        .zip(estimate_body_sizes_from_structured_document_records(pages))
+        .map(|(page, text_size)| {
+            let bands = page_band_geometry(page)?;
+            Some(PageBandGeometry { text_size, ..bands })
+        })
+        .collect()
 }
 
 fn page_band_geometry(page: &[StructuredBlockRecord]) -> Option<PageBandGeometry> {
@@ -553,7 +756,7 @@ fn page_band_geometry(page: &[StructuredBlockRecord]) -> Option<PageBandGeometry
     }
     let band = (span * BAND_FRACTION).clamp(18.0, 110.0);
     sizes.sort_by(|a, b| a.total_cmp(b));
-    let median_size = if sizes.is_empty() {
+    let text_size = if sizes.is_empty() {
         10.0
     } else {
         sizes[sizes.len() / 2]
@@ -561,63 +764,44 @@ fn page_band_geometry(page: &[StructuredBlockRecord]) -> Option<PageBandGeometry
     Some(PageBandGeometry {
         top_limit: min_y + band,
         bottom_limit: max_y - band,
-        median_size,
+        text_size,
     })
 }
 
-fn furniture_candidate(
+fn largest_line_size(block: &StructuredBlockRecord) -> f64 {
+    let finite = block.line_sizes.iter().filter(|size| size.is_finite());
+    finite.copied().fold(0.0, f64::max)
+}
+
+fn furniture_key(
     block: &StructuredBlockRecord,
     geometry: &PageBandGeometry,
-) -> Option<FurnitureCandidate> {
-    let (_, y0, _, y1) = block.bbox?;
-    let band = if y1 <= geometry.top_limit {
+) -> Option<FurnitureKey> {
+    let (_, top, _, bottom) = block.bbox?;
+    let text = block.text.trim();
+    if text.chars().count() > MAX_FURNITURE_CHARS
+        || block.raw_lines.len() > MAX_FURNITURE_LINES
+        || block.table_grid.is_some()
+        || oximd_markdown::set_in_code_font(&block.lines)
+        || !has_words(text)
+    {
+        return None;
+    }
+    if geometry.is_large(largest_line_size(block)) {
+        return Some((PageBand::Stamp, squeeze_spaces(text).to_lowercase()));
+    }
+    let band = if bottom <= geometry.top_limit {
         PageBand::Top
-    } else if y0 >= geometry.bottom_limit {
+    } else if top >= geometry.bottom_limit {
         PageBand::Bottom
     } else {
-        PageBand::Body
+        return None;
     };
+    Some((band, normalize_furniture_text(text)))
+}
 
-    let text = block.text.trim();
-    if text.is_empty() || text.chars().count() > MAX_FURNITURE_CHARS {
-        return None;
-    }
-    if block.raw_lines.len() > MAX_FURNITURE_LINES {
-        return None;
-    }
-
-    let block_max_size = block
-        .line_sizes
-        .iter()
-        .copied()
-        .filter(|size| size.is_finite())
-        .fold(0.0_f64, f64::max);
-    let sentence = text.split_whitespace().count() >= BODY_FURNITURE_MIN_WORDS;
-    let large = block_max_size > geometry.median_size * 1.35;
-    let band = match band {
-        PageBand::Body if !sentence => PageBand::Mark,
-        _ if large && !sentence => PageBand::Mark,
-        PageBand::Body if block_max_size > geometry.median_size * 1.1 => PageBand::BodyDisplay,
-        _ if large => PageBand::BodyDisplay,
-        band => band,
-    };
-    if block.table_grid.is_some() || oximd_markdown::set_in_code_font(&block.lines) {
-        return None;
-    }
-    if text.chars().filter(|ch| ch.is_alphabetic()).count() < MIN_FURNITURE_LETTERS {
-        return None;
-    }
-
-    let key = match band {
-        PageBand::Top | PageBand::Bottom => normalize_furniture_text(text),
-        _ => squeeze_spaces(text).to_lowercase(),
-    };
-    Some(FurnitureCandidate {
-        key: (band, key),
-        top: y0,
-        size: block_max_size,
-        numbers: numbers_in(text),
-    })
+fn has_words(text: &str) -> bool {
+    text.chars().filter(|ch| ch.is_alphabetic()).count() >= MIN_FURNITURE_LETTERS
 }
 
 fn numbers_in(text: &str) -> Vec<u64> {
@@ -628,29 +812,22 @@ fn numbers_in(text: &str) -> Vec<u64> {
         .collect()
 }
 
-fn is_numbered_series(seen: &[(usize, f64, f64)], numbers: &[Vec<u64>]) -> bool {
-    let Some(width) = numbers.first().map(Vec::len) else {
-        return false;
-    };
-    if width == 0 || numbers.len() != seen.len() || numbers.iter().any(|row| row.len() != width) {
+fn is_numbered_series(seen: &[&Sighting]) -> bool {
+    let width = seen.first().map_or(0, |line| line.numbers.len());
+    if width == 0 || seen.iter().any(|line| line.numbers.len() != width) {
         return false;
     }
-    let distinct: HashSet<&[u64]> = numbers.iter().map(Vec::as_slice).collect();
-    distinct.len() == numbers.len()
-        && (0..width).all(|position| {
-            let values: Vec<u64> = numbers.iter().map(|row| row[position]).collect();
-            !follows_the_pages(seen, &values)
-        })
+    let distinct: HashSet<&[u64]> = seen.iter().map(|line| line.numbers.as_slice()).collect();
+    distinct.len() == seen.len() && (0..width).all(|position| !follows_the_pages(seen, position))
 }
 
-fn follows_the_pages(seen: &[(usize, f64, f64)], values: &[u64]) -> bool {
+fn follows_the_pages(seen: &[&Sighting], position: usize) -> bool {
     let steps: Vec<(u64, u64)> = seen
         .windows(2)
-        .zip(values.windows(2))
-        .map(|(pages, values)| {
+        .map(|pair| {
             (
-                (pages[1].0 - pages[0].0) as u64,
-                values[1].wrapping_sub(values[0]),
+                (pair[1].page - pair[0].page) as u64,
+                pair[1].numbers[position].wrapping_sub(pair[0].numbers[position]),
             )
         })
         .collect();
@@ -977,10 +1154,30 @@ mod running_head_tests {
             page.push(script);
         }
         page.push(line_block("2024", 480.0, 10.0, false));
+        leave_out_detached_scripts(std::slice::from_mut(&mut page));
+        let reasons: Vec<_> = page.iter().map(|block| block.left_out).collect();
+        let script = Some(LeftOutReason::DetachedScript);
+        assert_eq!(reasons, [None, None, script, script, None]);
+    }
+
+    #[test]
+    fn a_number_as_large_as_the_text_is_no_script_even_inside_a_paragraph() {
+        let mut page = body_page();
+        page[0].bbox = Some((72.0, 120.0, 400.0, 660.0));
+        for (text, size, role) in [
+            ("19", 10.0, None),
+            ("2", 8.1, None),
+            ("13", 8.0, Some("code")),
+        ] {
+            let mut number = line_block(text, 320.0, size, false);
+            number.semantic_role = role.map(str::to_string);
+            page.push(number);
+        }
         mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
-        assert_eq!(page[2].semantic_role.as_deref(), Some("furniture"));
-        assert_eq!(page[3].semantic_role.as_deref(), Some("furniture"));
-        assert_eq!(page[4].semantic_role, None);
+        leave_out_detached_scripts(std::slice::from_mut(&mut page));
+        let reasons: Vec<_> = page.iter().map(|block| block.left_out).collect();
+        let script = Some(LeftOutReason::DetachedScript);
+        assert_eq!(reasons, [None, None, None, script, None]);
     }
 
     #[test]
@@ -1095,6 +1292,117 @@ mod running_head_tests {
         assert_eq!(pages[5][1].semantic_role, None);
     }
 
+    fn page_of_its_own(index: usize, head: StructuredBlockRecord) -> StructuredPageRecord {
+        let subject = distinct_line(index);
+        let line = |rest: &str, top| line_block(&format!("{subject} {rest}"), top, 10.0, false);
+        vec![
+            head,
+            line("crosses the field before the rain.", 120.0),
+            line("rests there until the evening.", 700.0),
+        ]
+    }
+
+    fn numbered_chapters(title_size: f64) -> Vec<StructuredPageRecord> {
+        ["Ground", "Water", "Stone", "Timber", "Tools", "Labour"]
+            .iter()
+            .enumerate()
+            .map(|(index, title)| {
+                let title = format!("{} {title}", index + 1);
+                page_of_its_own(index, line_block(&title, 40.0, title_size, false))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_line_with_the_number_of_its_page_at_a_height_of_its_own_stays() {
+        let mut pages: Vec<StructuredPageRecord> = (0..24)
+            .map(|index| {
+                let head = format!("The Mill on the River {}", index + 1);
+                page_of_its_own(index, line_block(&head, 40.0, 9.0, false))
+            })
+            .collect();
+        pages[9][0] = line_block("Question 10", 58.0, 10.0, false);
+        mark_repeated_page_furniture(&mut pages);
+        let mut expected = [Some(LeftOutReason::NumberedEdge); 24];
+        expected[9] = None;
+        assert_eq!(reasons(&pages), expected);
+    }
+
+    #[test]
+    fn a_numbered_title_stays_where_the_page_has_its_number_elsewhere() {
+        let mut pages = numbered_chapters(12.0);
+        for (index, page) in pages.iter_mut().enumerate() {
+            page.push(line_block(&(index + 1).to_string(), 760.0, 9.0, false));
+        }
+        mark_repeated_page_furniture(&mut pages);
+        let page_numbers = pages.iter().map(|page| page.last().unwrap().left_out);
+        assert_eq!(reasons(&pages), [None; 6]);
+        assert!(page_numbers.eq([Some(LeftOutReason::PageNumber); 6]));
+    }
+
+    #[test]
+    fn a_numbered_title_set_large_is_not_the_page_number() {
+        let mut pages = numbered_chapters(16.0);
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(reasons(&pages), [None; 6]);
+    }
+
+    #[test]
+    fn a_code_that_ends_in_the_number_of_its_page_does_not_make_the_footer_a_title() {
+        let mut pages: Vec<StructuredPageRecord> = (0..6)
+            .map(|index| {
+                let footer = format!("The Mill on the River {}", index + 1);
+                page_of_its_own(index, line_block(&footer, 760.0, 9.0, false))
+            })
+            .collect();
+        for (index, page) in pages.iter_mut().enumerate() {
+            let code = format!("*R022{index}**{}*", index + 1);
+            page.push(line_block(&code, 24.0, 9.0, false));
+        }
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(reasons(&pages), [Some(LeftOutReason::NumberedEdge); 6]);
+    }
+
+    #[test]
+    fn the_last_row_of_a_table_is_not_set_apart_as_the_page_number() {
+        let mut pages: Vec<StructuredPageRecord> = (0..6)
+            .map(|index| {
+                let number = line_block(&(index + 41).to_string(), 715.0, 10.0, false);
+                let mut table = line_block("Rooms", 700.0, 10.0, false);
+                table.table_grid = Some(vec![vec!["Rooms".into()], vec![number.text.clone()]]);
+                table.raw_lines.extend(number.raw_lines);
+                table.line_sizes.extend(number.line_sizes);
+                table.lines.extend(number.lines);
+                vec![line_block(&distinct_line(index), 40.0, 10.0, false), table]
+            })
+            .collect();
+        let before = pages.clone();
+
+        mark_repeated_page_furniture(&mut pages);
+
+        assert_eq!(pages, before);
+    }
+
+    #[test]
+    fn a_book_that_leaves_out_its_blank_pages_is_numbered_in_stretches() {
+        let mut pages: Vec<StructuredPageRecord> = (0..24)
+            .map(|index| {
+                let number = index + if index < 12 { 1 } else { 3 };
+                let mut page = text_between(index, 40.0, 600.0);
+                page.push(line_block(&number.to_string(), 700.0, 10.0, false));
+                page
+            })
+            .collect();
+
+        mark_repeated_page_furniture(&mut pages);
+
+        let numbers: Vec<_> = pages
+            .iter()
+            .map(|page| page[page.len() - 1].left_out)
+            .collect();
+        assert_eq!(numbers, [Some(LeftOutReason::PageNumber); 24]);
+    }
+
     #[test]
     fn numbers_that_do_not_follow_the_pages_give_no_page_offset() {
         let pages: Vec<StructuredPageRecord> = (0..40)
@@ -1108,7 +1416,20 @@ mod running_head_tests {
             })
             .collect();
         let geometries: Vec<_> = pages.iter().map(|page| page_band_geometry(page)).collect();
-        assert_eq!(page_number_offset(&pages, &geometries), None);
+        assert_eq!(page_numbers(&pages, &geometries), [None; 40]);
+    }
+
+    #[test]
+    fn a_running_head_over_a_page_of_small_type_is_furniture() {
+        let head = || line_block("The Mill on the River", 40.0, 9.0, false);
+        let mut pages: Vec<StructuredPageRecord> = (0..8).map(|_| page(head())).collect();
+        pages[3] = vec![head()];
+        pages[3].extend((0..12).map(|row| {
+            let entry = format!("{} {}", 1040 + row, 17 * row);
+            line_block(&entry, 120.0 + 45.0 * row as f64, 6.0, false)
+        }));
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(roles(&pages), [true; 8]);
     }
 
     #[test]
@@ -1161,13 +1482,201 @@ mod running_head_tests {
             .collect()
     }
 
+    fn text_between(index: usize, top: f64, bottom: f64) -> StructuredPageRecord {
+        (0..)
+            .map(|row| top + 15.0 * f64::from(row))
+            .take_while(|top| top + 10.0 <= bottom)
+            .map(|top| {
+                let line = format!("{} passes the gate.", distinct_line(index));
+                line_block(&line, top, 10.0, false)
+            })
+            .collect()
+    }
+
+    fn left_out_in<'a>(pages: &'a [StructuredPageRecord], text: &str) -> Vec<&'a str> {
+        let blocks = pages.iter().flatten();
+        blocks
+            .filter(|block| block.left_out.is_some() && block.text.contains(text))
+            .map(|block| block.text.as_str())
+            .collect()
+    }
+
     #[test]
-    fn a_sentence_inserted_mid_page_throughout_the_document_is_furniture() {
-        let mut pages = body_pages("Download the companion app to keep reading", 10.0, 16);
+    fn a_title_that_comes_back_with_text_above_and_below_it_stays() {
+        let mut pages: Vec<StructuredPageRecord> = (0..12)
+            .map(|index| match index {
+                4 | 5 | 9 => {
+                    let mut page = text_between(index, 40.0, 70.0);
+                    page.push(line_block("Quick Summary", 80.0, 12.0, false));
+                    page.extend(text_between(index, 100.0, 700.0));
+                    page
+                }
+                _ => text_between(index, 110.0, 700.0),
+            })
+            .collect();
         mark_repeated_page_furniture(&mut pages);
-        let marked = roles(&pages);
-        assert!(marked.iter().step_by(2).all(|marked| *marked));
-        assert!(!marked.iter().skip(1).step_by(2).any(|marked| *marked));
+        assert_eq!(left_out_in(&pages, "Summary"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_title_that_comes_back_at_a_height_with_text_on_other_pages_stays() {
+        let title_on = |index: usize| match index {
+            2 | 6 | 11 => Some("Case History"),
+            _ => None,
+        };
+        let mut pages: Vec<StructuredPageRecord> = (0..16)
+            .map(|index| match title_on(index) {
+                Some(title) => {
+                    let mut page = vec![line_block(title, 60.0, 10.0, false)];
+                    page.extend(text_between(index, 80.0, 700.0));
+                    page
+                }
+                None => text_between(index, 60.0, 700.0),
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "Case"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_head_page_after_page_is_furniture_where_other_pages_have_text() {
+        let mut pages: Vec<StructuredPageRecord> = (0..20)
+            .map(|index| match index {
+                0..8 => text_between(index, 40.0, 700.0),
+                _ => {
+                    let mut page = vec![line_block("The Mill on the River", 40.0, 9.0, false)];
+                    page.extend(text_between(index, 80.0, 700.0));
+                    page
+                }
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "Mill").len(), 12);
+    }
+
+    fn bold(mut block: StructuredBlockRecord) -> StructuredBlockRecord {
+        for span in block.lines.iter_mut().flat_map(|line| &mut line.spans) {
+            span.bold = true;
+        }
+        block
+    }
+
+    fn page_titled(index: usize, title: StructuredBlockRecord, gap: f64) -> StructuredPageRecord {
+        let text_top = title.bbox.map_or(0.0, |(_, _, _, bottom)| bottom + gap);
+        let mut page = vec![title];
+        page.extend(text_between(index, text_top, 700.0));
+        page
+    }
+
+    #[test]
+    fn a_question_in_bold_right_above_its_text_stays_on_every_page() {
+        let exam_with = |title: fn(StructuredBlockRecord) -> StructuredBlockRecord| {
+            let mut pages: Vec<StructuredPageRecord> = (0..24)
+                .map(|index| {
+                    let question = format!("Question {}", index + 9);
+                    let question = title(line_block(&question, 40.0, 10.0, false));
+                    let mut page = page_titled(index, question, 6.0);
+                    page.push(line_block(&(index + 1).to_string(), 760.0, 9.0, false));
+                    page
+                })
+                .collect();
+            mark_repeated_page_furniture(&mut pages);
+            left_out_in(&pages, "Question").len()
+        };
+        assert_eq!(exam_with(bold), 0);
+        assert_eq!(exam_with(|question| question), 24);
+    }
+
+    #[test]
+    fn a_title_in_bold_that_opens_pages_far_apart_stays() {
+        let mut pages: Vec<StructuredPageRecord> = (0..24)
+            .map(|index| match index {
+                3 | 9 | 15 | 21 => {
+                    let title = bold(line_block("A Talk With", 40.0, 13.0, false));
+                    page_titled(index, title, 25.0)
+                }
+                _ => text_between(index, 90.0, 700.0),
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "Talk"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_head_in_bold_page_after_page_is_furniture_however_close_to_the_text() {
+        let head = || bold(line_block("The Mill on the River", 40.0, 10.0, false));
+        let mut pages: Vec<StructuredPageRecord> = (0..12)
+            .map(|index| page_titled(index, head(), 6.0))
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "Mill").len(), 12);
+    }
+
+    fn heads_under(
+        line_above: impl Fn(usize) -> StructuredBlockRecord,
+    ) -> Vec<StructuredPageRecord> {
+        (0..12)
+            .map(|index| {
+                let head = line_block("The Mill on the River", 40.0, 9.0, false);
+                let mut page = vec![line_above(index), head];
+                page.extend(text_between(index, 80.0, 700.0));
+                page
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_line_higher_up_in_another_column_puts_no_head_inside_the_text() {
+        let mut pages = heads_under(|index| StructuredBlockRecord {
+            bbox: Some((420.0, 20.0, 520.0, 29.0)),
+            ..line_block(&distinct_line(index), 20.0, 9.0, false)
+        });
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "Mill").len(), 12);
+    }
+
+    #[test]
+    fn a_line_without_words_puts_no_head_inside_the_text() {
+        let hour = |index: usize| format!("{}:{:02}", 8 + index / 5, 7 * index % 60);
+        let mut pages = heads_under(|index| line_block(&hour(index), 20.0, 9.0, false));
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "Mill").len(), 12);
+    }
+
+    #[test]
+    fn the_labels_of_a_form_filled_again_on_every_page_stay() {
+        let mut pages: Vec<StructuredPageRecord> = (0..14)
+            .map(|index| {
+                let mut page = text_between(index, 40.0, 300.0);
+                page.push(line_block("Work done", 320.0, 10.0, false));
+                page.extend(text_between(index + 14, 340.0, 480.0));
+                let request = "Please pay within thirty days of the date above.";
+                page.push(line_block(request, 500.0, 10.0, false));
+                page.extend(text_between(index + 28, 520.0, 700.0));
+                page
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, ""), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_line_alone_on_its_page_is_furniture_only_word_for_word() {
+        let mut pages: Vec<StructuredPageRecord> = (0..24)
+            .map(|index| match index {
+                3 | 11 | 17 | 23 => {
+                    vec![line_block("This page is left blank", 300.0, 10.0, false)]
+                }
+                5..=8 => {
+                    let caption = format!("Figure 3-{}. The mill at work", index - 4);
+                    vec![line_block(&caption, 500.0, 10.0, false)]
+                }
+                _ => text_between(index, 40.0, 700.0),
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(left_out_in(&pages, "blank").len(), 4);
+        assert_eq!(left_out_in(&pages, "Figure"), Vec::<&str>::new());
     }
 
     #[test]

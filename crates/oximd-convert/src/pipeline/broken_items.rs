@@ -148,7 +148,7 @@ fn sits_right_below(above: &StructuredLineRecord, line: &StructuredLineRecord, s
         && below.1 - above.3 <= size * MAX_GAP_EM
 }
 
-fn line_box(line: &StructuredLineRecord) -> Option<Bbox> {
+pub(super) fn line_box(line: &StructuredLineRecord) -> Option<Bbox> {
     line.spans
         .iter()
         .filter_map(|span| span.bbox)

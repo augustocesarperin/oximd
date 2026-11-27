@@ -183,14 +183,6 @@ fn classify_page_blocks(
             semantics
         })
         .collect();
-    for (at, semantics) in page_semantics.iter_mut().enumerate() {
-        if semantics.kind == BlockKind::Furniture
-            && page[at].semantic_role.as_deref() != Some("furniture")
-            && super::page_furniture::is_part_of_an_index_entry(page, at)
-        {
-            semantics.kind = BlockKind::Paragraph;
-        }
-    }
     normalize_page_semantics_for_document_context(page, page_semantics.as_mut_slice(), scale);
     page_semantics
 }
@@ -283,7 +275,6 @@ fn settle_document_semantics(
         page_body_sizes,
     );
     outline_hierarchy::late_demote_numbering_covered_by_bookmarks(pages, all_page_semantics);
-    outline_hierarchy::late_demote_furniture_style_headings(pages, all_page_semantics);
     image_ocr::keep_figure_text_out_of_headings(pages, all_page_semantics);
     if let Some((page, kinds)) = pages.first().zip(all_page_semantics.first_mut()) {
         for (block, kind) in page.iter().zip(kinds) {

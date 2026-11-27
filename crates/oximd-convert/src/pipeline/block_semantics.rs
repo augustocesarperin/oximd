@@ -175,10 +175,6 @@ pub(in crate::pipeline) fn looks_like_sentence(text: &str) -> bool {
     text.split_whitespace().count() >= 8 && text.chars().any(|ch| ".!?;:".contains(ch))
 }
 
-fn is_furniture_like(text: &str) -> bool {
-    looks_page_edge_marker_block(text)
-}
-
 pub(in crate::pipeline) fn block_is_all_bold(block: &StructuredBlockRecord) -> bool {
     let mut saw_alpha = false;
     for line in &block.lines {
@@ -285,13 +281,8 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
     {
         return BlockSemantics::default();
     }
-    if is_furniture_like(text) {
-        let body_value = text.trim().bytes().all(|c| c.is_ascii_digit())
-            && avg_line_size >= page_body_size * oximd_core::SCRIPT_MAX_SIZE_RATIO;
-        if body_value {
-            return BlockSemantics::default();
-        }
-        return BlockSemantics::of_kind(BlockKind::Furniture);
+    if looks_page_edge_marker_block(text) {
+        return BlockSemantics::default();
     }
     let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
         || avg_line_size >= profile_body_size * heading_size_ratio;

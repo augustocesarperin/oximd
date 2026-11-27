@@ -103,6 +103,8 @@ static FRONT_MATTER_PAGE_HEADER_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s+\*{0,2}(?:[ivxlcdm]{2,8}|\d{1,4})\*{0,2}\s+(?:preface|foreword|contents|acknowledgments?|index)\s*$").unwrap()
 });
 
+static LONE_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-–—]\s*[-–—]?$").unwrap());
+
 static STRAY_QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^["'`“”‘’]+$"#).unwrap());
 
 static MARKDOWN_LIST_RE: LazyLock<Regex> =

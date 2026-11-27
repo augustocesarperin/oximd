@@ -353,6 +353,7 @@ fn blocks_with_tables(
             text: &span.text,
             size: span.size,
             monospace: span.monospace,
+            math: span.math,
             sideways: span.sideways,
         })
         .collect();

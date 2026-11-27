@@ -2,28 +2,30 @@ use super::*;
 
 #[test]
 fn a_numbered_hanging_paragraph_keeps_its_first_line() {
-    let mut item = multiline_block(
-        0,
-        vec![
-            ("3.4 Record the values from the North", 11., false),
-            (
-                "Atlantic and compare them with the measurements",
-                11.,
-                false,
-            ),
-            ("that were taken last year.", 11., false),
-        ],
-        Some((40., 40., 306., 81.)),
-    );
-    for (line, bbox) in item.lines.iter_mut().zip([
-        (40., 40., 306., 51.),
-        (62., 55., 306., 66.),
-        (62., 70., 240., 81.),
-    ]) {
-        line.spans[0].bbox = Some(bbox);
+    for second_line_left in [62., 98.] {
+        let mut item = multiline_block(
+            0,
+            vec![
+                ("3.4 Record the values from the North", 11., false),
+                (
+                    "Atlantic and compare them with the measurements",
+                    11.,
+                    false,
+                ),
+                ("that were taken last year.", 11., false),
+            ],
+            Some((40., 40., 306., 81.)),
+        );
+        for (line, bbox) in item.lines.iter_mut().zip([
+            (40., 40., 306., 51.),
+            (second_line_left, 55., 306., 66.),
+            (62., 70., 240., 81.),
+        ]) {
+            line.spans[0].bbox = Some(bbox);
+        }
+        let plan = structured_plan_from_records(&[vec![item]], &[11.], 4, 1.15, true, &[]);
+        assert_eq!(plan[0][0].kind, BlockKind::Paragraph, "{second_line_left}");
     }
-    let plan = structured_plan_from_records(&[vec![item]], &[11.], 4, 1.15, true, &[]);
-    assert_eq!(plan[0][0].kind, BlockKind::Paragraph);
 }
 
 #[test]
@@ -672,6 +674,77 @@ fn numbered_gnu_project_heading_kept_with_numbering_source() {
     assert_eq!(semantics.kind, BlockKind::Heading);
     assert_eq!(semantics.heading_level, Some(3));
     assert_eq!(semantics.heading_source, Some("numbering"));
+}
+
+fn with_code(mut block: StructuredBlockRecord, parts: &[(&str, bool)]) -> StructuredBlockRecord {
+    let whole = block.lines[0].spans[0].clone();
+    block.lines[0].spans = parts
+        .iter()
+        .map(|&(part, is_code)| StructuredSpanRecord {
+            text: part.to_string(),
+            bold: whole.bold && !is_code,
+            is_monospace: is_code,
+            bbox: None,
+            ..whole.clone()
+        })
+        .collect();
+    block.text = parts.iter().map(|(part, _)| *part).collect();
+    block.lines[0].text = block.text.clone();
+    block.raw_lines = vec![block.text.clone()];
+    block
+}
+
+#[test]
+fn a_title_keeps_its_words_in_the_code_font_marked() {
+    let title_of = |parts: &[(&str, bool)]| {
+        let title = set_lines(0, &["Title"], 16.0, true, (72.0, 60.0, 300.0));
+        let page = vec![
+            with_code(title, parts),
+            set_lines(1, &RUNNING_TEXT, 10.0, false, (72.0, 90.0, 432.0)),
+        ];
+        let markdown =
+            render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+        markdown.lines().next().unwrap_or_default().to_string()
+    };
+    let two_names = [
+        ("Paths with ", false),
+        ("use", true),
+        (" and  ", false),
+        ("a  b", true),
+    ];
+    assert_eq!(title_of(&two_names), "# Paths with `use` and `a b`");
+    assert_eq!(title_of(&[("Paths", true)]), "# Paths");
+}
+
+#[test]
+fn a_bold_title_may_hold_words_in_the_code_font() {
+    let kind_of = |line: &[(&str, bool)]| {
+        let title = set_lines(0, &["The Guide"], 16.0, true, (72.0, 60.0, 300.0));
+        let bold = set_lines(2, &["Line"], 10.0, true, (72.0, 170.0, 300.0));
+        let prose = |index, top| set_lines(index, &RUNNING_TEXT, 10.0, false, (72.0, top, 500.0));
+        let page = vec![
+            title,
+            prose(1, 100.0),
+            with_code(bold, line),
+            prose(3, 200.0),
+            prose(4, 270.0),
+        ];
+        structured_plan_from_records(&[page], &[10.0], 4, 1.15, true, &[])[0][2].kind
+    };
+    for title in [
+        &[("Using ", false), ("Box<T>", true), (" on the Heap", false)][..],
+        &[("while let", true), (" Loops", false)],
+    ] {
+        assert_eq!(kind_of(title), BlockKind::Heading, "{title:?}");
+    }
+    for text in [
+        &[("Default: ", false), ("true", true)][..],
+        &[("Listing 4-2: ", false), ("main", true), (" loops", false)],
+        &[("cargo build", true)],
+        &[("while the tasks run", false)],
+    ] {
+        assert_ne!(kind_of(text), BlockKind::Heading, "{text:?}");
+    }
 }
 
 #[test]

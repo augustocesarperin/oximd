@@ -133,18 +133,20 @@ fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
             || oximd_core::has_caption_label(&normalized))
 }
 
-fn looks_footnote_block(
-    text: &str,
-    raw_lines: &[String],
-    avg_line_size: f64,
-    page_body_size: f64,
-) -> bool {
+fn is_small_text(avg_line_size: f64, page_body_size: f64) -> bool {
+    avg_line_size <= page_body_size * 0.92
+}
+
+fn looks_footnote_block(text: &str, raw_lines: &[String]) -> bool {
     let normalized = squeeze_spaces(text);
-    if normalized.is_empty() || normalized.chars().count() > 320 || raw_lines.len() > 4 {
-        return false;
-    }
-    let small_text = avg_line_size <= page_body_size * 0.92;
-    small_text && STRUCT_FOOTNOTE_RE.is_match(normalized.as_str())
+    normalized.chars().count() <= 320
+        && raw_lines.len() <= 4
+        && STRUCT_FOOTNOTE_RE.is_match(normalized.as_str())
+}
+
+fn opens_with_an_item_number(text: &str) -> bool {
+    oximd_core::split_list_marker(text.trim_start())
+        .is_some_and(|(marker, _)| marker.starts_with(char::is_numeric))
 }
 
 pub(in crate::pipeline) fn is_list_block(raw_lines: &[String]) -> bool {
@@ -176,24 +178,23 @@ pub(in crate::pipeline) fn looks_like_sentence(text: &str) -> bool {
 }
 
 pub(in crate::pipeline) fn block_is_all_bold(block: &StructuredBlockRecord) -> bool {
-    let mut saw_alpha = false;
-    for line in &block.lines {
-        if line.text.trim().is_empty() {
-            continue;
-        }
-        for span in &line.spans {
-            if span.text.chars().any(|ch| ch.is_alphabetic()) {
-                saw_alpha = true;
-            }
-            if span.text.trim().is_empty() {
-                continue;
-            }
-            if !span.bold {
-                return false;
-            }
-        }
-    }
-    saw_alpha
+    let spans: Vec<&StructuredSpanRecord> = block
+        .lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .filter(|span| !span.text.trim().is_empty())
+        .collect();
+    let all_bold = spans.iter().all(|span| span.bold);
+    let bold_around_code = || {
+        let labels = |pair: &[&StructuredSpanRecord]| {
+            pair[0].bold && !pair[1].bold && pair[0].text.trim_end().ends_with(':')
+        };
+        spans.iter().all(|span| span.bold || span.is_monospace) && !spans.windows(2).any(labels)
+    };
+    let has_words = |span: &&StructuredSpanRecord| {
+        span.bold && (all_bold || !span.is_monospace) && span.text.chars().any(char::is_alphabetic)
+    };
+    (all_bold || bold_around_code()) && spans.iter().any(has_words)
 }
 
 pub(in crate::pipeline) fn block_bold_ratio(block: &StructuredBlockRecord) -> f64 {
@@ -265,7 +266,8 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
         return BlockSemantics::of_kind(BlockKind::Caption);
     }
     let avg_line_size = average_positive_line_size(line_sizes, page_body_size);
-    if looks_footnote_block(text, raw_lines, avg_line_size, page_body_size) {
+    let small_text = is_small_text(avg_line_size, page_body_size);
+    if small_text && looks_footnote_block(text, raw_lines) {
         return BlockSemantics::of_kind(BlockKind::Footnote);
     }
     let caps_counts = OnceCell::new();
@@ -275,6 +277,9 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
             capitals_look_like_a_heading(letters, upper)
         }
     };
+    if small_text && opens_with_an_item_number(text) && !set_in_heading_capitals() {
+        return BlockSemantics::of_kind(BlockKind::List);
+    }
     let body_size = page_body_size.max(profile_body_size);
     if reads_as_a_body_sentence(text, raw_lines, page_index, avg_line_size, body_size)
         && !set_in_heading_capitals()
@@ -568,6 +573,7 @@ pub(in crate::pipeline) fn blocks_are_near(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::code_in_sentences::ProseLayout;
 
     fn lines(text: &[&str]) -> Vec<String> {
         text.iter().map(|line| line.to_string()).collect()
@@ -1064,10 +1070,18 @@ mod tests {
         }
     }
 
+    fn split_block(
+        block: StructuredBlockRecord,
+        code_font_known: bool,
+    ) -> Vec<StructuredBlockRecord> {
+        let prose = ProseLayout::of(&vec![block.clone()]);
+        split_mixed_code_prose_block(block, code_font_known, &prose)
+    }
+
     #[test]
     fn a_listing_with_blank_lines_stays_one_block() {
         let block = listing(&["void reset(int *n)", "{", "", "    *n = 0;", "}"]);
-        let split = split_mixed_code_prose_block(block.clone(), true);
+        let split = split_block(block.clone(), true);
         assert_eq!(split.len(), 1);
         assert_eq!(split[0].raw_lines, block.raw_lines);
     }
@@ -1126,7 +1140,7 @@ mod tests {
                 (" rather than an owned one.", false),
             ],
         ]);
-        assert_eq!(split_mixed_code_prose_block(block, true).len(), 1);
+        assert_eq!(split_block(block, true).len(), 1);
     }
 
     #[test]
@@ -1141,7 +1155,7 @@ mod tests {
             let y = 100. + n as f64 * 12.;
             line.spans[0].bbox = Some((72., y, 300., y + 10.));
         }
-        let split = split_mixed_code_prose_block(block, true);
+        let split = split_block(block, true);
         assert_eq!(split.len(), 2);
         assert_eq!(split[0].bbox, Some((72., 100., 300., 110.)));
         assert_eq!(split[1].bbox, Some((72., 112., 300., 146.)));
@@ -1158,7 +1172,7 @@ mod tests {
             ],
             &[("}", true)],
         ]);
-        let split = split_mixed_code_prose_block(block, true);
+        let split = split_block(block, true);
         assert_eq!(split.len(), 2, "{split:?}");
         assert!(
             split[1]
@@ -1190,7 +1204,7 @@ mod tests {
                 false,
             )],
         ]);
-        let split = split_mixed_code_prose_block(block, true);
+        let split = split_block(block, true);
         assert!(
             split[0]
                 .raw_lines
@@ -1211,7 +1225,7 @@ mod tests {
                 false,
             )],
         ]);
-        assert_eq!(split_mixed_code_prose_block(block, false).len(), 1);
+        assert_eq!(split_block(block, false).len(), 1);
     }
 
     #[test]
@@ -1225,7 +1239,7 @@ mod tests {
                 false,
             )],
         ]);
-        let split = split_mixed_code_prose_block(block, false);
+        let split = split_block(block, false);
         assert_eq!(split.len(), 2, "{split:?}");
         assert_eq!(split[0].raw_lines, ["int main(void) {", "return 0;", "}"]);
     }
@@ -1233,7 +1247,7 @@ mod tests {
     #[test]
     fn a_plain_word_line_in_the_listing_font_stays_with_the_listing() {
         let block = listing(&["static void", "reset(int *n)", "{", "    *n = 0;", "}"]);
-        assert_eq!(split_mixed_code_prose_block(block, false).len(), 1);
+        assert_eq!(split_block(block, false).len(), 1);
     }
 
     #[test]

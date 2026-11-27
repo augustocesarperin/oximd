@@ -9,6 +9,8 @@ const MARK_MAX_GAP_RATIO: f64 = 0.5;
 const LEAD_CHARS: usize = 12;
 const SURE_LEAD_CHARS: usize = 6;
 const WORD_SIGNS: &str = ".,;:!?()]}>'\"’”»…%*";
+const CALLER_MIN_SIZE_RATIO: f64 = 0.95;
+const SAME_EDGE_MAX_RATIO: f64 = 0.5;
 
 struct NoteMark {
     lead: Vec<char>,
@@ -29,13 +31,13 @@ pub(super) struct PageNoteLinks {
     notes: HashMap<usize, (String, String)>,
 }
 
-fn raised_citations_above(
-    blocks: &[StructuredBlockRecord],
+fn raised_citations_above<'a>(
+    blocks: impl IntoIterator<Item = &'a StructuredBlockRecord>,
     top: f64,
     size: f64,
-) -> impl Iterator<Item = &StructuredSpanRecord> {
+) -> impl Iterator<Item = &'a StructuredSpanRecord> {
     blocks
-        .iter()
+        .into_iter()
         .flat_map(|other| &other.lines)
         .flat_map(|line| line.spans.windows(2))
         .filter(move |pair| {
@@ -44,6 +46,28 @@ fn raised_citations_above(
                 && is_raised_mark(&pair[0], &pair[1])
         })
         .map(|pair| &pair[1])
+}
+
+pub(super) fn is_called_from_above(
+    above: &[StructuredBlockRecord],
+    note: &StructuredBlockRecord,
+) -> bool {
+    let (Some(number), Some((left, top, _, _)), Some(&size)) =
+        (note_number(&note.text), note.bbox, note.line_sizes.first())
+    else {
+        return false;
+    };
+    let is_an_item_beside_it = move |other: &StructuredBlockRecord| {
+        note_number(&other.text).is_some()
+            && other
+                .bbox
+                .is_some_and(|bbox| (bbox.0 - left).abs() <= size * SAME_EDGE_MAX_RATIO)
+    };
+    let callers = above
+        .iter()
+        .filter(move |other| !is_an_item_beside_it(other));
+    raised_citations_above(callers, top, size * CALLER_MIN_SIZE_RATIO)
+        .any(|mark| mark.text.trim() == number)
 }
 
 fn cited_label(

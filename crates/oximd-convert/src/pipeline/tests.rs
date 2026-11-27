@@ -177,6 +177,7 @@ fn spans_block(index: usize, parts: &[(&str, f64, bool, f64)], top: f64) -> Stru
         None,
         0.0,
     );
+    block.line_sizes = vec![spans.iter().map(|span| span.size).fold(0.0, f64::max)];
     block.lines[0].spans = spans;
     block
 }

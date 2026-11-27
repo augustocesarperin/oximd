@@ -51,6 +51,7 @@ pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
         let end = index + 1;
         index = end;
         if end - start < MIN_ALIGNED_TABLE_ROWS
+            || is_a_formula(&rows[start..end])
             || shares_a_page_gutter(&rows, &sized, start, end, follows)
         {
             continue;
@@ -89,6 +90,14 @@ pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
         );
     }
     tables
+}
+
+fn is_a_formula(rows: &[Vec<&TextPiece>]) -> bool {
+    let letters = |math: bool| -> usize {
+        let pieces = rows.iter().flatten().filter(|piece| piece.math == math);
+        pieces.map(|piece| piece.text.chars().count()).sum()
+    };
+    letters(true) > letters(false)
 }
 
 pub(super) fn with_closing_blanks(bbox: Bbox, pieces: &[TextPiece]) -> Bbox {

@@ -66,25 +66,25 @@ impl From<Error> for ToolFailure {
     }
 }
 
-fn main() {
-    let mut stdout = io::stdout();
-    for line in io::stdin().lock().lines() {
-        let Ok(line) = line else {
-            continue;
-        };
-        if let Some(response) = respond(&line) {
-            if writeln!(stdout, "{response}").is_err() || stdout.flush().is_err() {
-                break;
-            }
-        }
-    }
+fn main() -> io::Result<()> {
+    serve(io::stdin().lock(), io::stdout())
 }
 
-fn respond(line: &str) -> Option<Value> {
-    if line.trim().is_empty() {
+fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    for line in input.split(b'\n') {
+        if let Some(response) = respond(&line?) {
+            writeln!(output, "{response}")?;
+            output.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn respond(line: &[u8]) -> Option<Value> {
+    if line.trim_ascii().is_empty() {
         return None;
     }
-    match serde_json::from_str::<Value>(line) {
+    match serde_json::from_slice::<Value>(line) {
         Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request)))
             .unwrap_or_else(|_| {
                 request.get("id").cloned().map(|id| {
@@ -826,15 +826,53 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_json_gets_a_parse_error_and_a_blank_line_nothing() {
-        let response = respond("{not json").expect("response");
+        let response = respond(b"{not json").expect("response");
 
         assert_eq!(response["error"]["code"], RpcError::PARSE);
         assert_eq!(response["id"], Value::Null);
-        assert!(respond("   ").is_none());
+        assert!(respond(b"   ").is_none());
         assert_eq!(
-            respond(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).expect("ping")["id"],
+            respond(br#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).expect("ping")["id"],
             5
         );
+    }
+
+    fn answers_to(input: &[u8]) -> Vec<Value> {
+        let mut output = Vec::new();
+        serve(input, &mut output).expect("served");
+        output
+            .lines()
+            .map(|line| serde_json::from_str(&line.expect("text")).expect("json"))
+            .collect()
+    }
+
+    #[test]
+    fn a_line_with_broken_text_is_answered_and_the_next_one_served() {
+        let answers = answers_to(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\xff\"}\n\
+              {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\r\n",
+        );
+
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        assert_eq!(answers[0]["error"]["code"], RpcError::PARSE);
+        assert_eq!(answers[1]["id"], 2);
+    }
+
+    #[test]
+    fn an_input_that_can_no_longer_be_read_ends_the_server() {
+        struct LostTerminal {
+            failed: bool,
+        }
+        impl io::Read for LostTerminal {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                assert!(!self.failed, "read again after the failure");
+                self.failed = true;
+                Err(io::Error::other("the terminal is gone"))
+            }
+        }
+        let input = io::BufReader::new(LostTerminal { failed: false });
+
+        assert!(serve(input, Vec::new()).is_err());
     }
 
     #[test]

@@ -21,6 +21,9 @@ pub(crate) fn decode(data: &[u8]) -> Result<PageOperations, String> {
 }
 
 const INLINE_IMAGE_MARKER: &[u8] = b"EI";
+/// An image covers the unit square, so one of a single pixel fills it. Ghostscript paints the
+/// rules of a page this way.
+const FILLED_UNIT_SQUARE: &[u8] = b" 0 0 1 1 re f";
 
 fn within_operation_limit(bytes: Cow<'_, [u8]>, max: usize) -> Cow<'_, [u8]> {
     if bytes.len() / 2 <= max {
@@ -67,7 +70,11 @@ fn strip_inline_images(data: &[u8]) -> (Cow<'_, [u8]>, usize) {
         out.extend_from_slice(&data[copied..start]);
         out.extend_from_slice(INLINE_IMAGE_MARKER);
         images += 1;
-        copied = lexer.skip_inline_image().unwrap_or(data.len());
+        let image = lexer.skip_inline_image();
+        if image.is_some_and(|(dictionary, _)| is_one_pixel(dictionary)) {
+            out.extend_from_slice(FILLED_UNIT_SQUARE);
+        }
+        copied = image.map_or(data.len(), |(_, end)| end);
         lexer.pos = copied;
     }
     if images == 0 {
@@ -108,13 +115,15 @@ impl<'a> Lexer<'a> {
         None
     }
 
-    fn skip_inline_image(&mut self) -> Option<usize> {
-        while let Some((_, keyword)) = self.next_keyword() {
+    fn skip_inline_image(&mut self) -> Option<(&'a [u8], usize)> {
+        let start = self.pos;
+        while let Some((at, keyword)) = self.next_keyword() {
             if keyword == b"ID" {
                 let data_start = self.pos + 1;
                 return (data_start <= self.data.len())
                     .then(|| end_of_image_data(self.data, data_start))
-                    .flatten();
+                    .flatten()
+                    .map(|end| (&self.data[start..at], end));
             }
         }
         None
@@ -143,6 +152,19 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
     }
+}
+
+fn is_one_pixel(dictionary: &[u8]) -> bool {
+    let words: Vec<&[u8]> = dictionary
+        .split(|&byte| !is_regular(byte))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let is_one = |short: &[u8], long: &[u8]| {
+        words
+            .windows(2)
+            .any(|pair| (pair[0] == short || pair[0] == long) && pair[1] == b"1")
+    };
+    is_one(b"W", b"Width") && is_one(b"H", b"Height")
 }
 
 fn end_of_image_data(data: &[u8], from: usize) -> Option<usize> {
@@ -209,6 +231,21 @@ mod tests {
         data.extend_from_slice(&[0x01, b' ', b'E', b'I', b' ', 0x9c, 0x00]);
         data.extend_from_slice(b"\nEI Q BT (x) Tj ET");
         assert_eq!(stripped(&data), ("q EI Q BT (x) Tj ET".to_string(), 1));
+    }
+
+    #[test]
+    fn an_image_of_one_pixel_is_the_square_it_fills() {
+        for size in ["/W 1 /H 1", "/Height 1/Width 1"] {
+            let data = format!("q 90 0 0 .5 72 700 cm BI /IM true {size} /BPC 1 ID \0 EI Q");
+            assert_eq!(
+                stripped(data.as_bytes()),
+                ("q 90 0 0 .5 72 700 cm EI 0 0 1 1 re f Q".to_string(), 1)
+            );
+        }
+        for size in ["/W 1 /H 12", "/W 8 /H 1", "/H 1 /BPC 1"] {
+            let data = format!("BI {size} ID \0 EI Q");
+            assert_eq!(stripped(data.as_bytes()), ("EI Q".to_string(), 1));
+        }
     }
 
     #[test]

@@ -254,7 +254,7 @@ pub(super) fn grid_support(grid: &[Vec<String>]) -> f64 {
     supported as f64 / slots.max(1) as f64
 }
 
-fn run_extent(run: &[&TextPiece]) -> (f64, f64) {
+pub(super) fn run_extent(run: &[&TextPiece]) -> (f64, f64) {
     run.iter().fold((f64::MAX, f64::MIN), |(left, right), p| {
         (left.min(p.bbox.0), right.max(p.bbox.2))
     })
@@ -469,16 +469,8 @@ pub(super) fn join_wrapped_rows(grid: Vec<Vec<String>>) -> Vec<Vec<String>> {
     joined
 }
 
-pub(super) fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
-    pieces.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
-    let mut lines: Vec<Vec<&TextPiece>> = Vec::new();
-    for piece in pieces {
-        match lines.last_mut() {
-            Some(line) if same_line(line[0], piece) => line.push(piece),
-            _ => lines.push(vec![piece]),
-        }
-    }
-    join_script_lines(&mut lines);
+pub(super) fn text_rows<'p>(pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
+    let lines = text_lines(pieces);
     let mut rows: Vec<Vec<&TextPiece>> = Vec::new();
     let mut index = 0;
     while index < lines.len() {
@@ -490,6 +482,19 @@ pub(super) fn text_rows<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p T
         index += taken;
     }
     rows
+}
+
+pub(super) fn text_lines<'p>(mut pieces: Vec<&'p TextPiece<'p>>) -> Vec<Vec<&'p TextPiece<'p>>> {
+    pieces.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
+    let mut lines: Vec<Vec<&TextPiece>> = Vec::new();
+    for piece in pieces {
+        match lines.last_mut() {
+            Some(line) if same_line(line[0], piece) => line.push(piece),
+            _ => lines.push(vec![piece]),
+        }
+    }
+    join_script_lines(&mut lines);
+    lines
 }
 
 pub(super) fn join_script_lines(lines: &mut Vec<Vec<&TextPiece>>) {

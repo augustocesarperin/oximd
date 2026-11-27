@@ -85,6 +85,7 @@ mod tests {
             0,
             &page[1].lines,
             None,
+            false,
         );
         assert!(rendered[0].starts_with("```"));
         assert_eq!(page[1].semantic_role.as_deref(), Some("code"));

@@ -90,7 +90,13 @@ pub fn quotes_code_inline(line: &StructuredLineRecord) -> bool {
     mostly_text || goes_on_in_words
 }
 
-pub(crate) fn lines_quoting_code(lines: &[StructuredLineRecord]) -> Vec<bool> {
+/// Which lines are prose that quotes code, by themselves or because they go on with a sentence
+/// that the prose above leaves open. Where the font tells code, a listing under a paragraph is a
+/// block of its own by now, so whatever stands under an open sentence goes on with it.
+pub(crate) fn lines_quoting_code(
+    lines: &[StructuredLineRecord],
+    code_font_known: bool,
+) -> Vec<bool> {
     let mut open_sentence = false;
     let mut open_link = false;
     lines
@@ -100,7 +106,9 @@ pub(crate) fn lines_quoting_code(lines: &[StructuredLineRecord]) -> Vec<bool> {
             let goes_on_with_the_link = open_link && opens_with_the_rest_of_a_link(line);
             let quotes = quotes_code_inline(line)
                 || goes_on_with_the_link
-                || (open_sentence && !in_text_font && closes_in_text_font(line));
+                || (open_sentence
+                    && !in_text_font
+                    && (code_font_known || closes_in_text_font(line)));
             let words = line.text.split_whitespace().count();
             open_sentence = (quotes || (in_text_font && words >= PHRASE_MIN_WORDS))
                 && !line.text.trim_end().ends_with(['.', ':', '!', '?']);

@@ -27,6 +27,7 @@ fn author_emails_are_text_even_in_math_and_listing_fonts() {
             0,
             &page[index].lines,
             None,
+            true,
         );
         assert_eq!(lines[0], *address);
     }
@@ -760,4 +761,247 @@ fn the_dots_that_stand_for_lines_left_out_stay_in_their_listing() {
         fences[0].ends_with("\ndone ... ; as before\n"),
         "{fences:?}"
     );
+}
+
+const COLUMN_LINES: [&str; 4] = [
+    "The reader keeps one record of settings for the whole run, and",
+    "every worker that needs a value from it asks for the record by",
+    "name, so that a change made while the program is running comes",
+    "to all of them at once and no worker is left with an old value.",
+];
+
+fn page_that_ends_with(lines: &[&[(crate::test_pdf::Font, f64, &str)]]) -> Vec<u8> {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let mut runs = Vec::new();
+    for paragraph in 0..3 {
+        for (at, line) in COLUMN_LINES.iter().enumerate() {
+            let baseline = 80.0 + 70.0 * paragraph as f64 + 13.0 * at as f64;
+            runs.push(text(Font::Helvetica, 10.0, 72.0, baseline, *line));
+        }
+    }
+    for line in 0..8 {
+        let code = format!("let total_{line} = settings.read({line}).unwrap_or(0);");
+        runs.push(text(
+            Font::Courier,
+            9.0,
+            90.0,
+            300.0 + 11.0 * line as f64,
+            code,
+        ));
+    }
+    for (at, line) in lines.iter().enumerate() {
+        for &(font, x, words) in *line {
+            runs.push(text(font, 10.0, x, 420.0 + 13.0 * at as f64, words));
+        }
+    }
+    pdf_of_pages(&[runs])
+}
+
+#[test]
+fn code_that_a_sentence_runs_onto_stays_in_its_paragraph() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let opening = "A worker that starts late can still read the record if it calls";
+    let next = [(Helvetica, 72.0, "The call never waits.")];
+    let closed_in_text: &[_] = &[
+        (Courier, 72.0, "settings::shared::current()"),
+        (Helvetica, 234.5, "."),
+    ];
+    let all_in_code: &[_] = &[(Courier, 72.0, "settings::shared::current()")];
+    let closed_in_code: &[_] = &[(Courier, 72.0, "settings::shared::current().")];
+    for (tail, expected) in [
+        (closed_in_text, "if it calls settings::shared::current()."),
+        (all_in_code, "if it calls settings::shared::current()"),
+        (closed_in_code, "if it calls settings::shared::current()."),
+    ] {
+        let pdf = page_that_ends_with(&[&[(Helvetica, 72.0, opening)], tail, &[], &next]);
+        let markdown = markdown_of_pdf(&pdf, Options::default());
+        assert!(markdown.contains(expected), "{markdown}");
+        assert!(markdown.contains("\n\nThe call never waits."), "{markdown}");
+    }
+}
+
+#[test]
+fn a_listing_under_a_line_with_room_left_stays_a_listing() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let pdf = page_that_ends_with(&[
+        &[(Helvetica, 72.0, "The record is then read with")],
+        &[(Courier, 72.0, "let value = settings.value;")],
+        &[],
+        &[(Helvetica, 72.0, "The call never waits.")],
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    assert!(
+        markdown.contains("\nlet value = settings.value;\n```"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn a_listing_under_a_rule_that_holds_the_name_of_its_file_stays_a_listing() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let rule = "_____________________________________";
+    let pdf = page_that_ends_with(&[
+        &[(
+            Helvetica,
+            72.0,
+            "Listing 4: How the reader opens the shared settings",
+        )],
+        &[(Helvetica, 72.0, rule), (Courier, 290.0, "files/read.c")],
+        &[(Courier, 72.0, "#include <settings.h>")],
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    assert!(
+        markdown.contains("\n#include <settings.h>\n```"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn an_entry_of_an_index_does_not_run_onto_the_code_that_opens_the_next() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let pdf = page_that_ends_with(&[
+        &[(Helvetica, 400.0, "shared values 181")],
+        &[(Courier, 400.0, "settings::Decoder 111")],
+        &[(Helvetica, 400.0, "shared map 9, 93")],
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    assert!(!markdown.contains("181 settings"), "{markdown}");
+    assert!(!markdown.contains("181 `settings"), "{markdown}");
+}
+
+#[test]
+fn lines_of_code_with_a_remark_each_are_no_paragraph() {
+    use crate::test_pdf::{
+        Font::{Courier, Helvetica},
+        pdf_of_pages, text,
+    };
+    let prose = |top: f64| {
+        COLUMN_LINES
+            .iter()
+            .enumerate()
+            .map(move |(at, line)| text(Helvetica, 10.0, 72.0, top + 13.0 * at as f64, *line))
+    };
+    let code =
+        |(at, line): (usize, &str)| text(Courier, 10.0, 90.0, 300.0 + 12.0 * at as f64, line);
+    let mut first: Vec<_> = prose(80.0).chain(prose(150.0)).collect();
+    first.extend(
+        ["(define (turn painter shared)"; 10]
+            .into_iter()
+            .enumerate()
+            .map(code),
+    );
+    let mut second = Vec::new();
+    for (at, (place, edge)) in [
+        ("(place 1.0 1.0)", "edge_one"),
+        ("(place 0.0 0.0)", "edge_two"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let baseline = 80.0 + 12.0 * at as f64;
+        second.push(text(Courier, 10.0, 150.0, baseline, place));
+        second.push(text(Helvetica, 10.0, 250.0, baseline, "; new end of"));
+        second.push(text(Courier, 10.0, 310.0, baseline, edge));
+    }
+    second.extend(prose(150.0));
+    let markdown = markdown_of_pdf(&pdf_of_pages(&[first, second]), Options::default());
+    assert!(!markdown.contains("`edge_one`"), "{markdown}");
+    assert!(markdown.contains("new end of edge_two\n```"), "{markdown}");
+}
+
+#[test]
+fn a_title_over_items_that_quote_code_is_a_heading() {
+    use crate::test_pdf::{
+        Font::{Helvetica, HelveticaBold},
+        pdf_of_pages, text,
+    };
+    let lines = [
+        "In summary, all the tests call the readers of the shared settings",
+        "for readers in parts, which include:",
+        "1. Reading the record of a test with",
+        "`@settings.mark.shared_values_of_all_workers`",
+        "2. Using readers with `@settings.reader(shared=())`",
+        "3. Calling `settings_generate_tests` for the dynamic",
+        "readers",
+        "Each of these three ways makes all of the tests much shorter",
+        "and easier to read, because a worker names only what it",
+    ];
+    let mut runs = Vec::new();
+    for (at, line) in COLUMN_LINES.into_iter().chain(COLUMN_LINES).enumerate() {
+        runs.push(text(Helvetica, 10.0, 72.0, 80.0 + 13.0 * at as f64, line));
+    }
+    runs.push(text(
+        HelveticaBold,
+        10.0,
+        72.0,
+        215.0,
+        "Review of the readers",
+    ));
+    for (at, line) in lines.into_iter().enumerate() {
+        runs.push(text(Helvetica, 10.0, 72.0, 240.0 + 13.0 * at as f64, line));
+    }
+    let markdown = markdown_of_pdf(&pdf_of_pages(&[runs]), Options::default());
+    assert!(markdown.contains("# Review of the readers\n"), "{markdown}");
+}
+
+#[test]
+fn a_listing_under_a_full_line_stays_a_listing() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let opening = "A worker that starts late can still read the record if it calls";
+    let pdf = page_that_ends_with(&[
+        &[(Helvetica, 72.0, opening)],
+        &[(Courier, 72.0, "settings::shared::current()")],
+        &[(Courier, 72.0, "worker.read()")],
+        &[],
+        &[(Helvetica, 72.0, "The call never waits.")],
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    assert!(
+        markdown.contains("\nsettings::shared::current()\nworker.read()\n```"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn code_that_fills_two_lines_of_a_sentence_stays_in_its_paragraph() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let opening = "A worker that starts late can still read the record if it calls";
+    let pdf = page_that_ends_with(&[
+        &[(Helvetica, 72.0, opening)],
+        &[(Courier, 72.0, "settings::shared::current(worker)")],
+        &[(Courier, 72.0, "settings::shared::value(worker)")],
+        &[],
+        &[(Helvetica, 72.0, "The call never waits.")],
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    let expected =
+        "if it calls settings::shared::current(worker) settings::shared::value(worker)\n";
+    assert!(markdown.contains(expected), "{markdown}");
+}
+
+#[test]
+fn a_remark_in_a_listing_does_not_run_onto_the_code_below_it() {
+    use crate::test_pdf::{
+        Font::{Courier, Helvetica},
+        pdf_of_pages, text,
+    };
+    let mut runs = Vec::new();
+    for paragraph in 0..3 {
+        for (at, line) in COLUMN_LINES.iter().enumerate() {
+            let baseline = 80.0 + 70.0 * paragraph as f64 + 13.0 * at as f64;
+            runs.push(text(Helvetica, 10.0, 72.0, baseline, *line));
+        }
+    }
+    let session = [
+        (Courier, "$ ./login reader"),
+        (Courier, "Writing entries for reader, line 7"),
+        (Helvetica, "Press Control-Z to stop the program"),
+        (Courier, "[1]+  Stopped    ./login reader"),
+        (Courier, "$ ./logout"),
+    ];
+    for (at, (font, line)) in session.into_iter().enumerate() {
+        runs.push(text(font, 8.0, 90.0, 300.0 + 10.0 * at as f64, line));
+    }
+    let markdown = markdown_of_pdf(&pdf_of_pages(&[runs]), Options::default());
+    assert!(!markdown.contains("stop the program [1]+"), "{markdown}");
 }

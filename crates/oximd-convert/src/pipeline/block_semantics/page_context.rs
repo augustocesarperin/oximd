@@ -1,4 +1,5 @@
 use super::*;
+use crate::pipeline::footnote_links::is_called_from_above;
 use oximd_core::{
     Division, is_back_matter_title, is_contents_title, is_front_matter_title, opening_division,
 };
@@ -263,8 +264,20 @@ fn mark_notes_at_the_foot_of_the_page(
     page_body_size: f64,
 ) {
     let is_small = |block: &StructuredBlockRecord| {
-        average_positive_line_size(&block.line_sizes, page_body_size) <= page_body_size * 0.92
+        let size = average_positive_line_size(&block.line_sizes, page_body_size);
+        is_small_text(size, page_body_size)
     };
+    for (index, block) in page.iter().enumerate() {
+        let semantics = &mut page_semantics[index];
+        if matches!(
+            semantics.kind,
+            BlockKind::Paragraph | BlockKind::List | BlockKind::Heading
+        ) && is_small(block)
+            && is_called_from_above(&page[..index], block)
+        {
+            *semantics = BlockSemantics::of_kind(BlockKind::Footnote);
+        }
+    }
     let lowest_body_top = page
         .iter()
         .zip(page_semantics.iter())

@@ -11,6 +11,7 @@ mod joining;
 mod measures;
 mod paths;
 mod text;
+mod unruled_rows;
 
 pub(crate) use paths::{PathCollector, Segment};
 
@@ -20,6 +21,7 @@ use grids::*;
 use headed::*;
 use joining::*;
 use text::*;
+use unruled_rows::split_unruled_rows;
 
 pub(crate) use oximd_core::Bbox;
 type Point = (f64, f64);
@@ -41,6 +43,7 @@ pub(crate) struct TextPiece<'a> {
     pub text: &'a str,
     pub size: f64,
     pub monospace: bool,
+    pub math: bool,
     pub sideways: Option<SidewaysText>,
 }
 

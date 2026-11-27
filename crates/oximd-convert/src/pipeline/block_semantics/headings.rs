@@ -476,8 +476,7 @@ fn has_hanging_number(block: &StructuredBlockRecord) -> bool {
     };
     let size = b.3 - b.1;
     size > 0.0
-        && b.0 - a.0 >= size
-        && (b.0 - c.0).abs() < size * 0.25
+        && b.0.min(c.0) - a.0 >= size
         && (a.2 - b.2).abs() < size * 0.5
         && (b.1 - a.3 - (c.1 - b.3)).abs() < size * 0.25
 }
@@ -955,17 +954,27 @@ fn standalone_bold_title_text(
     };
     let words = title.split_whitespace().count();
     let letters = title.chars().filter(|ch| ch.is_alphabetic()).count();
-    let opens_like_a_title = title
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_uppercase() || ch.is_ascii_digit());
     let labels_a_list = introduces_a_list && words <= BOLD_LABEL_MAX_WORDS;
     let left_open = title.ends_with(['.', ',', ';']) || (title.ends_with(':') && !labels_a_list);
     (words <= BOLD_TITLE_MAX_WORDS
         && letters >= BOLD_TITLE_MIN_LETTERS
-        && opens_like_a_title
+        && (opens_like_a_title(&title) || opens_with_code(block))
         && !left_open)
         .then_some(title)
+}
+
+fn opens_like_a_title(title: &str) -> bool {
+    title
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_uppercase() || ch.is_ascii_digit())
+}
+
+fn opens_with_code(block: &StructuredBlockRecord) -> bool {
+    let mut spans = block.lines.iter().flat_map(|line| &line.spans);
+    spans
+        .find(|span| !span.text.trim().is_empty())
+        .is_some_and(|span| span.is_monospace)
 }
 
 fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
@@ -1510,10 +1519,6 @@ const FALLBACK_MIN_WORD_LETTERS: usize = 4;
 
 fn fallback_title(title: &str, words_after: &[usize], larger_than_body: bool) -> bool {
     let words: Vec<&str> = title.split_whitespace().collect();
-    let opens_like_a_title = title
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_uppercase() || ch.is_ascii_digit());
     let math = title
         .chars()
         .any(|ch| ('\u{2200}'..='\u{22FF}').contains(&ch) || "=<>+".contains(ch));
@@ -1524,7 +1529,7 @@ fn fallback_title(title: &str, words_after: &[usize], larger_than_body: bool) ->
             !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
         });
     if words.is_empty()
-        || !opens_like_a_title
+        || !opens_like_a_title(title)
         || title.contains('|')
         || title.ends_with([',', ';', ':', '-'])
         || math

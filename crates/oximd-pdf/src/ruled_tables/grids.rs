@@ -42,7 +42,7 @@ pub(super) fn detect_in<'s>(
     {
         return Vec::new();
     }
-    grid_tables(&horizontal, &vertical, pieces)
+    grid_tables(&horizontal, &vertical, pieces, max_cell_words)
         .into_iter()
         .filter(|table| on_the_page(table, page_area))
         .filter(|table| {
@@ -54,15 +54,6 @@ pub(super) fn detect_in<'s>(
             set_at_reading_size(table, pieces, body_size, ratio)
         })
         .filter(|table| max_cell_words.is_none() || columns(table) >= 2)
-        .filter(|table| {
-            max_cell_words.is_none_or(|limit| {
-                table
-                    .cells
-                    .iter()
-                    .flatten()
-                    .all(|cell| cell.split_whitespace().count() <= limit)
-            })
-        })
         .collect()
 }
 
@@ -83,15 +74,16 @@ pub(super) fn grid_tables(
     horizontal: &[Ruling],
     vertical: &[Ruling],
     pieces: &[TextPiece],
+    max_cell_words: Option<usize>,
 ) -> Vec<NativeTable> {
     let extended: Vec<NativeTable> = connected_grids(horizontal, vertical)
         .into_iter()
-        .filter_map(|(hs, vs)| grid_table(&hs, &vs, pieces, true))
+        .filter_map(|(hs, vs)| grid_table(&hs, &vs, pieces, true, max_cell_words))
         .collect();
     let bounds = |table: &NativeTable| table.bbox.unwrap_or_default();
     let crossing: Vec<NativeTable> = grids_of(horizontal, vertical, false)
         .into_iter()
-        .filter_map(|(hs, vs)| table_from_grid(&hs, &vs, pieces))
+        .filter_map(|(hs, vs)| grid_table(&hs, &vs, pieces, false, max_cell_words))
         .filter(|table| {
             !extended
                 .iter()
@@ -243,19 +235,12 @@ pub(super) fn boundaries(rulings: &[Ruling]) -> Vec<f64> {
     positions
 }
 
-pub(super) fn table_from_grid(
-    hs: &[Ruling],
-    vs: &[Ruling],
-    pieces: &[TextPiece],
-) -> Option<NativeTable> {
-    grid_table(hs, vs, pieces, false)
-}
-
 pub(super) fn grid_table(
     hs: &[Ruling],
     vs: &[Ruling],
     pieces: &[TextPiece],
     anchored_only: bool,
+    max_cell_words: Option<usize>,
 ) -> Option<NativeTable> {
     let (xs, ys, one_column) = grid_lines(hs, vs)?;
     let bbox = (
@@ -294,12 +279,17 @@ pub(super) fn grid_table(
                 .cells
                 .iter()
                 .cloned()
-                .flat_map(|row| split_unruled_rows(row, ruled_bands))
+                .flat_map(|row| split_unruled_rows(row, &xs, ruled_bands))
                 .collect();
             (placed.cells, split)
         }
     };
     let grid = text_grid(cells, &vec![false; cols]);
+    let is_prose =
+        |cell: &String| max_cell_words.is_some_and(|limit| cell.split_whitespace().count() > limit);
+    if grid.iter().flatten().any(is_prose) {
+        return None;
+    }
     let joined = text_grid(split_cells, &stray_dividers(&xs, &ys, vs));
     let cells_hold_the_text = placed.crossing as f64 <= placed.count as f64 * MAX_CROSSING_SHARE;
     let lists_short_lines = one_column && single_lines && lists_short_entries(&grid);
@@ -684,91 +674,10 @@ fn holds_enough_valued_rows(cells: &Cells<'_>, target: &[usize]) -> bool {
     dense >= MIN_ANCHORED_ROWS && dense * 2 >= valued.len()
 }
 
-pub(super) fn split_unruled_rows<'p>(
-    row: Vec<Vec<&'p TextPiece<'p>>>,
-    ruled_bands: usize,
-) -> Vec<Vec<Vec<&'p TextPiece<'p>>>> {
-    let Some(key) = row.iter().position(|cell| !cell.is_empty()) else {
-        return vec![row];
-    };
-    let starts = line_centers(&row[key]);
-    let other_columns: Vec<Vec<(f64, f64)>> = row
-        .iter()
-        .enumerate()
-        .filter(|&(col, cell)| col != key && !cell.is_empty())
-        .map(|(_, cell)| line_centers(cell))
-        .collect();
-    let shared_stub = match (starts.as_slice(), other_columns.first()) {
-        ([(middle, height)], Some(lines)) if lines.len() >= 2 && other_columns.len() >= 2 => {
-            let midpoint = (lines[0].0 + lines[lines.len() - 1].0) / 2.0;
-            (middle - midpoint).abs() <= height / 2.0
-                && other_columns.iter().skip(1).all(|column| {
-                    column.len() == lines.len()
-                        && column
-                            .iter()
-                            .zip(lines)
-                            .all(|(&(y, h), &(start, size))| (y - start).abs() <= h.min(size) / 2.0)
-                })
-        }
-        _ => false,
-    };
-    let starts = if shared_stub {
-        &other_columns[0]
-    } else {
-        if starts.len() < 2
-            || starts.len() <= ruled_bands
-            || other_columns.is_empty()
-            || !starts.iter().all(|&(start, height)| {
-                other_columns.iter().all(|lines| {
-                    lines
-                        .iter()
-                        .any(|&(y, h)| (y - start).abs() <= height.min(h) / 2.0)
-                })
-            })
-        {
-            return vec![row];
-        }
-        &starts
-    };
-    let mut rows = vec![vec![Vec::new(); row.len()]; starts.len()];
-    for (col, cell) in row.iter().enumerate() {
-        if shared_stub && col == key {
-            for record in &mut rows {
-                record[col] = cell.clone();
-            }
-            continue;
-        }
-        for &piece in cell {
-            let (y, height) = (center(piece.bbox).1, piece_height(piece));
-            let index = starts
-                .partition_point(|&(start, _)| start <= y + height / 2.0)
-                .saturating_sub(1);
-            rows[index][col].push(piece);
-        }
-    }
-    if shared_stub {
-        let mut measures = (key + 1..row.len()).filter(|&col| {
-            rows.iter()
-                .all(|record| is_numeric_cell(&cell_text(record[col].clone())))
-        });
-        if measures.nth(1).is_none() {
-            return vec![row];
-        }
-    }
-    rows
-}
-
 pub(super) fn line_centers(pieces: &[&TextPiece]) -> Vec<(f64, f64)> {
-    let mut sorted: Vec<&TextPiece> = pieces.to_vec();
-    sorted.sort_by(|a, b| center(a.bbox).1.total_cmp(&center(b.bbox).1));
-    let mut lines: Vec<&TextPiece> = Vec::new();
-    for piece in sorted {
-        if lines.last().is_none_or(|first| !same_line(first, piece)) {
-            lines.push(piece);
-        }
-    }
-    lines
-        .into_iter()
+    text_lines(pieces.to_vec())
+        .iter()
+        .filter_map(|line| full_size(line).next())
         .map(|piece| (center(piece.bbox).1, piece_height(piece)))
         .collect()
 }

@@ -251,13 +251,19 @@ impl BlockBuilder<'_> {
                 .lines
                 .last()
                 .is_some_and(|line| ends_sentence(&line.record.text));
-        let same_listing = style.monospace && !style_changed;
+        let same_listing = style.monospace
+            && !style_changed
+            && self.prev_style.is_some_and(|previous| previous.monospace);
         if same_listing && gap <= style.size * 1.8 {
             self.code_pitch = Some(gap);
         }
+        let paragraph_size = self
+            .prev_style
+            .filter(|previous| wraps && style.monospace && !previous.monospace)
+            .map_or(style.size, |previous| previous.size.max(style.size));
         match self.blank_lines_within_listing(gap, style.size) {
             Some(blank) if same_listing => self.push_blank_lines(blank, style.size),
-            _ if gap > style.size * 1.8
+            _ if gap > paragraph_size * 1.8
                 || ((style_changed || paragraph_gap) && !self.awaits_page_numbers()) =>
             {
                 self.flush()

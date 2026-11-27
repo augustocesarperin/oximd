@@ -8,8 +8,16 @@ pub fn render_structured_payload_markdown(
     heading_line_count: usize,
     lines: &[StructuredLineRecord],
     table_grid: Option<&Vec<Vec<String>>>,
+    code_font_known: bool,
 ) -> Vec<String> {
-    let rendered = render_payload_lines(kind, heading_level, heading_line_count, lines, table_grid);
+    let rendered = render_payload_lines(
+        kind,
+        heading_level,
+        heading_line_count,
+        lines,
+        table_grid,
+        code_font_known,
+    );
     if kind == BlockKind::Code
         && (oximd_core::is_numbered_algorithm(lines.iter().map(|l| l.text.as_str()))
             || lines.iter().all(|l| is_logic_clause(&l.text)))
@@ -25,6 +33,7 @@ fn render_payload_lines(
     heading_line_count: usize,
     lines: &[StructuredLineRecord],
     table_grid: Option<&Vec<Vec<String>>>,
+    code_font_known: bool,
 ) -> Vec<String> {
     if kind == BlockKind::Furniture {
         return Vec::new();
@@ -54,13 +63,18 @@ fn render_payload_lines(
     }
 
     if kind == BlockKind::Code {
-        if let Some(code) = render_code_kind_block(lines) {
+        if let Some(code) = render_code_kind_block(lines, code_font_known) {
             return code;
         }
     }
 
-    if kind != BlockKind::Heading && kind != BlockKind::List && !is_prose_quoting_code(lines) {
-        if let Some(code) = render_mixed_code_block(lines).or_else(|| render_code_block(lines)) {
+    if kind != BlockKind::Heading
+        && kind != BlockKind::List
+        && !is_prose_quoting_code(lines, code_font_known)
+    {
+        if let Some(code) = render_mixed_code_block(lines, code_font_known)
+            .or_else(|| render_code_block(lines, code_font_known))
+        {
             return code;
         }
     }
@@ -101,7 +115,10 @@ fn render_payload_lines(
     vec![para, String::new()]
 }
 
-fn render_code_kind_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>> {
+fn render_code_kind_block(
+    lines: &[StructuredLineRecord],
+    code_font_known: bool,
+) -> Option<Vec<String>> {
     if let Some(prose) = render_code_prompt_prose_artifact(lines) {
         return Some(prose);
     }
@@ -109,7 +126,7 @@ fn render_code_kind_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>>
         return Some(inline);
     }
     if block_ends_with_prose_tail(lines) {
-        if let Some(mixed_code_block) = render_mixed_code_block(lines) {
+        if let Some(mixed_code_block) = render_mixed_code_block(lines, code_font_known) {
             return Some(mixed_code_block);
         }
     }
@@ -117,7 +134,7 @@ fn render_code_kind_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>>
     if !explicit.is_empty() {
         return Some(explicit);
     }
-    render_mixed_code_block(lines)
+    render_mixed_code_block(lines, code_font_known)
 }
 
 fn render_single_plain_line(
@@ -298,8 +315,11 @@ fn render_mixed_math_block(lines: &[StructuredLineRecord]) -> Vec<String> {
     out
 }
 
-fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>> {
-    let code_flags = mixed_code_flags(lines)?;
+fn render_mixed_code_block(
+    lines: &[StructuredLineRecord],
+    code_font_known: bool,
+) -> Option<Vec<String>> {
+    let code_flags = mixed_code_flags(lines, code_font_known)?;
     let indents = listing_indents(lines);
     let mut out = Vec::new();
     let mut prose = Vec::new();
@@ -331,7 +351,7 @@ fn render_mixed_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>
     Some(out)
 }
 
-fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
+fn mixed_code_flags(lines: &[StructuredLineRecord], code_font_known: bool) -> Option<Vec<bool>> {
     if lines.is_empty()
         || lines
             .iter()
@@ -339,7 +359,7 @@ fn mixed_code_flags(lines: &[StructuredLineRecord]) -> Option<Vec<bool>> {
     {
         return None;
     }
-    let quoting = lines_quoting_code(lines);
+    let quoting = lines_quoting_code(lines, code_font_known);
     let signals = signals_of_lines(lines, &quoting);
     let written = || {
         lines
@@ -392,8 +412,8 @@ fn signals_of_lines(lines: &[StructuredLineRecord], quoting: &[bool]) -> Vec<Cod
     signals
 }
 
-fn is_prose_quoting_code(lines: &[StructuredLineRecord]) -> bool {
-    let quoting = lines_quoting_code(lines);
+fn is_prose_quoting_code(lines: &[StructuredLineRecord], code_font_known: bool) -> bool {
+    let quoting = lines_quoting_code(lines, code_font_known);
     let mut written = lines
         .iter()
         .zip(&quoting)
@@ -584,7 +604,7 @@ fn looks_like_prompt_prose_fragment(line: &str) -> bool {
     alpha >= 2 && symbolic <= alpha / 2 + 3
 }
 
-pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>> {
+fn render_code_block(lines: &[StructuredLineRecord], code_font_known: bool) -> Option<Vec<String>> {
     if lines.is_empty() {
         return None;
     }
@@ -601,7 +621,7 @@ pub(super) fn render_code_block(lines: &[StructuredLineRecord]) -> Option<Vec<St
     let mut structural_lines = 0usize;
     let mut rendered: Vec<String> = Vec::with_capacity(lines.len());
     let indents = listing_indents(lines);
-    let signals = signals_of_lines(lines, &lines_quoting_code(lines));
+    let signals = signals_of_lines(lines, &lines_quoting_code(lines, code_font_known));
 
     for ((line, indent), signals) in lines.iter().zip(&indents).zip(&signals) {
         let raw = line.text.trim_end();

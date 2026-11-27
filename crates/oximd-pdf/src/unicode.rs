@@ -464,7 +464,8 @@ fn build_simple(
         })
         .map(|(code, width)| (*code, *width))
         .collect();
-    style.monospace |= (has_uniform_widths(&widths) || has_uniform_widths(&letter_widths))
+    style.monospace |= !style.math
+        && (has_uniform_widths(&widths) || has_uniform_widths(&letter_widths))
         && standard_font_metrics(dict).is_none_or(|metrics| metrics.is_fixed_pitch())
         && !declares_wider_glyphs(doc, dict, &widths);
 

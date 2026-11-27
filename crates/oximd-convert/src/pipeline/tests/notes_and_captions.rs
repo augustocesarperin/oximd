@@ -774,6 +774,54 @@ fn structured_plan_marks_captions_and_footnotes_as_distinct_blocks() {
     assert!(!markdown.contains("## Figure 2."));
 }
 
+fn kinds_of_items_under(
+    size: f64,
+    call: &str,
+    items: [&[(&str, f64, bool, f64)]; 2],
+) -> [BlockKind; 2] {
+    let sentence = "The collector keeps every pause of the program short";
+    let calling = [(sentence, size, false, 0.0), (call, 5.4, false, -3.5)];
+    let page = vec![
+        spans_block(0, &calling, 100.0),
+        spans_block(1, items[0], 140.0),
+        spans_block(2, items[1], 160.0),
+    ];
+    let plan = structured_plan_from_records(&[page], &[10.5], 4, 1.15, true, &[]);
+    [plan[0][1].kind, plan[0][2].kind]
+}
+
+#[test]
+fn a_small_numbered_item_is_a_note_only_where_a_raised_number_calls_it() {
+    let young: &[_] = &[("1. The young objects are cleared at rest.", 9.0, false, 0.0)];
+    let old: &[_] = &[("2. The old objects are cleared beside it.", 9.0, false, 0.0)];
+    let items = [young, old];
+    let both = [BlockKind::List, BlockKind::List];
+    assert_eq!(kinds_of_items_under(10.5, " ", items), both);
+    let first = [BlockKind::Footnote, BlockKind::List];
+    assert_eq!(kinds_of_items_under(10.5, "1", items), first);
+    assert_eq!(kinds_of_items_under(9.0, "1", items), first);
+}
+
+#[test]
+fn the_power_in_an_item_does_not_call_the_item_below_it() {
+    let square: &[_] = &[
+        ("1. The cost grows with n", 9.0, false, 0.0),
+        ("2", 5.4, false, -3.5),
+        (" in the worst case.", 9.0, false, 0.0),
+    ];
+    let line: &[_] = &[("2. The cost grows with the lines.", 9.0, false, 0.0)];
+    let both = [BlockKind::List, BlockKind::List];
+    assert_eq!(kinds_of_items_under(10.5, " ", [square, line]), both);
+}
+
+#[test]
+fn a_small_numbered_line_is_a_heading_only_in_capitals() {
+    let label: &[_] = &[("3. Kernel calls the handler", 9.0, false, 0.0)];
+    let title: &[_] = &[("4. THE CALL OF THE HANDLER", 9.0, false, 0.0)];
+    let kinds = [BlockKind::List, BlockKind::Heading];
+    assert_eq!(kinds_of_items_under(10.5, " ", [label, title]), kinds);
+}
+
 #[test]
 fn table_adjacent_caption_and_footnote_are_typed_before_rendering() {
     let page = vec![

@@ -2920,6 +2920,37 @@ fn text_after_an_inline_image_is_extracted() {
 }
 
 #[test]
+fn rules_painted_with_an_image_of_one_pixel_draw_a_table() {
+    let rule = |width: f64, height: f64, x: f64, y: f64| {
+        format!("q {width} 0 0 {height} {x} {y} cm BI /IM true /W 1 /H 1 /BPC 1 ID \0 EI Q\n")
+    };
+    let mut stream = String::new();
+    for y in [640.0, 660.0, 680.0, 700.0] {
+        stream += &rule(300.0, 0.5, 72.0, y);
+    }
+    for x in [72.0, 172.0, 272.0, 372.0] {
+        stream += &rule(0.5, 60.0, x, 640.0);
+    }
+    let rows = [
+        ["Name", "Qty", "Price"],
+        ["Apple", "3", "1.20"],
+        ["Pear", "5", "0.90"],
+    ];
+    for (row, y) in rows.iter().zip([686, 666, 646]) {
+        for (cell, x) in row.iter().zip([76, 176, 276]) {
+            stream += &format!("BT /F1 10 Tf {x} {y} Td ({cell}) Tj ET\n");
+        }
+    }
+
+    let grids = table_grids(&extract_stream(stream.as_bytes()));
+
+    assert_eq!(
+        grids,
+        [rows.map(|row| row.map(str::to_string).to_vec()).to_vec()]
+    );
+}
+
+#[test]
 fn inline_image_markers_inside_strings_are_text() {
     assert_eq!(
         text_of(extract_stream(
@@ -3736,6 +3767,14 @@ fn a_proportional_font_is_not_monospace() {
 }
 
 #[test]
+fn a_font_of_formula_signs_is_not_monospace_whatever_its_flags_and_widths_say() {
+    let mut font = embedded_font("ABCDEF+CMSY10", vec![Object::Integer(500); 95]);
+    font.set("FontDescriptor", dictionary! { "Flags" => 5 });
+    let flags = monospace_flags(font, b"* a");
+    assert!(!flags.is_empty() && flags.iter().all(|&mono| !mono));
+}
+
+#[test]
 fn monospace_runs_of_spaces_keep_code_indentation() {
     let pages = extract_stream(
         b"BT /F3 10 Tf 12 TL 72 700 Td (fn main() {) Tj T* (    let x = 1;) Tj T* (}) Tj ET",
@@ -4340,6 +4379,24 @@ fn a_blank_line_drawn_as_a_space_stays_in_its_listing() {
     assert_eq!(
         pages[0][0].raw_lines,
         vec!["int total;", "int count;", "", "total = 0;", "count = 0;"]
+    );
+}
+
+#[test]
+fn a_line_of_code_that_ends_a_paragraph_of_wide_lines_has_no_blank_line_above_it() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 72 700 Td (A worker asks the record for its value, and the) Tj \
+          0 -21 Td (call that finds no value there will return) Tj \
+          0 -21 Td /F3 9.6 Tf (STATUS_SETTING_NOT_FOUND) Tj /F1 12 Tf (.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1, "{:?}", pages[0]);
+    assert_eq!(
+        pages[0][0].raw_lines,
+        [
+            "A worker asks the record for its value, and the",
+            "call that finds no value there will return",
+            "STATUS_SETTING_NOT_FOUND."
+        ]
     );
 }
 

@@ -63,6 +63,7 @@ mod block_semantics;
 mod broken_items;
 mod bylines;
 mod chapter_lists;
+mod code_in_sentences;
 mod dehyphenation;
 mod document_routing;
 mod figures;
@@ -128,7 +129,7 @@ static STRUCT_CAPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static STRUCT_FOOTNOTE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:\[\d{1,3}\]|\d{1,3}[\.\)]?|[*†‡])\s+\S+").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?:\[\d{1,3}\]|\d{1,3}|[*†‡])\s+\S+").unwrap());
 
 static TABLE_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:\t+|\s{2,})").unwrap());
 

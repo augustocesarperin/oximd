@@ -1,5 +1,7 @@
 use super::*;
 
+mod unruled_rows;
+
 fn circle(paths: &mut PathCollector, x: f64, y: f64) {
     paths.move_to((x + 2.0, y));
     paths.curve_to((x, y + 2.0));
@@ -34,6 +36,7 @@ fn sized(text: &str, bbox: Bbox, size: f64) -> TextPiece<'_> {
         text,
         size,
         monospace: false,
+        math: false,
         sideways: None,
     }
 }
@@ -63,6 +66,10 @@ fn ruling(pos: f64, start: f64, end: f64) -> Ruling {
     Ruling { pos, start, end }
 }
 
+fn table_from_grid(hs: &[Ruling], vs: &[Ruling], pieces: &[TextPiece]) -> Option<NativeTable> {
+    grid_table(hs, vs, pieces, false, None)
+}
+
 fn spans(rulings: &[Ruling]) -> Vec<(f64, f64)> {
     rulings.iter().map(|r| (r.start, r.end)).collect()
 }
@@ -90,6 +97,7 @@ fn piece(text: &str, x: f64, y: f64) -> TextPiece<'_> {
         text,
         size: 10.0,
         monospace: false,
+        math: false,
         sideways: None,
     }
 }
@@ -226,6 +234,24 @@ fn rows_aligned_in_columns_without_rules_are_a_table() {
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].cells.len(), 5);
     assert_eq!(tables[0].cells[2], ["second", "0.08", "0.61", "1.12"]);
+}
+
+#[test]
+fn terms_of_a_formula_that_line_up_are_no_table() {
+    let mut pieces = grid_pieces(
+        &[
+            ["dx", "= ab", "+ cd", "+ 1"],
+            ["dy", "= ac", "+ bd", "+ 2"],
+            ["dz", "= ad", "+ bc", "+ 3"],
+            ["dt", "= bc", "+ ad", "+ 4"],
+        ],
+        60.0,
+    );
+    for term in pieces.iter_mut().filter(|piece| piece.bbox.0 < 260.0) {
+        term.math = true;
+    }
+
+    assert!(aligned_tables(&with_prose_below(pieces)).is_empty());
 }
 
 #[test]
@@ -1006,6 +1032,7 @@ fn aligned_monospaced_code_is_not_split_into_columns() {
                 text: word,
                 size: 10.0,
                 monospace: true,
+                math: false,
                 sideways: None,
             });
         }
@@ -1075,6 +1102,62 @@ fn read_under_a_header_bar(
     .into_iter()
     .map(|table| table.cells)
     .collect()
+}
+
+#[test]
+fn values_shaded_one_by_one_do_not_close_the_cells_beside_them() {
+    let page_top = 792.0;
+    let mut paths = PathCollector::default();
+    for (from, to) in [
+        ((40.0, 82.0), (330.0, 82.0)),
+        ((40.0, 97.0), (330.0, 97.0)),
+        ((40.0, 181.0), (330.0, 181.0)),
+        ((40.0, 82.0), (40.0, 181.0)),
+        ((330.0, 82.0), (330.0, 181.0)),
+    ] {
+        paths.move_to((from.0, page_top - from.1));
+        paths.line_to((to.0, page_top - to.1));
+        paths.stroke();
+    }
+    for row in 0..6 {
+        let top = page_top - 97.0 - 14.0 * f64::from(row);
+        let bottom = top - 14.0;
+        for (x0, x1) in [(190.0, 240.0), (290.0, 330.0)] {
+            paths.rectangle([(x0, bottom), (x1, bottom), (x1, top), (x0, top)]);
+            paths.fill();
+        }
+    }
+    let rows = [
+        ["From", "to", "One", "Two", "Three", "Four"],
+        ["0", "50", "3", "4", "5", "6"],
+        ["50", "100", "7", "8", "9", "10"],
+        ["100", "150", "11", "12", "13", "14"],
+        ["150", "200", "15", "16", "17", "18"],
+        ["200", "250", "19", "20", "21", "22"],
+        ["250", "300", "23", "24", "25", "26"],
+    ];
+    let pieces: Vec<TextPiece> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row, cells)| {
+            let y = 84.0 + 14.0 * row as f64;
+            let columns = [45.0, 95.0, 145.0, 195.0, 245.0, 295.0];
+            cells
+                .iter()
+                .zip(columns)
+                .map(move |(text, x)| piece(text, x, y))
+        })
+        .collect();
+
+    let tables = detect(
+        &paths,
+        page_top,
+        None,
+        &with_prose_below_from(pieces, 260.0),
+    );
+
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cells, rows);
 }
 
 const HEADER_CELLS: [(f64, f64); 2] = [(72.0, 172.0), (172.0, 432.0)];
@@ -1841,6 +1924,7 @@ fn space_glyphs_keep_the_words_of_a_cell_apart() {
         text: " ",
         size: 10.0,
         monospace: false,
+        math: false,
         sideways: None,
     });
     pieces.push(piece("stack", 73.5, 146.0));
@@ -2069,7 +2153,7 @@ fn lines_aligned_across_columns_split_a_band_without_row_rules() {
         piece("410", 255.0, 122.0),
         piece("2", 45.0, 136.0),
         piece("River district", 85.0, 136.0),
-        piece("party", 85.0, 150.0),
+        piece("party", 85.0, 148.0),
         piece("385", 255.0, 136.0),
         piece("3", 45.0, 162.0),
         piece("Coastal union", 85.0, 162.0),
@@ -2087,6 +2171,68 @@ fn lines_aligned_across_columns_split_a_band_without_row_rules() {
             vec!["3", "Coastal union", "97"],
         ]
     );
+}
+
+#[test]
+fn a_script_of_a_script_in_a_label_is_no_line_of_its_own() {
+    let (horizontal, vertical) = column_rules_without_row_rules();
+    let pieces = vec![
+        piece("Sign", 45.0, 104.0),
+        piece("Meaning", 85.0, 104.0),
+        piece("Unit", 255.0, 104.0),
+        piece("k", 45.0, 122.0),
+        sized("P", (50.0, 126.5, 54.0, 133.5), 7.0),
+        sized("a", (54.0, 131.5, 56.5, 136.5), 5.0),
+        piece("Rate of growth", 85.0, 122.0),
+        piece("per hour", 255.0, 122.0),
+        piece("n", 45.0, 141.0),
+        piece("Cells at the start", 85.0, 141.0),
+        piece("none", 255.0, 141.0),
+        piece("t", 45.0, 160.0),
+        piece("Time to double", 85.0, 160.0),
+        piece("hours", 255.0, 160.0),
+    ];
+
+    let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+    assert_eq!(table.cells.len(), 4);
+    assert_eq!(table.cells[1], ["kPa", "Rate of growth", "per hour"]);
+}
+
+fn grid_of(rows: &[f64], columns: &[f64]) -> (Vec<Ruling>, Vec<Ruling>) {
+    let (left, right) = (columns[0], columns[columns.len() - 1]);
+    let (top, bottom) = (rows[0], rows[rows.len() - 1]);
+    let horizontal = rows.iter().map(|&y| ruling(y, left, right)).collect();
+    let vertical = columns.iter().map(|&x| ruling(x, top, bottom)).collect();
+    (horizontal, vertical)
+}
+
+#[test]
+fn rows_ruled_off_in_groups_follow_their_values() {
+    let (horizontal, vertical) = grid_of(&[100., 118., 164., 210.], &[40., 140., 200., 260., 330.]);
+    let rows = [
+        (104., ["Pay from", "None", "One", "Two"]),
+        (121., ["0 to 99", "0", "10", "20"]),
+        (135., ["100 to 199", "5", "", "25"]),
+        (149., ["200 to 299", "7", "17", "27"]),
+        (167., ["300 to 399", "9", "19", "29"]),
+        (181., ["400 to 499", "11", "21", "31"]),
+        (195., ["500 and over", "13", "23", "33"]),
+    ];
+    let pieces: Vec<TextPiece> = rows
+        .iter()
+        .flat_map(|(y, cells)| {
+            cells
+                .iter()
+                .zip([45., 145., 205., 265.])
+                .filter(|(text, _)| !text.is_empty())
+                .map(|(text, x)| piece(text, x, *y))
+        })
+        .collect();
+
+    let table = table_from_grid(&horizontal, &vertical, &pieces).expect("table");
+
+    assert_eq!(table.cells, rows.map(|(_, cells)| cells));
 }
 
 #[test]
@@ -2121,7 +2267,7 @@ fn same_height_lines_of_a_diagram_do_not_extend_a_grid() {
         piece("B", 130.0, 140.0),
         piece("E", 290.0, 140.0),
     ];
-    let tables = grid_tables(&horizontal, &vertical, &pieces);
+    let tables = grid_tables(&horizontal, &vertical, &pieces, None);
     assert!(
         tables.iter().all(|table| columns(table) < 3),
         "{:?}",
@@ -2208,7 +2354,7 @@ fn double_rule_connects_header_to_the_rest_of_the_table() {
         piece("20", 125., 133.),
         piece("4", 205., 133.),
     ];
-    let tables = grid_tables(&horizontal, &vertical, &pieces);
+    let tables = grid_tables(&horizontal, &vertical, &pieces, None);
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].cells[0], ["Kind", "Before", "After"]);
     assert_eq!(tables[0].cells.len(), 3);

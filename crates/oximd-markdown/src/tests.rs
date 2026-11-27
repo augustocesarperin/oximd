@@ -1,6 +1,23 @@
 use super::*;
 use oximd_core::StructuredSpanRecord;
 
+fn render_structured_payload_markdown(
+    kind: BlockKind,
+    heading_level: Option<usize>,
+    heading_line_count: usize,
+    lines: &[StructuredLineRecord],
+    table_grid: Option<&Vec<Vec<String>>>,
+) -> Vec<String> {
+    super::render_structured_payload_markdown(
+        kind,
+        heading_level,
+        heading_line_count,
+        lines,
+        table_grid,
+        false,
+    )
+}
+
 #[test]
 fn a_literal_pipe_is_escaped_only_when_writing_the_table() {
     let rows = vec![vec!["Key".to_string()], vec!["A|B".to_string()]];
@@ -2131,6 +2148,22 @@ fn render_multiline_list_preserves_entry_breaks() {
 }
 
 #[test]
+fn an_address_cut_at_the_first_line_of_an_item_goes_on_in_it() {
+    let lines = [
+        "\u{2022} A checklist is at http://",
+        "www.example.org/a-page.html",
+        "for whoever wants to read on.",
+    ]
+    .map(|line| styled_line(&[(line, false)]));
+
+    let rendered = render_structured_payload_markdown(BlockKind::List, None, 0, &lines, None);
+    assert_eq!(
+        rendered[0],
+        "- A checklist is at <http://www.example.org/a-page.html>\nfor whoever wants to read on."
+    );
+}
+
+#[test]
 fn normalize_spaces_collapses_unicode_whitespace_without_regex() {
     assert_eq!(
         normalize_spaces("  i)\tIndividual\u{00a0}shareholders  "),
@@ -3615,6 +3648,40 @@ fn monospace_words_inside_prose_become_inline_code() {
         render_structured_line_record(&line),
         "First, if your type implements `Drop`, call `a_b*c` first."
     );
+}
+
+#[test]
+fn the_mark_that_opens_an_item_takes_no_style() {
+    let in_code = styled_line(&[("\u{2022}", true), (" ", true), ("Runs first", false)]);
+    assert_eq!(
+        render_structured_line_record(&in_code),
+        "\u{2022} Runs first"
+    );
+    let mut in_bold = styled_line(&[("\u{2022} Learn the basics", false)]);
+    in_bold.spans[0].bold = true;
+    assert_eq!(
+        render_structured_line_record(&in_bold),
+        "\u{2022} **Learn the basics**"
+    );
+    let named = styled_line(&[("The ", false), ("\u{2022}", true), (" key", false)]);
+    assert_eq!(render_structured_line_record(&named), "The `\u{2022}` key");
+}
+
+#[test]
+fn the_code_words_of_a_title_stay_marked_as_code() {
+    let title = |parts: &[(&str, bool)]| {
+        let line = [styled_line(parts)];
+        render_structured_payload_markdown(BlockKind::Heading, Some(3), 1, &line, None).remove(0)
+    };
+    assert_eq!(
+        title(&[
+            ("Where The ", false),
+            ("?", true),
+            (" Goes , and [Why]", false)
+        ]),
+        "### Where The `?` Goes, and [Why]"
+    );
+    assert_eq!(title(&[("open()", true)]), "### open()");
 }
 
 #[test]

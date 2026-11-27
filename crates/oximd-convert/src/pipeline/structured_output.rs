@@ -858,7 +858,9 @@ pub(super) fn render_planned_markdown(
         .par_iter()
         .zip(&assembly.turns)
         .enumerate()
-        .map(|(page_index, (page, turn))| render_page_blocks(page, plan.get(page_index), turn))
+        .map(|(page_index, (page, turn))| {
+            render_page_blocks(page, plan.get(page_index), turn, assembly.code_font_known)
+        })
         .collect();
     for (page_blocks, links) in rendered_pages.iter_mut().zip(&note_links) {
         link_page_notes(page_blocks, links);
@@ -899,6 +901,7 @@ fn render_page_blocks(
     page: &StructuredPageRecord,
     page_plan: Option<&Vec<PlannedBlock>>,
     turn: &ListingTurn,
+    code_font_known: bool,
 ) -> Vec<RenderedBlock> {
     let mut rendered = Vec::new();
     for (item_index, block) in page.iter().enumerate() {
@@ -944,6 +947,7 @@ fn render_page_blocks(
                     },
                     render_lines,
                     block.table_grid.as_ref(),
+                    code_font_known,
                 )
             }),
         });
@@ -961,21 +965,48 @@ fn lines_led_by_title(
         0 => block.lines.len(),
         count => count.min(block.lines.len()),
     };
+    let (heading, tail) = block.lines.split_at(tail_start);
     std::iter::once(StructuredLineRecord {
         text: title.to_string(),
-        spans: vec![StructuredSpanRecord {
-            text: title.to_string(),
-            size,
-            bold: false,
-            italic: false,
-            is_monospace: false,
-            is_math: false,
-            bbox: None,
-        }],
+        spans: title_spans(title, heading, size),
         ..Default::default()
     })
-    .chain(block.lines[tail_start..].iter().cloned())
+    .chain(tail.iter().cloned())
     .collect()
+}
+
+fn title_spans(
+    title: &str,
+    heading: &[StructuredLineRecord],
+    size: f64,
+) -> Vec<StructuredSpanRecord> {
+    let printed: Vec<(char, bool)> = heading
+        .iter()
+        .flat_map(|line| &line.spans)
+        .flat_map(|span| span.text.chars().map(|ch| (ch, span.is_monospace)))
+        .filter(|(ch, _)| !ch.is_whitespace())
+        .collect();
+    let letters = title.chars().filter(|ch| !ch.is_whitespace());
+    let as_printed = letters.eq(printed.iter().map(|&(ch, _)| ch));
+    let mut fonts = printed.iter().map(|&(_, is_code)| is_code && as_printed);
+    let mut is_code = false;
+    let set: Vec<(char, bool)> = title
+        .chars()
+        .map(|ch| {
+            if !ch.is_whitespace() {
+                is_code = fonts.next().unwrap_or(false);
+            }
+            (ch, is_code)
+        })
+        .collect();
+    set.chunk_by(|left, right| left.1 == right.1)
+        .map(|run| StructuredSpanRecord {
+            text: run.iter().map(|&(ch, _)| ch).collect(),
+            size,
+            is_monospace: run[0].1,
+            ..Default::default()
+        })
+        .collect()
 }
 
 fn join_rendered_pages(rendered_pages: Vec<Vec<RenderedBlock>>, page_breaks: bool) -> String {
@@ -1034,6 +1065,7 @@ pub(super) struct PageAssembly<'a> {
     images: &'a [Vec<ExportedImage>],
     kinds: Vec<Vec<BlockKind>>,
     turns: Vec<ListingTurn>,
+    code_font_known: bool,
 }
 
 impl<'a> PageAssembly<'a> {
@@ -1057,6 +1089,7 @@ impl<'a> PageAssembly<'a> {
             images,
             kinds,
             turns,
+            code_font_known: document_sets_code_in_monospace(pages),
         }
     }
 }
@@ -1250,6 +1283,13 @@ impl RenderedBlock {
         note < body
             && words.nth(1).is_some()
             && (note < body * NOTE_MAX_SIZE_RATIO || self.is_rights_notice())
+    }
+
+    fn is_an_item_smaller_than(&self, text: &Self) -> bool {
+        let (Some((_, item)), Some((body, _))) = (self.type_sizes, text.type_sizes) else {
+            return false;
+        };
+        self.kind == BlockKind::List && item < body * (1.0 - SAME_SIZE_TOLERANCE)
     }
 
     fn is_rights_notice(&self) -> bool {
@@ -1494,6 +1534,7 @@ fn join_with_sources(
                     !leads_to_a_listing
                         && !block.is_a_note_to(earlier)
                         && !earlier.is_a_note_to(block)
+                        && !earlier.is_an_item_smaller_than(block)
                         && pages[target_page][target_index].take_continuation(&tail, &vocabulary)
                 });
             if let Some(target) = joined {
@@ -1678,6 +1719,7 @@ mod tests {
                 page,
                 Some(&plan),
                 &ListingTurn::default(),
+                false,
             )])
         };
         assert_eq!(
@@ -1962,6 +2004,19 @@ mod tests {
                 "3 An entry is a row and its key, kept side by side.",
             ]
         );
+    }
+
+    #[test]
+    fn text_does_not_go_on_from_an_item_set_smaller_than_it() {
+        let item = |size| RenderedBlock {
+            kind: BlockKind::List,
+            ..sized("1. Outline of the talk", size)
+        };
+        for (size, blocks) in [(9.0, 2), (10.0, 1)] {
+            let mut pages = vec![vec![item(size), sized("and of the questions to it", 10.0)]];
+            join_paragraph_continuations(&mut pages, false);
+            assert_eq!(markdown(&pages).len(), blocks, "{size}");
+        }
     }
 
     #[test]

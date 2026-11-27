@@ -76,7 +76,8 @@ In order:
    joined; chapters named one after another in body type become a list.
 4. Borderless and positioned tables are detected.
 5. Math is annotated, page fragments that belong together are merged, and code lines get a
-   first role.
+   first role. Where the lines stand tells the code a sentence runs onto from a listing set under it
+   (`code_in_sentences.rs`).
 6. Text repairs on the whole document: private-use glyphs, line-end hyphens (with the document's
    own vocabulary), identifiers split across lines, words whose letters are spaced apart.
 7. Diagram labels mistaken for tables are demoted, and numbers alone at the top or the foot of a
@@ -125,9 +126,9 @@ place of `oximd-ocr` for languages its models have no letters for.
 | Lines, columns and blocks of a page | `oximd-pdf/src/extract/` (`rows.rs`, `columns.rs`, `blocks.rs`, `flow.rs`) |
 | Lines or columns in the wrong order | `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
 | Running heads in the text, or text taken for one | `oximd-convert/src/pipeline/page_furniture.rs` |
-| Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `bands.rs`, `aligned.rs`), `oximd-convert/src/pipeline/table_processing/` |
+| Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `unruled_rows.rs`, `bands.rs`, `aligned.rs`), `oximd-convert/src/pipeline/table_processing/` |
 | Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |
-| Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
+| Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `code_in_sentences.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
 | Chunks | `oximd-structured/src/chunks.rs` |
 | Audit figures | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

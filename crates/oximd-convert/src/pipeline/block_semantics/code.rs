@@ -4,6 +4,7 @@ use std::cell::OnceCell;
 use oximd_markdown::{CodeLineSignals, code_line_signals, take_in_notation_beside_code};
 
 use super::*;
+use crate::pipeline::code_in_sentences::ProseLayout;
 
 pub(in crate::pipeline) fn annotate_code_related_semantics(
     page: &StructuredPageRecord,
@@ -22,6 +23,7 @@ pub(in crate::pipeline) fn annotate_code_related_semantics(
 }
 
 fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<bool> {
+    let layout = ProseLayout::of(page);
     let prose_by_font: Vec<bool> = page
         .iter()
         .map(|block| {
@@ -29,6 +31,8 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
                 || oximd_markdown::is_email_line(&block.text)
                 || matches!(block.lines.as_slice(), [line] if oximd_markdown::is_web_reference(line))
                 || set_in_prose_font(block, code_font_known)
+                || is_set_as_a_paragraph(block, code_font_known, &layout)
+                || holds_code_only_in_sentences(block, code_font_known, &layout)
         })
         .collect();
     let stats: Vec<OnceCell<Option<CodeFragmentStats>>> =
@@ -89,6 +93,40 @@ fn stand_together(block: &StructuredBlockRecord, other: &StructuredBlockRecord) 
             .bbox
             .zip(other.bbox)
             .is_some_and(|(a, b)| (a.1 - b.3).max(b.1 - a.3) <= size * REMARK_MAX_GAP_EM)
+}
+
+fn is_set_as_a_paragraph(
+    block: &StructuredBlockRecord,
+    code_font_known: bool,
+    prose: &ProseLayout,
+) -> bool {
+    let holds_a_code_font = code_font_known || monospace_char_counts(block).0 > 0;
+    let opens_with_text = |line: &StructuredLineRecord| {
+        let ratio = oximd_markdown::line_monospace_ratio(line);
+        if holds_a_code_font {
+            !oximd_markdown::holds_a_remark(line)
+                && (ratio < PROSE_MAX_MONOSPACE_RATIO || oximd_markdown::quotes_code_inline(line))
+        } else {
+            !code_line_signals(&line.text, ratio).is_code
+        }
+    };
+    block.table_grid.is_none()
+        && block.lines.first().is_some_and(opens_with_text)
+        && prose.runs_on_over(&block.lines)
+}
+
+fn holds_code_only_in_sentences(
+    block: &StructuredBlockRecord,
+    code_font_known: bool,
+    prose: &ProseLayout,
+) -> bool {
+    let sources = pre_repair_line_sources(block);
+    let mut lines = judge_lines(&sources, CodeFontEvidence::of(&sources, code_font_known));
+    let is_code = |line: &PreRepairLineClassification| line.role == PreRepairLineRole::Code;
+    lines.iter().any(is_code) && {
+        keep_code_in_its_sentence(&mut lines, &sources, prose);
+        !lines.iter().any(is_code)
+    }
 }
 
 fn is_primary_code_candidate(stats: &CodeFragmentStats) -> bool {
@@ -169,9 +207,11 @@ pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles(
         .into_par_iter()
         .map(|mut page| {
             crate::pipeline::listings::group_typeset_algorithms(&mut page);
+            let prose = ProseLayout::of(&page);
+            let page = prose.join_sentences(page);
             let mut split_page = Vec::with_capacity(page.len());
             for block in page {
-                split_page.extend(split_mixed_code_prose_block(block, code_font_known));
+                split_page.extend(split_mixed_code_prose_block(block, code_font_known, &prose));
             }
             annotate_pre_repair_page_semantic_roles(&mut split_page, code_font_known);
             for (index, block) in split_page.iter_mut().enumerate() {
@@ -322,6 +362,7 @@ fn block_has_math_semantic_role(block: &StructuredBlockRecord) -> bool {
 pub(super) fn split_mixed_code_prose_block(
     block: StructuredBlockRecord,
     code_font_known: bool,
+    prose: &ProseLayout,
 ) -> Vec<StructuredBlockRecord> {
     if block_has_structural_table(&block)
         || block_has_math_semantic_role(&block)
@@ -339,22 +380,9 @@ pub(super) fn split_mixed_code_prose_block(
         return vec![block];
     }
 
-    let evidence = if code_font_known {
-        CodeFontEvidence::Document
-    } else if sources
-        .iter()
-        .any(|source| source.line.spans.iter().any(|span| span.is_monospace))
-    {
-        CodeFontEvidence::Block
-    } else {
-        CodeFontEvidence::None
-    };
-    let mut classifications = classify_pre_repair_lines(&sources, evidence);
-    promote_adjacent_terminal_output_lines(classifications.as_mut_slice(), &sources);
-    if evidence != CodeFontEvidence::None {
-        take_in_remarks_beside_code(&mut classifications, &sources);
-    }
-    blank_lines_take_their_neighbours_role(classifications.as_mut_slice(), &sources);
+    let evidence = CodeFontEvidence::of(&sources, code_font_known);
+    let mut classifications = judge_lines(&sources, evidence);
+    keep_code_in_its_sentence(&mut classifications, &sources, prose);
 
     let code_lines = classifications
         .iter()
@@ -391,6 +419,19 @@ pub(super) fn split_mixed_code_prose_block(
     ));
 
     if split.len() <= 1 { vec![block] } else { split }
+}
+
+fn judge_lines(
+    sources: &[PreRepairLineSource],
+    evidence: CodeFontEvidence,
+) -> Vec<PreRepairLineClassification> {
+    let mut lines = classify_pre_repair_lines(sources, evidence);
+    promote_adjacent_terminal_output_lines(&mut lines, sources);
+    if evidence != CodeFontEvidence::None {
+        take_in_remarks_beside_code(&mut lines, sources);
+    }
+    blank_lines_take_their_neighbours_role(&mut lines, sources);
+    lines
 }
 
 fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSource<'_>> {
@@ -459,6 +500,23 @@ enum CodeFontEvidence {
     None,
     Block,
     Document,
+}
+
+impl CodeFontEvidence {
+    fn of(sources: &[PreRepairLineSource], code_font_known: bool) -> Self {
+        let in_the_block = || {
+            sources
+                .iter()
+                .any(|source| source.line.spans.iter().any(|span| span.is_monospace))
+        };
+        if code_font_known {
+            Self::Document
+        } else if in_the_block() {
+            Self::Block
+        } else {
+            Self::None
+        }
+    }
 }
 
 fn classify_pre_repair_lines(
@@ -582,6 +640,38 @@ fn blank_lines_take_their_neighbours_role(
             .map(|later| classifications[later].role);
         if let Some(role) = previous.or(next) {
             classifications[index].role = role;
+        }
+    }
+}
+
+fn keep_code_in_its_sentence(
+    classifications: &mut [PreRepairLineClassification],
+    sources: &[PreRepairLineSource],
+    prose: &ProseLayout,
+) {
+    let lines: Vec<&StructuredLineRecord> = sources.iter().map(|source| &*source.line).collect();
+    let mut paragraph = 0;
+    let mut index = 0;
+    while index < lines.len() {
+        let code = classifications[index..]
+            .iter()
+            .take_while(|line| line.role == PreRepairLineRole::Code)
+            .count();
+        if code == 0 {
+            index += 1;
+            if sources[index - 1].raw.trim().is_empty() {
+                paragraph = index;
+            }
+            continue;
+        }
+        let of_the_sentence =
+            prose.lines_of_the_sentence(&lines[paragraph..index], &lines[index..index + code]);
+        for line in &mut classifications[index..index + of_the_sentence] {
+            line.role = PreRepairLineRole::Prose;
+        }
+        index += code;
+        if of_the_sentence < code {
+            paragraph = index;
         }
     }
 }

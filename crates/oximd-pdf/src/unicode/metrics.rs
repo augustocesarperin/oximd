@@ -212,7 +212,7 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
     if let Some(fd) = font_descriptor(doc, dict) {
         if let Some(flags) = fd.get(b"Flags").ok().and_then(as_i64) {
             let flags = flags as u32;
-            style.monospace |= flags & FLAG_FIXED_PITCH != 0;
+            style.monospace |= !style.math && flags & FLAG_FIXED_PITCH != 0;
             style.italic |= flags & FLAG_ITALIC != 0;
             style.bold |= flags & FLAG_FORCE_BOLD != 0;
         }

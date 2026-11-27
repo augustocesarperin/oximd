@@ -8,7 +8,8 @@ use super::{
     STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::{
-    StructuredLineRecord, is_list_marker_glyph, needs_space_between, starts_with_list_marker,
+    StructuredLineRecord, StructuredSpanRecord, is_list_marker_glyph, needs_space_between,
+    starts_with_list_marker,
 };
 
 use crate::code_fences::escape_block_start;
@@ -404,6 +405,14 @@ pub(crate) fn unwrap_hard_breaks_text(lines: &[String]) -> String {
             continue;
         }
 
+        let item = out.last_mut().filter(|item| {
+            buf.is_empty() && is_list_line_text(item) && !needs_space_between(item, trimmed)
+        });
+        if let Some(item) = item {
+            item.push_str(trimmed);
+            continue;
+        }
+
         if line.ends_with("  ") {
             buf.push(line.trim_end().to_string());
             flush(&mut out, &mut buf);
@@ -590,17 +599,23 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         exact_spacing,
     };
 
-    for span in &line.spans {
+    let opening = opening_mark(&line.spans);
+    for (at, span) in line.spans.iter().enumerate() {
         if with_math.is_some() && span.is_math {
             run.flush_into(&mut parts);
             parts.push(StyledText::plain(span.text.clone()));
             continue;
         }
+        let mut text = span.text.as_str();
+        if let Some((_, mark, item)) = opening.filter(|&(first, ..)| first == at) {
+            run.push(PLAIN, escape_markdown_text(mark), &mut parts);
+            text = item;
+        }
         let code = span.is_monospace && has_prose_text;
         let escaped = if code {
-            span.text.clone()
+            text.to_string()
         } else {
-            escape_markdown_text(&span.text)
+            escape_markdown_text(text)
         };
         let style = if code {
             (false, false, true)
@@ -622,6 +637,17 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         let parts: Vec<String> = parts.chunks(1).map(nested_emphasis).collect();
         safe_join_texts(&parts)
     })
+}
+
+fn opening_mark(spans: &[StructuredSpanRecord]) -> Option<(usize, &str, &str)> {
+    let first = spans.iter().position(|span| !span.text.trim().is_empty())?;
+    let text = spans[first].text.as_str();
+    let item = text
+        .trim_start()
+        .strip_prefix(is_list_marker_glyph)?
+        .trim_start();
+    let (mark, item) = text.split_at(text.len() - item.len());
+    Some((first, mark, item))
 }
 
 fn math_line(line: &StructuredLineRecord) -> Option<String> {
@@ -646,14 +672,17 @@ fn math_line(line: &StructuredLineRecord) -> Option<String> {
     Some(tex)
 }
 
+type Style = (bool, bool, bool);
+const PLAIN: Style = (false, false, false);
+
 struct StyleRun {
     texts: Vec<String>,
-    style: Option<(bool, bool, bool)>,
+    style: Option<Style>,
     exact_spacing: bool,
 }
 
 impl StyleRun {
-    fn push(&mut self, style: (bool, bool, bool), text: String, parts: &mut Vec<StyledText>) {
+    fn push(&mut self, style: Style, text: String, parts: &mut Vec<StyledText>) {
         if self.style.is_some_and(|active| active != style) {
             self.flush_into(parts);
         }
@@ -828,18 +857,30 @@ pub(crate) fn heading_text_from_structured_line_records(
     } else {
         lines.len()
     };
-    let line_texts: Vec<String> = lines
+    let heading = &lines[..count];
+    let holds_code = heading
         .iter()
-        .take(count)
-        .map(|line| line.text.clone())
-        .collect();
-    let raw = line_texts
+        .flat_map(|line| &line.spans)
+        .any(|span| span.is_monospace);
+    if holds_code {
+        let marked: Vec<String> = heading.iter().map(render_title_line).collect();
+        return normalize_heading_markdown(&marked.join(" "));
+    }
+    let raw = heading
         .iter()
-        .map(|line_text| line_text.as_str())
+        .map(|line| line.text.as_str())
         .filter(|line| !line.trim().is_empty())
         .collect::<Vec<&str>>()
         .join(" ");
     heading_markdown_from_text(&raw)
+}
+
+fn render_title_line(line: &StructuredLineRecord) -> String {
+    let mut line = line.clone();
+    for span in &mut line.spans {
+        (span.bold, span.italic) = (false, false);
+    }
+    render_structured_line_record(&line)
 }
 
 pub(crate) fn normalize_spaces(text: &str) -> String {

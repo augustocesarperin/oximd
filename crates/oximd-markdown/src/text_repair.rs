@@ -210,13 +210,37 @@ pub(crate) fn is_list_line_text(text: &str) -> bool {
     MARKDOWN_LIST_RE.is_match(text.trim())
 }
 
-fn bullet_item_body(line: &str) -> Option<&str> {
-    let mut chars = line.chars();
-    let marker = chars.next()?;
+const LONE_ITEM_SIGNS: [char; 5] = ['-', '*', '\u{b7}', '\u{2013}', '\u{2014}'];
+
+fn bullet_item_body(line: &str) -> Option<Cow<'_, str>> {
+    let behind_the_stars = line.trim_start_matches('*');
+    let opens_with_a_star = behind_the_stars.starts_with(char::is_whitespace);
+    let unstyled = if opens_with_a_star {
+        line
+    } else {
+        behind_the_stars
+    };
+    let style = &line[..line.len() - unstyled.len()];
+    let escaped_star = unstyled
+        .strip_prefix('\\')
+        .filter(|line| line.starts_with('*'));
+    let mut chars = escaped_star.unwrap_or(unstyled).chars();
+    let sign = chars.next()?;
+    if !is_list_marker_glyph(sign) && !LONE_ITEM_SIGNS.contains(&sign) {
+        return None;
+    }
     let rest = chars.as_str();
-    let is_marker =
-        is_list_marker_glyph(marker) || matches!(marker, '\u{b7}' | '-' | '\u{2013}' | '\u{2014}');
-    (is_marker && rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
+    let is_styled_alone = !style.is_empty() && rest.starts_with(style);
+    let rest = &rest[if is_styled_alone { style.len() } else { 0 }..];
+    let body = rest.trim_start();
+    if body.len() == rest.len() {
+        return None;
+    }
+    Some(if is_styled_alone || style.is_empty() {
+        body.into()
+    } else {
+        format!("{style}{body}").into()
+    })
 }
 
 pub(crate) fn normalize_list_line_text(line: &str) -> String {
@@ -231,7 +255,7 @@ pub(crate) fn normalize_list_line_text(line: &str) -> String {
             .to_string();
     }
     if ALPHA_PREFIX_RE.is_match(s) {
-        return ALPHA_PREFIX_RE.replace(s, "- ").to_string();
+        return format!("- {s}");
     }
     line.trim().to_string()
 }
@@ -401,16 +425,6 @@ pub(crate) fn unwrap_hard_breaks_text(lines: &[String]) -> String {
 
         if is_list_line_text(trimmed) {
             flush(&mut out, &mut buf);
-            out.push(trimmed.to_string());
-            continue;
-        }
-
-        let item = out.last_mut().filter(|item| {
-            buf.is_empty() && is_list_line_text(item) && !needs_space_between(item, trimmed)
-        });
-        if let Some(item) = item {
-            item.push_str(trimmed);
-            continue;
         }
 
         if line.ends_with("  ") {
@@ -421,7 +435,7 @@ pub(crate) fn unwrap_hard_breaks_text(lines: &[String]) -> String {
 
         buf.push(trimmed.to_string());
 
-        if SENTENCE_END_RE.is_match(trimmed) {
+        if SENTENCE_END_RE.is_match(trimmed) && !is_list_line_text(&buf[0]) {
             if let Some(next_line) = lines.get(i + 1).map(|line| line.trim()) {
                 if !next_line.is_empty()
                     && next_line

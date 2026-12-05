@@ -226,6 +226,9 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
     block: &StructuredBlockRecord,
     semantics: &mut BlockSemantics,
 ) {
+    if block.is_part_of_a_text && semantics.kind == BlockKind::Heading {
+        *semantics = BlockSemantics::default();
+    }
     match block.semantic_role.as_deref() {
         Some("furniture") => {
             semantics.kind = BlockKind::Furniture;
@@ -240,6 +243,9 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
         Some("code") => set_auxiliary_code_semantics(semantics),
         Some("caption") => *semantics = BlockSemantics::of_kind(BlockKind::Caption),
         Some("footnote") => *semantics = BlockSemantics::of_kind(BlockKind::Footnote),
+        Some(crate::pipeline::list_items::LIST_ROLE) => {
+            *semantics = BlockSemantics::of_kind(BlockKind::List);
+        }
         Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
             *semantics = BlockSemantics::default();
         }

@@ -127,6 +127,7 @@ pub(super) fn numbered(page: &ReadPage, pixels: Option<&RgbImage>) -> Option<Num
             left: row.first().map_or(origin, |w| w.left),
             right: row.last().map_or(origin, |w| w.right),
             baseline: baseline(i),
+            end_baseline: baseline(i),
             size: anchor.size,
             turn: TextTurn::Level,
         });
@@ -293,6 +294,7 @@ mod tests {
                 left: 10.0,
                 right: 20.0,
                 baseline,
+                end_baseline: baseline,
                 size: 18.0,
                 turn: TextTurn::Level,
             });
@@ -304,6 +306,7 @@ mod tests {
                     left,
                     right: left + content.len() as f64 * 10.0,
                     baseline: baseline + 1.0,
+                    end_baseline: baseline + 1.0,
                     size: 18.0,
                     turn: TextTurn::Level,
                 });
@@ -433,6 +436,7 @@ mod tests {
             left: 38.,
             right: 38.,
             baseline: 46.,
+            end_baseline: 80.,
             size: 17.,
             turn: TextTurn::Down,
         });

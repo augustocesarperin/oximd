@@ -29,7 +29,7 @@ pub use structure_words::{
 };
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
-    is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference_list,
+    is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference, is_page_reference_list,
     needs_space_between, split_list_marker, starts_with_list_marker, trim_closing_marks,
     writes_without_spaces,
 };
@@ -527,6 +527,8 @@ pub struct StructuredBlockRecord {
     pub semantic_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOutReason>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_part_of_a_text: bool,
 }
 
 impl StructuredBlockRecord {
@@ -544,6 +546,7 @@ impl StructuredBlockRecord {
             bbox: self.bbox,
             semantic_role: self.semantic_role.take(),
             left_out: self.left_out.take(),
+            is_part_of_a_text: self.is_part_of_a_text,
             ..Default::default()
         };
         for part in [&mut *self, &mut tail] {

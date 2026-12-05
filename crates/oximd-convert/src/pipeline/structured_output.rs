@@ -870,7 +870,7 @@ pub(super) fn render_planned_markdown(
         place_images(page_blocks, page_images);
     }
 
-    join_rendered_pages(rendered_pages, assembly.page_breaks)
+    join_rendered_pages(&rendered_pages, assembly.page_breaks)
 }
 
 fn numeric_figure_rows(block: &StructuredBlockRecord, kind: BlockKind) -> Option<Vec<String>> {
@@ -1009,17 +1009,27 @@ fn title_spans(
         .collect()
 }
 
-fn join_rendered_pages(rendered_pages: Vec<Vec<RenderedBlock>>, page_breaks: bool) -> String {
+fn join_rendered_pages(rendered_pages: &[Vec<RenderedBlock>], page_breaks: bool) -> String {
     let total_pages = rendered_pages.len();
     let mut markdown = String::new();
     let mut markdown_first = true;
-    for (page_index, page_blocks) in rendered_pages.into_iter().enumerate() {
-        for line in page_blocks.iter().flat_map(|block| &block.lines) {
-            append_joined_line(&mut markdown, &mut markdown_first, line);
+    let mut above: Option<&RenderedBlock> = None;
+    for (page_index, page_blocks) in rendered_pages.iter().enumerate() {
+        for block in page_blocks {
+            if above.is_some_and(|above| block.is_an_item_under(above)) {
+                markdown.truncate(markdown.trim_end_matches('\n').len());
+            }
+            for line in &block.lines {
+                append_joined_line(&mut markdown, &mut markdown_first, line);
+            }
+            if block.has_text() {
+                above = Some(block);
+            }
         }
         if page_breaks && page_index + 1 < total_pages {
             append_joined_line(&mut markdown, &mut markdown_first, "---");
             append_joined_line(&mut markdown, &mut markdown_first, "");
+            above = None;
         }
     }
     markdown
@@ -1290,6 +1300,21 @@ impl RenderedBlock {
             return false;
         };
         self.kind == BlockKind::List && item < body * (1.0 - SAME_SIZE_TOLERANCE)
+    }
+
+    fn is_an_item_under(&self, above: &Self) -> bool {
+        let is_item = |line: &str| !split_item_marker(line).0.is_empty();
+        self.kind == BlockKind::List
+            && above.kind == BlockKind::List
+            && self.written_lines().next().is_some_and(is_item)
+            && above.written_lines().next_back().is_some_and(is_item)
+    }
+
+    fn written_lines(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.lines
+            .iter()
+            .flat_map(|line| line.split('\n'))
+            .filter(|line| !line.is_empty())
     }
 
     fn is_rights_notice(&self) -> bool {
@@ -1618,6 +1643,39 @@ mod tests {
             bbox,
             path: path.to_owned(),
         }
+    }
+
+    #[test]
+    fn the_items_of_a_list_stand_under_each_other() {
+        let first = vec![
+            block(BlockKind::Paragraph, &["It needs:", ""]),
+            block(BlockKind::List, &["- a compiler", ""]),
+            block(BlockKind::Paragraph, &[""]),
+            block(BlockKind::List, &["- a linker", ""]),
+        ];
+        let second = vec![
+            block(BlockKind::List, &["- a debugger", ""]),
+            block(BlockKind::Paragraph, &["Then run it.", ""]),
+        ];
+        assert_eq!(
+            join_rendered_pages(&[first, second], false).trim_end(),
+            "It needs:\n\n- a compiler\n- a linker\n- a debugger\n\nThen run it."
+        );
+    }
+
+    #[test]
+    fn a_blank_line_parts_an_item_from_text_that_is_none() {
+        let page = vec![
+            block(
+                BlockKind::List,
+                &["1. Unpack it.\n\nThis takes a while.", ""],
+            ),
+            block(BlockKind::List, &["2. Build it.", ""]),
+        ];
+        assert_eq!(
+            join_rendered_pages(&[page], false).trim_end(),
+            "1. Unpack it.\n\nThis takes a while.\n\n2. Build it."
+        );
     }
 
     #[test]

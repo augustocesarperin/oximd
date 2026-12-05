@@ -52,7 +52,9 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
                 }
                 upper.text.push_str(&part.text);
                 upper.x = upper.x.min(part.x);
+                upper.ink_x = upper.ink_x.min(part.ink_x);
                 upper.end_x = upper.end_x.max(part.end_x);
+                upper.ink_end_x = upper.ink_end_x.max(part.ink_end_x);
             }
             upper.math = !numeric;
             upper.y = baseline;
@@ -64,10 +66,12 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
                 let left = rest[..n].iter().map(|s| s.x).fold(right, f64::min);
                 let span = &mut spans[read];
                 span.x = left;
+                span.ink_x = left;
                 span.text = text;
                 span.math = true;
                 span.y = baseline;
                 span.end_x = right;
+                span.ink_end_x = right;
                 count = n;
             }
         }

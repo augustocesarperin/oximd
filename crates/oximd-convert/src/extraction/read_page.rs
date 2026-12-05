@@ -44,6 +44,7 @@ pub(crate) fn page_from_reading(
                 left: start.0,
                 right: end.0,
                 baseline: start.1,
+                end_baseline: end.1,
                 size,
                 turn,
             });

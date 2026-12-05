@@ -1,0 +1,640 @@
+use super::extraction::{block_texts, extract_stream};
+use oximd_core::{FIGURE_TEXT_ROLE, LeftOutReason};
+
+const RIVER: &str = "the river runs along a wide valley where small farms keep their fields green \
+     and every village holds a market in spring until first snow closes over pass people stay at \
+     home mend tools tell old stories about sea that nobody there has ever seen";
+const ENGINE: &str = "engine builders check each valve before steam enters its cylinder because \
+     metal expands under heat so gauges must read low while pumps fill boilers slowly then workers \
+     open vents by hand raise pressure step after step log numbers inside thick paper books";
+const SIZE: f64 = 10.0;
+const GLYPH_EM: f64 = 0.5;
+const PITCH: f64 = 12.0;
+
+fn fill(text: &str, measure: f64, count: usize) -> Vec<String> {
+    let most = (measure / (SIZE * GLYPH_EM)) as usize;
+    let mut words = text.split_whitespace().cycle().peekable();
+    (0..count)
+        .map(|_| {
+            let mut line = words.next().unwrap_or_default().to_string();
+            while let Some(word) = words.next_if(|word| line.len() + 1 + word.len() <= most) {
+                line.push(' ');
+                line.push_str(word);
+            }
+            line
+        })
+        .collect()
+}
+
+fn justified(x: f64, top: f64, lines: &[String], measure: f64) -> String {
+    let last = lines.len().saturating_sub(1);
+    lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| {
+            let room = measure - line.len() as f64 * SIZE * GLYPH_EM;
+            let blanks = line.matches(' ').count().max(1);
+            let stretch = if row < last {
+                room / blanks as f64
+            } else {
+                0.0
+            };
+            let y = top - row as f64 * PITCH;
+            format!("BT /F1 {SIZE} Tf {stretch:.3} Tw 1 0 0 1 {x} {y} Tm ({line}) Tj 0 Tw ET\n")
+        })
+        .collect()
+}
+
+fn text(x: f64, y: f64, size: f64, words: &str) -> String {
+    format!("BT /F1 {size} Tf 1 0 0 1 {x} {y} Tm ({words}) Tj ET\n")
+}
+
+fn running_up(x: f64, y: f64, size: f64, words: &str) -> String {
+    format!("BT /F1 {size} Tf 0 1 -1 0 {x} {y} Tm ({words}) Tj ET\n")
+}
+
+fn slanted(x: f64, y: f64, size: f64, words: &str) -> String {
+    format!("BT /F1 {size} Tf 0.7071 0.7071 -0.7071 0.7071 {x} {y} Tm ({words}) Tj ET\n")
+}
+
+fn sides(page: &str) -> String {
+    let has = |text: &str, word: &str| text.split_whitespace().any(|other| other == word);
+    let mut runs = String::new();
+    for block in block_texts(&extract_stream(page.as_bytes())) {
+        for word in block.split_whitespace() {
+            let side = match (has(RIVER, word), has(ENGINE, word)) {
+                (true, false) => 'L',
+                (false, true) => 'R',
+                _ => continue,
+            };
+            if !runs.ends_with(side) {
+                runs.push(side);
+            }
+        }
+    }
+    runs
+}
+
+#[test]
+fn print_turned_in_the_gutter_stays_out_of_the_lines_of_both_columns() {
+    let stamp: String = (0..64)
+        .map(|word| {
+            let words = ["part", "nine"][word % 2];
+            running_up(296.0, 465.0 + 5.25 * word as f64, 1.8, words)
+        })
+        .collect();
+    let page = justified(50.0, 740.0, &fill(RIVER, 240.0, 24), 240.0)
+        + &justified(301.0, 743.0, &fill(ENGINE, 240.0, 24), 240.0)
+        + &stamp;
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn the_name_of_an_axis_drawn_letter_by_letter_reads_as_one_text() {
+    let ticks: String = [(500.0, "40"), (480.0, "30"), (460.0, "20"), (440.0, "10")]
+        .map(|(y, number)| text(92.0, y, 8.0, number))
+        .concat();
+    let name: String = "Flow rate"
+        .char_indices()
+        .filter(|(_, letter)| *letter != ' ')
+        .map(|(at, letter)| {
+            let word_gap = if at > 4 { 1.0 } else { 0.0 };
+            running_up(
+                80.0,
+                448.0 + at as f64 * 4.0 + word_gap,
+                8.0,
+                &letter.to_string(),
+            )
+        })
+        .collect();
+    let page = justified(72.0, 700.0, &fill(RIVER, 460.0, 6), 460.0)
+        + &ticks
+        + &name
+        + &justified(72.0, 380.0, &fill(ENGINE, 460.0, 6), 460.0);
+    let blocks = block_texts(&extract_stream(page.as_bytes()));
+    assert!(
+        blocks.iter().any(|block| block == "Flow rate"),
+        "{blocks:#?}"
+    );
+    let numbers: Vec<&str> = blocks
+        .iter()
+        .flat_map(|block| block.lines())
+        .filter(|line| line.contains(|ch: char| ch.is_ascii_digit()))
+        .collect();
+    assert_eq!(numbers, ["40", "30", "20", "10"]);
+}
+
+#[test]
+fn print_that_runs_up_beside_a_picture_stays_in_the_column_of_the_picture() {
+    let river = fill(RIVER, 240.0, 24);
+    let page = justified(50.0, 740.0, &river[..8], 240.0)
+        + &running_up(288.0, 530.0, 6.0, "Courtesy of the harbour office")
+        + &text(50.0, 516.0, 8.0, "Figure 3. The old mill at dawn")
+        + &justified(50.0, 490.0, &river[8..], 240.0)
+        + &justified(310.0, 743.0, &fill(ENGINE, 240.0, 36), 240.0);
+    let blocks = block_texts(&extract_stream(page.as_bytes()));
+    let at = |opening: &str| blocks.iter().position(|block| block.starts_with(opening));
+    let (caption, credit, engine) = (at("Figure 3."), at("Courtesy"), at("engine builders"));
+    assert!(
+        caption < credit && credit < engine && caption.is_some(),
+        "{blocks:#?}"
+    );
+}
+
+#[test]
+fn labels_at_half_a_right_angle_all_stay_out_of_the_line_beside_them() {
+    let dates: String = (0..12)
+        .map(|month| slanted(310.3 + 17.1 * month as f64, 500.0, 6.0, "May 12"))
+        .collect();
+    let page = text(50.0, 500.0, SIZE, "the river runs along a wide valley")
+        + &text(50.0, 488.0, SIZE, "where small farms keep their fields")
+        + &dates;
+    let blocks = block_texts(&extract_stream(page.as_bytes()));
+    assert!(
+        blocks.iter().any(|block| block
+            == "the river runs along a wide valley\nwhere small farms keep their fields"),
+        "{blocks:#?}"
+    );
+}
+
+#[test]
+fn a_stamp_whose_letters_end_where_the_text_begins_is_left_out_with_the_margin() {
+    let page = running_up(
+        32.0,
+        232.0,
+        20.0,
+        "arXiv:2109.03537v2  [cs.CL]  18 Feb 2022",
+    ) + &justified(38.0, 740.0, &fill(RIVER, 500.0, 40), 500.0);
+    let pages = extract_stream(page.as_bytes());
+    let stamp = pages[0].iter().find(|block| block.text.contains("arXiv"));
+    assert_eq!(
+        stamp.and_then(|block| block.left_out),
+        Some(LeftOutReason::Margin)
+    );
+}
+
+#[test]
+fn the_name_of_an_axis_is_text_of_its_figure() {
+    let page = justified(72.0, 700.0, &fill(RIVER, 460.0, 6), 460.0)
+        + &running_up(110.0, 448.0, 14.0, "Flow rate")
+        + &justified(72.0, 380.0, &fill(ENGINE, 460.0, 6), 460.0);
+    let pages = extract_stream(page.as_bytes());
+    let name = pages[0].iter().find(|block| block.text == "Flow rate");
+    assert_eq!(
+        name.and_then(|block| block.semantic_role.as_deref()),
+        Some(FIGURE_TEXT_ROLE)
+    );
+}
+
+fn column(x: f64, top: f64, lines: &[String]) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| text(x, top - row as f64 * PITCH, SIZE, line))
+        .collect()
+}
+
+fn ragged(words: &str, fewest: usize, count: usize) -> Vec<String> {
+    let words: Vec<&str> = words.split_whitespace().collect();
+    (0..count)
+        .map(|row| {
+            let length = fewest + row * 7 % 4;
+            let word = |at| words[(row * 5 + at) % words.len()];
+            (0..length).map(word).collect::<Vec<_>>().join(" ")
+        })
+        .collect()
+}
+
+fn code_text(x: f64, y: f64, code: &str) -> String {
+    let code = code.replace('(', "\\(").replace(')', "\\)");
+    format!("BT /F3 {SIZE} Tf 1 0 0 1 {x} {y} Tm ({code}) Tj ET\n")
+}
+
+fn ruled(y: f64, left: f64, right: f64) -> String {
+    format!("0.8 w {left} {y} m {right} {y} l S\n")
+}
+
+fn lines_of(page: &str) -> Vec<String> {
+    block_texts(&extract_stream(page.as_bytes()))
+        .iter()
+        .flat_map(|block| block.lines().map(str::to_string).collect::<Vec<_>>())
+        .collect()
+}
+
+fn two_stories() -> String {
+    let (river, engine) = (fill(RIVER, 240.0, 16), fill(ENGINE, 240.0, 16));
+    [(740.0, 0..8), (632.0, 8..16)]
+        .map(|(top, rows)| {
+            justified(50.0, top, &river[rows.clone()], 240.0)
+                + &justified(322.0, top, &engine[rows], 240.0)
+        })
+        .concat()
+}
+
+fn table_beside_text() -> String {
+    let cells = [
+        ("valley", "fields"),
+        ("farms", "village"),
+        ("market", "spring"),
+        ("tools", "stories"),
+    ];
+    let rows: String = cells
+        .iter()
+        .enumerate()
+        .map(|(row, (left, right))| {
+            let y = 700.0 - 16.0 * row as f64;
+            text(60.0, y, SIZE, left) + &text(250.0, y, SIZE, right)
+        })
+        .collect();
+    rows + &justified(322.0, 700.0, &fill(ENGINE, 240.0, 5), 240.0)
+}
+
+#[test]
+fn columns_whose_lists_stand_a_little_higher_or_lower_are_read_one_after_the_other() {
+    let options = |words: &str, x: f64, top: f64| {
+        let lines: Vec<String> = ragged(words, 2, 5)
+            .iter()
+            .zip(["A", "B", "C", "D", "E"])
+            .map(|(line, label)| format!("{label}  {line}"))
+            .collect();
+        column(x, top, &lines)
+    };
+    let (river, engine) = (fill(RIVER, 240.0, 14), fill(ENGINE, 240.0, 12));
+    let page = justified(50.0, 740.0, &river[..8], 240.0)
+        + &options(RIVER, 50.0, 640.0)
+        + &justified(50.0, 570.0, &river[8..], 240.0)
+        + &options(RIVER, 50.0, 494.0)
+        + &justified(301.0, 743.0, &engine[..4], 240.0)
+        + &options(ENGINE, 301.0, 691.0)
+        + &justified(301.0, 621.0, &engine[4..], 240.0)
+        + &options(ENGINE, 301.0, 521.0);
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn a_column_of_short_lines_is_read_apart_from_the_wide_one_beside_it() {
+    let page = column(50.0, 740.0, &fill(RIVER, 110.0, 14))
+        + &column(200.0, 743.0, &fill(ENGINE, 300.0, 14));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn a_title_over_two_columns_ends_the_columns_above_it() {
+    let (river, engine) = (fill(RIVER, 240.0, 8), fill(ENGINE, 240.0, 8));
+    let page = column(50.0, 740.0, &river[..4])
+        + &column(322.0, 740.0, &engine[..4])
+        + &text(120.0, 684.0, 12.0, "A heading set over both of the columns")
+        + &column(50.0, 664.0, &river[4..])
+        + &column(322.0, 664.0, &engine[4..]);
+    assert_eq!(sides(&page), "LRLR");
+}
+
+#[test]
+fn blanks_drawn_after_a_line_do_not_reach_into_the_next_column() {
+    let padded: Vec<String> = fill(RIVER, 240.0, 24)
+        .iter()
+        .map(|line| format!("{line:<50}"))
+        .collect();
+    let page = column(50.0, 740.0, &padded) + &column(300.0, 743.0, &fill(ENGINE, 240.0, 24));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn ragged_lines_on_baselines_of_their_own_are_two_columns() {
+    let page =
+        column(50.0, 740.0, &ragged(RIVER, 2, 12)) + &column(322.0, 743.0, &ragged(ENGINE, 2, 12));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn lines_broken_at_the_edge_of_both_sides_are_two_columns_on_one_baseline() {
+    let page = column(50.0, 740.0, &fill(RIVER, 240.0, 6))
+        + &column(322.0, 740.0, &fill(ENGINE, 240.0, 6));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn a_note_in_small_print_is_read_beside_the_lines_it_stands_at() {
+    let words = [
+        "engine builders check",
+        "valve before steam",
+        "metal expands under",
+        "heat so gauges",
+    ];
+    let note: String = words
+        .iter()
+        .enumerate()
+        .map(|(row, line)| text(50.0, 695.0 - 8.5 * row as f64, 7.0, line))
+        .collect();
+    let page = justified(180.0, 740.0, &fill(RIVER, 380.0, 20), 380.0) + &note;
+    assert_eq!(sides(&page), "LRL");
+}
+
+#[test]
+fn lines_drawn_over_one_side_that_stop_at_the_gutter_prove_two_columns() {
+    let table = table_beside_text();
+    let rules = [712.0, 696.0, 648.0]
+        .map(|y| ruled(y, 50.0, 290.0))
+        .concat();
+    assert_eq!(sides(&(rules + &table)), "LR");
+    assert_ne!(sides(&table), "LR");
+}
+
+#[test]
+fn a_narrow_gutter_takes_twelve_lines_or_lines_that_all_start_at_one_place() {
+    let page = |count: usize, indent: f64| {
+        let engine: String = fill(ENGINE, 225.0, count)
+            .iter()
+            .enumerate()
+            .map(|(row, line)| {
+                let x = 298.0 + if row % 3 == 2 { indent } else { 0.0 };
+                text(x, 740.0 - row as f64 * PITCH, SIZE, line)
+            })
+            .collect();
+        sides(&(column(50.0, 740.0, &fill(RIVER, 240.0, count)) + &engine))
+    };
+    assert_eq!(page(14, 9.0), "LR");
+    assert_eq!(page(8, 0.0), "LR");
+    assert_ne!(page(8, 9.0), "LR");
+}
+
+#[test]
+fn a_line_of_text_that_goes_on_across_the_gutter_ends_the_columns_above_it() {
+    let (river, engine) = (fill(RIVER, 240.0, 16), fill(ENGINE, 240.0, 16));
+    let wide =
+        "once upon a time all those who dwelt here had only some water for food but went away";
+    let blank = wide
+        .match_indices(' ')
+        .map(|(at, _)| 50.0 + 5.0 * at as f64);
+    assert!(blank.clone().any(|x| (290.0..317.0).contains(&x)));
+    let page = column(50.0, 740.0, &river[..8])
+        + &column(322.0, 740.0, &engine[..8])
+        + &text(50.0, 632.0, SIZE, wide)
+        + &column(50.0, 608.0, &river[8..])
+        + &column(322.0, 608.0, &engine[8..]);
+    assert_eq!(sides(&page), "LRLR");
+    assert!(lines_of(&page).iter().any(|line| line == wide));
+}
+
+#[test]
+fn a_line_drawn_across_the_gutter_parts_two_stories() {
+    let page = two_stories();
+    assert_eq!(sides(&page), "LR");
+    assert_eq!(sides(&(page + &ruled(646.0, 50.0, 562.0))), "LRLR");
+}
+
+#[test]
+fn the_edge_of_a_painted_ground_is_no_line_across_the_gutter() {
+    let ground = |paint: &str| format!("0.9 g 0.5 G 40 536 532 110 re {paint}\n0 g 0 G\n");
+    assert_eq!(sides(&(ground("B") + &two_stories())), "LR");
+    assert_eq!(sides(&(ground("S") + &two_stories())), "LRLR");
+}
+
+#[test]
+fn a_gutter_that_drifts_with_a_crooked_scan_is_followed() {
+    let crooked = |x: f64, top: f64, lines: &[String]| -> String {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(row, line)| {
+                let row = row as f64;
+                text(x + 0.6 * row, top - row * PITCH, SIZE, line)
+            })
+            .collect()
+    };
+    let page = crooked(50.0, 740.0, &fill(RIVER, 240.0, 40))
+        + &crooked(302.0, 743.0, &fill(ENGINE, 240.0, 40));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn short_runs_of_columns_between_titles_prove_each_other() {
+    let run = |row: usize| {
+        let top = 740.0 - 96.0 * row as f64;
+        let lines = |words: &str| ragged(words, 3, 12)[3 * row..3 * row + 3].to_vec();
+        column(50.0, top, &lines(RIVER))
+            + &column(322.0, top + 3.0, &lines(ENGINE))
+            + &text(
+                130.0,
+                top - 50.0,
+                SIZE,
+                "Title for both columns with ten further words",
+            )
+    };
+    let page: String = (0..4).map(run).collect();
+    assert_eq!(sides(&page), "LRLRLRLR");
+    assert_ne!(sides(&run(0)), "LR");
+}
+
+#[test]
+fn a_head_and_a_foot_set_off_from_the_columns_are_no_part_of_them() {
+    let page = text(50.0, 776.0, SIZE, "river farms fields")
+        + &text(500.0, 776.0, SIZE, "engine")
+        + &column(50.0, 730.0, &fill(RIVER, 240.0, 12))
+        + &column(322.0, 730.0, &fill(ENGINE, 240.0, 12))
+        + &text(50.0, 540.0, SIZE, "village market")
+        + &text(500.0, 540.0, SIZE, "boilers");
+    assert_eq!(sides(&page), "LRLRLR");
+}
+
+#[test]
+fn the_rows_of_a_table_on_one_baseline_are_not_columns() {
+    let page: String = ragged(RIVER, 1, 9)
+        .iter()
+        .zip(ragged(ENGINE, 1, 9))
+        .enumerate()
+        .map(|(row, (left, right))| {
+            let y = 740.0 - 16.0 * row as f64;
+            text(50.0, y, SIZE, left) + &text(322.0, y, SIZE, &right)
+        })
+        .collect();
+    assert_eq!(sides(&page), "LR".repeat(9));
+}
+
+#[test]
+fn a_list_with_its_labels_beside_it_is_not_two_columns() {
+    let items = fill(ENGINE, 400.0, 6);
+    let page: String = ["river", "valley", "farms", "fields", "village", "market"]
+        .iter()
+        .zip(&items)
+        .enumerate()
+        .map(|(row, (label, item))| {
+            let y = 740.0 - 24.0 * row as f64;
+            text(50.0, y, SIZE, label)
+                + &text(130.0, y, SIZE, item)
+                + &text(130.0, y - PITCH, SIZE, "pumps fill boilers slowly")
+        })
+        .collect();
+    assert_eq!(sides(&page), "LR".repeat(6));
+}
+
+#[test]
+fn a_page_of_short_lines_whose_words_line_up_is_one_text() {
+    let words: Vec<&str> =
+        "river valley farms fields green market until spring first closes stays \
+         people tools stories about nobody there ever small village holds market every spring"
+            .split_whitespace()
+            .collect();
+    let lines: Vec<String> = words.chunks(2).map(|pair| pair.join(" ")).collect();
+    assert_eq!(lines_of(&column(50.0, 740.0, &lines)), lines);
+}
+
+fn typed(rows: &[(&str, &str)]) -> String {
+    let drawn = |x: f64, row: usize, words: &str| {
+        (!words.is_empty()).then(|| code_text(x, 740.0 - row as f64 * PITCH, words))
+    };
+    rows.iter()
+        .enumerate()
+        .flat_map(|(row, (line, beside))| [drawn(50.0, row, line), drawn(250.0, row, beside)])
+        .flatten()
+        .collect()
+}
+
+fn assert_read_line_by_line(rows: &[(&str, &str)]) {
+    let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let read: Vec<String> = lines_of(&typed(rows))
+        .iter()
+        .map(|line| words(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let drawn: Vec<String> = rows
+        .iter()
+        .map(|(line, beside)| words(&format!("{line} {beside}")))
+        .collect();
+    assert_eq!(read, drawn);
+}
+
+#[test]
+fn remarks_beside_the_lines_of_a_listing_stay_in_them() {
+    assert_read_line_by_line(&[
+        ("let mut row = 0;", "// count from the first row"),
+        ("while row < last {", ""),
+        ("    row += 1;", "// go on to the next one"),
+        ("    if row == stop {", "// nothing left to draw"),
+        ("        break;", ""),
+        ("    }", ""),
+        ("}", ""),
+        ("draw(row, last);", "// draw what was found"),
+    ]);
+}
+
+#[test]
+fn remarks_that_wrap_beside_the_lines_of_a_listing_stay_in_them() {
+    assert_read_line_by_line(&[
+        (
+            "open_the_book(name);",
+            "/* The file stays open until its last",
+        ),
+        ("", "   page has been drawn */"),
+        (
+            "find_all_pages(book);",
+            "/* They need not stand in their order */",
+        ),
+        (
+            "read_next_page(book);",
+            "/* Every letter with its place and size,",
+        ),
+        ("", "   the blanks between words left out */"),
+        (
+            "part_the_columns(page);",
+            "/* From the top of the page to its foot */",
+        ),
+        (
+            "write_every_line(page);",
+            "/* A blank line after each paragraph */",
+        ),
+        (
+            "close_the_book(book);",
+            "/* Nothing is read from it after this */",
+        ),
+    ]);
+}
+
+#[test]
+fn the_options_a_program_lists_keep_their_descriptions_beside_them() {
+    assert_read_line_by_line(&[
+        (
+            "--output-directory PATH",
+            "write the pages into this directory and",
+        ),
+        ("", "make it where there is none"),
+        (
+            "--first-page NUMBER",
+            "leave out every page that stands before",
+        ),
+        (
+            "--last-page NUMBER",
+            "stop after this page however many follow",
+        ),
+        (
+            "--keep-line-breaks",
+            "end the lines of a paragraph where those",
+        ),
+        ("", "of the page end"),
+        (
+            "--no-page-numbers",
+            "take the numbers of the pages out of the",
+        ),
+        (
+            "--picture-size WIDTH",
+            "make no picture wider than so many dots",
+        ),
+        (
+            "--quiet-if-nothing-fails",
+            "write nothing on the screen but warnings",
+        ),
+    ]);
+}
+
+#[test]
+fn columns_in_a_fixed_pitch_are_parted_where_their_baselines_differ() {
+    let typed_column = |x: f64, top: f64, words: &str| -> String {
+        fill(words, 200.0, 12)
+            .iter()
+            .enumerate()
+            .map(|(row, line)| code_text(x, top - row as f64 * PITCH, line))
+            .collect()
+    };
+    let page = typed_column(50.0, 740.0, RIVER) + &typed_column(322.0, 743.0, ENGINE);
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn the_words_of_a_title_under_a_giant_numeral_stay_on_their_line() {
+    let page = text(260.0, 446.0, 120.0, "2")
+        + "BT /F1 16 Tf 250 399 Td (Valleys ) Tj (and ) Tj (rivers) Tj ET\n"
+        + &justified(72.0, 340.0, &fill(RIVER, 460.0, 6), 460.0);
+    let lines = lines_of(&page);
+    assert!(
+        lines.iter().any(|line| line == "Valleys and rivers"),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn blanks_drawn_on_their_own_fill_the_room_before_the_code() {
+    let page: String = ["speed = 1.0", "width = 3", "height = 15"]
+        .iter()
+        .enumerate()
+        .map(|(row, code)| {
+            let y = 740.0 - row as f64 * PITCH;
+            format!("BT /F3 {SIZE} Tf 1 0 0 1 50 {y} Tm (    ) Tj (    {code}) Tj ET\n")
+        })
+        .collect();
+    for line in extract_stream(page.as_bytes())[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+    {
+        let [blank, code] = &line.spans[..] else {
+            panic!("{line:#?}");
+        };
+        let room = code.bbox.unwrap().0 - blank.bbox.unwrap().2;
+        assert!(room.abs() < 0.1, "{line:#?}");
+    }
+}
+
+#[test]
+fn words_moved_apart_behind_a_blank_taken_back_stay_apart() {
+    let page = "BT /F1 10 Tf -5 Tw 50 700 Td [(River )-500(towns)] TJ ET";
+    assert_eq!(lines_of(page), ["River towns"]);
+}

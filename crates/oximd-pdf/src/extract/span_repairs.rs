@@ -44,7 +44,7 @@ pub(super) fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {
 }
 
 pub(super) fn join_drop_caps(spans: &mut Vec<TextSpanOut>) {
-    let Some(body) = body_size(spans) else {
+    let Some(body) = body_size(spans.iter()) else {
         return;
     };
     let letters: Vec<usize> = (0..spans.len())
@@ -73,6 +73,7 @@ pub(super) fn join_drop_caps(spans: &mut Vec<TextSpanOut>) {
         opening.text = format!("{}{space}{}", text.trim(), opening.text);
         for line in beside {
             spans[line].x = left;
+            spans[line].ink_x = left;
         }
     }
     spans.retain(|span| !span.text.is_empty());
@@ -154,7 +155,7 @@ pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec
     if dots.is_empty() {
         return Vec::new();
     }
-    let Some(body) = body_size(spans) else {
+    let Some(body) = body_size(spans.iter()) else {
         return Vec::new();
     };
     let mut by_baseline: Vec<&TextSpanOut> =
@@ -180,6 +181,8 @@ pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec
             text: "\u{2022}".to_string(),
             callout: false,
             x: x0,
+            ink_x: x0,
+            ink_end_x: x1,
             leading_space: 0.0,
             end_x: x1,
             bold: false,

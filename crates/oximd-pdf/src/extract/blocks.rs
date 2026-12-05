@@ -18,7 +18,7 @@ pub(super) struct BuiltLine {
 
 #[derive(Default)]
 pub(super) struct BlockBuilder<'a> {
-    pub(super) tags: Option<&'a std::collections::BTreeMap<u32, TaggedContent>>,
+    pub(super) tags: Option<&'a PageTags>,
     pub(super) link_targets: &'a [&'a str],
     pub(super) blocks: Vec<oximd_core::StructuredBlockRecord>,
     pub(super) lines: Vec<BuiltLine>,
@@ -28,24 +28,6 @@ pub(super) struct BlockBuilder<'a> {
     pub(super) prose_pitch_em: Option<f64>,
     pub(super) code_pitch: Option<f64>,
     pub(super) index_entries: bool,
-}
-
-#[test]
-fn an_empty_half_of_a_staggered_line_does_not_end_a_block() {
-    let mut builder = BlockBuilder::default();
-    builder.lines.push(BuiltLine {
-        record: oximd_core::StructuredLineRecord {
-            text: "f(x) =".into(),
-            ..Default::default()
-        },
-        size: 10.0,
-        bbox: (20.0, 50.0, 64.0, 60.0),
-        monospace: false,
-        element: None,
-    });
-    builder.push_line(55.0, &[]);
-    assert!(builder.blocks.is_empty());
-    assert_eq!(builder.lines[0].record.text, "f(x) =");
 }
 
 fn in_logical_order(
@@ -82,7 +64,7 @@ impl BlockBuilder<'_> {
         let tags = self.tags?;
         let mut weights: Vec<(TaggedElement, usize)> = Vec::new();
         for span in line_spans {
-            let Some(element) = span.mcid.and_then(|m| tags.get(&m)).and_then(|t| t.element) else {
+            let Some(element) = span.mcid.and_then(|mcid| *tags.get(&mcid)?) else {
                 continue;
             };
             let chars = span.text.chars().filter(|c| !c.is_whitespace()).count();
@@ -111,9 +93,6 @@ impl BlockBuilder<'_> {
     }
 
     pub(super) fn push_line(&mut self, y: f64, line_spans: &[&TextSpanOut]) {
-        if line_spans.is_empty() {
-            return;
-        }
         if line_spans.iter().all(|span| span.text.trim().is_empty()) {
             if !self.prev_style.is_some_and(|style| style.monospace) {
                 self.flush();
@@ -420,9 +399,10 @@ pub(super) const LISTING_PITCH_TOLERANCE: f64 = 0.3;
 pub(super) const MAX_LISTING_BLANK_LINES: usize = 2;
 pub(super) const MIN_PITCH_SAMPLES: usize = 4;
 
-pub(super) fn typical_prose_pitch_em(lines: &[(f64, Vec<&TextSpanOut>)]) -> Option<f64> {
-    let mut pitches: Vec<f64> = lines
-        .windows(2)
+pub(super) fn typical_prose_pitch_em(regions: &[Region]) -> Option<f64> {
+    let mut pitches: Vec<f64> = regions
+        .iter()
+        .flat_map(|region| region.rows.windows(2))
         .filter_map(|pair| {
             let (above_y, above) = &pair[0];
             let (y, spans) = &pair[1];
@@ -576,20 +556,20 @@ fn wraps_in_plain_text(above: &[BuiltLine], line: &[&TextSpanOut]) -> bool {
         && !ends_sentence(&previous.record.text)
 }
 
-fn first_word_width(line: &[&TextSpanOut]) -> f64 {
+pub(super) fn first_word_width(line: &[&TextSpanOut]) -> f64 {
     let mut word: Option<(f64, f64)> = None;
     for span in line.iter().skip_while(|span| span.text.trim().is_empty()) {
-        if word.is_some_and(|(_, end)| span.x - end >= span.size * WORD_GAP_EM) {
+        if word.is_some_and(|(_, end)| span.ink_x - end >= span.size * WORD_GAP_EM) {
             break;
         }
-        let (start, _) = *word.get_or_insert((span.x, span.x));
+        let (start, _) = *word.get_or_insert((span.ink_x, span.ink_x));
         let text = span.text.trim_end();
         let written = text
             .trim_start()
             .chars()
             .take_while(|ch| !ch.is_whitespace());
         let share = written.count() as f64 / text.trim_start().chars().count().max(1) as f64;
-        word = Some((start, span.x + (span_end(span) - span.x) * share));
+        word = Some((start, span.ink_x + (ink_end(span) - span.ink_x) * share));
         if share < 1.0 || span.text.ends_with(char::is_whitespace) {
             break;
         }

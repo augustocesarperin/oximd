@@ -25,7 +25,7 @@ oximd-pdf                                                     oximd-cache
 | `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
 | `oximd-document` | Probing, metadata, page images and OCR input around the native engine |
 | `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules; a layout model finds running titles and page numbers |
-| `oximd-layout` | XY-cut reading order |
+| `oximd-layout` | XY-cut reading order; where a line goes on with the text of the one above (`line_flow.rs`) |
 | `oximd-transform` | Block filtering at the page edges and span merging |
 | `oximd-convert` | The pipeline, document routing, the audit, OCR routing, EPUB and HTML |
 | `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
@@ -50,9 +50,22 @@ lines hold the rows of its grid.
 
 The interpreter runs each page's content stream and decodes glyphs through ToUnicode maps, the
 Adobe Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of Type 1 programs, the standard 14 metrics and the tables
-of the Symbol, Wingdings and Webdings fonts. Glyphs become spans, spans become lines by baseline
-and gap, lines become blocks by leading and indentation. Ruled tables are read from the drawn
-rules, tagged PDFs lend their structure, and bookmarks become the outline.
+of the Symbol, Wingdings and Webdings fonts. Glyphs become spans, spans become lines by baseline,
+lines become blocks by leading and indentation. Print turned by a quarter never enters those
+lines: it is read apart, as blocks of figure text or as print of the margin (`extract/turned.rs`).
+
+The lines are built inside the columns of the page (`extract/gutters.rs`). A gutter is a clear
+stretch between words, followed from row to row (`gutters/follow.rs`) until a line of text or a
+drawn line runs across it (`across.rs`, `drawn_lines.rs`). It parts columns when the two sides are
+texts of their own (`evidence.rs`): their lines stand on baselines of their own, both break their
+lines where the next word does not fit, one holds notes in small print, or drawn lines stop at the
+gutter. Where both sides are set in a type whose letters are all as wide, as the remarks beside a
+listing are, only baselines of their own or drawn lines part them. Gutters that stand at one place
+of the page are weighed together. The longest one is taken first, and the same is done again above
+it, on each side and below it, with the rows built anew, so lines of two columns never share one.
+
+Ruled tables are read from the drawn rules, tagged PDFs lend their structure, and bookmarks become
+the outline.
 
 The service then reorders each page for reading and marks page furniture: running heads and
 footers that repeat at the same height, and page numbers that follow the pages. A line that repeats
@@ -78,13 +91,20 @@ In order:
 5. Math is annotated, page fragments that belong together are merged, and code lines get a
    first role. Where the lines stand tells the code a sentence runs onto from a listing set under it
    (`code_in_sentences.rs`).
-6. Text repairs on the whole document: private-use glyphs, line-end hyphens (with the document's
-   own vocabulary), identifiers split across lines, words whose letters are spaced apart.
-7. Diagram labels mistaken for tables are demoted, and numbers alone at the top or the foot of a
-   page are marked as its number. Small numbers that stand apart from their line (exponents, note
-   marks, labels on an axis) are left out, and the audit lists them and counts them as lost text.
-   Any other number is text: only this stage, which knows where a line stands and how large it is
-   set, takes a number out. The body text size of each page is estimated.
+6. Private-use glyphs are read, and diagram labels mistaken for tables are demoted. Numbers alone
+   at the top or the foot of a page are marked as its number. Small numbers that stand apart from
+   their line (exponents, note marks, labels on an axis) are left out, and the audit lists them and
+   counts them as lost text. Any other number is text: only this stage, which knows where a line
+   stands and how large it is set, takes a number out.
+7. The blocks are put in reading order for the last time. Then every block of running text becomes
+   one paragraph, one entry or one item (`paragraphs.rs`). Where the lines of the whole document
+   break tells whether the next one goes on with the text; only where that leaves it open do the
+   words of the sentence have a say (`sentence_breaks.rs`). An entry of an index ends with the
+   number of its page. What opens with a number, a dash or a star is an item where the text beside
+   it opens the same way (`list_items.rs`).
+8. Text repairs on the whole document: line-end hyphens (with the document's own vocabulary),
+   identifiers split across lines, words whose letters are spaced apart. The body text size of each
+   page is estimated.
 
 ## 3. Compilation (`compile_prepared_document_outputs`)
 
@@ -123,8 +143,9 @@ place of `oximd-ocr` for languages its models have no letters for.
 |---|---|
 | Wrong or missing characters | `oximd-pdf/src/unicode/` (`cmap.rs`, `encodings.rs`, `metrics.rs`), `symbol_fonts.rs`, `standard_fonts.rs` |
 | Words run together or split | `oximd-pdf/src/extract/interpreter.rs` (glyph spacing), `extract/blocks.rs` (gaps between words) |
-| Lines, columns and blocks of a page | `oximd-pdf/src/extract/` (`rows.rs`, `columns.rs`, `blocks.rs`, `flow.rs`) |
-| Lines or columns in the wrong order | `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
+| Lines, columns and blocks of a page | `oximd-pdf/src/extract/` (`rows.rs`, `gutters.rs`, `blocks.rs`, `flow.rs`, `turned.rs`) |
+| Lines or columns in the wrong order | `oximd-pdf/src/extract/gutters/`, `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
+| Paragraphs, entries and items cut or run together | `oximd-layout/src/line_flow.rs`, `oximd-convert/src/pipeline/paragraphs.rs`, `list_items.rs`, `line_shapes.rs` |
 | Running heads in the text, or text taken for one | `oximd-convert/src/pipeline/page_furniture.rs` |
 | Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `unruled_rows.rs`, `bands.rs`, `aligned.rs`), `oximd-convert/src/pipeline/table_processing/` |
 | Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |

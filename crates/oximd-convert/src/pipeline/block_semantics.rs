@@ -178,12 +178,19 @@ pub(in crate::pipeline) fn looks_like_sentence(text: &str) -> bool {
 }
 
 pub(in crate::pipeline) fn block_is_all_bold(block: &StructuredBlockRecord) -> bool {
-    let spans: Vec<&StructuredSpanRecord> = block
-        .lines
-        .iter()
-        .flat_map(|line| &line.spans)
-        .filter(|span| !span.text.trim().is_empty())
-        .collect();
+    let spans = block.lines.iter().flat_map(|line| &line.spans);
+    are_all_bold(spans.filter(|span| !span.text.trim().is_empty()))
+}
+
+pub(in crate::pipeline) fn have_bold_letters(lines: &[StructuredLineRecord]) -> bool {
+    let spans = lines.iter().flat_map(|line| &line.spans);
+    are_all_bold(spans.filter(|span| span.text.contains(char::is_alphabetic)))
+}
+
+/// A word in the code font keeps its own weight inside a bold title, so it does not count, unless
+/// it is the value of a label (`Default: true`).
+fn are_all_bold<'a>(spans: impl Iterator<Item = &'a StructuredSpanRecord>) -> bool {
+    let spans: Vec<&StructuredSpanRecord> = spans.collect();
     let all_bold = spans.iter().all(|span| span.bold);
     let bold_around_code = || {
         let labels = |pair: &[&StructuredSpanRecord]| {

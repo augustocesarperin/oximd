@@ -136,7 +136,7 @@ fn closes_a_sentence(line: &Ink) -> bool {
     !line.ends_in_code && trim_closing_marks(line.text).ends_with(['.', '!', '?', ':'])
 }
 
-fn holds_a_drawn_rule(text: &str) -> bool {
+pub(super) fn holds_a_drawn_rule(text: &str) -> bool {
     let signs: Vec<char> = text.chars().collect();
     signs.chunk_by(|sign, next| sign == next).any(|run| {
         run.len() >= DRAWN_RULE_MIN_SIGNS && !run[0].is_alphanumeric() && !run[0].is_whitespace()

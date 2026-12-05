@@ -2979,6 +2979,32 @@ fn a_statement_of_code_does_not_go_on_the_sentence_before_it() {
 }
 
 #[test]
+fn an_item_that_opens_with_a_letter_keeps_it() {
+    assert_eq!(
+        normalize_list_line_text("a. To begin with"),
+        "- a. To begin with"
+    );
+    assert_eq!(normalize_list_line_text("b) To go on"), "- b) To go on");
+}
+
+#[test]
+fn the_lines_of_an_item_are_written_as_one() {
+    let written = |lines: &[&str]| {
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        normalize_rendered_lines_text(&lines, BlockKind::List)
+    };
+
+    assert_eq!(
+        written(&["\u{2022} Tests of the service", "layer.", "\u{2022} Lists"]),
+        "- Tests of the service layer.\n- Lists"
+    );
+    assert_eq!(
+        written(&["1. It goes on.", "Even after a full stop", "it does."]),
+        "1. It goes on. Even after a full stop it does."
+    );
+}
+
+#[test]
 fn every_bullet_glyph_becomes_a_markdown_item() {
     for glyph in oximd_core::BULLET_GLYPHS {
         assert_eq!(
@@ -2991,6 +3017,17 @@ fn every_bullet_glyph_becomes_a_markdown_item() {
         normalize_list_line_text("\u{2014} a dash item"),
         "- a dash item"
     );
+    assert_eq!(normalize_list_line_text("\\* a star item"), "- a star item");
+    for (styled, written) in [
+        ("**\u{2013}** Learn it", "- Learn it"),
+        ("**\u{2013} Learn it**", "- **Learn it**"),
+        ("*\\* Learn* it", "- *Learn* it"),
+        ("* Learn it", "- Learn it"),
+        ("**\u{2013}5 degrees**", "**\u{2013}5 degrees**"),
+        ("**Learn** it", "**Learn** it"),
+    ] {
+        assert_eq!(normalize_list_line_text(styled), written);
+    }
     assert_eq!(
         normalize_list_line_text("\u{25a0}tombstone"),
         "\u{25a0}tombstone"
@@ -3665,6 +3702,18 @@ fn the_mark_that_opens_an_item_takes_no_style() {
     );
     let named = styled_line(&[("The ", false), ("\u{2022}", true), (" key", false)]);
     assert_eq!(render_structured_line_record(&named), "The `\u{2022}` key");
+}
+
+#[test]
+fn a_sign_between_two_words_of_a_sentence_keeps_the_style_of_its_line() {
+    for (line, written) in [
+        ("* price * count", "*\\* price \\* count*"),
+        ("- final version", "*- final version*"),
+    ] {
+        let mut wrapped = styled_line(&[(line, false)]);
+        wrapped.spans[0].italic = true;
+        assert_eq!(render_structured_line_record(&wrapped), written);
+    }
 }
 
 #[test]

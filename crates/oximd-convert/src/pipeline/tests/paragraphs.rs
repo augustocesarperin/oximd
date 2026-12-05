@@ -1,5 +1,188 @@
 use super::*;
 
+const COLUMN: [&str; 9] = [
+    "The harbour office keeps a list of every boat that leaves before",
+    "noon and of the crew that is on board when the gate opens for the",
+    "first time.",
+    "Most of the crews come back in the evening with the tide and write",
+    "the hour of their return on the board beside the door of the old",
+    "store.",
+    "Nobody has to sign for the smaller boats which stay inside the",
+    "harbour wall and are home long before the lamps on the pier are lit",
+    "again.",
+];
+
+fn markdown_under_the_column(lines: &[(f64, &str)]) -> String {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+
+    let mut baseline = 90.0;
+    let mut runs = Vec::new();
+    for (index, line) in COLUMN.into_iter().enumerate() {
+        runs.push(text(Font::Helvetica, 10.0, 72.0, baseline, line));
+        baseline += if index % 3 == 2 { 20.0 } else { 12.0 };
+    }
+    for &(left, line) in lines {
+        runs.push(text(Font::Helvetica, 10.0, left, baseline, line));
+        baseline += 12.0;
+    }
+    markdown_of_pdf(&pdf_of_pages(&[runs]), Options::default())
+}
+
+fn paragraphs_under_the_column(lines: &[(f64, &str)]) -> Vec<String> {
+    let markdown = markdown_under_the_column(lines);
+    let paragraphs = markdown.trim().split("\n\n").skip(3);
+    paragraphs.map(str::to_owned).collect()
+}
+
+#[test]
+fn entries_that_hang_from_the_margin_stand_alone() {
+    let entries = paragraphs_under_the_column(&[
+        (
+            72.0,
+            "Alder, J. The harbour office keeps a list of every boat that leaves",
+        ),
+        (
+            90.0,
+            "before noon and of the crew that is on board when the gate",
+        ),
+        (90.0, "opens for the first time."),
+        (
+            72.0,
+            "Birch, K. Most of the crews come back in the evening with the tide",
+        ),
+        (
+            90.0,
+            "and write the hour of their return on the board beside the door",
+        ),
+        (90.0, "of the old store."),
+        (
+            72.0,
+            "Cedar, L. Nobody has to sign for the smaller boats which stay",
+        ),
+        (
+            90.0,
+            "inside the harbour wall and are home long before the lamps on",
+        ),
+        (90.0, "the pier are lit again."),
+    ]);
+    let openings: Vec<&str> = entries.iter().map(|entry| &entry[..9]).collect();
+    assert_eq!(
+        openings,
+        ["Alder, J.", "Birch, K.", "Cedar, L."],
+        "{entries:#?}"
+    );
+}
+
+#[test]
+fn a_line_that_leaves_room_for_the_next_word_ends_its_paragraph() {
+    let paragraphs = paragraphs_under_the_column(&[
+        (
+            72.0,
+            "The first crew leaves at dawn the harbour office keeps a list of",
+        ),
+        (
+            72.0,
+            "every boat that leaves before noon and of the crew that is on board",
+        ),
+        (72.0, "when the gate opens for the \"first time\""),
+        (
+            72.0,
+            "The boats that stay behind are (as every year) painted white the",
+        ),
+        (
+            72.0,
+            "harbour office keeps a list of every boat that leaves before noon",
+        ),
+        (
+            72.0,
+            "and of the crew that is on board when the gate opens for the first",
+        ),
+        (72.0, "time and \"for the last time\""),
+        (
+            72.0,
+            "The names are written on the board the harbour office keeps a list",
+        ),
+        (
+            72.0,
+            "of every boat that leaves before noon and of the crew that is on",
+        ),
+        (72.0, "board when the gate opens."),
+    ]);
+    let openings: Vec<&str> = paragraphs.iter().map(|text| &text[..9]).collect();
+    assert_eq!(
+        openings,
+        ["The first", "The boats", "The names"],
+        "{paragraphs:#?}"
+    );
+}
+
+#[test]
+fn items_with_a_number_in_brackets_stand_alone() {
+    let items = paragraphs_under_the_column(&[
+        (
+            72.0,
+            "(1) The harbour office keeps a list of every boat that leaves before",
+        ),
+        (
+            92.0,
+            "noon and of the crew that is on board when the gate opens for",
+        ),
+        (92.0, "the first time."),
+        (
+            72.0,
+            "(2) Most of the crews come back in the evening with the tide and",
+        ),
+        (
+            92.0,
+            "write the hour of their return on the board beside the door of",
+        ),
+        (92.0, "the old store."),
+        (
+            72.0,
+            "(3) Nobody has to sign for the smaller boats which stay inside the",
+        ),
+        (
+            92.0,
+            "harbour wall and are home long before the lamps on the pier",
+        ),
+        (92.0, "are lit again."),
+    ]);
+    let openings: Vec<&str> = items.iter().map(|item| &item[..3]).collect();
+    assert_eq!(openings, ["(1)", "(2)", "(3)"], "{items:#?}");
+}
+
+#[test]
+fn short_items_are_told_from_titles_by_the_items_beside_them() {
+    for (items, written) in [
+        (
+            ["\u{2013} Usage", "\u{2013} Licence", "\u{2013} Support"],
+            "- Usage\n- Licence\n- Support",
+        ),
+        (
+            ["* Usage", "* Licence", "* Support"],
+            "- Usage\n- Licence\n- Support",
+        ),
+        (
+            ["1. TextViews", "2. ImageViews", "3. Buttons"],
+            "1. TextViews\n2. ImageViews\n3. Buttons",
+        ),
+    ] {
+        let lines = items.map(|item| (72.0, item));
+        assert_eq!(paragraphs_under_the_column(&lines).join("\n\n"), written);
+    }
+}
+
+#[test]
+fn the_lines_of_an_address_stay_together() {
+    let paragraphs = paragraphs_under_the_column(&[
+        (72.0, "Harbour Office"),
+        (72.0, "4 Quay Road"),
+        (72.0, "Northern Field"),
+        (72.0, "20457"),
+    ]);
+    assert_eq!(paragraphs.len(), 1, "{paragraphs:#?}");
+}
+
 #[test]
 fn numbered_steps_inside_a_paragraph_block_stay_list_items() {
     let block = multiline_block(
@@ -252,126 +435,6 @@ fn render_document_markdown_records_normalizes_curly_quote_prose_from_realistic_
     assert!(
         markdown.contains("\"Low On Memory Reclaiming\""),
         "{markdown}"
-    );
-}
-
-#[test]
-fn adjacent_fragment_assembly_merges_strong_prose_continuations() {
-    let left = record_block(
-        0,
-        "This paragraph continues",
-        vec!["This paragraph continues"],
-        Some((24.0, 20.0, 220.0, 38.0)),
-        None,
-        0.0,
-    );
-    let right = record_block(
-        1,
-        "into the next block without a new section marker.",
-        vec!["into the next block without a new section marker."],
-        Some((24.0, 40.0, 320.0, 58.0)),
-        None,
-        0.0,
-    );
-
-    let page = assemble_adjacent_page_fragments(vec![left, right]);
-    assert_eq!(page.len(), 1);
-
-    let semantics = classify_test_block(
-        page[0].text.as_str(),
-        page[0].raw_lines.as_slice(),
-        page[0].line_sizes.as_slice(),
-        11.0,
-        1.15,
-        1,
-    );
-    assert_eq!(semantics.kind, BlockKind::Paragraph);
-}
-
-#[test]
-fn adjacent_fragment_assembly_keeps_a_hyphenated_continuation_line() {
-    let left = record_block(
-        0,
-        "Memory node (see the earlier section \"Non-Uniform Mem-",
-        vec!["Memory node (see the earlier section \"Non-Uniform Mem-"],
-        Some((24.0, 20.0, 320.0, 38.0)),
-        None,
-        0.0,
-    );
-    let right = record_block(
-        1,
-        "ory Access (NUMA)\").",
-        vec!["ory Access (NUMA)\")."],
-        Some((24.0, 41.0, 180.0, 59.0)),
-        None,
-        0.0,
-    );
-
-    let page = assemble_adjacent_page_fragments(vec![left, right]);
-    assert_eq!(page.len(), 1);
-    assert_eq!(
-        page[0].raw_lines,
-        vec![
-            "Memory node (see the earlier section \"Non-Uniform Mem-",
-            "ory Access (NUMA)\").",
-        ]
-    );
-}
-
-#[test]
-fn adjacent_fragment_assembly_keeps_a_hyphen_before_a_numeric_suffix() {
-    let left = record_block(
-        0,
-        "Power-of-",
-        vec!["Power-of-"],
-        Some((24.0, 20.0, 120.0, 38.0)),
-        None,
-        0.0,
-    );
-    let right = record_block(
-        1,
-        "2 order pages remain reserved.",
-        vec!["2 order pages remain reserved."],
-        Some((24.0, 41.0, 240.0, 59.0)),
-        None,
-        0.0,
-    );
-
-    let page = assemble_adjacent_page_fragments(vec![left, right]);
-    assert_eq!(page.len(), 1);
-    assert_eq!(
-        page[0].raw_lines,
-        vec!["Power-of-", "2 order pages remain reserved."]
-    );
-}
-
-#[test]
-fn adjacent_fragment_assembly_keeps_an_open_clause_continuation_line() {
-    let left = record_block(
-        0,
-        "See the section \"The Buddy System Algorithm\"",
-        vec!["See the section \"The Buddy System Algorithm\""],
-        Some((24.0, 20.0, 280.0, 38.0)),
-        None,
-        0.0,
-    );
-    let right = record_block(
-        1,
-        "later in this chapter).",
-        vec!["later in this chapter)."],
-        Some((24.0, 42.0, 180.0, 60.0)),
-        None,
-        0.0,
-    );
-
-    let page = assemble_adjacent_page_fragments(vec![left, right]);
-    assert_eq!(page.len(), 1);
-    assert_eq!(
-        page[0].raw_lines,
-        vec![
-            "See the section \"The Buddy System Algorithm\"",
-            "later in this chapter).",
-        ]
     );
 }
 

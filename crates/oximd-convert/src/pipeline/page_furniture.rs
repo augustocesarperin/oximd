@@ -27,6 +27,7 @@ pub(super) const PAGES_PER_FRAME_EXCEPTION: usize = 10;
 const PAGE_NUMBER_STEPS: [u64; 2] = [1, 2];
 const CHAPTER_NUMBER_MIN_SIZE: f64 = 1.5;
 const LONE_SCRIPT_MAX_SIZE: f64 = 0.76;
+const DASHES: [char; 2] = ['-', '\u{2013}'];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PageBand {
@@ -670,6 +671,9 @@ fn looks_standalone_page_number_block(block: &StructuredBlockRecord) -> bool {
     if looks_page_edge_marker_block(text.as_str()) {
         return true;
     }
+    if text.starts_with(DASHES) != text.ends_with(DASHES) {
+        return false;
+    }
     let lower = text.to_ascii_lowercase();
     if lower.starts_with("page ") {
         let rest = lower.trim_start_matches("page ").trim();
@@ -682,8 +686,9 @@ fn looks_standalone_page_number_block(block: &StructuredBlockRecord) -> bool {
         ch.is_ascii_digit()
             || matches!(
                 ch,
-                'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C' | '-' | '–'
+                'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'
             )
+            || DASHES.contains(&ch)
             || ch.is_whitespace()
     }) && text.chars().any(|ch| ch.is_ascii_alphanumeric())
         && !text.chars().any(|ch| {
@@ -1143,6 +1148,22 @@ mod running_head_tests {
             .map(|block| block.text.as_str())
             .collect();
         assert_eq!(furniture, vec!["14"]);
+    }
+
+    #[test]
+    fn a_page_number_has_a_dash_on_both_sides_or_on_none() {
+        let mut page = body_page();
+        for (text, top) in [
+            ("\u{2013} CLI", 730.0),
+            ("\u{2013} 12 \u{2013}", 745.0),
+            ("- xi -", 760.0),
+        ] {
+            page.push(line_block(text, top, 10.0, false));
+        }
+        mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
+        let reasons: Vec<_> = page.iter().map(|block| block.left_out).collect();
+        let number = Some(LeftOutReason::PageNumber);
+        assert_eq!(reasons, [None, None, None, number, number]);
     }
 
     #[test]

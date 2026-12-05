@@ -13,11 +13,7 @@ impl Step<'_> {
     }
 }
 
-pub(super) fn push_algorithm(
-    builder: &mut BlockBuilder,
-    rows: &[Row],
-    staggered: &[Option<f64>],
-) -> Option<usize> {
+pub(super) fn push_algorithm(builder: &mut BlockBuilder, rows: &[Row]) -> Option<usize> {
     let start = usize::from(rows.first()?.1.first()?.text.trim() == "//");
     let (first, body) = rows.get(start)?.1.split_first()?;
     let size = body.iter().map(|s| s.size).fold(0., f64::max);
@@ -34,9 +30,9 @@ pub(super) fn push_algorithm(
     let mut steps: Vec<Step> = Vec::new();
     let (mut count, mut width) = (0usize, 0);
     let (mut consumed, mut keep) = (0, 0);
-    for (i, ((y, spans), side)) in rows.iter().zip(staggered).enumerate() {
+    for (i, (y, spans)) in rows.iter().enumerate() {
         let Some(head) = spans.first() else { break };
-        if side.is_some() || i > consumed + 2 || i > 0 && (rows[i - 1].0 - y).abs() > 2.5 * size {
+        if i > consumed + 2 || i > 0 && (rows[i - 1].0 - y).abs() > 2.5 * size {
             break;
         }
         let numbered = (span_end(head) - edge).abs() <= tolerance;

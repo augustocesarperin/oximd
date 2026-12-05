@@ -1,17 +1,91 @@
 use super::*;
 
-pub(super) const STAGGERED_ROW_EM: f64 = 0.7;
 pub(super) const SCRIPT_MARK_MAX_CHARS: usize = 4;
 pub(super) const SUPERSCRIPT_MAX_RISE_EM: f64 = 0.6;
 pub(super) const SUBSCRIPT_MAX_DROP_EM: f64 = 0.4;
-pub(super) const STAGGERED_GUTTER_EM: f64 = 1.0;
+pub(super) const DISPLAY_GLYPH_BASELINE_EM: f64 = 1.0;
 pub(super) type Row<'s> = (f64, Vec<&'s TextSpanOut>);
 
-pub(super) fn take_side_titles<'s>(
-    lines: &mut Vec<Row<'s>>,
-    staggered: &mut Vec<Option<f64>>,
+pub(super) fn strict_rows<'s>(
+    mut spans: Vec<&'s TextSpanOut>,
     body: f64,
-) -> Vec<Vec<Row<'s>>> {
+    ornaments: &mut Vec<&'s TextSpanOut>,
+) -> Vec<Row<'s>> {
+    spans.sort_unstable_by(|a, b| {
+        compare_f64_desc(a.level, b.level).then_with(|| left_to_right(a, b))
+    });
+    let mut rows: Vec<Row> = Vec::new();
+    for span in spans {
+        if let Some((y, row)) = rows.last_mut() {
+            let row_size = row.iter().map(|other| other.size).fold(0.0, f64::max);
+            let display_glyph = is_display_glyph(span, row_size.max(body));
+            let drop = (span.level - *y).abs();
+            let on_the_line = span.size * SAME_BASELINE_EM;
+            if display_glyph && drop <= on_the_line && overlaps_row(span, row, *y) {
+                ornaments.push(span);
+                continue;
+            }
+            let tolerance = if display_glyph {
+                row_size * DISPLAY_GLYPH_BASELINE_EM
+            } else {
+                on_the_line
+            };
+            if drop <= tolerance {
+                row.push(span);
+                continue;
+            }
+        }
+        rows.push((span.level, vec![span]));
+    }
+    attach_script_marks(&mut rows);
+    for (_, row) in &mut rows {
+        row.sort_by(|a, b| left_to_right(a, b));
+    }
+    set_icons_apart(&mut rows);
+    rows
+}
+
+fn set_icons_apart(rows: &mut Vec<Row>) {
+    let mut icons: Vec<Row> = Vec::new();
+    for (y, row) in rows.iter_mut() {
+        let Some(at) = row.iter().position(|span| is_icon_beside(span, row)) else {
+            continue;
+        };
+        let icon = row.remove(at);
+        let levels = row.iter().map(|span| span.level);
+        *y = levels
+            .filter(|level| level <= y)
+            .reduce(f64::max)
+            .unwrap_or(*y);
+        icons.push((icon.level, vec![icon]));
+    }
+    if !icons.is_empty() {
+        icons.append(rows);
+        icons.sort_by(|a, b| compare_f64_desc(a.0, b.0));
+        *rows = icons;
+    }
+}
+
+fn is_icon_beside(span: &TextSpanOut, row: &[&TextSpanOut]) -> bool {
+    let gap = span.size * SET_APART_GAP_EM;
+    let is_word_or_bullet = |ch: char| ch.is_alphanumeric() || is_bullet_glyph(ch);
+    !span.invisible
+        && !span.text.contains(is_word_or_bullet)
+        && letters(row) >= MIN_TEXT_LETTERS
+        && row
+            .iter()
+            .filter(|other| !std::ptr::eq(**other, span))
+            .all(|other| {
+                span.size >= other.size * SET_APART_SIZE_RATIO
+                    && (span.ink_x - ink_end(other) >= gap || other.ink_x - ink_end(span) >= gap)
+            })
+}
+
+pub(super) fn left_to_right(a: &TextSpanOut, b: &TextSpanOut) -> std::cmp::Ordering {
+    compare_f64_asc(a.ink_x, b.ink_x).then_with(|| a.seq.cmp(&b.seq))
+}
+
+pub(super) fn take_side_titles<'s>(lines: &mut Vec<Row<'s>>, body: f64) -> Vec<Vec<Row<'s>>> {
     let mut found: Vec<(usize, Vec<Row<'s>>)> = Vec::new();
     for at in 0..lines.len() {
         let Some((split, title_first)) = title_apart(&lines[at].1, body) else {
@@ -28,29 +102,16 @@ pub(super) fn take_side_titles<'s>(
         } else {
             right
         };
-        let on_its_own_baseline = |side_y: f64| {
-            line_spans
-                .iter()
-                .all(|span| (span.y - *y).abs() <= (span.y - side_y).abs())
-        };
-        if staggered[at].is_some_and(on_its_own_baseline) {
-            staggered[at] = None;
-        }
         found.push((at, vec![(baseline_of(&title, *y), title)]));
     }
     for (at, title) in &mut found {
         let mut above = *at;
-        while above > 0 && continues_title(&lines[above - 1], staggered[above - 1], &title[0]) {
+        while above > 0 && continues_title(&lines[above - 1], &title[0]) {
             above -= 1;
             title.insert(0, std::mem::take(&mut lines[above]));
         }
         let mut below = *at;
-        while below + 1 < lines.len()
-            && continues_title(
-                &lines[below + 1],
-                staggered[below + 1],
-                &title[title.len() - 1],
-            )
+        while below + 1 < lines.len() && continues_title(&lines[below + 1], &title[title.len() - 1])
         {
             below += 1;
             title.push(std::mem::take(&mut lines[below]));
@@ -59,31 +120,29 @@ pub(super) fn take_side_titles<'s>(
     let mut titles: Vec<Vec<Row<'s>>> = Vec::new();
     for (_, title) in found {
         match titles.last_mut() {
-            Some(last) if continues_title(&title[0], None, &last[last.len() - 1]) => {
+            Some(last) if continues_title(&title[0], &last[last.len() - 1]) => {
                 last.extend(title);
             }
             _ => titles.push(title),
         }
     }
-    let kept: Vec<bool> = lines.iter().map(|(_, spans)| !spans.is_empty()).collect();
-    let mut keep = kept.iter().copied();
-    lines.retain(|_| keep.next().unwrap_or(true));
-    let mut keep = kept.iter().copied();
-    staggered.retain(|_| keep.next().unwrap_or(true));
+    lines.retain(|(_, spans)| !spans.is_empty());
     titles
 }
 
-pub(super) fn x_extent(spans: &[&TextSpanOut]) -> (f64, f64) {
-    spans
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(left, right), span| {
-            (left.min(span.x), right.max(span_end(span)))
-        })
+pub(super) fn side_extent(spans: &[&TextSpanOut]) -> (f64, f64) {
+    extent(spans.iter().map(|span| (span.ink_x, ink_end(span))))
+}
+
+fn extent(reaches: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
+    reaches.fold((f64::INFINITY, f64::NEG_INFINITY), |all, one| {
+        (all.0.min(one.0), all.1.max(one.1))
+    })
 }
 
 pub(super) fn clear_beneath(lines: &[Row], at: usize, title: &[&TextSpanOut]) -> bool {
     let size = title.iter().map(|span| span.size).fold(0.0, f64::max);
-    let (left, right) = x_extent(title);
+    let (left, right) = side_extent(title);
     let base = baseline_of(title, lines[at].0);
     lines
         .iter()
@@ -91,17 +150,16 @@ pub(super) fn clear_beneath(lines: &[Row], at: usize, title: &[&TextSpanOut]) ->
         .flat_map(|(_, spans)| spans)
         .all(|span| {
             span.size >= size * (1.0 - TITLE_SIZE_TOLERANCE)
-                || span_end(span) <= left
-                || span.x >= right
+                || ink_end(span) <= left
+                || span.ink_x >= right
         })
 }
 
-pub(super) fn continues_title(row: &Row, staggered: Option<f64>, title: &Row) -> bool {
+pub(super) fn continues_title(row: &Row, title: &Row) -> bool {
     let (y, spans) = row;
     let size = title.1.iter().map(|span| span.size).fold(0.0, f64::max);
-    let ((left, right), (title_left, title_right)) = (x_extent(spans), x_extent(&title.1));
+    let ((left, right), (title_left, title_right)) = (side_extent(spans), side_extent(&title.1));
     !spans.is_empty()
-        && staggered.is_none()
         && spans
             .iter()
             .all(|span| (span.size - size).abs() <= size * TITLE_SIZE_TOLERANCE)
@@ -123,7 +181,7 @@ pub(super) fn title_apart(line: &[&TextSpanOut], body: f64) -> Option<(usize, bo
     if tallest < body * TITLE_MIN_BODY_RATIO
         || !line
             .iter()
-            .any(|span| tallest >= span.size * TITLE_APART_SIZE_RATIO)
+            .any(|span| tallest >= span.size * SET_APART_SIZE_RATIO)
     {
         return None;
     }
@@ -131,7 +189,7 @@ pub(super) fn title_apart(line: &[&TextSpanOut], body: f64) -> Option<(usize, bo
         let (left, right) = line.split_at(split);
         let reach = left
             .iter()
-            .map(|span| span_end(span))
+            .map(|span| ink_end(span))
             .fold(f64::MIN, f64::max);
         let (left_size, right_size) = (largest(left), largest(right));
         let (large, small) = (left_size.max(right_size), left_size.min(right_size));
@@ -140,43 +198,39 @@ pub(super) fn title_apart(line: &[&TextSpanOut], body: f64) -> Option<(usize, bo
         } else {
             (right, left)
         };
-        let letters = |part: &[&TextSpanOut]| {
-            part.iter()
-                .flat_map(|span| span.text.chars())
-                .filter(|ch| ch.is_alphabetic())
-                .count()
-        };
         let unbroken = title
             .windows(2)
-            .all(|pair| pair[1].x - span_end(pair[0]) < large * TITLE_APART_GAP_EM);
+            .all(|pair| pair[1].ink_x - ink_end(pair[0]) < large * SET_APART_GAP_EM);
         (small > 0.0
             && unbroken
             && letters(title) >= MIN_TITLE_LETTERS
             && letters(text) >= MIN_TEXT_LETTERS
             && large >= body * TITLE_MIN_BODY_RATIO
-            && large >= small * TITLE_APART_SIZE_RATIO
-            && right[0].x - reach >= large * TITLE_APART_GAP_EM)
+            && large >= small * SET_APART_SIZE_RATIO
+            && right[0].ink_x - reach >= large * SET_APART_GAP_EM)
             .then_some((split, left_size > right_size))
     })
 }
 
-pub(super) const TITLE_APART_SIZE_RATIO: f64 = 2.0;
+pub(super) const SET_APART_SIZE_RATIO: f64 = 2.0;
 pub(super) const TITLE_MIN_BODY_RATIO: f64 = 1.5;
 pub(super) const MIN_TITLE_LETTERS: usize = 2;
 pub(super) const MIN_TEXT_LETTERS: usize = 12;
-pub(super) const TITLE_APART_GAP_EM: f64 = 1.0;
+pub(super) const SET_APART_GAP_EM: f64 = 1.0;
+
+pub(super) fn letters(spans: &[&TextSpanOut]) -> usize {
+    spans
+        .iter()
+        .flat_map(|span| span.text.chars())
+        .filter(|ch| ch.is_alphabetic())
+        .count()
+}
 
 pub(super) fn baseline_of(part: &[&TextSpanOut], y: f64) -> f64 {
     part.iter().map(|span| span.y).reduce(f64::max).unwrap_or(y)
 }
 
-pub(super) fn attach_script_marks(
-    lines: &mut Vec<(f64, Vec<&TextSpanOut>)>,
-    staggered: &mut Vec<Option<f64>>,
-) {
-    for (line, side) in lines.iter_mut().zip(staggered.iter_mut()) {
-        settle_staggered_marks(line, side);
-    }
+pub(super) fn attach_script_marks(lines: &mut Vec<Row>) {
     let mut index = 0;
     while index < lines.len() {
         for host in [index + 1, index.wrapping_sub(1)] {
@@ -186,39 +240,13 @@ pub(super) fn attach_script_marks(
         }
         if lines[index].1.is_empty() {
             lines.remove(index);
-            staggered.remove(index);
         } else {
             index += 1;
         }
     }
 }
 
-pub(super) fn settle_staggered_marks(line: &mut (f64, Vec<&TextSpanOut>), side: &mut Option<f64>) {
-    let Some(side_y) = *side else {
-        return;
-    };
-    let (row_y, spans) = std::mem::take(line);
-    let (first, second): (Vec<_>, Vec<_>) = spans
-        .into_iter()
-        .partition(|span| (span.y - row_y).abs() <= (span.y - side_y).abs());
-    let mut rows = [(row_y, first), (side_y, second)];
-    move_script_marks(&mut rows, 0, 1);
-    move_script_marks(&mut rows, 1, 0);
-    let [(row_y, first), (side_y, second)] = rows;
-    *line = match (first.is_empty(), second.is_empty()) {
-        (true, false) => {
-            *side = None;
-            (side_y, second)
-        }
-        (false, true) => {
-            *side = None;
-            (row_y, first)
-        }
-        _ => (row_y, first.into_iter().chain(second).collect()),
-    };
-}
-
-pub(super) fn move_script_marks(lines: &mut [(f64, Vec<&TextSpanOut>)], index: usize, host: usize) {
+pub(super) fn move_script_marks(lines: &mut [Row], index: usize, host: usize) {
     let mut spans = std::mem::take(&mut lines[index].1);
     spans.sort_by(|a, b| compare_f64_asc(a.x, b.x));
     let host_spans = &lines[host].1;
@@ -257,7 +285,7 @@ pub(super) fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], s
     let mark_chars: usize = marks.iter().map(|span| visible_chars(span)).sum();
     let gap = size * SCRIPT_MAX_GAP_EM;
     let is_script = |span: &TextSpanOut| span.size <= size * SCRIPT_MAX_SIZE_RATIO;
-    let (mut reach, right) = side_extent(marks);
+    let (mut reach, right) = extent(marks.iter().map(|span| (span.x, span_end(span))));
     while let Some(script) = host
         .iter()
         .find(|span| is_script(span) && span.x < reach && (reach - span_end(span)).abs() <= gap)
@@ -272,9 +300,7 @@ pub(super) fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], s
     else {
         return (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
             && marks.iter().all(|span| {
-                span.sideways.is_none()
-                    && is_script(span)
-                    && span.text.trim().bytes().all(|ch| ch.is_ascii_digit())
+                is_script(span) && span.text.trim().bytes().all(|ch| ch.is_ascii_digit())
             })
             && host
                 .iter()
@@ -291,7 +317,7 @@ pub(super) fn is_script_mark_of(marks: &[&TextSpanOut], host: &[&TextSpanOut], s
     (1..=SCRIPT_MARK_MAX_CHARS).contains(&mark_chars)
         && marks
             .iter()
-            .all(|span| span.sideways.is_none() && span.size <= size * SCRIPT_MAX_SIZE_RATIO)
+            .all(|span| span.size <= size * SCRIPT_MAX_SIZE_RATIO)
         && (-SUBSCRIPT_MAX_DROP_EM..=SUPERSCRIPT_MAX_RISE_EM).contains(&rise)
 }
 
@@ -305,21 +331,12 @@ pub(super) fn is_display_glyph(span: &TextSpanOut, text_size: f64) -> bool {
 }
 
 pub(super) const DISPLAY_GLYPH_MAX_CHARS: usize = 4;
-pub(super) fn beside_row(span: &TextSpanOut, row_y: f64, row: &[&TextSpanOut]) -> bool {
-    let gutter = span.size * STAGGERED_GUTTER_EM;
-    (span.y - row_y).abs() <= span.size * STAGGERED_ROW_EM
-        && !span.text.trim().is_empty()
-        && row.iter().any(|other| !other.text.trim().is_empty())
-        && row
-            .iter()
-            .all(|other| span.x - span_end(other) >= gutter || other.x - span_end(span) >= gutter)
-}
 
 pub(super) fn overlaps_row(span: &TextSpanOut, row: &[&TextSpanOut], row_y: f64) -> bool {
     let slack = span.size * ROW_OVERLAP_SLACK_EM;
     row.iter()
         .filter(|other| (other.y - row_y).abs() <= other.size * SAME_BASELINE_EM)
-        .any(|other| span.x + slack < span_end(other) && other.x + slack < span_end(span))
+        .any(|other| span.ink_x + slack < ink_end(other) && other.ink_x + slack < ink_end(span))
 }
 
 pub(super) const ROW_OVERLAP_SLACK_EM: f64 = 0.1;

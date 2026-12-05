@@ -1,5 +1,7 @@
+mod line_flow;
 mod xycut;
 
+pub use line_flow::{Flow, Mark, TextLine, Word, line_flow};
 pub use xycut::XYCutStrategy;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

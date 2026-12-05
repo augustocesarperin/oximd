@@ -5,6 +5,7 @@ pub(super) const MAX_FORM_OPERATIONS: usize = 2_000_000;
 pub(super) const INVISIBLE_RENDER_MODE: i32 = 3;
 pub(super) const MIN_COLUMN_JUMP_EM: f64 = 2.0;
 pub(super) const MAX_PLACED_IMAGES: usize = 256;
+const TURNED_MIN_SLOPE: f64 = 0.99;
 pub(super) const ACCENT_MAX_RISE_EM: f64 = 0.5;
 pub(super) const OVERLAY_MAX_SHIFT_EM: f64 = 0.3;
 pub(super) const NEGATION_SLASH: char = '\u{338}';
@@ -58,9 +59,10 @@ pub(super) struct GlyphLayout {
     pub(super) text: String,
     pub(super) advance: f64,
     leading_space: f64,
-    pub(super) first_ink_end: Option<f64>,
-    pub(super) last_ink_start: f64,
-    pub(super) ink_end: f64,
+    pub(super) ink: Option<(f64, f64)>,
+    pub(super) first_glyph_end: Option<f64>,
+    pub(super) last_glyph_start: f64,
+    pub(super) last_glyph_end: f64,
 }
 
 pub(super) struct DrawnGlyph {
@@ -460,18 +462,14 @@ impl<'a> Interpreter<'a> {
             }
             "m" | "l" | "c" | "v" | "y" | "re" | "h" => self.build_path(op),
             "S" => self.paths.stroke(),
-            "B" | "B*" => {
-                self.paths.take_dot();
-                self.paths.stroke();
-            }
+            "B" | "B*" => self.paths.fill_and_stroke(),
             "s" => {
                 self.paths.close();
                 self.paths.stroke();
             }
             "b" | "b*" => {
                 self.paths.close();
-                self.paths.take_dot();
-                self.paths.stroke();
+                self.paths.fill_and_stroke();
             }
             "f" | "F" | "f*" => self.paths.fill(),
             "n" => self.paths.discard(),
@@ -682,9 +680,12 @@ impl<'a> Interpreter<'a> {
             let (tx, ty) = transform_point(translate_x(start_matrix, offset), 0.0, self.rise);
             transform_point(self.ctm, tx, ty)
         };
-        let (end_x, end_y) = at_offset(layout.ink_end);
-        let first_end_x = at_offset(layout.first_ink_end.unwrap_or(layout.ink_end)).0;
-        let last_start_x = at_offset(layout.last_ink_start).0;
+        let (end_x, end_y) = at_offset(layout.last_glyph_end);
+        let (ink_x, ink_end_x) = layout
+            .ink
+            .map_or((x, x), |(from, to)| (at_offset(from).0, at_offset(to).0));
+        let first_end_x = at_offset(layout.first_glyph_end.unwrap_or(layout.last_glyph_end)).0;
+        let last_start_x = at_offset(layout.last_glyph_start).0;
         let style = self.fonts.style(font);
         let drawn = |ch: Option<char>, start_x: f64, end_x: f64| {
             ch.map(|ch| DrawnGlyph {
@@ -717,14 +718,20 @@ impl<'a> Interpreter<'a> {
                 && self.fonts.draws_annotations(font),
             text,
             x,
+            ink_x: ink_x.max(x),
+            ink_end_x,
             leading_space,
             y,
+            level: y,
             end_x,
-            sideways: ((end_y - y).abs() > (end_x - x).abs()).then_some(if end_y > y {
-                SidewaysText::RunsUp
-            } else {
-                SidewaysText::RunsDown
-            }),
+            end_y,
+            sideways: ((end_y - y).abs() > TURNED_MIN_SLOPE * (end_x - x).abs()).then_some(
+                if end_y > y {
+                    SidewaysText::RunsUp
+                } else {
+                    SidewaysText::RunsDown
+                },
+            ),
             size,
             bold: style.bold,
             italic: style.italic || self.text_is_slanted(),
@@ -757,6 +764,7 @@ impl<'a> Interpreter<'a> {
         if first.has_underscore_before(&previous, &self.paths) {
             before.text.push('_');
             before.end_x = first.start_x;
+            before.ink_end_x = first.start_x;
             return false;
         }
         if let Some(letter) = previous
@@ -765,6 +773,7 @@ impl<'a> Interpreter<'a> {
         {
             before.text.pop();
             before.end_x = previous.start_x;
+            before.ink_end_x = previous.start_x;
             if before.text.is_empty() {
                 self.spans.pop();
             }
@@ -797,14 +806,13 @@ impl<'a> Interpreter<'a> {
         for (code, glyph) in glyphs {
             let width = self.fonts.advance_units(font, *code) / 1000.0 * self.font_size;
             let spacing = self.glyph_spacing(font, *code);
+            let mut written = !glyph.is_empty();
             if glyph == " " {
                 if layout.text.is_empty() && self.word_spacing > 0. {
                     layout.leading_space = (width + spacing) * scale;
                 }
-                let narrowest = Self::minimum_space_width(em, width);
-                if width + spacing > narrowest
-                    && (spaces_are_columns || !layout.text.ends_with(' '))
-                {
+                written = width + spacing > Self::minimum_space_width(em, width);
+                if written && (spaces_are_columns || !layout.text.ends_with(' ')) {
                     layout.text.push(' ');
                 }
                 gap_after_previous = false;
@@ -820,10 +828,14 @@ impl<'a> Interpreter<'a> {
                 layout.text.push_str(glyph);
                 gap_after_previous = self.char_spacing >= WORD_GAP_EM * em;
             }
-            if !glyph.is_empty() {
-                layout.last_ink_start = layout.advance;
-                layout.ink_end = layout.advance + width * scale;
-                layout.first_ink_end.get_or_insert(layout.ink_end);
+            if written {
+                layout.last_glyph_start = layout.advance;
+                layout.last_glyph_end = layout.advance + width * scale;
+                layout.first_glyph_end.get_or_insert(layout.last_glyph_end);
+            }
+            if glyph.contains(|ch: char| !ch.is_whitespace()) {
+                let (from, _) = layout.ink.unwrap_or((layout.advance, layout.advance));
+                layout.ink = Some((from, layout.last_glyph_end));
             }
             layout.advance += (width + spacing) * scale;
         }

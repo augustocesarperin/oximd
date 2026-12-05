@@ -247,46 +247,6 @@ fn classify_block_does_not_promote_a_code_fragment_to_heading() {
 }
 
 #[test]
-fn adjacent_fragment_assembly_preserves_math_annotations_on_merged_blocks() {
-    let mut left = record_block(
-        0,
-        "Let E =",
-        vec!["Let E ="],
-        Some((24.0, 20.0, 120.0, 38.0)),
-        None,
-        0.0,
-    );
-    left.lines[0].math_kind = Some("inline".to_string());
-    left.lines[0].math_tex = Some("Let E =".to_string());
-
-    let mut right = record_block(
-        1,
-        "mc^2 in the derivation.",
-        vec!["mc^2 in the derivation."],
-        Some((24.0, 41.0, 220.0, 59.0)),
-        None,
-        0.0,
-    );
-    right.lines[0].math_kind = Some("inline".to_string());
-    right.lines[0].math_tex = Some("mc^2 in the derivation.".to_string());
-
-    let page = assemble_adjacent_page_fragments(vec![left, right]);
-    assert_eq!(page.len(), 1);
-    let tex: Vec<_> = page[0]
-        .lines
-        .iter()
-        .map(|line| (line.math_kind.as_deref(), line.math_tex.as_deref()))
-        .collect();
-    assert_eq!(
-        tex,
-        vec![
-            (Some("inline"), Some("Let E =")),
-            (Some("inline"), Some("mc^2 in the derivation.")),
-        ]
-    );
-}
-
-#[test]
 fn adjacent_fragment_assembly_merges_code_continuations_for_fenced_rendering() {
     let left = monospace_block(
         0,

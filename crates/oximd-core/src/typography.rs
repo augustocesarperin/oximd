@@ -39,7 +39,7 @@ pub fn split_list_marker(line: &str) -> Option<(&str, &str)> {
 
 const MAX_PAGE_DIGITS: usize = 4;
 
-fn is_page_reference(reference: &str) -> bool {
+pub fn is_page_reference(reference: &str) -> bool {
     reference.split(['-', '\u{2013}']).all(|page| {
         (1..=MAX_PAGE_DIGITS).contains(&page.len()) && page.chars().all(|ch| ch.is_ascii_digit())
     })

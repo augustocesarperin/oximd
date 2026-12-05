@@ -45,6 +45,7 @@ fn escaped(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('(', "\\(")
         .replace(')', "\\)")
+        .replace('\u{2013}', "\\226")
 }
 
 pub(crate) fn pdf_of_pages(pages: &[Vec<TextRun>]) -> Vec<u8> {

@@ -14,14 +14,15 @@ use crate::bidi::{in_reading_order, reads_right_to_left};
 use crate::content_stream;
 use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
 use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
-use crate::structure::{TagRole, TaggedContent, TaggedElement, mcid_reading_order};
+use crate::structure::{PageTags, TagRole, TaggedElement, document_tags};
 use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
 
 mod blocks;
 mod code_font;
-mod columns;
 mod flow;
 mod fractions;
+mod gutters;
+mod index_entries;
 mod interpreter;
 mod limits;
 mod numbered_listings;
@@ -30,6 +31,7 @@ mod plots;
 mod read_page;
 mod rows;
 mod span_repairs;
+mod turned;
 mod wrapped_links;
 
 pub(crate) use blocks::WordGaps;
@@ -39,11 +41,13 @@ pub use page_edges::{PAGE_EDGE_ROLE, mark_page_edges, page_body_size, reads_as_a
 pub use read_page::{ReadPage, ReadText, TextTurn, lay_out_read_page};
 
 use blocks::*;
-use columns::*;
 use flow::*;
+use gutters::{COLUMN_MARGIN_TOLERANCE_EM, DrawnLines, PageLayout, Region};
+use index_entries::*;
 use interpreter::*;
 use rows::*;
 use span_repairs::*;
+use turned::*;
 
 const PARALLEL_EXTRACT_MIN_PAGES: usize = 24;
 const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -115,11 +119,11 @@ pub fn extract_document(
 ) -> Result<ExtractedDocument, oximd_core::Error> {
     let doc = crate::open_document(input_pdf, pdf_password)?;
     let page_ids: Vec<ObjectId> = doc.get_pages().into_values().take(limit).collect();
-    let mcid_order = mcid_reading_order(&doc);
+    let tags = document_tags(&doc);
     let read_pages = |font_cache: &FontCache| -> Vec<ExtractedPage> {
         let extract = |page_id: &ObjectId| {
-            let order = mcid_order.as_ref().and_then(|order| order.get(page_id));
-            isolated(|| extract_page(&doc, *page_id, order, font_cache))
+            let page_tags = tags.as_ref().and_then(|tags| tags.get(page_id));
+            isolated(|| extract_page(&doc, *page_id, page_tags, font_cache))
                 .unwrap_or_else(ExtractedPage::failed)
         };
         if page_ids.len() < PARALLEL_EXTRACT_MIN_PAGES {
@@ -138,7 +142,7 @@ pub fn extract_document(
     Ok(ExtractedDocument {
         pages,
         outline: isolated(|| Ok(extract_outline_from_document(&doc))).unwrap_or_default(),
-        struct_tree_used: mcid_order.is_some(),
+        struct_tree_used: tags.is_some(),
     })
 }
 
@@ -228,7 +232,7 @@ impl PageExtractSignals {
 fn extract_page(
     doc: &Document,
     page_id: ObjectId,
-    mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
+    tags: Option<&PageTags>,
     font_cache: &FontCache,
 ) -> Result<ExtractedPage, String> {
     let (mut interpreter, _) = interpret_page(doc, page_id, IDENTITY, font_cache)?;
@@ -301,8 +305,8 @@ fn extract_page(
     });
     let (urls, internal_links) = wrapped_links::targets(doc, page_id, page_top);
     let (mut blocks, table_error) = blocks_with_tables(
-        &interpreter.spans,
-        mcid_order,
+        &mut interpreter.spans,
+        tags,
         &interpreter.paths,
         page_top,
         page_area,
@@ -338,14 +342,14 @@ fn extract_page(
 }
 
 fn blocks_with_tables(
-    spans: &[TextSpanOut],
-    mcid_order: Option<&std::collections::BTreeMap<u32, TaggedContent>>,
+    spans: &mut [TextSpanOut],
+    tags: Option<&PageTags>,
     paths: &PathCollector,
     page_top: f64,
     page_area: Option<Bbox>,
     link_targets: &[&str],
 ) -> (Vec<oximd_core::StructuredBlockRecord>, Option<String>) {
-    let blocks = spans_to_blocks(spans, mcid_order, page_top, link_targets);
+    let blocks = spans_to_blocks(spans, tags, paths, page_top, link_targets);
     let pieces: Vec<TextPiece> = spans
         .iter()
         .map(|span| TextPiece {
@@ -526,9 +530,13 @@ fn page_area(doc: &Document, page_id: ObjectId) -> f64 {
 struct TextSpanOut {
     text: String,
     x: f64,
+    ink_x: f64,
+    ink_end_x: f64,
     leading_space: f64,
     y: f64,
+    level: f64,
     end_x: f64,
+    end_y: f64,
     sideways: Option<SidewaysText>,
     callout: bool,
     size: f64,
@@ -543,8 +551,12 @@ struct TextSpanOut {
     seq: usize,
 }
 
-fn body_size(spans: &[TextSpanOut]) -> Option<f64> {
-    weighted_median(spans.iter().map(|span| (span.size, visible_chars(span))))
+fn body_size<'a>(spans: impl IntoIterator<Item = &'a TextSpanOut>) -> Option<f64> {
+    weighted_median(
+        spans
+            .into_iter()
+            .map(|span| (span.size, visible_chars(span))),
+    )
 }
 
 const SAME_BASELINE_EM: f64 = 0.35;
@@ -552,6 +564,10 @@ const SCRIPT_MAX_GAP_EM: f64 = 0.3;
 const DISPLAY_GLYPH_MIN_RATIO: f64 = 2.0;
 fn span_end(span: &TextSpanOut) -> f64 {
     span.end_x.max(span.x)
+}
+
+fn ink_end(span: &TextSpanOut) -> f64 {
+    span.ink_end_x.max(span.ink_x)
 }
 
 fn visible_chars(span: &TextSpanOut) -> usize {

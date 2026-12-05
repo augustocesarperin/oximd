@@ -28,7 +28,7 @@ pub(in crate::pipeline) fn closes_an_index_entry(block: &StructuredBlockRecord) 
         .is_some_and(|line| oximd_core::ends_with_page_reference(line))
 }
 
-fn heads_an_index_group(block: &StructuredBlockRecord) -> bool {
+pub(in crate::pipeline) fn heads_an_index_group(block: &StructuredBlockRecord) -> bool {
     let mut letters = block.text.trim().chars();
     letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
 }
@@ -117,8 +117,8 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
         return None;
     }
 
-    let hard_gap_limit = (left_size.max(right_size) * 1.45).clamp(10.0, 30.0);
-    if vertical_gap > hard_gap_limit {
+    let gap_limit = (left_size.max(right_size) * 0.9).clamp(8.0, 22.0);
+    if vertical_gap > gap_limit {
         return None;
     }
     if overlap_ratio < 0.28 && left_edge_delta > 32.0 {
@@ -131,7 +131,6 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
         return None;
     }
 
-    let standard_gap_limit = (left_size.max(right_size) * 0.9).clamp(8.0, 22.0);
     let left_monospace_ratio = block_monospace_ratio(left);
     let right_monospace_ratio = block_monospace_ratio(right);
     let merge_context = FragmentMergeContext {
@@ -147,32 +146,15 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
         left_size,
         right_size,
     };
-    if vertical_gap <= standard_gap_limit && should_merge_code_fragments(&merge_context) {
+    if should_merge_code_fragments(&merge_context) {
         return Some(AdjacentFragmentMergeKind::Code);
     }
     if left_monospace_ratio >= 0.55 || right_monospace_ratio >= 0.55 {
         return None;
     }
 
-    if vertical_gap <= standard_gap_limit
-        && should_merge_heading_fragments(
-            left,
-            right,
-            left_lines.as_slice(),
-            right_lines.as_slice(),
-        )
-    {
-        return Some(AdjacentFragmentMergeKind::Heading);
-    }
-    if should_merge_block_continuation_fragments(&merge_context) {
-        return Some(AdjacentFragmentMergeKind::Continuation);
-    }
-    if vertical_gap <= standard_gap_limit
-        && should_merge_prose_fragments(left_lines.as_slice(), right_lines.as_slice())
-    {
-        return Some(AdjacentFragmentMergeKind::Prose);
-    }
-    None
+    should_merge_heading_fragments(left, right, left_lines.as_slice(), right_lines.as_slice())
+        .then_some(AdjacentFragmentMergeKind::Heading)
 }
 
 pub(in crate::pipeline) fn adjacent_fragment_geometry(
@@ -421,149 +403,6 @@ pub(in crate::pipeline) fn collapse_spaced_letter_tokens(text: &str) -> String {
     out
 }
 
-pub(in crate::pipeline) fn starts_sentence_continuation(text: &str) -> bool {
-    let normalized = squeeze_spaces(text);
-    if normalized.is_empty() {
-        return false;
-    }
-    let stripped = strip_leading_continuation_wrappers(normalized.as_str());
-    let mut chars = stripped.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first.is_lowercase() || matches!(first, ',' | ';' | ':' | ')' | ']' | '"' | '\'') {
-        return true;
-    }
-    let lower = stripped.to_ascii_lowercase();
-    [
-        "and ", "or ", "to ", "of ", "for ", "with ", "in ", "on ", "the ", "a ",
-    ]
-    .iter()
-    .any(|prefix| lower.starts_with(prefix))
-}
-
-pub(in crate::pipeline) fn strip_leading_continuation_wrappers(text: &str) -> &str {
-    let trimmed = text.trim_start();
-    let mut start = 0usize;
-    for (index, ch) in trimmed.char_indices() {
-        if matches!(ch, '(' | '[' | '{' | '"' | '“' | '‘') {
-            start = index + ch.len_utf8();
-            continue;
-        }
-        break;
-    }
-    &trimmed[start..]
-}
-
-pub(in crate::pipeline) fn text_has_unclosed_delimiters(text: &str) -> bool {
-    let mut paren_balance = 0i32;
-    let mut bracket_balance = 0i32;
-    let mut brace_balance = 0i32;
-    let mut ascii_quotes = 0usize;
-    let mut curly_open_quotes = 0usize;
-    let mut curly_close_quotes = 0usize;
-    let mut curly_open_single_quotes = 0usize;
-    let mut curly_close_single_quotes = 0usize;
-
-    for ch in text.chars() {
-        match ch {
-            '(' => paren_balance += 1,
-            ')' => paren_balance -= 1,
-            '[' => bracket_balance += 1,
-            ']' => bracket_balance -= 1,
-            '{' => brace_balance += 1,
-            '}' => brace_balance -= 1,
-            '"' => ascii_quotes += 1,
-            '“' => curly_open_quotes += 1,
-            '”' => curly_close_quotes += 1,
-            '‘' => curly_open_single_quotes += 1,
-            '’' => curly_close_single_quotes += 1,
-            _ => {}
-        }
-    }
-
-    paren_balance > 0
-        || bracket_balance > 0
-        || brace_balance > 0
-        || ascii_quotes % 2 == 1
-        || curly_open_quotes > curly_close_quotes
-        || curly_open_single_quotes > curly_close_single_quotes
-}
-
-pub(in crate::pipeline) fn ends_with_open_clause(text: &str) -> bool {
-    let normalized = squeeze_spaces(text);
-    let trimmed = normalized.trim_end();
-    let Some(last) = trimmed.chars().last() else {
-        return false;
-    };
-    matches!(last, '-' | '/' | '(' | '[' | '{' | ':' | ',') || text_has_unclosed_delimiters(trimmed)
-}
-
-pub(in crate::pipeline) fn starts_word_continuation_fragment(text: &str) -> bool {
-    let normalized = squeeze_spaces(text);
-    let stripped = strip_leading_continuation_wrappers(normalized.as_str());
-    stripped
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphanumeric() && ch.is_lowercase())
-}
-
-pub(in crate::pipeline) fn trailing_hyphen_starts_lexical_continuation(
-    left: &str,
-    right: &str,
-) -> bool {
-    let left_trimmed = left.trim_end();
-    if !left_trimmed.ends_with('-') {
-        return false;
-    }
-    right
-        .trim_start()
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_lowercase())
-}
-
-pub(in crate::pipeline) fn starts_hyphen_boundary_fragment(text: &str) -> bool {
-    text.trim_start()
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphanumeric())
-}
-
-pub(in crate::pipeline) fn join_adjacent_fragment_lines(left: &str, right: &str) -> String {
-    let left_norm = squeeze_spaces(left);
-    let right_norm = squeeze_spaces(right);
-    if left_norm.is_empty() {
-        return right_norm;
-    }
-    if right_norm.is_empty() {
-        return left_norm;
-    }
-
-    let stripped_right = strip_leading_continuation_wrappers(right_norm.as_str());
-    if trailing_hyphen_starts_lexical_continuation(left_norm.as_str(), right_norm.as_str()) {
-        let mut merged = left_norm.trim_end().to_string();
-        merged.pop();
-        merged.push_str(stripped_right);
-        return squeeze_spaces(merged.as_str());
-    }
-
-    let left_last = left_norm.trim_end().chars().last();
-    let right_first = stripped_right.chars().next();
-    let join_without_space = matches!(left_last, Some('-' | '/' | '(' | '[' | '{'))
-        || right_first.is_some_and(is_adjacent_continuation_punctuation);
-
-    if join_without_space {
-        squeeze_spaces(format!("{left_norm}{right_norm}").as_str())
-    } else {
-        squeeze_spaces(format!("{left_norm} {right_norm}").as_str())
-    }
-}
-
-pub(in crate::pipeline) fn is_adjacent_continuation_punctuation(ch: char) -> bool {
-    matches!(ch, ',' | ';' | ':' | ')' | ']' | '}' | '%' | '"' | '\'')
-}
-
 fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
     let FragmentMergeContext {
         left,
@@ -628,113 +467,6 @@ fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
         normalized_block_joined_text(right_lines)
     ));
     !merged.is_empty() && !looks_numbered_heading_normalized(&merged) && !is_list_block(&[merged])
-}
-
-pub(in crate::pipeline) fn should_merge_prose_fragments(
-    left_lines: &[String],
-    right_lines: &[String],
-) -> bool {
-    if left_lines.len() > 2 || right_lines.len() > 2 {
-        return false;
-    }
-
-    let left_joined = normalized_block_joined_text(left_lines);
-    let right_joined = normalized_block_joined_text(right_lines);
-    if left_joined.is_empty() || right_joined.is_empty() {
-        return false;
-    }
-    if looks_short_heading_fragment(&left_joined) && looks_short_heading_fragment(&right_joined) {
-        return false;
-    }
-
-    let Some(last_char) = trim_closing_marks(&left_joined).chars().last() else {
-        return false;
-    };
-    if matches!(last_char, '.' | '!' | '?' | ';' | ':') {
-        return false;
-    }
-    if !starts_sentence_continuation(&right_joined) {
-        return false;
-    }
-
-    let merged = squeeze_spaces(&format!("{left_joined} {right_joined}"));
-    looks_like_sentence(&merged)
-        && !reads_as_heading(&merged)
-        && !looks_numbered_heading_normalized(&merged)
-}
-
-fn should_merge_block_continuation_fragments(context: &FragmentMergeContext<'_>) -> bool {
-    let FragmentMergeContext {
-        left,
-        right,
-        left_lines,
-        right_lines,
-        vertical_gap,
-        left_edge_delta,
-        overlap_ratio,
-        left_size,
-        right_size,
-        ..
-    } = *context;
-    if left_lines.len() > 3 || right_lines.len() > 3 {
-        return false;
-    }
-
-    let left_joined = normalized_block_joined_text(left_lines);
-    let right_joined = normalized_block_joined_text(right_lines);
-    if left_joined.is_empty() || right_joined.is_empty() {
-        return false;
-    }
-    if looks_short_heading_fragment(&left_joined) && looks_short_heading_fragment(&right_joined) {
-        return false;
-    }
-    if reads_as_heading(&right_joined)
-        || looks_numbered_heading_normalized(&right_joined)
-        || looks_table_like_numeric_row(right_joined.as_str())
-        || is_list_block(std::slice::from_ref(&right_joined))
-    {
-        return false;
-    }
-
-    let continuation_gap_limit = (left_size.max(right_size) * 1.45).clamp(10.0, 30.0);
-    if vertical_gap > continuation_gap_limit {
-        return false;
-    }
-    if overlap_ratio < 0.28 && left_edge_delta > 32.0 {
-        return false;
-    }
-
-    let hyphen_boundary = left_joined.trim_end().ends_with('-')
-        && starts_hyphen_boundary_fragment(right_joined.as_str());
-    let open_clause = ends_with_open_clause(left_joined.as_str())
-        && (starts_sentence_continuation(right_joined.as_str())
-            || starts_word_continuation_fragment(right_joined.as_str()));
-    let incomplete_sentence = !matches!(
-        trim_closing_marks(&left_joined).chars().last(),
-        Some('.' | '!' | '?' | ';')
-    ) && starts_sentence_continuation(right_joined.as_str());
-    let math_continuation = block_has_math_annotations(left) || block_has_math_annotations(right);
-
-    if !(hyphen_boundary || open_clause || incomplete_sentence) {
-        return false;
-    }
-
-    let merged = join_adjacent_fragment_lines(left_joined.as_str(), right_joined.as_str());
-    !merged.is_empty()
-        && merged.chars().count() <= 240
-        && !reads_as_heading(&merged)
-        && !looks_numbered_heading_normalized(&merged)
-        && !is_list_block(std::slice::from_ref(&merged))
-        && (looks_like_sentence(&merged) || hyphen_boundary || open_clause || math_continuation)
-        && !block_is_all_bold(left)
-        && !block_is_all_bold(right)
-}
-
-pub(in crate::pipeline) fn block_has_math_annotations(block: &StructuredBlockRecord) -> bool {
-    block
-        .lines
-        .iter()
-        .any(|line| line.math_kind.is_some() || line.math_tex.is_some())
 }
 
 #[derive(Clone)]

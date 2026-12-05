@@ -2,6 +2,7 @@ mod audit;
 mod code_and_math;
 mod contents;
 mod headings;
+mod line_breaks;
 mod notes_and_captions;
 mod outputs;
 mod page_furniture;

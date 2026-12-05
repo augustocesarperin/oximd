@@ -16,6 +16,7 @@ pub struct ReadText {
     pub left: f64,
     pub right: f64,
     pub baseline: f64,
+    pub end_baseline: f64,
     pub size: f64,
     pub turn: TextTurn,
 }
@@ -28,16 +29,20 @@ pub struct ReadPage {
 }
 
 pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
-    let spans: Vec<TextSpanOut> = page
+    let mut spans: Vec<TextSpanOut> = page
         .texts
         .iter()
         .enumerate()
         .map(|(seq, read)| TextSpanOut {
             text: read.text.clone(),
             x: read.left,
+            ink_x: read.left,
+            ink_end_x: read.right,
             leading_space: 0.0,
             y: page.height - read.baseline,
+            level: page.height - read.baseline,
             end_x: read.right,
+            end_y: page.height - read.end_baseline,
             sideways: match read.turn {
                 TextTurn::Level => None,
                 TextTurn::Up => Some(SidewaysText::RunsUp),
@@ -63,7 +68,7 @@ pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
     }
     paths.stroke();
     let area = (0.0, 0.0, page.width, page.height);
-    let (blocks, _) = blocks_with_tables(&spans, None, &paths, page.height, Some(area), &[]);
+    let (blocks, _) = blocks_with_tables(&mut spans, None, &paths, page.height, Some(area), &[]);
     let tables = detect_tables_on_page(&blocks);
     if tables.is_empty() {
         blocks
@@ -91,6 +96,7 @@ mod tests {
                     left: x,
                     right: x + width,
                     baseline,
+                    end_baseline: baseline,
                     size: SIZE,
                     turn: TextTurn::Level,
                 };
@@ -121,6 +127,32 @@ mod tests {
         let blocks = page(words("A short line of text", 50.0, 100.0), Vec::new());
 
         assert_eq!(blocks[0].text, "A short line of text");
+    }
+
+    #[test]
+    fn the_words_of_a_label_that_runs_up_the_page_read_as_one_text() {
+        let mut texts = words("rate of the flow over the year", 100.0, 200.0);
+        let label = words("Litres a minute", 0.0, 0.0);
+        texts.extend(label.into_iter().map(|word| ReadText {
+            left: 150.0,
+            right: 150.0,
+            baseline: 400.0 - word.left,
+            end_baseline: 400.0 - word.right,
+            turn: TextTurn::Up,
+            ..word
+        }));
+
+        let blocks = page(texts, Vec::new());
+
+        let label = blocks.iter().find(|block| block.text.contains("Litres"));
+        assert_eq!(
+            label.map(|block| block.text.as_str()),
+            Some("Litres a minute")
+        );
+        assert_eq!(
+            label.and_then(|block| block.bbox),
+            Some((140.0, 332.0, 150.0, 400.0))
+        );
     }
 
     #[test]

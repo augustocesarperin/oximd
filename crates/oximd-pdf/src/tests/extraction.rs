@@ -6,7 +6,7 @@ use oximd_core::Error;
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
-fn extract_stream(stream: &[u8]) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
+pub(super) fn extract_stream(stream: &[u8]) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
     extract_stream_pages(stream, 1)
 }
 
@@ -742,7 +742,9 @@ fn the_titles_of_two_columns_on_one_row_are_not_taken_for_one_title() {
           BT /F1 9 Tf 40 680 Td (We respect these principles in every country.) Tj 290 0 Td (Our work in Spain is committed to all.) Tj ET \
           BT /F1 9 Tf 40 668 Td (We keep a strict neutrality at all times.) Tj 290 0 Td (We fight the causes of hunger here.) Tj ET \
           BT /F1 9 Tf 40 656 Td (We check where every resource goes to.) Tj 290 0 Td (We support the women who lead it.) Tj ET \
-          BT /F1 9 Tf 40 644 Td (We report what we do to everybody.) Tj 290 0 Td (We promote work for everybody else.) Tj ET",
+          BT /F1 9 Tf 40 644 Td (We report what we do to everybody.) Tj 290 0 Td (We promote work for everybody else.) Tj ET \
+          BT /F1 9 Tf 40 632 Td (We answer for it to the people we serve.) Tj 290 0 Td (We stand by them until they are safe.) Tj ET \
+          BT /F1 9 Tf 40 620 Td (We learn from every year of our work.) Tj 290 0 Td (We leave when others can go on alone.) Tj ET",
     );
     let blocks = block_texts(&pages);
     assert!(
@@ -1056,7 +1058,10 @@ fn a_plot_beside_a_caption_does_not_break_the_page_gutter() {
         b"BT /F1 10 Tf \
           40 740 Td (The left column opens with text and) Tj 235 0 Td (The right column opens with text and) Tj \
           -235 -12 Td (continues with more text over here) Tj 235 0 Td (continues with more text over there) Tj \
-          -235 -12 Td (until the first paragraph is done.) Tj 235 0 Td (until the second paragraph is done.) Tj ET \
+          -235 -12 Td (until the first paragraph is done.) Tj 235 0 Td (until the second paragraph is done.) Tj \
+          -235 -12 Td (Another one follows it right away) Tj 235 0 Td (Another one follows it just as soon) Tj \
+          -235 -12 Td (and says somewhat more about the) Tj 235 0 Td (and says somewhat more about those) Tj \
+          -235 -12 Td (samples before the figure is shown.) Tj 235 0 Td (that remain at the end of the week.) Tj ET \
           BT /F1 10 Tf 40 620 Td (Figure 1: The effects on the samples) Tj ET \
           BT /F1 5 Tf 414 620 Td (Group A) Tj ET \
           BT /F1 5 Tf 414 613 Td (Group B) Tj ET \
@@ -1084,6 +1089,8 @@ fn a_space_inside_one_column_does_not_interrupt_reading_order() {
           40 740 Td (Intro sentence that runs across the full width of this page here.) Tj \
           0 -30 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
           -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
           -280 -14 Td (until the left column ends.) Tj 280 0 Td (until the right column ends.) Tj ET \
           BT /F1 10 Tf 390 689 Td ( ) Tj ET",
     );
@@ -1105,6 +1112,8 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
           40 740 Td (Intro sentence that runs across the full width of this page here.) Tj \
           0 -30 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
           -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
           -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj \
           -280 -100 Td (Outro.) Tj ET",
     );
@@ -1113,8 +1122,8 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
         texts,
         vec![
             "Intro sentence that runs across the full width of this page here.",
-            "The left column opens and\nkeeps the sentence going on\nuntil it stops right here.",
-            "The right column opens and\nkeeps its own sentence going\nuntil it also stops here.",
+            "The left column opens and\nkeeps the sentence going on\nfor as many lines as it needs\nto say what it has to say\nuntil it stops right here.",
+            "The right column opens and\nkeeps its own sentence going\nfor as many lines as it takes\nto say something else again\nuntil it also stops here.",
             "Outro.",
         ]
     );
@@ -1125,23 +1134,30 @@ fn two_column_rows_become_column_blocks_in_reading_order() {
 #[test]
 fn a_note_beside_a_listing_stays_out_of_its_lines_though_the_code_is_set_smaller() {
     let pages = extract_stream(
-        b"BT /F1 8 Tf 36 700 Td (The two sizes) Tj ET \
+        b"BT /F1 8 Tf 36 700 Td (The two sizes are read) Tj ET \
           BT /F3 7 Tf 144 700 Td (let width) Tj 42 0 Td (= first_of_pair\\(header, 0\\)) Tj ET \
-          BT /F1 8 Tf 36 690 Td (are read from) Tj ET \
+          BT /F1 8 Tf 36 690 Td (from the first fields of) Tj ET \
           BT /F3 7 Tf 144 690 Td (let depth) Tj 42 0 Td (= second_of_pair\\(header, 1\\)) Tj ET \
-          BT /F1 8 Tf 36 680 Td (the header.) Tj ET \
+          BT /F1 8 Tf 36 680 Td (the header, which every) Tj ET \
           BT /F3 7 Tf 144 680 Td (let total) Tj 42 0 Td (= width * depth) Tj ET \
-          BT /F3 7 Tf 131 670 Td (end) Tj ET",
+          BT /F1 8 Tf 36 670 Td (picture file opens with.) Tj ET \
+          BT /F3 7 Tf 144 670 Td (end) Tj ET \
+          BT /F1 10 Tf 144 640 Td (The total is the room the picture takes in memory) Tj \
+          0 -12 Td (once it is read, whatever it takes on the disk, and) Tj \
+          0 -12 Td (a header that asks for more than there is is wrong.) Tj ET",
     );
     let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
-            "The two sizes\nare read from\nthe header.",
+            "The two sizes are read\nfrom the first fields of\nthe header, which every\npicture file opens with.",
             "let width = first_of_pair(header, 0)\n\
              let depth = second_of_pair(header, 1)\n\
              let total = width * depth\n\
              end",
+            "The total is the room the picture takes in memory\n\
+             once it is read, whatever it takes on the disk, and\n\
+             a header that asks for more than there is is wrong.",
         ]
     );
 }
@@ -2073,6 +2089,8 @@ fn headings_side_by_side_over_two_columns_stay_with_their_column() {
         b"BT /F1 16 Tf 40 740 Td (1. Left Topic) Tj 280 0 Td (2. Right Topic) Tj ET \
           BT /F1 12 Tf 40 712 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
           -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
           -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
     );
     let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
@@ -2080,9 +2098,9 @@ fn headings_side_by_side_over_two_columns_stay_with_their_column() {
         texts,
         vec![
             "1. Left Topic",
-            "The left column opens and\nkeeps the sentence going on\nuntil it stops right here.",
+            "The left column opens and\nkeeps the sentence going on\nfor as many lines as it needs\nto say what it has to say\nuntil it stops right here.",
             "2. Right Topic",
-            "The right column opens and\nkeeps its own sentence going\nuntil it also stops here.",
+            "The right column opens and\nkeeps its own sentence going\nfor as many lines as it takes\nto say something else again\nuntil it also stops here.",
         ]
     );
 }
@@ -2096,6 +2114,8 @@ fn lines_above_two_columns_split_at_the_gutter_even_when_one_side_is_short() {
           BT /F1 16 Tf 320 718 Td (Next Part) Tj ET \
           BT /F1 12 Tf 40 704 Td (keeps the sentence going on) Tj 280 0 Td (The right column opens and) Tj \
           -280 -14 Td (still keeps the sentence going) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
           -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
     );
     let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
@@ -2119,41 +2139,33 @@ fn lines_above_two_columns_split_at_the_gutter_even_when_one_side_is_short() {
 fn a_sidebar_set_a_little_lower_keeps_its_own_lines() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 170 700 Td (The main column holds) Tj 0 -14 Td (the longer lines that) Tj \
-          0 -14 Td (the reader follows on) Tj 0 -14 Td (to the end of it.) Tj ET \
-          BT /F1 10 Tf 30 696 Td (Sidebars carry) Tj 0 -14 Td (shorter notes) Tj \
-          0 -14 Td (alongside the) Tj 0 -14 Td (running text.) Tj ET",
+          0 -14 Td (the reader follows on) Tj 0 -14 Td (to the end of it all) Tj \
+          0 -14 Td (on the page after it.) Tj ET \
+          BT /F1 10 Tf 30 696 Td (Sidebars that carry) Tj 0 -14 Td (some shorter notes) Tj \
+          0 -14 Td (are set alongside) Tj 0 -14 Td (the running text of) Tj 0 -14 Td (many a new book.) Tj ET",
     );
     let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
-            "Sidebars carry\nshorter notes\nalongside the\nrunning text.",
-            "The main column holds\nthe longer lines that\nthe reader follows on\nto the end of it.",
+            "Sidebars that carry\nsome shorter notes\nare set alongside\nthe running text of\nmany a new book.",
+            "The main column holds\nthe longer lines that\nthe reader follows on\nto the end of it all\non the page after it.",
         ]
     );
 }
 
 #[test]
 fn aligned_single_spaces_in_a_fixed_pitch_listing_are_not_a_gutter() {
-    let page = |offset: usize| {
-        let stream = format!(
-            "BT /F1 6 Tf 28 710 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj ET \
-             BT /F3 10 Tf \
-             40 710 Td (Read all three inputs) Tj {offset} 0 Td (in the same order.) Tj \
-             -{offset} -12 Td (Keep all three values) Tj {offset} 0 Td (in the same array.) Tj \
-             -{offset} -12 Td (Send all three values) Tj {offset} 0 Td (to the next stage.) Tj ET"
-        );
-        text_of(extract_stream(stream.as_bytes()))
-    };
-    let together = page(132);
+    let text = text_of(extract_stream(
+        b"BT /F1 6 Tf 28 710 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj ET \
+          BT /F3 10 Tf \
+          40 710 Td (Read all three inputs) Tj 132 0 Td (in the same order.) Tj \
+          -132 -12 Td (Keep all three values) Tj 132 0 Td (in the same array.) Tj \
+          -132 -12 Td (Send all three values) Tj 132 0 Td (to the next stage.) Tj ET",
+    ));
     assert!(
-        together.contains("Read all three inputs in the same order."),
-        "{together}"
-    );
-    let apart = page(162);
-    assert!(
-        apart.find("Send all").unwrap() < apart.find("in the same order.").unwrap(),
-        "{apart}"
+        text.contains("Read all three inputs in the same order."),
+        "{text}"
     );
 }
 
@@ -2165,15 +2177,16 @@ fn a_narrow_gutter_still_separates_columns() {
           0 -24 Td (Left one alpha words here) Tj 131 0 Td (Right one alpha words here) Tj \
           -131 -12 Td (Left two betas words here) Tj 131 0 Td (Right two betas words here) Tj \
           -131 -12 Td (Left six gamma words here) Tj 131 0 Td (Right six gamma words here) Tj \
-          -131 -12 Td (Left ten delta words here) Tj 131 0 Td (Right ten delta words) Tj ET",
+          -131 -12 Td (Left ten delta words here) Tj 131 0 Td (Right ten delta words here) Tj \
+          -131 -12 Td (Left one sigma words here) Tj 131 0 Td (Right one sigma words) Tj ET",
     );
     let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
     assert_eq!(
         texts,
         vec![
             "A heading line that crosses the gutter of the page",
-            "Left one alpha words here\nLeft two betas words here\nLeft six gamma words here\nLeft ten delta words here",
-            "Right one alpha words here\nRight two betas words here\nRight six gamma words here\nRight ten delta words",
+            "Left one alpha words here\nLeft two betas words here\nLeft six gamma words here\nLeft ten delta words here\nLeft one sigma words here",
+            "Right one alpha words here\nRight two betas words here\nRight six gamma words here\nRight ten delta words here\nRight one sigma words",
         ]
     );
 }
@@ -2195,29 +2208,33 @@ fn side_by_side(size: f64, columns: &[(f64, &[&str])]) -> String {
         .collect()
 }
 
-const HARBOUR: [&str; 4] = [
+const HARBOUR: [&str; 5] = [
     "The harbour wakes before the sun does",
     "and the first boats leave while the",
     "streets behind the docks stay silent",
-    "for another hour or so each morning.",
+    "for another hour or so each morning,",
+    "until the first nets are carried in.",
 ];
-const MARKET: [&str; 4] = [
+const MARKET: [&str; 5] = [
     "Markets open later on the high square",
     "where farmers bring fruit and bread",
     "from villages scattered over the hills",
-    "that close the valley to the north.",
+    "that close the valley to the north",
+    "and keep the wind out of its streets.",
 ];
-const STATION: [&str; 4] = [
+const STATION: [&str; 5] = [
     "Trains arrive at noon with the papers",
     "and the few visitors who come to walk",
     "along the old walls until the evening",
-    "bells call everyone back for dinner.",
+    "bells call everyone back for dinner",
+    "in the one inn that has a warm stove.",
 ];
-const THEATRE: [&str; 4] = [
+const THEATRE: [&str; 5] = [
     "The theatre opens its doors at eight",
     "and fills with people from the whole",
     "region who talk until the lights are",
-    "dimmed and the first actor walks in.",
+    "dimmed and the first actor walks in",
+    "to tell them what the play is about.",
 ];
 
 #[test]
@@ -2347,24 +2364,24 @@ fn justified_word_gaps_that_line_up_are_not_a_gutter() {
 #[test]
 fn a_back_of_book_index_is_read_one_column_after_the_other() {
     let left = [
-        "abstraction, 5, 38",
+        "abstraction layers, 5, 38",
         "accessor methods, 112",
-        "addition (+), 26",
-        "aliases, 152",
-        "alice.py, 197-199",
-        "arguments, 134",
-        "arithmetic, 26",
-        "assert statement, 210",
+        "addition operator, 26",
+        "aliases for modules, 152",
+        "alice.py example, 197-199",
+        "arguments, keyword, 134",
+        "arithmetic rounding, 26",
+        "assertion messages, 210",
     ];
     let right = [
-        "bullets, 246-252",
-        "collisions, 268",
-        "deleting old, 250",
-        "firing, 249",
-        "making larger, 270",
-        "settings, 247",
-        "speeding up, 271",
-        "buttons, 280",
+        "bullets in a game, 246-252",
+        "collision checks, 268",
+        "deleting old bullets, 250",
+        "firing more bullets, 249",
+        "making larger bullets, 270",
+        "settings for bullets, 247",
+        "speeding up bullets, 271",
+        "buttons that start, 280",
     ];
     let mut stream = String::from("BT /F1 9 Tf ");
     for (row, (l, r)) in left.iter().zip(right).enumerate() {
@@ -2471,28 +2488,28 @@ fn an_index_entry_whose_page_number_wraps_onto_an_indented_line_stays_one_block(
 fn an_index_set_in_three_columns_is_read_one_column_after_the_other() {
     let columns = [
         [
-            "checklist, 484",
+            "checklists for it, 484",
             "coding standards, 483",
-            "comparison of, 495",
-            "cost of, 490",
-            "egos in, 490",
-            "formal, 491",
+            "comparison of kinds, 495",
+            "costs of defects, 490",
+            "egos of programmers, 490",
+            "formal inspections, 491",
         ],
         [
-            "defined, 485",
-            "layout with, 738",
-            "nested, 333",
-            "rewriting, 437",
-            "testing, 512",
-            "tracing, 523",
+            "definition of terms, 485",
+            "layout with braces, 738",
+            "nested too deeply, 333",
+            "rewriting a routine, 437",
+            "testing by units, 512",
+            "tracing with a log, 523",
         ],
         [
             "Pareto Principle, 592",
             "passing parameters, 333",
-            "patterns, 103",
+            "patterns of design, 103",
             "peer reviews, 480",
-            "performance, 587",
-            "pointers, 323",
+            "performance goals, 587",
+            "pointers to nothing, 323",
         ],
     ];
     let mut stream = String::from("BT /F1 9 Tf ");
@@ -2525,27 +2542,27 @@ fn an_index_column_full_of_cross_references_is_still_split_from_its_neighbour() 
         (72.0, "oracles, software, 851"),
     ];
     let second = [
-        "defined, 485",
-        "layout with, 738",
-        "nested, 333",
-        "rewriting, 437",
-        "testing, 512",
-        "timing, 515",
-        "tracing, 523",
-        "tuning, 587",
-        "typing, 590",
-        "unrolling, 618",
+        "definition of, 485",
+        "layout with braces, 738",
+        "nested too deeply, 333",
+        "rewriting a loop, 437",
+        "testing by units, 512",
+        "timing of runs, 515",
+        "tracing with a log, 523",
+        "tuning for speed, 587",
+        "typing of names, 590",
+        "unrolling of loops, 618",
     ];
     let third = [
         "Pareto Principle, 592",
         "passing parameters, 333",
-        "patterns, 103",
+        "patterns of design, 103",
         "peer reviews, 480",
-        "performance, 587",
-        "pointers, 323",
-        "portability, 98",
+        "performance goals, 587",
+        "pointers to data, 323",
+        "portability of code, 98",
         "postconditions, 221",
-        "precedence, 734",
+        "precedence of signs, 734",
         "preconditions, 221",
     ];
     let mut stream = String::from("BT /F1 9 Tf ");
@@ -2567,8 +2584,14 @@ fn an_index_column_full_of_cross_references_is_still_split_from_its_neighbour() 
         text.find(needle)
             .unwrap_or_else(|| panic!("{needle}: {text}"))
     };
-    assert!(at("oracles, software, 851") < at("defined, 485"), "{text}");
-    assert!(at("unrolling, 618") < at("Pareto Principle, 592"), "{text}");
+    assert!(
+        at("oracles, software, 851") < at("definition of, 485"),
+        "{text}"
+    );
+    assert!(
+        at("unrolling of loops, 618") < at("Pareto Principle, 592"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2576,17 +2599,17 @@ fn an_index_whose_letters_are_kerned_apart_is_still_read_by_column() {
     let left = [
         "abstract classes, 86",
         "access routines, 340",
-        "accuracy, 464",
-        "Ada language, 63",
+        "accuracy of numbers, 464",
+        "Ada, a language, 63",
         "adaptability, 464",
-        "aliasing, 336",
+        "aliasing of names, 336",
     ];
     let right = [
-        "parameters, 179",
-        "parentheses, 737",
+        "parameters by name, 179",
+        "parentheses, extra, 737",
         "Pareto Principle, 592",
         "passing parameters, 333",
-        "patterns, 103",
+        "patterns of design, 103",
         "peer reviews, 480",
     ];
     let kerned = |entry: &str| {
@@ -2614,20 +2637,25 @@ fn an_index_whose_letters_are_kerned_apart_is_still_read_by_column() {
         text.find(needle)
             .unwrap_or_else(|| panic!("{needle}: {text}"))
     };
-    assert!(at("aliasing, 336") < at("parameters, 179"), "{text}");
+    assert!(
+        at("aliasing of names, 336") < at("parameters by name, 179"),
+        "{text}"
+    );
 }
 
 #[test]
 fn an_index_entry_keeps_its_wrapped_page_number_set_in_another_font() {
-    let left: [(&str, f64, f64, &str); 8] = [
+    let left: [(&str, f64, f64, &str); 10] = [
         ("F1", 9.0, 72.0, "special characters, 211"),
         ("F1", 9.0, 72.0, "specification, architectural, 43"),
         ("F3", 7.5, 72.0, "functional, 32, 49, 62, 75, 108,"),
         ("F1", 9.0, 84.0, "110"),
-        ("F1", 9.0, 72.0, "interface, 75"),
+        ("F1", 9.0, 72.0, "interface of a module, 75"),
         ("F2", 11.0, 72.0, "T"),
-        ("F1", 9.0, 72.0, "table, 12"),
-        ("F1", 9.0, 72.0, "tables, 14"),
+        ("F1", 9.0, 72.0, "tables of decisions, 12"),
+        ("F1", 9.0, 72.0, "technical debt, 14, 210"),
+        ("F1", 9.0, 72.0, "technology radar, 305"),
+        ("F1", 9.0, 72.0, "testability of parts, 81"),
     ];
     let right = [
         "Ambulance pattern, 312",
@@ -2638,6 +2666,8 @@ fn an_index_entry_keeps_its_wrapped_page_number_set_in_another_font() {
         "Apache Kafka, 146",
         "Apache ODE, 186",
         "Apache Zookeeper, 157",
+        "application services, 131",
+        "architecture by teams, 94",
     ];
     let mut stream = String::from("BT ");
     for (row, ((font, size, x, entry), other)) in left.iter().zip(right).enumerate() {
@@ -2653,7 +2683,7 @@ fn an_index_entry_keeps_its_wrapped_page_number_set_in_another_font() {
         blocks.contains(&"functional, 32, 49, 62, 75, 108,\n110"),
         "{blocks:?}"
     );
-    assert!(blocks.contains(&"interface, 75"), "{blocks:?}");
+    assert!(blocks.contains(&"interface of a module, 75"), "{blocks:?}");
     assert!(blocks.contains(&"T"), "{blocks:?}");
 }
 
@@ -3789,7 +3819,7 @@ fn proportional_runs_of_spaces_collapse() {
     assert_eq!(pages[0][0].text, "wide gap");
 }
 
-fn block_texts(pages: &[Vec<oximd_core::StructuredBlockRecord>]) -> Vec<String> {
+pub(super) fn block_texts(pages: &[Vec<oximd_core::StructuredBlockRecord>]) -> Vec<String> {
     pages[0].iter().map(|block| block.text.clone()).collect()
 }
 

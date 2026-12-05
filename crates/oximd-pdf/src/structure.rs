@@ -1,3 +1,6 @@
+//! The tagged elements the content of every page belongs to, from the structure tree (ISO 32000-1,
+//! 14.7 and 14.8).
+
 use std::collections::{BTreeMap, HashSet};
 
 use lopdf::{Document, Object, ObjectId};
@@ -49,24 +52,18 @@ pub struct TaggedElement {
     pub role: TagRole,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct TaggedContent {
-    pub position: usize,
-    pub element: Option<TaggedElement>,
-}
-
-pub(crate) type DocumentReadingOrder = BTreeMap<ObjectId, BTreeMap<u32, TaggedContent>>;
+pub(crate) type PageTags = BTreeMap<u32, Option<TaggedElement>>;
+pub(crate) type DocumentTags = BTreeMap<ObjectId, PageTags>;
 
 struct Walk<'a> {
     doc: &'a Document,
     role_map: Option<&'a lopdf::Dictionary>,
     visited: HashSet<ObjectId>,
-    order: DocumentReadingOrder,
-    next_position: usize,
+    tags: DocumentTags,
     next_element: usize,
 }
 
-pub fn mcid_reading_order(doc: &Document) -> Option<DocumentReadingOrder> {
+pub(crate) fn document_tags(doc: &Document) -> Option<DocumentTags> {
     let root = struct_tree_root(doc)?;
     let start = root.get(b"K").ok()?;
     let role_map = match root.get(b"RoleMap") {
@@ -79,14 +76,11 @@ pub fn mcid_reading_order(doc: &Document) -> Option<DocumentReadingOrder> {
         doc,
         role_map,
         visited: HashSet::new(),
-        order: BTreeMap::new(),
-        next_position: 0,
+        tags: BTreeMap::new(),
         next_element: 0,
     };
     walk.collect(start, None, None, 0);
-    let order = walk.order;
-
-    if order.is_empty() { None } else { Some(order) }
+    (!walk.tags.is_empty()).then_some(walk.tags)
 }
 
 fn struct_tree_root(doc: &Document) -> Option<&lopdf::Dictionary> {
@@ -186,15 +180,7 @@ impl Walk<'_> {
         let (Some(page), Ok(mcid)) = (page, u32::try_from(mcid)) else {
             return;
         };
-        let next_position = &mut self.next_position;
-        self.order
-            .entry(page)
-            .or_default()
-            .entry(mcid)
-            .or_insert_with(|| {
-                let position = *next_position;
-                *next_position += 1;
-                TaggedContent { position, element }
-            });
+        let page = self.tags.entry(page).or_default();
+        page.entry(mcid).or_insert(element);
     }
 }

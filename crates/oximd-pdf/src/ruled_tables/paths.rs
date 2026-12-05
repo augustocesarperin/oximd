@@ -31,6 +31,7 @@ pub(super) struct Subpath {
 pub(crate) struct PathCollector {
     pub(super) subpaths: Vec<Subpath>,
     pub(super) segments: Vec<Segment>,
+    pub(super) grounds: Vec<std::ops::Range<usize>>,
     pub(super) fills: Vec<(Bbox, Vec<Segment>)>,
     pub(super) fill_edges: usize,
     pub(super) curved: bool,
@@ -115,6 +116,18 @@ impl PathCollector {
         self.segments.iter().filter_map(Segment::horizontal)
     }
 
+    pub(crate) fn rules_across(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        let mut grounds = self.grounds.iter().peekable();
+        self.segments
+            .iter()
+            .enumerate()
+            .filter(move |(at, _)| {
+                while grounds.next_if(|ground| ground.end <= *at).is_some() {}
+                !grounds.peek().is_some_and(|ground| ground.contains(at))
+            })
+            .filter_map(|(_, segment)| segment.horizontal())
+    }
+
     pub(crate) fn last_horizontal_stroke(&self) -> Option<(f64, f64, f64)> {
         self.segments.last()?.horizontal()
     }
@@ -172,6 +185,19 @@ impl PathCollector {
         }
     }
 
+    pub(crate) fn fill_and_stroke(&mut self) {
+        self.take_dot();
+        let mut at = self.segments.len();
+        for subpath in &self.subpaths {
+            let end = at + edges(subpath).count();
+            if is_box(subpath) {
+                self.grounds.push(at..end);
+            }
+            at = end;
+        }
+        self.stroke();
+    }
+
     pub(crate) fn stroke(&mut self) {
         self.curved = false;
         let start = self.segments.len();
@@ -189,10 +215,7 @@ impl PathCollector {
     pub(crate) fn fill(&mut self) {
         self.take_dot();
         for mut subpath in std::mem::take(&mut self.subpaths) {
-            let (x0, y0, x1, y1) = subpath.points.iter().fold(
-                (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-                |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
-            );
+            let (x0, y0, x1, y1) = extent(&subpath);
             let (width, height) = (x1 - x0, y1 - y0);
             if height <= THIN_FILL && width >= MIN_RULING_LENGTH {
                 let y = (y0 + y1) / 2.0;
@@ -276,6 +299,24 @@ pub(super) fn distance_to_segment((px, py): Point, segment: &Segment) -> f64 {
         0.0
     };
     (px - (ax + t * dx)).hypot(py - (ay + t * dy))
+}
+
+fn extent(subpath: &Subpath) -> Bbox {
+    subpath.points.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+    )
+}
+
+fn is_box(subpath: &Subpath) -> bool {
+    let (x0, y0, x1, y1) = extent(subpath);
+    let on_an_edge = |at: f64, low: f64, high: f64| (at - low).min(high - at) < 0.1;
+    subpath.points.len() >= 4
+        && y1 - y0 > THIN_FILL
+        && subpath
+            .points
+            .iter()
+            .all(|&(x, y)| on_an_edge(x, x0, x1) && on_an_edge(y, y0, y1))
 }
 
 pub(super) fn area(bbox: Bbox) -> f64 {

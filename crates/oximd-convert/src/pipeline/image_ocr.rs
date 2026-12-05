@@ -206,6 +206,7 @@ fn placed(read: &ReadPage, area: Bbox) -> ReadPage {
                 left: x(word.left),
                 right: x(word.right),
                 baseline: y(word.baseline),
+                end_baseline: y(word.end_baseline),
                 size: word.size * scale_y,
                 turn: word.turn,
             })
@@ -242,6 +243,7 @@ mod tests {
             left: 100.0,
             right: 180.0,
             baseline: 70.0,
+            end_baseline: 70.0,
             size: 20.0,
             turn: TextTurn::Level,
         }

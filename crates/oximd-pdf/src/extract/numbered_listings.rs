@@ -20,14 +20,10 @@ enum Gutter {
 
 /// A right-aligned counter beside a listing numbers logical lines, including empty ones. The
 /// rest of a line too long for its row has no counter of its own.
-pub(super) fn push_listing(
-    builder: &mut BlockBuilder,
-    rows: &[Row],
-    staggered: &[Option<f64>],
-) -> Option<usize> {
+pub(super) fn push_listing(builder: &mut BlockBuilder, rows: &[Row]) -> Option<usize> {
     let first = *rows.first()?.1.first()?;
     if matches!(first.text.trim(), "1" | "1:" | "//") {
-        if let Some(count) = algorithms::push_algorithm(builder, rows, staggered) {
+        if let Some(count) = algorithms::push_algorithm(builder, rows) {
             return Some(count);
         }
     }
@@ -38,7 +34,7 @@ pub(super) fn push_listing(
     let gutter = first.size * GUTTER_EM;
     let small = first.size <= size * SCRIPT_MAX_SIZE_RATIO;
     if !small && (first.monospace || !code.monospace || code.x - edge < gutter) {
-        return push_spaced_listing(builder, rows, staggered, first_number, size);
+        return push_spaced_listing(builder, rows, first_number, size);
     }
     let in_gutter = |label: &TextSpanOut| {
         (span_end(label) - edge).abs() <= first.size * COLUMN_MARGIN_TOLERANCE_EM
@@ -46,8 +42,8 @@ pub(super) fn push_listing(
     let mut next = first_number;
     let mut parts = Vec::new();
     let mut previous = rows[0].0;
-    for ((y, spans), side) in rows.iter().zip(staggered) {
-        if side.is_some() || (previous - y).abs() > size * 2.0 {
+    for (y, spans) in rows {
+        if (previous - y).abs() > size * 2.0 {
             break;
         }
         let Some((label, rest)) = spans.split_first() else {
@@ -153,7 +149,6 @@ pub(super) fn push_listing(
 fn push_spaced_listing(
     builder: &mut BlockBuilder,
     rows: &[Row],
-    staggered: &[Option<f64>],
     start: u32,
     size: f64,
 ) -> Option<usize> {
@@ -167,12 +162,11 @@ fn push_spaced_listing(
     let mut positions = Vec::new();
     let mut mono = 0;
     let mut previous = rows[0].0;
-    for ((y, spans), side) in rows.iter().zip(staggered) {
+    for (y, spans) in rows {
         let [label, body, ..] = spans.as_slice() else {
             break;
         };
-        if side.is_some()
-            || number(label).and_then(|n| n.checked_sub(start)) != Some(positions.len() as u32)
+        if number(label).and_then(|n| n.checked_sub(start)) != Some(positions.len() as u32)
             || (span_end(label) - edge).abs() > size * COLUMN_MARGIN_TOLERANCE_EM
             || (!positions.is_empty() && !(0.8..=2.0).contains(&((previous - y) / size)))
             || body.leading_space < size

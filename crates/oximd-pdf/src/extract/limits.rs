@@ -14,7 +14,7 @@ pub(super) struct Stack {
 pub(super) fn stack(ordered: &mut [(f64, &TextSpanOut)], at: usize) -> Option<Stack> {
     let op = ordered[at].1;
     let size = op.size;
-    let small = |s: &TextSpanOut| s.size <= size * SCRIPT_MAX_SIZE_RATIO && s.sideways.is_none();
+    let small = |s: &TextSpanOut| s.size <= size * SCRIPT_MAX_SIZE_RATIO;
     let upper = ordered[..at]
         .iter()
         .rev()
@@ -33,11 +33,8 @@ pub(super) fn stack(ordered: &mut [(f64, &TextSpanOut)], at: usize) -> Option<St
     let left = ordered[before].1;
     let right = ordered.get(end + 1)?.1;
     let base = right.y;
-    let normal = |s: &TextSpanOut| {
-        s.sideways.is_none()
-            && (s.size - size).abs() < size * 0.1
-            && (s.y - base).abs() < size * 0.1
-    };
+    let normal =
+        |s: &TextSpanOut| (s.size - size).abs() < size * 0.1 && (s.y - base).abs() < size * 0.1;
     if !normal(right) || !(0.45 * size..1.6 * size).contains(&(op.y - base)) {
         return None;
     }

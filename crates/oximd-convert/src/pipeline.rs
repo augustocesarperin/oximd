@@ -13,7 +13,7 @@ use oximd_core::{
     StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
     TextSpacingAudit,
 };
-use oximd_core::{Error, path_operand, run_bounded, starts_with_list_marker, trim_closing_marks};
+use oximd_core::{Error, path_operand, run_bounded, starts_with_list_marker};
 use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
 use oximd_layout::{LayoutSpan, XYCutStrategy};
 use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
@@ -70,6 +70,8 @@ mod figures;
 mod footnote_links;
 mod image_ocr;
 mod letter_spacing;
+mod line_shapes;
+mod list_items;
 mod listings;
 mod margin_notes;
 mod markdown_finalization;
@@ -80,10 +82,12 @@ mod ocr_routing;
 mod outline_hierarchy;
 mod page_furniture;
 mod page_router;
+mod paragraphs;
 mod private_glyphs;
 mod quality_notice;
 mod reading_order;
 mod seen_edges;
+mod sentence_breaks;
 mod structural_toc;
 mod structured_output;
 mod table_processing;
@@ -148,7 +152,6 @@ static HIERARCHICAL_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
 enum AdjacentFragmentMergeKind {
     Heading,
     Code,
-    Prose,
     Continuation,
 }
 
@@ -687,21 +690,22 @@ fn prepare_document_records(
     transformed = annotate_pre_repair_semantic_roles(transformed);
     listings::rejoin_listings_split_at_blank_lines(transformed.as_mut_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
-    dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
-    dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());
-    letter_spacing::close_up_letter_spaced_words(transformed.as_mut_slice());
-    log_phase_timing("prepare.math_fragments_roles", phase);
-    check_lines_in_step(&transformed, "math, fragments and line repairs");
-    let mut prose_column_demotions = 0;
-    prose_column_demotions += demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
+    let prose_column_demotions = demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
     if options.remove_headers_footers {
         page_furniture::mark_standalone_page_number_blocks(transformed.as_mut_slice());
     }
     taken_from_blocks.extend(page_furniture::leave_out_detached_scripts(
         transformed.as_mut_slice(),
     ));
+    transformed = reorder_structured_document_for_reading(transformed);
+    transformed = paragraphs::settle_paragraphs(transformed);
+    check_lines_in_step(&transformed, "math, page numbers and paragraphs");
+    dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
+    dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());
+    letter_spacing::close_up_letter_spaced_words(transformed.as_mut_slice());
+    log_phase_timing("prepare.math_fragments_roles", phase);
     normalize_structural_table_metadata_in_place(transformed.as_mut_slice());
-    check_lines_in_step(&transformed, "page numbers and table metadata");
+    check_lines_in_step(&transformed, "line repairs and table metadata");
     let body_sizes = estimate_body_sizes_from_structured_document_records(transformed.as_slice());
     Ok(PreparedDocumentRecords {
         transformed,
@@ -770,16 +774,13 @@ fn compile_prepared_document_outputs(
         should_preserve_book_context_for_content_mode(options.content_mode.as_str()),
     );
     log_phase_timing("compile.pre_render", phase);
-    let mut processed = reorder_structured_document_for_reading(prepared.transformed);
-    let joined = outline_hierarchy::join_labels_to_outline_titles(&mut processed, pdf_outline);
-    let split = outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
+    let mut processed = prepared.transformed;
+    outline_hierarchy::join_labels_to_outline_titles(&mut processed, pdf_outline);
+    outline_hierarchy::split_blocks_at_outline_titles(&mut processed, pdf_outline);
     check_lines_in_step(&processed, "pre-render and outline titles");
 
     let phase = Instant::now();
     if !large_document_scale {
-        if joined > 0 || split > 0 {
-            processed = reorder_structured_document_for_reading(processed);
-        }
         prose_column_demotions += demote_mirrored_diagram_table_blocks(processed.as_mut_slice());
         normalize_structural_table_metadata_in_place(processed.as_mut_slice());
     }

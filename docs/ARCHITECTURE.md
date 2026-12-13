@@ -58,11 +58,14 @@ The lines are built inside the columns of the page (`extract/gutters.rs`). A gut
 stretch between words, followed from row to row (`gutters/follow.rs`) until a line of text or a
 drawn line runs across it (`across.rs`, `drawn_lines.rs`). It parts columns when the two sides are
 texts of their own (`evidence.rs`): their lines stand on baselines of their own, both break their
-lines where the next word does not fit, one holds notes in small print, or drawn lines stop at the
-gutter. Where both sides are set in a type whose letters are all as wide, as the remarks beside a
-listing are, only baselines of their own or drawn lines part them. Gutters that stand at one place
-of the page are weighed together. The longest one is taken first, and the same is done again above
-it, on each side and below it, with the rows built anew, so lines of two columns never share one.
+lines where the next word does not fit, both are halves of an index, one holds notes in small print,
+or drawn lines stop at the gutter. A few lines are columns where each is part of a sentence. A label
+beside the first line of its entry makes a row with it, although its type stands a little higher.
+Where both sides are set in a type whose letters are all as wide, as the remarks beside a listing
+are, only baselines of their own or drawn lines part them. Gutters that stand at one place of the
+page are weighed together, and one that parts the text goes on through the small print below it. The
+longest one is taken first, and the same is done again above it, on each side and below it, with the
+rows built anew, so lines of two columns never share one.
 
 Ruled tables are read from the drawn rules, tagged PDFs lend their structure, and bookmarks become
 the outline.
@@ -124,7 +127,9 @@ In order:
 
 `oximd-convert/src/extraction` parses the document into a DOM (`html.rs` and `html/`,
 `dom.rs`, `css.rs`, `epub.rs`), reads headings from the book's contents or from section nesting,
-and hands blocks to the same rendering, chunks and audit.
+and hands blocks to the same rendering, chunks and audit. The font of a style tells code. Where a book
+names a style code but gives it no font, the lines that the style sets in the whole book have to look
+like code (`html/code_styles.rs`).
 
 ## OCR
 

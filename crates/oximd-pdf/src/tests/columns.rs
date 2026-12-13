@@ -427,6 +427,243 @@ fn short_runs_of_columns_between_titles_prove_each_other() {
 }
 
 #[test]
+fn a_few_lines_are_two_columns_where_both_sides_wrap_on_baselines_of_their_own() {
+    let page = |top: f64| {
+        column(50.0, 740.0, &fill(RIVER, 110.0, 4)) + &column(200.0, top, &fill(ENGINE, 170.0, 4))
+    };
+    assert_eq!(sides(&page(745.0)), "LR");
+    assert_ne!(sides(&page(740.0)), "LR");
+}
+
+fn in_two_strings(x: f64, top: f64, lines: &[(&str, &str)], blank: f64) -> String {
+    let draw = |(row, (start, rest)): (usize, &(&str, &str))| {
+        let y = top - row as f64 * PITCH;
+        let next = x + start.len() as f64 * SIZE * GLYPH_EM + blank;
+        text(x, y, SIZE, start) + &text(next, y, SIZE, rest)
+    };
+    lines.iter().enumerate().map(draw).collect()
+}
+
+fn assert_reads_whole(page: &str, lines: &[(&str, &str)]) {
+    let read = lines_of(page);
+    for (start, rest) in lines {
+        assert!(read.contains(&format!("{start} {rest}")), "{read:#?}");
+    }
+}
+
+#[test]
+fn blanks_one_above_the_other_part_no_column_that_stands_beside_another() {
+    let lines = [
+        ("builders check each", "engine builders check each"),
+        ("before steam enters", "its cylinder because metal"),
+        ("heat so gauges must", "gauges must read low while"),
+    ];
+    let engine = fill(ENGINE, 240.0, 20);
+    let page = justified(50.0, 740.0, &fill(RIVER, 240.0, 24), 240.0)
+        + &justified(301.0, 738.5, &engine[..10], 240.0)
+        + &in_two_strings(301.0, 618.5, &lines, 7.0)
+        + &justified(301.0, 582.5, &engine[10..], 240.0);
+    assert_reads_whole(&page, &lines);
+}
+
+#[test]
+fn blanks_one_above_the_other_part_no_text_over_the_numbers_of_a_figure() {
+    let lines = [
+        (
+            "the river runs along a wide valley where",
+            "builders check each",
+        ),
+        (
+            "wide valley where small farms keep their",
+            "before steam enters",
+        ),
+    ];
+    let numbers: String = (0..4)
+        .map(|row| {
+            let y = 670.0 - 20.0 * row as f64;
+            text(60.0, y, 8.0, "0.5") + &text(330.0, y - 7.0, 8.0, "0.9")
+        })
+        .collect();
+    let page = in_two_strings(50.0, 740.0, &lines, 6.0)
+        + &text(50.0, 716.0, SIZE, "market in spring")
+        + &text(262.0, 697.0, 8.0, "snow over pass now")
+        + &text(262.0, 687.0, 8.0, "snow over farm now")
+        + &numbers;
+    assert_reads_whole(&page, &lines);
+}
+
+#[test]
+fn blanks_one_above_the_other_part_no_paragraph_whose_halves_end_as_sentences() {
+    let lines = [
+        (
+            "the river runs along a wide valley where",
+            "builders check each",
+        ),
+        (
+            "wide valley where small farms keep their",
+            "before steam enters",
+        ),
+        (
+            "people stay at home mend tools tell old.",
+            "workers open vents.",
+        ),
+    ];
+    let page = in_two_strings(50.0, 740.0, &lines, 6.0);
+    assert_reads_whole(&page, &lines);
+}
+
+#[test]
+fn a_few_lines_far_apart_are_two_columns_where_each_is_a_sentence() {
+    let page = |mark: &str| -> String {
+        let lines = |words: &str| ragged(words, 4, 3).join(&format!("{mark}\n")) + mark;
+        let cells = |x: f64, words: &str| -> String {
+            lines(words)
+                .lines()
+                .enumerate()
+                .map(|(row, line)| text(x, 740.0 - 32.0 * row as f64, SIZE, &format!("A {line}")))
+                .collect()
+        };
+        cells(50.0, RIVER) + &cells(322.0, ENGINE)
+    };
+    assert_eq!(sides(&page(".")), "LR");
+    assert_eq!(sides(&page("")), "LRLRLR");
+}
+
+#[test]
+fn the_dots_that_lead_to_a_page_number_are_no_sentence() {
+    let dots = ". ".repeat(12);
+    let page: String = [
+        "The river valley",
+        "Small farms and fields",
+        "A village market",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(row, title)| {
+        let y = 740.0 - 14.0 * row as f64;
+        let left = text(50.0, y, SIZE, &format!("{title} {dots}"));
+        let right = text(330.0, y, SIZE, dots.trim_end());
+        left + &right + &text(480.0, y, SIZE, &format!("{}", 17 + row))
+    })
+    .collect();
+    let numbered = |line: &String| line.ends_with(|ch: char| ch.is_ascii_digit());
+    assert_eq!(
+        lines_of(&page).iter().filter(|line| numbered(line)).count(),
+        3
+    );
+}
+
+#[test]
+fn the_gutter_of_the_text_goes_on_through_the_small_print_below_it() {
+    let notes = |x: f64, words: &str| -> String {
+        ragged(words, 2, 9)
+            .iter()
+            .enumerate()
+            .map(|(row, line)| {
+                let hanging = if row % 3 == 0 { 0.0 } else { 12.0 };
+                text(x + hanging, 600.0 - 10.0 * row as f64, 8.0, line)
+            })
+            .collect()
+    };
+    let page = |lines: fn(&str) -> Vec<String>, below: f64| {
+        column(50.0, 740.0, &lines(RIVER))
+            + &column(322.0, 743.0, &lines(ENGINE))
+            + &ruled(625.0, 150.0, 450.0)
+            + &notes(50.0, RIVER)
+            + &notes(below, ENGINE)
+    };
+    let text = |words: &str| fill(words, 240.0, 8);
+    let list = |words: &str| {
+        let words: Vec<&str> = words.split_whitespace().collect();
+        (1..9).map(|count| words[..count].join(" ")).collect()
+    };
+    assert_eq!(sides(&page(text, 322.0)), "LRLR");
+    assert_ne!(sides(&page(text, 350.0)), "LRLR");
+    assert_ne!(sides(&page(list, 322.0)), "LRLR");
+}
+
+#[test]
+fn a_quotation_in_a_frame_is_read_apart_from_the_few_lines_beside_it() {
+    let quotation = ["river valley where", "farms keep fields"];
+    let names = ["village holds", "market"];
+    let lines = |top: f64, size: f64, x: [f64; 2], lines: [&str; 2]| -> String {
+        let line = |row: usize| text(x[row], top - 1.5 * size * row as f64, size, lines[row]);
+        line(0) + &line(1)
+    };
+    let page = "0.5 G 50 628 120 92 re S\n58 670 m 162 670 l S\n0 G\n".to_string()
+        + &lines(700.0, 12.0, [58.0, 58.0], quotation)
+        + &lines(655.0, 8.0, [110.0, 134.0], names)
+        + &column(230.0, 712.0, &fill(ENGINE, 200.0, 8));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn the_two_halves_of_an_index_are_columns_on_one_baseline() {
+    let entries = |words: &str| -> Vec<String> {
+        let mut words: Vec<&str> = words.split_whitespace().collect();
+        words.sort_unstable();
+        words.dedup();
+        (0..12)
+            .map(|row| {
+                let more = if row % 5 == 2 {
+                    ", 45, 93, 107, 113, 204"
+                } else {
+                    ""
+                };
+                let (word, next) = (words[3 * row], words[3 * row + 1]);
+                format!("{word} {next}, {}{more}", 11 + 7 * row)
+            })
+            .collect()
+    };
+    let page = column(50.0, 740.0, &entries(RIVER)) + &column(322.0, 740.0, &entries(ENGINE));
+    assert_eq!(sides(&page), "LR");
+}
+
+#[test]
+fn labels_beside_the_first_lines_of_their_entries_are_no_column_though_they_stand_higher() {
+    let labels = ["river", "valley", "farms", "fields", "village", "market"];
+    let page = |size: f64, count: usize| -> String {
+        let lines = fill(ENGINE, 300.0, labels.len() * count);
+        let entry = |(row, (label, lines)): (usize, (&&str, &[String]))| -> String {
+            let y = 740.0 - 60.0 * row as f64;
+            let line =
+                |(at, line): (usize, &String)| text(130.0, y - 1.2 * size * at as f64, size, line);
+            code_text(50.0, y + 2.0, label)
+                + &lines.iter().enumerate().map(line).collect::<String>()
+        };
+        let entries = labels.iter().zip(lines.chunks(count));
+        entries.enumerate().map(entry).collect()
+    };
+    assert_eq!(sides(&page(SIZE, 1)), "LR".repeat(6));
+    assert_eq!(sides(&page(12.0, 2)), "LR".repeat(6));
+}
+
+#[test]
+fn tags_beside_the_first_lines_of_a_few_paragraphs_are_read_apart_from_them() {
+    let page: String = (0..6)
+        .map(|row| {
+            let y = 740.0 - 60.0 * row as f64;
+            let paragraph = column(180.0, y, &fill(RIVER, 330.0, 3));
+            let tag = text(50.0, y + 2.0, 7.0, "engine boilers");
+            paragraph + if row % 2 == 0 { &tag } else { "" }
+        })
+        .collect();
+    let alone = |line: &&String| line.as_str() == "engine boilers";
+    assert_eq!(lines_of(&page).iter().filter(alone).count(), 3);
+}
+
+#[test]
+fn remarks_beside_lines_in_the_middle_of_a_text_are_read_apart_from_it() {
+    let remarks: String = ragged(ENGINE, 2, 6)
+        .iter()
+        .enumerate()
+        .map(|(row, line)| text(50.0, 720.0 - 48.0 * row as f64, SIZE, line))
+        .collect();
+    let page = column(260.0, 740.0, &fill(RIVER, 300.0, 26)) + &remarks;
+    assert_eq!(sides(&page), "RL");
+}
+
+#[test]
 fn a_head_and_a_foot_set_off_from_the_columns_are_no_part_of_them() {
     let page = text(50.0, 776.0, SIZE, "river farms fields")
         + &text(500.0, 776.0, SIZE, "engine")

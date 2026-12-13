@@ -7,7 +7,7 @@
 
 use super::follow::Gutter;
 use super::sides::{
-    MIN_WORDED_LETTERS, Piece, common_start, neighbours, next_to_the_gutter, quantile, usual_size,
+    MIN_WORDED_LETTERS, Pairs, Piece, common_start, next_to_the_gutter, quantile, usual_size,
     word_count, wrapped_lines,
 };
 use super::*;
@@ -23,6 +23,7 @@ const MIN_TEXT_ROWS: usize = 5;
 const MIN_APART_ROWS: usize = 5;
 const MIN_APART_SHARE: f64 = 0.3;
 const MIN_WRAPPED_SHARE: f64 = 0.6;
+const MIN_WRAPPED_ROWS: usize = 2;
 const LONG_GUTTER_ROWS: usize = 12;
 const EVEN_EDGE_SHARE: f64 = 0.9;
 const WIDE_GUTTER_EM: f64 = 1.0;
@@ -64,8 +65,7 @@ impl SideTally {
 pub(super) struct Tally {
     left: SideTally,
     right: SideTally,
-    pub(super) level: usize,
-    pub(super) apart: usize,
+    pub(super) pairs: Pairs,
 }
 
 impl Tally {
@@ -73,42 +73,61 @@ impl Tally {
         Self {
             left: self.left.plus(other.left),
             right: self.right.plus(other.right),
-            level: self.level + other.level,
-            apart: self.apart + other.apart,
+            pairs: self.pairs.plus(other.pairs),
         }
     }
 
     fn is_mostly_apart(&self) -> bool {
-        self.apart as f64 >= MIN_APART_SHARE * (self.apart + self.level) as f64
+        self.pairs.apart as f64 >= MIN_APART_SHARE * self.pairs.all() as f64
+    }
+
+    fn wraps_apart(&self, beside: Pairs) -> bool {
+        beside.apart >= MIN_COLUMN_ROWS
+            && beside.apart > beside.level
+            && [self.left, self.right]
+                .iter()
+                .all(|side| side.wraps() && side.wrapped >= MIN_WRAPPED_ROWS)
     }
 
     fn stands_apart(&self) -> bool {
-        self.left.worded.min(self.right.worded) >= MIN_TEXT_ROWS && self.apart >= MIN_APART_ROWS
+        self.left.worded.min(self.right.worded) >= MIN_TEXT_ROWS
+            && self.pairs.apart >= MIN_APART_ROWS
+    }
+
+    fn is_wrapped_text(&self) -> bool {
+        self.left.is_wrapped_text() && self.right.is_wrapped_text()
     }
 
     fn wraps_on_both_sides(&self, clear: bool) -> bool {
-        clear
-            && self.level + self.apart >= MIN_TEXT_ROWS
-            && self.left.is_wrapped_text()
-            && self.right.is_wrapped_text()
+        clear && self.pairs.all() >= MIN_TEXT_ROWS && self.is_wrapped_text()
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Facts {
     pub(super) size: f64,
-    starts: [f64; 2],
+    starts: [(f64, f64); 2],
     clear: bool,
     pub(super) tally: Tally,
 }
 
 impl Facts {
-    fn at_the_place_of(&self, other: &Self) -> bool {
-        self.starts
-            .iter()
-            .zip(other.starts)
-            .all(|(start, other)| (start - other).abs() <= SAME_PLACE_EM * self.size)
+    fn is_set_like(&self, other: &Self) -> bool {
+        (0..2).all(|side| self.is_one_place(self.starts[side].0, other.starts[side].0))
             && (self.size - other.size).abs() <= SAME_SIZE_SHARE * self.size
+    }
+
+    fn goes_on_from_the_text_of(&self, other: &Self) -> bool {
+        let starts_alike = |side: usize| {
+            let ((most, first), (other_most, other_first)) =
+                (self.starts[side], other.starts[side]);
+            self.is_one_place(most, other_most) || self.is_one_place(first, other_first)
+        };
+        other.tally.is_wrapped_text() && (0..2).all(starts_alike)
+    }
+
+    fn is_one_place(&self, x: f64, other: f64) -> bool {
+        (x - other).abs() <= SAME_PLACE_EM * self.size
     }
 }
 
@@ -195,6 +214,19 @@ impl<'a, 's> Side<'a, 's> {
         typed * 2 >= spans().map(visible_chars).sum::<usize>()
     }
 
+    fn holds_sentences(&self) -> bool {
+        let texts: Vec<String> = self.lines.iter().map(|line| side_text(line)).collect();
+        let is_word = |word: &&str| word.contains(char::is_alphabetic);
+        let is_phrase =
+            |text: &String| text.split_whitespace().filter(is_word).count() >= NOTE_MIN_WORDS;
+        let goes_on = |at: usize| {
+            let next = texts.get(at + 1);
+            next.is_some_and(|next| next.starts_with(char::is_lowercase))
+        };
+        texts.iter().all(is_phrase)
+            && (0..texts.len()).all(|at| ends_sentence(&texts[at]) || goes_on(at))
+    }
+
     fn holds_phrases(&self) -> bool {
         let phrases = self
             .lines
@@ -214,22 +246,21 @@ pub(super) fn weigh(rows: &[Row], gutter: Gutter, drawn: &DrawnLines) -> Option<
         return None;
     }
     let size = usual_size(left.iter().chain(&right).copied().flatten());
-    let (level, apart) = neighbours(&left, &right, size);
+    let pairs = Pairs::of(&left, &right, size);
     let left = Side::of(&left, size, true);
     let right = Side::of(&right, size, false);
     let gaps = gutter.gaps().iter().map(|gap| gap.width()).collect();
     let gap = quantile(gaps, NARROW_ROWS_SHARE) / size;
     let facts = Facts {
         size,
-        starts: [left.start, right.start],
+        starts: [(left.start, left.band.left), (right.start, right.band.left)],
         clear: gap >= WIDE_GUTTER_EM
-            || level + apart >= LONG_GUTTER_ROWS
+            || pairs.all() >= LONG_GUTTER_ROWS
             || right.aligned as f64 >= EVEN_EDGE_SHARE * right.lines.len() as f64,
         tally: Tally {
             left: left.tally,
             right: right.tally,
-            level,
-            apart,
+            pairs,
         },
     };
     let width = right.band.right - left.band.left;
@@ -250,11 +281,19 @@ pub(super) fn weigh(rows: &[Row], gutter: Gutter, drawn: &DrawnLines) -> Option<
         } else {
             notes_beside(&left, &right, &facts).filter(|_| in_a_margin && !typed)
         };
+    let is_index = || reads_as_index(&left.lines, size) && reads_as_index(&right.lines, size);
+    let is_short_text = || {
+        let beside = Pairs::of(&left.lines, &right.lines, size);
+        let is_far_apart = pairs.all() < MIN_TEXT_ROWS && gap >= WIDE_GUTTER_EM;
+        facts.clear && facts.tally.wraps_apart(beside)
+            || is_far_apart && left.holds_sentences() && right.holds_sentences()
+    };
     let verdict = match proved {
         None if gap >= FRAMED_GUTTER_MIN_EM && are_framed(&left, &right, size, drawn) => {
             Verdict::Columns
         }
         _ if left.aligned.min(right.aligned) < MIN_COLUMN_ROWS => return None,
+        None if !typed && is_short_text() || is_index() => Verdict::Columns,
         None if typed => return None,
         proved => proved.unwrap_or(Verdict::Unproved),
     };
@@ -286,7 +325,7 @@ fn goes_on_in_one_type(cuts: &[(Piece, Piece)], size: f64) -> bool {
 fn notes_beside(left: &Side, right: &Side, facts: &Facts) -> Option<Verdict> {
     let on_the_left = left.size <= right.size;
     let notes = if on_the_left { left } else { right };
-    let apart = facts.tally.apart >= NOTES_MIN_APART_ROWS && facts.tally.is_mostly_apart();
+    let apart = facts.tally.pairs.apart >= NOTES_MIN_APART_ROWS && facts.tally.is_mostly_apart();
     (apart || notes.holds_phrases()).then_some(Verdict::Notes { on_the_left })
 }
 
@@ -306,7 +345,9 @@ pub(super) fn prove_together(candidates: &mut [Candidate], proved: &[Facts]) {
     by_start.sort_by_key(|&at| candidates[at].gutter.rows().start);
     let holds = |at: &usize| {
         let facts = &candidates[*at].facts;
-        let goes_on = proved.iter().any(|other| facts.at_the_place_of(other));
+        let goes_on = proved
+            .iter()
+            .any(|other| facts.is_set_like(other) || facts.goes_on_from_the_text_of(other));
         goes_on && facts.tally.left.text.min(facts.tally.right.text) >= 1
             || proves_with_its_mates(*at, &by_start, candidates)
     };
@@ -325,7 +366,7 @@ fn proves_with_its_mates(at: usize, by_start: &[usize], candidates: &[Candidate]
             let taken = mate.gutter.rows();
             rows.end <= taken.start || rows.start >= taken.end
         };
-        if candidates[at].facts.at_the_place_of(&other.facts) && mates.iter().all(clear_of) {
+        if candidates[at].facts.is_set_like(&other.facts) && mates.iter().all(clear_of) {
             mates.push(other);
         }
     }

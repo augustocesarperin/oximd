@@ -2068,7 +2068,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
 }
 
 #[test]
-fn render_list_still_normalizes_hierarchical_markers() {
+fn a_roman_number_that_opens_an_item_stays_in_it() {
     let lines = vec![StructuredLineRecord {
         text: "i) Item".to_string(),
         spans: vec![StructuredSpanRecord {
@@ -2084,7 +2084,7 @@ fn render_list_still_normalizes_hierarchical_markers() {
     }];
 
     let rendered = render_structured_payload_markdown(BlockKind::List, None, 0, &lines, None);
-    assert_eq!(rendered[0], "- Item");
+    assert_eq!(rendered[0], "- i) Item");
 }
 
 #[test]
@@ -2159,7 +2159,7 @@ fn an_address_cut_at_the_first_line_of_an_item_goes_on_in_it() {
     let rendered = render_structured_payload_markdown(BlockKind::List, None, 0, &lines, None);
     assert_eq!(
         rendered[0],
-        "- A checklist is at <http://www.example.org/a-page.html>\nfor whoever wants to read on."
+        "- A checklist is at <http://www.example.org/a-page.html> for whoever wants to read on."
     );
 }
 

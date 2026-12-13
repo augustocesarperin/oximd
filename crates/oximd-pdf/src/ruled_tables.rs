@@ -1,6 +1,6 @@
 use crate::extract::{SidewaysText, WordGaps};
 use crate::tables::NativeTable;
-use oximd_core::{SCRIPT_MAX_SIZE_RATIO, opens_a_caption, weighted_median};
+use oximd_core::{SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, opens_a_caption, weighted_median};
 
 mod aligned;
 mod bands;

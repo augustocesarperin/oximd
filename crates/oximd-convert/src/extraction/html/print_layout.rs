@@ -27,7 +27,7 @@ impl<'a> Line<'a> {
     fn from_node(c: &Converter<'a, '_>, id: NodeId) -> Option<Self> {
         let p = c.dom.element(id)?;
         if p.name() != "p"
-            || is_ignored(p)
+            || is_ignored(c.dom, id)
             || is_note(p)
             || p.attr("style").is_some()
             || c.is_zero_size(p, false)
@@ -50,7 +50,7 @@ impl<'a> Line<'a> {
                 }
                 NodeData::Element(el)
                     if matches!(el.name(), "b" | "strong" | "em" | "i")
-                        && !is_ignored(el)
+                        && !is_ignored(c.dom, node)
                         && !c.is_zero_size(el, false)
                         && c.font(el) != Some(true) =>
                 {
@@ -285,7 +285,7 @@ fn listing(rows: &[Line]) -> Option<(usize, Block)> {
                     Block::Code {
                         language: language.map(str::to_owned),
                         text,
-                        styled: false,
+                        margin: None,
                     },
                 ));
             }
@@ -325,6 +325,7 @@ mod tests {
             Page {
                 contents: &contents,
                 style: &style,
+                code_styles: &CodeStyles::default(),
                 path: "chapter.html",
                 web_page: false,
                 notes: &mut notes,

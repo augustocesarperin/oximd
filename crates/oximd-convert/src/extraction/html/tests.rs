@@ -29,6 +29,54 @@ fn referenced_note_survives_main_content_selection() {
 }
 
 #[test]
+fn a_table_with_a_line_of_code_in_every_row_is_a_listing_with_its_marks_behind_the_lines() {
+    let style = "<style>.line { font-family: monospace } .mark { font-family: Courier }</style>";
+    let table = |rows: &[(&str, &str)]| {
+        let row = |(mark, line): &(&str, &str)| {
+            format!(r#"<tr><td class="mark">{mark}</td><td class="line">{line}</td></tr>"#)
+        };
+        let rows: String = rows.iter().map(row).collect();
+        markdown(&format!("{style}<p>So:</p><table>{rows}</table>"))
+    };
+    assert_eq!(
+        table(&[
+            ("&nbsp;", "loop {"),
+            ("①", "    <b>if</b> done { break }"),
+            ("&nbsp;", ""),
+            ("&nbsp;", "}"),
+        ]),
+        "So:\n\n```\nloop {\n    if done { break } ①\n\n}\n```"
+    );
+    let described = table(&[("run", "Starts it"), ("stop", "Ends it")]);
+    assert!(described.contains("| --- | --- |"), "{described}");
+}
+
+#[test]
+fn lines_of_code_are_set_in_as_far_as_their_styles_set_them() {
+    let style = "<style>.a, .b, .c { font-family: Courier } .a { margin: 0 0 0 1% } \
+        .b { margin-left: 5.4% } .c { margin-left: 1%; text-indent: 8.8% }</style>";
+    let line = |(class, text): (&str, &str)| format!(r#"<p class="{class}">{text}</p>"#);
+    let lines = [
+        ("a", "def sign(x):"),
+        ("b", "if x &lt; 0:"),
+        ("c", "return -1"),
+        ("a", "&nbsp;"),
+        ("b", "return 1"),
+    ];
+    assert_eq!(
+        markdown(&(style.to_string() + &lines.map(line).concat())),
+        "```\ndef sign(x):\n    if x < 0:\n        return -1\n\n    return 1\n```"
+    );
+    assert_eq!(
+        markdown(
+            r#"<div style="font-family: monospace"><p style="margin-left: 1em">do {</p>
+            <p style="margin-left: 2em">step();</p><p style="margin-left: 1em">}</p></div>"#
+        ),
+        "```\ndo {\n  step();\n}\n```"
+    );
+}
+
+#[test]
 fn hidden_rows_and_cells_do_not_leak_or_shift_values() {
     let md = markdown(
         r#"<table><thead><tr><th>Name</th><th>A</th><th>B</th></tr></thead>
@@ -457,6 +505,130 @@ fn notes_gathered_in_one_container_stay_separate() {
             <div data-type="footnotes"><p data-type="footnote" id="n1"><sup><a href="#n1-marker">1</a></sup> One.</p><p data-type="footnote" id="n2"><sup><a href="#n2-marker">2</a></sup> Two.</p></div>"##,
     );
     assert_eq!(md, "A[^1] B[^2]\n\n[^1]: One.\n[^2]: Two.");
+}
+
+#[test]
+fn a_box_marked_as_one_note_that_holds_several_is_a_list_of_notes() {
+    let md = markdown(
+        r##"<p>A claim<sup><a id="r1" href="#n1">[1]</a></sup> and another<sup><a id="r2" href="#n2">[2]</a></sup>.</p>
+            <div class="footnote"><h4>Footnotes</h4><p><a id="n1" href="#r1">[1]</a> First note.</p><p><a id="n2" href="#r2">[2]</a> Second note.</p></div>
+            <p>A third<sup><a id="r3" href="#n3">3</a></sup>.</p>
+            <div class="footnote"><h4>Footnotes</h4><div id="n3"><p><a href="#r3">3</a> Third note.</p></div></div>"##,
+    );
+    assert_eq!(
+        md,
+        "A claim[^1] and another[^2].\n\n#### Footnotes\n\n[^1]: First note.\n[^2]: Second note.\n\nA third[^3].\n\n#### Footnotes\n\n[^3]: Third note."
+    );
+    let beside = markdown(
+        r##"<main><p>A claim<sup><a id="r1" href="#n1">1</a></sup> and another<sup><a id="r2" href="#n2">2</a></sup>.</p></main>
+            <div class="footnote"><p id="n1">1. First note.</p><p id="n2">2. Second note.</p></div>"##,
+    );
+    assert_eq!(
+        beside,
+        "A claim[^1] and another[^2].\n\n[^1]: 1. First note.\n[^2]: 2. Second note."
+    );
+}
+
+#[test]
+fn a_note_may_stand_in_the_block_after_its_anchor() {
+    let md = markdown(
+        r##"<p>A claim<sup><a href="#n1">1</a></sup> and a place<sup><a href="#here">2</a></sup>.</p>
+            <p id="n1"> </p><p><span>1</span>First note.</p>
+            <p id="here"> </p><p>Text that goes on.</p>"##,
+    );
+    assert_eq!(
+        md,
+        "A claim[^1] and a place^2.\n\n[^1]: First note.\n\nText that goes on."
+    );
+}
+
+#[test]
+fn a_star_that_leads_to_a_note_is_its_reference() {
+    let md = markdown(
+        r##"<p>Paper has its use.<a id="r1" href="#n1">*</a> So has ink.<a id="r2" href="#n2">†</a> Take <a href="#lost">*</a>args.</p>
+            <div class="footnote"><p><a id="n1" href="#r1">*</a> First note.</p></div>
+            <div class="footnote"><p><a id="n2" href="#r2">†</a> Second note.</p></div>
+            <p><a href="#top">↑</a> End.</p>"##,
+    );
+    assert_eq!(
+        md,
+        "Paper has its use.[^1] So has ink.[^2] Take \\*args.\n\n[^1]: First note.\n[^2]: Second note.\n\nEnd."
+    );
+}
+
+#[test]
+fn a_note_stays_as_printed_where_its_reference_or_its_text_is_missing() {
+    let md = markdown(
+        r##"<h2>Risks<sup><a href="#lost">4</a></sup></h2>
+            <p>A claim<sup><a href="#lost">4</a></sup>, another<a href="#lost"><sup>*</sup></a> and a word.<sup>3</sup></p>
+            <p class="footnote">3. A note without a link.</p>
+            <table><tr><td>Port<sup><a data-type="noteref" href="#n1" id="r1">a</a></sup></td><td>22</td></tr>
+            <tr><td><p id="n1"><sup><a href="#r1">a</a></sup> Below the table.</p></td></tr></table>"##,
+    );
+    assert_eq!(
+        md,
+        "## Risks^4\n\nA claim^4, another^(\\*) and a word.^3\n\n3\\. A note without a link.\n\n| Port^a | 22 |\n| --- | --- |\n| ^a Below the table. | |"
+    );
+}
+
+#[test]
+fn notes_set_as_a_list_of_definitions_meet_their_references() {
+    let md = markdown(
+        r##"<p>A claim<sup><a id="r1" href="#n1">[1]</a></sup> and another<sup><a id="r2" href="#n2">[2]</a></sup> on ports<sup><a href="#port">3</a></sup>.</p>
+            <dl><dt><a id="n1" href="#r1">[1]</a></dt><dd><p>First note.</p></dd><dt><a id="n2" href="#r2">[2]</a></dt><dd><p>Second note.</p></dd></dl>
+            <dl><dt id="port">Port</dt><dd>A door of a program.</dd></dl>"##,
+    );
+    assert_eq!(
+        md,
+        "A claim[^1] and another[^2] on ports^3.\n\n[^1]: First note.\n[^2]: Second note.\n\nPort\n: A door of a program."
+    );
+}
+
+#[test]
+fn a_note_is_the_paragraph_whose_number_is_marked_as_the_note() {
+    let md = markdown(
+        r##"<p>A claim<a epub:type="noteref" id="r1" href="#n1"><sup>1</sup></a> and another<a epub:type="noteref" id="r2" href="#n2"><sup>2</sup></a>.</p>
+            <section epub:type="footnote"><p><a epub:type="footnote" id="n1" href="#r1">01</a>. First note.</p><p><a epub:type="footnote" id="n2" href="#r2">02</a>. Second note.</p></section>"##,
+    );
+    assert_eq!(
+        md,
+        "A claim[^1] and another[^2].\n\n[^1]: First note.\n[^2]: Second note."
+    );
+}
+
+#[test]
+fn the_number_a_note_opens_with_is_its_label_and_no_part_of_its_text() {
+    let md = markdown(
+        r##"<p>A<sup class="footnote-reference"><a href="#one">1</a></sup> B<sup><a href="#two" id="b">2</a></sup> C<sup><a href="#three">3</a></sup> D<sup><a href="#four">4</a></sup></p>
+            <div class="footnote-definition" id="one"><sup class="footnote-definition-label">1</sup><p>Set above the line.</p></div>
+            <div class="footnote"><p><sup>[<a id="two" href="#b">2</a>] </sup>Set in brackets.</p></div>
+            <p id="three"><sup>14</sup>C is an isotope.</p>
+            <p id="four">4 of 12 people replied.</p>"##,
+    );
+    assert_eq!(
+        md,
+        "A[^1] B[^2] C[^3] D[^4]\n\n[^1]: Set above the line.\n[^2]: Set in brackets.\n[^3]: ^14C is an isotope.\n[^4]: 4 of 12 people replied."
+    );
+}
+
+#[test]
+fn a_page_mark_is_left_out_but_not_the_text_it_is_wrapped_around() {
+    let marks = markdown(
+        r#"<p>One <span epub:type="pagebreak" id="p12">12</span>sentence.</p><div role="doc-pagebreak">Page 13</div><p>Another.</p>"#,
+    );
+    assert_eq!(marks, "One sentence.\n\nAnother.");
+    let chapter = markdown(
+        r#"<section><div epub:type="pagebreak"><h1>Opening</h1><p>The first words of a chapter.</p></div></section>"#,
+    );
+    assert_eq!(chapter, "# Opening\n\nThe first words of a chapter.");
+}
+
+#[test]
+fn a_sign_set_as_code_is_read_although_it_links_elsewhere() {
+    let md = markdown(
+        r##"<h2 id="never">Never <a href="#never">¶</a></h2><p>It has type <a href="never.md"><code>!</code></a>.</p>"##,
+    );
+    assert_eq!(md, "## Never\n\nIt has type `!`.");
 }
 
 #[test]

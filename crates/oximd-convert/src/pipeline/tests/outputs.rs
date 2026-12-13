@@ -413,7 +413,8 @@ fn markup_exports_keep_the_structure_of_the_source_not_the_syntax_of_its_example
 alert(1);
 ```
 # Not a title</pre>
-        <h2>Next section</h2><p>More text.</p>
+        <h2>Next section</h2>
+        <p>More text.<a role="doc-noteref" href="#a">1</a><a role="doc-noteref" href="#b">2</a></p>
         <aside role="doc-footnote" id="a">One.</aside><aside role="doc-footnote" id="b">Two.</aside>"##,
     )
     .unwrap();

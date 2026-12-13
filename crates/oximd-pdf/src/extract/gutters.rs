@@ -17,7 +17,7 @@ mod sides;
 pub(super) use drawn_lines::DrawnLines;
 use evidence::{Candidate, Facts, Verdict};
 use follow::Band;
-use sides::usual_size;
+use sides::{quantile, usual_size};
 
 const MAX_DEPTH: usize = 6;
 const MIN_COLUMN_ROWS: usize = 3;
@@ -25,6 +25,7 @@ pub(super) const COLUMN_MARGIN_TOLERANCE_EM: f64 = 0.25;
 const LEVEL_MAX_EM: f64 = 0.08;
 const NEIGHBOUR_MAX_EM: f64 = 1.0;
 const HEAD_GAP_EM: f64 = 3.0;
+const HEAD_GAP_STEPS: f64 = 1.5;
 
 pub(super) struct Region<'s> {
     pub(super) rows: Vec<Row<'s>>,
@@ -118,8 +119,8 @@ impl Sheet<'_> {
         evidence::prove_together(&mut candidates, proved);
         candidates.retain(|candidate| candidate.verdict != Verdict::Unproved);
         let best = candidates.iter().rev().max_by_key(|candidate| {
-            let tally = candidate.facts.tally;
-            (candidate.gutter.rows().len(), tally.apart, tally.level)
+            let pairs = candidate.facts.tally.pairs;
+            (candidate.gutter.rows().len(), pairs.apart, pairs.level)
         })?;
         let parted = rows_parted(rows, best);
         let (left, right): (Vec<_>, Vec<_>) =
@@ -165,9 +166,11 @@ fn rows_parted(rows: &[Row], candidate: &Candidate) -> std::ops::Range<usize> {
         let last = (start..end).rev().find(has_a_note).unwrap_or(first);
         return first..last + 1;
     }
+    let step = |above: usize| (rows[above].0 - rows[above + 1].0).abs();
+    let usual = quantile((start..end - 1).map(step).collect(), 0.5);
     let set_off = |above: usize| {
-        let ((y, spans), (below, others)) = (&rows[above], &rows[above + 1]);
-        (y - below).abs() > HEAD_GAP_EM * usual_size(spans).max(usual_size(others))
+        let size = usual_size(&rows[above].1).max(usual_size(&rows[above + 1].1));
+        step(above) > (HEAD_GAP_EM * size).max(HEAD_GAP_STEPS * usual)
     };
     while end - start > 1 && set_off(start) {
         start += 1;

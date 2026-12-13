@@ -2015,6 +2015,22 @@ fn text_painted_twice_in_the_same_place_is_read_once() {
 }
 
 #[test]
+fn a_narrow_letter_beside_its_equal_is_no_second_print_of_it() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 56 Tz 1 0 0 1 72 700 Tm (a) Tj 1 0 0 1 74.8 700 Tm (l) Tj \
+          1 0 0 1 76.8 700 Tm (l) Tj ET \
+          BT 1 0 0 1 72 680 Tm (l) Tj 1 0 0 1 72.3 680 Tm (l) Tj ET \
+          BT 1 0 0 1 72 660 Tm (l) Tj 1 0 0 1 73.8 661.5 Tm (l) Tj ET",
+    );
+    let lines: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(lines, ["all", "l", "l"]);
+}
+
+#[test]
 fn hebrew_drawn_left_to_right_is_read_right_to_left() {
     let pages = extract_stream(b"BT /F8 10 Tf 72 700 Td (2015 dcba) Tj ET");
     let lines: Vec<&str> = pages[0]

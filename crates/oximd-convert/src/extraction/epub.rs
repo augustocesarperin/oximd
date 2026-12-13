@@ -116,6 +116,12 @@ pub(crate) fn extract_epub(
     let (book_title, front) = front_matter(&doc);
     let mut book = MarkupDocument::default();
     let mut first_heading: Option<String> = None;
+    let mut code_styles = html::CodeStyles::default();
+    for id in &spine {
+        if let Some((content, _)) = doc.get_resource(id) {
+            code_styles.read(&decode_markup(&content));
+        }
+    }
 
     for id in spine {
         let Some(item) = doc.resources.get(&id) else {
@@ -149,6 +155,7 @@ pub(crate) fn extract_epub(
             Page {
                 contents,
                 style,
+                code_styles: &code_styles,
                 path,
                 web_page: false,
                 notes: &mut notes,
@@ -186,7 +193,7 @@ pub(crate) fn extract_epub(
         paths.insert(0, String::new());
         book.chapters.insert(0, front);
     }
-    links.resolve(&paths, &mut book.chapters);
+    links.resolve(&notes, &paths, &mut book.chapters);
     Ok(book)
 }
 
@@ -554,6 +561,45 @@ mod tests {
             md,
             "# Sample Book\n\n# Chapter One\n\nOpening words[^1].\n- first point\n- second point\n\n# Chapter Two\n\nUse `cargo build` here.\n\n```\nlet x = 1;\nlet y = 2;\n```\n\n| Name | Qty |\n| --- | --- |\n| Apple | 3 |\n\n[^1]: The note."
         );
+    }
+
+    #[test]
+    fn a_style_named_code_holds_code_where_its_lines_in_the_whole_book_look_it() {
+        let dir = std::env::temp_dir().join(format!("tp_epub_code_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("styles.epub");
+        let link =
+            r#"<p class="codelink"><a href="http://example.org/a_b/c_d.rs">a_b/c_d.rs</a></p>"#;
+        let remark = r#"<p class="codenote">The loop ends when the list is empty.</p>"#;
+        write_epub(
+            &book,
+            &[
+                (
+                    "One",
+                    &format!(
+                        r#"{}{}<p class="code">for x in &amp;xs {{</p><p class="code1"><b>if</b> x &gt; 0 {{</p><p class="code2">sum += x;</p><p class="code1">}}</p><p class="code">}}</p><p class="codetitle">Adding the numbers</p>"#,
+                        link.repeat(6),
+                        remark.repeat(6)
+                    ),
+                ),
+                ("Two", r#"<p>Then:</p><p class="code3a">print(sum)</p>"#),
+            ],
+        );
+        let md = convert_epub_to_markdown(
+            book.to_str().unwrap(),
+            dir.join("styles.md").to_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            md.contains(
+                "```\nfor x in &xs {\nif x > 0 {\nsum += x;\n}\n}\n```\n\nAdding the numbers"
+            ),
+            "{md}"
+        );
+        assert!(md.ends_with("Then:\n\n```\nprint(sum)\n```"), "{md}");
+        assert_eq!(md.matches("```").count(), 4, "{md}");
     }
 
     #[test]

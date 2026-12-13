@@ -25,45 +25,58 @@ pub(crate) enum FontSize {
     Relative,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Margins {
-    pub start: Option<bool>,
-    pub end: Option<bool>,
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    padding: Option<f64>,
+    first_line: Option<f64>,
 }
 
 impl Margins {
+    pub(crate) fn indent(&self) -> f64 {
+        [self.start, self.padding, self.first_line]
+            .into_iter()
+            .flatten()
+            .sum()
+    }
+
     fn apply(&mut self, other: Self) {
         self.start = other.start.or(self.start);
         self.end = other.end.or(self.end);
+        self.padding = other.padding.or(self.padding);
+        self.first_line = other.first_line.or(self.first_line);
     }
 
     fn parse(declarations: &str) -> Self {
         let mut gaps = Self::default();
         for (name, value) in declarations.split(';').filter_map(|s| s.split_once(':')) {
-            let name = name.trim();
-            if !name
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case("margin"))
-            {
-                continue;
-            }
             let value = value.trim().to_ascii_lowercase();
             let mut parts = value
                 .trim_end_matches("!important")
                 .split_ascii_whitespace();
             let Some(first) = parts.next() else { continue };
-            match name.to_ascii_lowercase().as_str() {
-                "margin-left" | "margin-inline-start" => gaps.start = Some(positive_length(first)),
-                "margin-right" | "margin-inline-end" => gaps.end = Some(positive_length(first)),
+            let mut right_and_left = || {
+                let right = parts.next().unwrap_or(first);
+                (right, parts.nth(1).unwrap_or(right))
+            };
+            match name.trim().to_ascii_lowercase().as_str() {
+                "margin-left" | "margin-inline-start" => gaps.start = Some(in_characters(first)),
+                "margin-right" | "margin-inline-end" => gaps.end = Some(in_characters(first)),
                 "margin-inline" => {
-                    gaps.start = Some(positive_length(first));
-                    gaps.end = Some(positive_length(parts.next().unwrap_or(first)));
+                    gaps.start = Some(in_characters(first));
+                    gaps.end = Some(in_characters(parts.next().unwrap_or(first)));
                 }
                 "margin" => {
-                    let right = parts.next().unwrap_or(first);
-                    gaps.end = Some(positive_length(right));
-                    gaps.start = Some(positive_length(parts.nth(1).unwrap_or(right)));
+                    let (right, left) = right_and_left();
+                    gaps.end = Some(in_characters(right));
+                    gaps.start = Some(in_characters(left));
                 }
+                "padding-left" | "padding-inline-start" => {
+                    gaps.padding = Some(in_characters(first));
+                }
+                "padding" => gaps.padding = Some(in_characters(right_and_left().1)),
+                "text-indent" => gaps.first_line = Some(in_characters(first)),
                 _ => {}
             }
         }
@@ -71,15 +84,21 @@ impl Margins {
     }
 }
 
-fn positive_length(value: &str) -> bool {
-    let Some(pos) = value.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '+' | '-'))
-    else {
-        return false;
+fn in_characters(value: &str) -> f64 {
+    let unit = value
+        .find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '+' | '-'))
+        .unwrap_or(value.len());
+    let characters = match &value[unit..] {
+        "em" | "rem" => 2.0,
+        "ex" | "ch" | "%" => 1.0,
+        "px" => 1.0 / 8.0,
+        "pt" => 1.0 / 6.0,
+        "in" => 12.0,
+        "cm" => 12.0 / 2.54,
+        "mm" => 12.0 / 25.4,
+        _ => return 0.0,
     };
-    matches!(
-        &value[pos..],
-        "em" | "rem" | "px" | "pt" | "ch" | "ex" | "%" | "mm" | "cm" | "in"
-    ) && value[..pos].parse::<f64>().is_ok_and(|n| n > 0.)
+    value[..unit].parse::<f64>().map_or(0.0, |n| n * characters)
 }
 
 impl Stylesheet {
@@ -150,19 +169,16 @@ impl Stylesheet {
         self.property(tag, class, |s| s.preserve)
     }
 
-    pub(crate) fn span_margins<'a>(
+    pub(crate) fn margins<'a>(
         &self,
+        tag: &str,
         classes: impl Iterator<Item = &'a str>,
         style: Option<&str>,
     ) -> Margins {
         let mut margins = Margins::default();
-        for class in classes {
-            if let Some(rules) = self.classes.get(class) {
-                for name in ["", "span"] {
-                    if let Some(rule) = rules.get(name) {
-                        margins.apply(rule.margins);
-                    }
-                }
+        for rules in classes.filter_map(|class| self.classes.get(class)) {
+            for rule in ["", tag].iter().filter_map(|&name| rules.get(name)) {
+                margins.apply(rule.margins);
             }
         }
         if let Some(style) = style {

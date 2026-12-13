@@ -266,6 +266,9 @@ pub(super) fn grid_table(
         .iter()
         .flatten()
         .all(|cell| line_centers(cell).len() <= 1 && cell.iter().all(|piece| !piece.monospace));
+    let parted = (one_column && single_lines)
+        .then(|| parted_at_shared_blanks(&placed.cells))
+        .flatten();
     let anchored = label_rules_only
         .then(|| rows_anchored_on_values(&placed.by_own_line, &ys[1..ys.len() - 1], cols))
         .flatten();
@@ -290,9 +293,11 @@ pub(super) fn grid_table(
     if grid.iter().flatten().any(is_prose) {
         return None;
     }
-    let joined = text_grid(split_cells, &stray_dividers(&xs, &ys, vs));
     let cells_hold_the_text = placed.crossing as f64 <= placed.count as f64 * MAX_CROSSING_SHARE;
     let lists_short_lines = one_column && single_lines && lists_short_entries(&grid);
+    let joined = parted
+        .filter(|_| lists_short_lines)
+        .unwrap_or_else(|| text_grid(split_cells, &stray_dividers(&xs, &ys, vs)));
     (cells_hold_the_text && holds_a_table(&grid, &joined, lists_short_lines)).then_some(
         NativeTable {
             bbox: Some(bbox),
@@ -453,6 +458,25 @@ fn lists_short_entries(grid: &[Vec<String>]) -> bool {
             .iter()
             .flatten()
             .all(|cell| !cell.is_empty() && cell.split_whitespace().count() <= MAX_LIST_CELL_WORDS)
+}
+
+fn parted_at_shared_blanks(rows: &Cells) -> Option<Vec<Vec<String>>> {
+    let rows: Vec<Vec<&TextPiece>> = rows.iter().map(|row| row.concat()).collect();
+    let size = text_size(rows.iter().flatten().copied())?;
+    let blanks = column_gutters(&rows, size)?;
+    let grid: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            let mut cells = vec![Vec::new(); blanks.len() + 1];
+            for &piece in row {
+                let column = blanks.partition_point(|&blank| blank < center(piece.bbox).0);
+                cells[column].push(piece);
+            }
+            cells.into_iter().map(cell_text).collect()
+        })
+        .collect();
+    let parted = grid.iter().filter(|row| filled(row) >= 2).count();
+    (parted as f64 >= grid.len() as f64 * MIN_COMPLETE_ROW_SHARE).then_some(grid)
 }
 
 fn holds_a_table(grid: &[Vec<String>], joined: &[Vec<String>], lists_short_lines: bool) -> bool {

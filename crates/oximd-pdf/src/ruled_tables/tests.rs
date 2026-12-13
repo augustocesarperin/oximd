@@ -2477,6 +2477,178 @@ fn a_ruled_column_of_short_lines_is_a_one_column_table() {
     );
 }
 
+fn read_box_of_rows(rows: &[&[(f64, &'static str)]]) -> Vec<Vec<Vec<String>>> {
+    let page_top = 792.0;
+    let edges: Vec<f64> = (0..=rows.len())
+        .map(|row| 100.0 + 18.0 * row as f64)
+        .collect();
+    let bottom = edges[rows.len()];
+    let mut paths = PathCollector::default();
+    let sides = [72.0, 300.0].map(|x| ((x, 100.0), (x, bottom)));
+    for (from, to) in edges.iter().map(|&y| ((72.0, y), (300.0, y))).chain(sides) {
+        paths.move_to((from.0, page_top - from.1));
+        paths.line_to((to.0, page_top - to.1));
+        paths.stroke();
+    }
+    let cells = rows.iter().zip(&edges);
+    let pieces = cells
+        .flat_map(|(row, y)| row.iter().map(move |&(x, text)| piece(text, x, y + 4.0)))
+        .collect();
+    let tables = detect(&paths, page_top, None, &with_prose_below(pieces));
+    tables.into_iter().map(|table| table.cells).collect()
+}
+
+#[test]
+fn a_box_with_rules_between_its_rows_only_keeps_its_columns_apart() {
+    let tables = read_box_of_rows(&[
+        &[(78.0, "Plant"), (240.0, "Seeds")],
+        &[(78.0, "Bean"), (240.0, "1,200")],
+        &[(78.0, "Winter wheat"), (240.0, "9,850")],
+        &[(78.0, "Pea"), (240.0, "730")],
+    ]);
+
+    assert_eq!(
+        tables,
+        [[
+            ["Plant", "Seeds"],
+            ["Bean", "1,200"],
+            ["Winter wheat", "9,850"],
+            ["Pea", "730"],
+        ]]
+    );
+}
+
+#[test]
+fn a_box_with_one_entry_in_each_row_stays_a_list() {
+    let tables = read_box_of_rows(&[
+        &[(78.0, "Overview")],
+        &[(78.0, "First area")],
+        &[(78.0, "Second area")],
+        &[(78.0, "Third area")],
+    ]);
+
+    assert_eq!(
+        tables,
+        [[
+            ["Overview"],
+            ["First area"],
+            ["Second area"],
+            ["Third area"]
+        ]]
+    );
+}
+
+#[test]
+fn a_blank_in_one_row_of_a_ruled_list_parts_no_columns() {
+    let tables = read_box_of_rows(&[
+        &[(78.0, "Overview")],
+        &[(78.0, "First area")],
+        &[(78.0, "Second area"), (240.0, "new")],
+        &[(78.0, "Third area")],
+    ]);
+
+    assert_eq!(
+        tables,
+        [[
+            ["Overview"],
+            ["First area"],
+            ["Second area new"],
+            ["Third area"]
+        ]]
+    );
+}
+
+#[test]
+fn a_sentence_between_two_tables_of_one_width_keeps_them_apart() {
+    let page_top = 792.0;
+    let mut paths = PathCollector::default();
+    let mut pieces = Vec::new();
+    let fields = [
+        ["#", "Field", "Meaning"],
+        ["1", "serial", "number of the lamp"],
+        ["2", "installationMoment1", "day it was set up"],
+        ["3", "maker", "who built it"],
+        ["4", "year", "when it was built"],
+    ];
+    for (top, meaning) in [(100.0, 208.0), (228.0, 200.0)] {
+        for row in 0..=fields.len() {
+            let y = page_top - (top + 18.0 * row as f64);
+            paths.move_to((72.0, y));
+            paths.line_to((432.0, y));
+            paths.stroke();
+        }
+        for (row, cells) in fields.iter().enumerate() {
+            let y = top + 18.0 * row as f64 + 4.0;
+            let longest = if meaning < 208.0 { 16 } else { 19 };
+            let field = &cells[1][..cells[1].len().min(longest)];
+            pieces.push(piece(cells[0], 78.0, y));
+            pieces.push(piece(field, 100.0, y));
+            pieces.push(piece(cells[2], meaning, y));
+        }
+    }
+    let between = "The fields in the second table describe the parts of one lamp";
+    pieces.push(piece(between, 78.0, 208.0));
+
+    let tables = detect(
+        &paths,
+        page_top,
+        None,
+        &with_prose_below_from(pieces, 340.0),
+    );
+
+    let shapes: Vec<_> = tables
+        .iter()
+        .map(|table| (table.cells.len(), columns(table)))
+        .collect();
+    assert_eq!(shapes, [(5, 3), (5, 3)], "{tables:?}");
+}
+
+fn read_between_rules(rows: &[(&'static str, &'static str)]) -> Vec<Vec<Vec<String>>> {
+    let bottom = 84.0 + 18.0 * rows.len() as f64;
+    let rules = [60.0, 80.0, bottom].map(|y| ruling(y, 50.0, 350.0));
+    let mut pieces = vec![piece("Lamps", 50.0, 66.0)];
+    for (row, (mark, text)) in rows.iter().enumerate() {
+        let y = 84.0 + 18.0 * row as f64;
+        pieces.push(piece(mark, 60.0, y));
+        pieces.push(piece(text, 100.0, y));
+    }
+    let tables = rule_bounded_tables(&rules, &[], &with_prose_below(pieces));
+    tables.into_iter().map(|table| table.cells).collect()
+}
+
+#[test]
+fn a_list_between_two_rules_is_no_table() {
+    let tables = read_between_rules(&[
+        ("1", "install the lamps"),
+        ("\u{2022}", "red lamp"),
+        ("\u{2022}", "green lamp"),
+        ("\u{2022}", "blue lamp"),
+    ]);
+
+    assert!(tables.is_empty(), "{tables:?}");
+}
+
+#[test]
+fn a_table_that_explains_its_marks_stays_a_table() {
+    let tables = read_between_rules(&[
+        ("Mark", "Meaning"),
+        ("\u{2022}", "lamp on"),
+        ("\u{25e6}", "lamp off"),
+        ("\u{25a0}", "no lamp"),
+    ]);
+
+    assert_eq!(
+        tables,
+        [[
+            ["Lamps", ""],
+            ["Mark", "Meaning"],
+            ["\u{2022}", "lamp on"],
+            ["\u{25e6}", "lamp off"],
+            ["\u{25a0}", "no lamp"],
+        ]]
+    );
+}
+
 #[test]
 fn a_ruled_column_of_code_lines_is_no_table() {
     let edges = [100.0, 118.0, 136.0, 154.0, 172.0];

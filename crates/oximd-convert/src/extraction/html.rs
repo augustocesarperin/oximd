@@ -13,11 +13,13 @@ use super::dom::{self, Dom, Element, NodeData, NodeId};
 use super::mathml;
 
 mod assets;
+mod code_styles;
 mod converter;
 mod elements;
 mod inline;
 mod links;
 mod print_layout;
+pub(crate) use code_styles::CodeStyles;
 pub(crate) use links::Links;
 pub(super) use print_layout::is_print_export;
 
@@ -38,6 +40,7 @@ const SKIPPED: [&str; 25] = [
 pub(crate) struct Notes {
     labels: HashMap<String, usize>,
     markers: HashMap<String, usize>,
+    marks: HashMap<usize, String>,
     defined: HashSet<usize>,
 }
 
@@ -57,6 +60,7 @@ pub(crate) struct ContentsTitle {
 pub(crate) struct Page<'p> {
     pub(crate) contents: &'p [ContentsTitle],
     pub(crate) style: &'p Stylesheet,
+    pub(crate) code_styles: &'p CodeStyles,
     pub(crate) path: &'p str,
     pub(crate) web_page: bool,
     pub(crate) notes: &'p mut Notes,
@@ -179,6 +183,7 @@ pub(crate) fn page_blocks(
     let page = Page {
         contents: &[],
         style: &style,
+        code_styles: &CodeStyles::default(),
         path,
         web_page: true,
         notes: &mut notes,
@@ -192,12 +197,16 @@ pub(crate) fn page_blocks(
     };
     let content = dom.children(root);
     let mut blocks = convert_groups(&dom, [&title_nodes(&dom), content], page);
-    links.resolve(&[path.to_owned()], std::slice::from_mut(&mut blocks));
+    links.resolve(
+        &notes,
+        &[path.to_owned()],
+        std::slice::from_mut(&mut blocks),
+    );
     blocks
 }
 
 fn title_nodes(dom: &Dom) -> Vec<NodeId> {
-    let is_shown = |node: NodeId| dom.element(node).is_some_and(|el| !is_ignored(el));
+    let is_shown = |node: NodeId| !is_ignored(dom, node);
     let page_header = |title: NodeId| {
         dom.ancestors(title)
             .find(|&node| dom.element(node).is_some_and(|el| el.name() == "header"))
@@ -271,6 +280,8 @@ fn convert_groups<'d>(
         flatten: 0,
         in_heading: false,
         in_note: false,
+        repeated_mark: None,
+        anchored_note: None,
         zero_size: false,
     };
     let printed = print_layout::is_print_export(dom);
@@ -369,7 +380,7 @@ fn content_root(dom: &Dom) -> NodeId {
             let siblings = dom.children(dom.parent(article)?);
             let has_peer_section = siblings.iter().any(|&node| {
                 dom.element(node)
-                    .is_some_and(|el| el.name() == "section" && !is_ignored(el))
+                    .is_some_and(|el| el.name() == "section" && !is_ignored(dom, node))
             });
             (!has_peer_section).then_some(article)
         })

@@ -1,5 +1,9 @@
 use super::*;
 
+const PAGE_NAME_MAX_WORDS: usize = 3;
+pub(super) const CHARACTER: i32 = 10;
+const MAX_INDENT: usize = 80;
+
 pub(super) fn is_block(name: &str) -> bool {
     matches!(
         name,
@@ -57,12 +61,39 @@ pub(super) fn is_block(name: &str) -> bool {
     )
 }
 
-pub(super) fn is_ignored(el: &Element) -> bool {
-    let role = el.attr("role").map_or("", str::trim);
-    SKIPPED.contains(&el.name())
-        || is_hidden(el)
-        || matches!(role, "navigation" | "doc-pagebreak")
-        || el.has_token("epub:type", "pagebreak")
+pub(super) fn holds_blocks(dom: &Dom, id: NodeId) -> bool {
+    dom.descendants(id)
+        .any(|node| dom.element(node).is_some_and(|el| is_block(el.name())))
+}
+
+pub(super) fn is_ignored(dom: &Dom, id: NodeId) -> bool {
+    dom.element(id).is_some_and(|el| {
+        SKIPPED.contains(&el.name())
+            || is_hidden(el)
+            || has_role(el, "navigation")
+            || is_page_mark(dom, id, el)
+    })
+}
+
+/// A page mark holds the name of its page at most, though some books wrap a chapter in one.
+fn is_page_mark(dom: &Dom, id: NodeId, el: &Element) -> bool {
+    let marked = el.has_token("epub:type", "pagebreak") || has_role(el, "doc-pagebreak");
+    let holds_a_title_or_picture = || {
+        dom.descendants(id)
+            .filter_map(|node| dom.element(node))
+            .any(|el| matches!(el.name(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "img"))
+    };
+    marked
+        && dom
+            .text_content(id)
+            .split_whitespace()
+            .nth(PAGE_NAME_MAX_WORDS)
+            .is_none()
+        && !holds_a_title_or_picture()
+}
+
+fn has_role(el: &Element, role: &str) -> bool {
+    el.attr("role").is_some_and(|value| value.trim() == role)
 }
 
 pub(super) fn is_hidden(el: &Element) -> bool {
@@ -174,7 +205,7 @@ pub(super) fn language_name(raw: &str) -> Option<String> {
 pub(super) fn table_rows(dom: &Dom, table: NodeId) -> Vec<NodeId> {
     let visible_name = |node| {
         dom.element(node)
-            .filter(|el| !is_ignored(el))
+            .filter(|_| !is_ignored(dom, node))
             .map(Element::name)
     };
     let mut rows = Vec::new();
@@ -198,6 +229,19 @@ pub(super) fn row_cells(dom: &Dom, row: NodeId) -> impl Iterator<Item = NodeId> 
         dom.element(cell)
             .is_some_and(|el| matches!(el.name(), "td" | "th"))
     })
+}
+
+pub(super) fn the_column_with_words(dom: &Dom, rows: &[Vec<NodeId>]) -> Option<usize> {
+    let has_words = |cell: NodeId| {
+        let text = dom.text_content(cell);
+        text.contains(|ch: char| ch.is_alphabetic() || ch.is_ascii_digit())
+            || dom.elements_named(cell, "img").next().is_some()
+    };
+    let mut columns = rows
+        .iter()
+        .flat_map(|cells| (0..cells.len()).filter(|&at| has_words(cells[at])));
+    let first = columns.next()?;
+    columns.all(|column| column == first).then_some(first)
 }
 
 pub(super) fn tidy_grid(mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
@@ -234,12 +278,14 @@ pub(super) fn tidy_code(text: &str) -> String {
 
 pub(super) fn join_styled_code(blocks: Vec<Block>) -> Vec<Block> {
     let mut out = Vec::with_capacity(blocks.len());
-    let mut run: Vec<String> = Vec::new();
+    let mut run: Vec<(i32, String)> = Vec::new();
     for block in blocks {
         match block {
             Block::Code {
-                text, styled: true, ..
-            } => run.push(text),
+                text,
+                margin: Some(margin),
+                ..
+            } => run.push((margin, text)),
             other => {
                 push_listings(&mut run, &mut out);
                 out.push(other);
@@ -250,18 +296,42 @@ pub(super) fn join_styled_code(blocks: Vec<Block>) -> Vec<Block> {
     out
 }
 
-pub(super) fn push_listings(run: &mut Vec<String>, out: &mut Vec<Block>) {
-    let mut lines: Vec<String> = Vec::new();
-    for text in run.drain(..) {
+fn push_listings(run: &mut Vec<(i32, String)>, out: &mut Vec<Block>) {
+    let mut lines: Vec<(i32, String)> = Vec::new();
+    for (margin, text) in run.drain(..) {
         if text.contains('\n') {
-            push_listing(&lines.join("\n"), out);
+            push_listing(&set_in(&lines), out);
             lines.clear();
             push_listing(&text, out);
         } else {
-            lines.push(text);
+            lines.push((margin, text));
         }
     }
-    push_listing(&lines.join("\n"), out);
+    push_listing(&set_in(&lines), out);
+}
+
+fn set_in(lines: &[(i32, String)]) -> String {
+    let margins = || {
+        let filled = lines.iter().filter(|(_, text)| !text.is_empty());
+        filled.map(|&(margin, _)| margin)
+    };
+    let least = margins().min().unwrap_or_default();
+    let step = margins()
+        .map(|margin| margin.saturating_sub(least))
+        .filter(|&step| step >= CHARACTER)
+        .min()
+        .unwrap_or(CHARACTER);
+    let level = (f64::from(step) / f64::from(CHARACTER)).round() as usize;
+    let indent = |margin: i32| {
+        let levels = f64::from(margin.saturating_sub(least)) / f64::from(step);
+        (levels.round() as usize)
+            .saturating_mul(level)
+            .min(MAX_INDENT)
+    };
+    let lines = lines
+        .iter()
+        .map(|(margin, text)| " ".repeat(indent(*margin)) + text);
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn push_listing(text: &str, out: &mut Vec<Block>) {
@@ -270,7 +340,7 @@ pub(super) fn push_listing(text: &str, out: &mut Vec<Block>) {
         out.push(Block::Code {
             language: None,
             text,
-            styled: true,
+            margin: Some(0),
         });
     }
 }

@@ -231,7 +231,7 @@ fn split_payload(
         enc.count(&prefix)
     };
     let capacity = limit.saturating_sub(overhead).max(1);
-    let (_, ends) = enc.encode_with_ends(content);
+    let ends = token_ends(enc, content);
     let mut start = 0;
     while start < content.len() {
         let first = ends.partition_point(|&end| end <= start);
@@ -290,6 +290,16 @@ fn split_payload(
             take = take.saturating_sub(count - limit).max(1);
         }
     }
+}
+
+fn token_ends(enc: &CoreBpe, text: &str) -> Vec<usize> {
+    enc.encode(text)
+        .iter()
+        .scan(0, |end, &token| {
+            *end += enc.decode(&[token]).len();
+            Some(*end)
+        })
+        .collect()
 }
 
 fn boundary(text: &str, available: usize, kind: ChunkKind) -> usize {

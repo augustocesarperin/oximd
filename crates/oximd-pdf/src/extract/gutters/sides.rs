@@ -128,26 +128,60 @@ fn end_of(line: Piece) -> f64 {
     line.last().map_or(f64::NEG_INFINITY, |span| ink_end(span))
 }
 
-pub(super) fn neighbours(left: &[Piece], right: &[Piece], size: f64) -> (usize, usize) {
-    let heights = |lines: &[Piece]| -> Vec<f64> {
-        let mut heights: Vec<f64> = lines.iter().map(|line| baseline_of(line, 0.0)).collect();
-        heights.sort_unstable_by(f64::total_cmp);
-        heights
-    };
-    let (left, right) = (heights(left), heights(right));
-    let (mut level, mut apart) = (0, 0);
-    for &y in &left {
-        let other = nearest(&right, y);
-        let distance = (other - y).abs();
-        if distance <= LEVEL_MAX_EM * size {
-            level += 1;
-        } else if distance <= NEIGHBOUR_MAX_EM * size
-            && (nearest(&left, other) - other).abs() > LEVEL_MAX_EM * size
-        {
-            apart += 1;
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pairs {
+    pub(super) level: usize,
+    pub(super) apart: usize,
+}
+
+impl Pairs {
+    pub(super) fn of(left: &[Piece], right: &[Piece], size: f64) -> Self {
+        let heights = |lines: &[Piece]| -> Vec<f64> {
+            let mut heights: Vec<f64> = lines.iter().map(|line| baseline_of(line, 0.0)).collect();
+            heights.sort_unstable_by(f64::total_cmp);
+            heights
+        };
+        let (left, right) = (heights(left), heights(right));
+        let is_near = |y: f64, other: f64| y < other && other - y <= NEXT_LINE_MAX_EM * size;
+        let opens = |heights: &[f64], y: f64| !heights.iter().any(|&other| is_near(y, other));
+        let ends = |heights: &[f64], y: f64| !heights.iter().any(|&other| is_near(other, y));
+        let mut found = Self::default();
+        let mut labels = 0;
+        for &y in &left {
+            let other = nearest(&right, y);
+            let distance = (other - y).abs();
+            if distance <= LEVEL_MAX_EM * size {
+                found.level += 1;
+            } else if distance <= NEIGHBOUR_MAX_EM * size
+                && (nearest(&left, other) - other).abs() > LEVEL_MAX_EM * size
+            {
+                let is_label = opens(&left, y)
+                    && opens(&right, other)
+                    && (ends(&left, y) || ends(&right, other));
+                labels += usize::from(is_label);
+                found.apart += usize::from(!is_label);
+            }
+        }
+        let entries = [&left, &right].map(|side| side.iter().filter(|&&y| opens(side, y)).count());
+        let rows = found.level + labels;
+        if rows * 2 > entries[0].max(entries[1]) && rows > found.apart * 2 {
+            found.level = rows;
+        } else {
+            found.apart += labels;
+        }
+        found
+    }
+
+    pub(super) fn plus(self, other: Self) -> Self {
+        Self {
+            level: self.level + other.level,
+            apart: self.apart + other.apart,
         }
     }
-    (level, apart)
+
+    pub(super) fn all(self) -> usize {
+        self.level + self.apart
+    }
 }
 
 fn nearest(heights: &[f64], y: f64) -> f64 {

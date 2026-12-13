@@ -43,6 +43,8 @@ pub(super) struct Converter<'d, 'p> {
     pub(super) flatten: usize,
     pub(super) in_heading: bool,
     pub(super) in_note: bool,
+    pub(super) repeated_mark: Option<NodeId>,
+    pub(super) anchored_note: Option<usize>,
     pub(super) zero_size: bool,
 }
 
@@ -72,7 +74,7 @@ impl<'d> Converter<'d, '_> {
     }
 
     pub(super) fn element(&mut self, id: NodeId, el: &'d Element) {
-        if is_ignored(el) {
+        if is_ignored(self.dom, id) || self.repeated_mark == Some(id) {
             return;
         }
         self.sized_as(el, |this| this.render_element(id, el));
@@ -110,8 +112,9 @@ impl<'d> Converter<'d, '_> {
         if self.flatten == 0 && is_block(name) {
             if let Some(label) = self.note_label(id, el) {
                 self.flush();
-                if let Some(note) = self.note(id, label) {
-                    self.blocks.push(note);
+                match self.note(id, label) {
+                    Some(note) => self.blocks.push(note),
+                    None => self.anchored_note = Some(label),
                 }
                 return;
             }
@@ -135,16 +138,19 @@ impl<'d> Converter<'d, '_> {
                 self.blocks.push(Block::Code {
                     language: None,
                     text,
-                    styled: true,
+                    margin: Some(self.indent_of(el)),
                 });
             }
             "span" if self.in_heading && !self.zero_size => {
-                let gaps = self.page.style.span_margins(el.classes(), el.attr("style"));
-                if gaps.start == Some(true) {
+                let gaps = self
+                    .page
+                    .style
+                    .margins(name, el.classes(), el.attr("style"));
+                if gaps.start > Some(0.0) {
                     self.inline.space();
                 }
                 self.inline_element(id, font);
-                if gaps.end == Some(true) {
+                if gaps.end > Some(0.0) {
                     self.inline.space();
                 }
             }
@@ -226,11 +232,17 @@ impl<'d> Converter<'d, '_> {
         if !named && !font.unwrap_or(self.mono) {
             return false;
         }
-        !self.holds_blocks(id)
+        !holds_blocks(self.dom, id)
             && (self.preserve_whitespace(el)
                 || named
                     && (self.dom.elements_named(id, "br").next().is_some()
                         || self.dom.text_content(id).starts_with('\u{a0}')))
+    }
+
+    fn indent_of(&self, el: &Element) -> i32 {
+        let style = &self.page.style;
+        let margins = style.margins(el.name(), el.classes(), el.attr("style"));
+        (margins.indent() * f64::from(CHARACTER)).round() as i32
     }
 
     pub(super) fn font(&self, el: &Element) -> Option<bool> {
@@ -241,6 +253,7 @@ impl<'d> Converter<'d, '_> {
                     .filter_map(|class| self.page.style.class_font(el.name(), class))
                     .last()
             })
+            .or_else(|| self.page.code_styles.hold(el).then_some(true))
     }
 
     pub(super) fn flush(&mut self) {
@@ -285,12 +298,13 @@ impl<'d> Converter<'d, '_> {
     pub(super) fn container(&mut self, id: NodeId, font: Option<bool>) {
         let mono = font.unwrap_or(self.mono);
         self.flush();
-        if mono && !self.holds_blocks(id) {
+        if mono && !holds_blocks(self.dom, id) {
             let text = tidy_code(&self.code_text(id, false));
+            let indent = self.dom.element(id).map(|el| self.indent_of(el));
             self.blocks.push(Block::Code {
                 language: None,
                 text,
-                styled: true,
+                margin: Some(indent.unwrap_or_default()),
             });
             return;
         }
@@ -309,12 +323,6 @@ impl<'d> Converter<'d, '_> {
         let outer = std::mem::replace(&mut self.mono, mono);
         self.children(id);
         self.mono = outer;
-    }
-
-    pub(super) fn holds_blocks(&self, id: NodeId) -> bool {
-        let dom = self.dom;
-        dom.descendants(id)
-            .any(|node| dom.element(node).is_some_and(|el| is_block(el.name())))
     }
 
     pub(super) fn heading(&mut self, id: NodeId, level: usize) {
@@ -355,7 +363,7 @@ impl<'d> Converter<'d, '_> {
         self.blocks.push(Block::Code {
             language,
             text,
-            styled: false,
+            margin: None,
         });
     }
 
@@ -558,19 +566,32 @@ impl<'d> Converter<'d, '_> {
         if self.in_note && back {
             return;
         }
-        if key.contains('#') && self.is_note_reference(id, el) {
+        let dom = self.dom;
+        let shown = dom.text_content(id);
+        let shown = shown.trim();
+        let is_reference = self.is_note_reference(id, el);
+        if key.contains('#') && (is_reference || is_note_sign(shown)) {
             let label = earlier.unwrap_or_else(|| self.page.notes.label(key));
             self.mark_reference(id, el, label);
-            self.inline.push_atom(&format!("[^{label}]"));
+            let marks = &mut self.page.notes.marks;
+            marks
+                .entry(label)
+                .or_insert_with(|| note_mark(shown).to_owned());
+            let mut printed = self.inline_of(id).take();
+            if is_reference && !printed.is_empty() && !printed.starts_with('^') {
+                printed = scripted(&printed, '^');
+            }
+            let reference = self.page.links.defer_reference(label, printed);
+            self.inline.push_atom(&reference);
             return;
         }
-        let dom = self.dom;
-        let silent = !dom.text_content(id).chars().any(char::is_alphanumeric)
-            && dom.elements_named(id, "img").next().is_none();
+        let silent = !shown.chars().any(char::is_alphanumeric)
+            && dom.elements_named(id, "img").next().is_none()
+            && dom.elements_named(id, "code").next().is_none();
         if silent {
             return;
         }
-        if self.in_heading || self.holds_blocks(id) || self.in_note || key == self.page.path {
+        if self.in_heading || holds_blocks(self.dom, id) || self.in_note || key == self.page.path {
             self.children(id);
         } else {
             let mut label = self.inline_of(id);
@@ -626,7 +647,7 @@ impl<'d> Converter<'d, '_> {
     }
 
     pub(super) fn link(&mut self, id: NodeId, url: &str) {
-        if self.in_heading || self.holds_blocks(id) {
+        if self.in_heading || holds_blocks(self.dom, id) {
             self.children(id);
             return;
         }
@@ -675,18 +696,9 @@ impl<'d> Converter<'d, '_> {
             return;
         }
         let text = self.inline_of(id).take();
-        if text.is_empty() {
-            return;
+        if !text.is_empty() {
+            self.inline.push_atom(&scripted(&text, marker));
         }
-        let bare = text
-            .chars()
-            .all(|ch| ch.is_alphanumeric() || matches!(ch, '+' | '-' | '*'));
-        let atom = if bare {
-            format!("{marker}{text}")
-        } else {
-            format!("{marker}({text})")
-        };
-        self.inline.push_atom(&atom);
     }
 
     pub(super) fn image(&mut self, src: Option<&str>, alt: Option<&str>) {
@@ -777,7 +789,7 @@ impl<'d> Converter<'d, '_> {
         for &child in dom.children(id) {
             match dom.data(child) {
                 NodeData::Element(item) if item.name() == "li" => {
-                    if is_ignored(item) {
+                    if is_ignored(dom, child) {
                         continue;
                     }
                     if let Some(label) = self.note_label(child, item) {
@@ -814,21 +826,33 @@ impl<'d> Converter<'d, '_> {
     pub(super) fn definitions(&mut self, id: NodeId) {
         self.flush();
         let dom = self.dom;
+        let mut note = None;
         for &child in dom.children(id) {
             let Some(el) = dom.element(child) else {
                 continue;
             };
-            if is_ignored(el) {
+            if is_ignored(dom, child) {
                 continue;
             }
             match el.name() {
                 "dt" => {
+                    note = self
+                        .cited_label(child, el)
+                        .filter(|&label| self.is_mark(child, label));
+                    if note.is_some() {
+                        continue;
+                    }
                     let text = self.sized_as(el, |this| this.inline_of(child)).take();
                     if !text.is_empty() {
                         self.blocks.push(Block::Term(escape_line_starts(&text)));
                     }
                 }
                 "dd" => {
+                    if let Some(label) = note.take() {
+                        let text = self.note(child, label);
+                        self.blocks.extend(text);
+                        continue;
+                    }
                     let blocks = self.sized_as(el, |this| this.collect(dom.children(child)));
                     if !blocks.is_empty() {
                         self.blocks.push(Block::Detail(blocks));
@@ -880,6 +904,14 @@ impl<'d> Converter<'d, '_> {
                     .push(Block::Paragraph(escape_line_starts(&text)));
             }
         }
+        if let Some(text) = self.code_rows(&rows) {
+            self.blocks.push(Block::Code {
+                language: None,
+                text,
+                margin: Some(0),
+            });
+            return;
+        }
         let grid = tidy_grid(self.grid(&rows));
         if grid.len() >= 2 && grid[0].len() >= 2 {
             self.blocks.push(Block::Table(grid));
@@ -895,6 +927,41 @@ impl<'d> Converter<'d, '_> {
                 self.blocks.push(Block::Paragraph(line));
             }
         }
+    }
+
+    fn code_rows(&mut self, rows: &[NodeId]) -> Option<String> {
+        let dom = self.dom;
+        let cells_of = |&row: &NodeId| row_cells(dom, row).collect::<Vec<_>>();
+        let rows: Vec<Vec<NodeId>> = rows.iter().map(cells_of).collect();
+        let column = the_column_with_words(dom, &rows)?;
+        let is_code = |cells: &Vec<NodeId>| {
+            let cell = cells.get(column).copied();
+            cell.filter(|&cell| !holds_blocks(dom, cell))
+                .and_then(|cell| self.font(dom.element(cell)?))
+                .unwrap_or(false)
+        };
+        if !rows.iter().all(is_code) {
+            return None;
+        }
+        let mut lines = Vec::with_capacity(rows.len());
+        for mut cells in rows {
+            let code = cells.remove(column);
+            let is_spaced = dom
+                .element(code)
+                .is_some_and(|el| self.preserve_whitespace(el));
+            let is_one_line = !dom.text_content(code).contains('\n');
+            let mut line = self.code_text(code, is_spaced || is_one_line);
+            line.truncate(line.trim_end().len());
+            for mark in cells {
+                let mark = self.code_text(mark, false);
+                if !line.is_empty() && !mark.trim().is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(mark.trim());
+            }
+            lines.push(line);
+        }
+        Some(tidy_code(&lines.join("\n")))
     }
 
     pub(super) fn grid(&mut self, rows: &[NodeId]) -> Vec<Vec<String>> {
@@ -918,7 +985,7 @@ impl<'d> Converter<'d, '_> {
                 };
                 let (across, down) = (span("colspan"), span("rowspan"));
                 let mut text = match dom.element(cell) {
-                    Some(el) if is_ignored(el) => Inline::default(),
+                    Some(_) if is_ignored(dom, cell) => Inline::default(),
                     Some(el) => self.sized_as(el, |this| this.inline_of(cell)),
                     None => self.inline_of(cell),
                 }
@@ -954,46 +1021,59 @@ impl<'d> Converter<'d, '_> {
     }
 
     pub(super) fn note_label(&mut self, id: NodeId, el: &Element) -> Option<usize> {
-        let own = el
-            .attr("id")
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
+        let anchored = self.anchored_note.take();
+        let cited = self.cited_label(id, el);
         if is_note(el) {
-            let referenced = own
-                .into_iter()
-                .chain(self.leading_ids(id, true))
-                .map(|value| self.key(value))
-                .find(|key| self.page.notes.labels.contains_key(key));
-            let key = referenced.unwrap_or_else(|| {
-                own.or_else(|| self.leading_ids(id, true).next())
+            if self.is_list_of_notes(id, el) {
+                return None;
+            }
+            return cited.or_else(|| {
+                let key = own_id(el)
+                    .or_else(|| self.leading_ids(id, true).next())
                     .map_or_else(
                         || format!("{}##{id}", self.page.path),
-                        |value| self.key(value),
-                    )
+                        |anchor| self.key(anchor),
+                    );
+                Some(self.page.notes.label(&key))
             });
-            return Some(self.page.notes.label(&key));
         }
-        let label = own
-            .into_iter()
-            .chain(self.leading_ids(id, false))
-            .find_map(|anchor| self.page.notes.labels.get(&self.key(anchor)).copied())?;
         let dom = self.dom;
-        let holds_notes = dom
+        let holds_notes = || {
+            dom.descendants(id).any(|node| {
+                dom.element(node)
+                    .is_some_and(|el| is_note(el) && is_block(el.name()))
+            })
+        };
+        cited
+            .or_else(|| anchored.filter(|&label| self.mark_repeated_by(id, label).is_some()))
+            .filter(|_| !holds_notes())
+    }
+
+    fn cited_label(&self, id: NodeId, el: &Element) -> Option<usize> {
+        own_id(el)
+            .into_iter()
+            .chain(self.leading_ids(id, is_note(el)))
+            .find_map(|anchor| self.page.notes.labels.get(&self.key(anchor)).copied())
+    }
+
+    fn is_list_of_notes(&self, id: NodeId, el: &Element) -> bool {
+        let dom = self.dom;
+        let cited_inside = dom
             .descendants(id)
-            .any(|node| dom.element(node).is_some_and(is_note));
-        (!holds_notes).then_some(label)
+            .filter_map(|node| own_id(dom.element(node)?))
+            .filter(|anchor| self.page.notes.labels.contains_key(&self.key(anchor)))
+            .count();
+        cited_inside > usize::from(self.cited_label(id, el).is_some()) && holds_blocks(self.dom, id)
     }
 
     fn leading_ids(&self, id: NodeId, inside_note: bool) -> impl Iterator<Item = &'d str> + 'd {
         let dom = self.dom;
         dom.descendants(id)
             .take(LEADING_ID_NODES)
-            .take_while(move |&node| {
-                !matches!(dom.data(node), NodeData::Text(text) if !text.trim().is_empty())
-            })
+            .take_while(move |&node| !holds_words(dom, node))
             .filter_map(move |node| dom.element(node))
             .take_while(move |el| inside_note || !is_block(el.name()))
-            .filter_map(|el| el.attr("id").map(str::trim).filter(|value| !value.is_empty()))
+            .filter_map(own_id)
     }
 
     pub(super) fn append_missing_notes(&mut self) {
@@ -1001,22 +1081,24 @@ impl<'d> Converter<'d, '_> {
             return;
         }
         let dom = self.dom;
+        let mut notes = Vec::new();
         for id in dom.descendants(dom.document()) {
-            let Some(el) = dom.element(id).filter(|el| is_note(el) && !is_ignored(el)) else {
+            match dom.element(id).filter(|el| is_note(el)) {
+                Some(el) if self.is_list_of_notes(id, el) => notes.extend(dom.descendants(id)),
+                Some(_) => notes.push(id),
+                None => {}
+            }
+        }
+        for id in notes {
+            let label = dom
+                .element(id)
+                .filter(|_| !is_ignored(dom, id))
+                .and_then(|el| self.cited_label(id, el))
+                .filter(|label| !self.page.notes.defined.contains(label));
+            let Some(label) = label else {
                 continue;
             };
-            let label = el
-                .attr("id")
-                .into_iter()
-                .chain(self.leading_ids(id, true))
-                .find_map(|anchor| self.page.notes.labels.get(&self.key(anchor)).copied());
-            let Some(label) = label.filter(|n| !self.page.notes.defined.contains(n)) else {
-                continue;
-            };
-            if dom
-                .ancestors(id)
-                .any(|p| dom.element(p).is_some_and(is_ignored))
-            {
+            if dom.ancestors(id).any(|outer| is_ignored(dom, outer)) {
                 continue;
             }
             if let Some(note) = self.note(id, label) {
@@ -1026,13 +1108,73 @@ impl<'d> Converter<'d, '_> {
     }
 
     pub(super) fn note(&mut self, id: NodeId, label: usize) -> Option<Block> {
+        self.repeated_mark = self.mark_repeated_by(id, label);
         let outer = std::mem::replace(&mut self.in_note, true);
-        let text = self.inline_of(id).take();
+        let mut text = self.inline_of(id).take();
         self.in_note = outer;
+        if self.repeated_mark.take().is_some() {
+            text = without_emptied_brackets(&text).to_owned();
+        }
         if text.is_empty() {
             return None;
         }
         self.page.notes.defined.insert(label);
         Some(Block::Note { label, text })
+    }
+
+    fn mark_repeated_by(&self, id: NodeId, label: usize) -> Option<NodeId> {
+        let dom = self.dom;
+        if self.is_mark(id, label) {
+            return None;
+        }
+        dom.descendants(id)
+            .take_while(|&node| !holds_words(dom, node))
+            .find(|&node| dom.element(node).is_some() && self.is_mark(node, label))
+    }
+
+    fn is_mark(&self, id: NodeId, label: usize) -> bool {
+        let shown = self.page.notes.marks.get(&label);
+        shown.is_some_and(|mark| !mark.is_empty() && note_mark(&self.dom.text_content(id)) == mark)
+    }
+}
+
+fn scripted(text: &str, marker: char) -> String {
+    let bare = text
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '+' | '-' | '*'));
+    if bare {
+        format!("{marker}{text}")
+    } else {
+        format!("{marker}({text})")
+    }
+}
+
+fn is_note_sign(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|ch| matches!(ch, '*' | '†' | '‡'))
+}
+
+fn note_mark(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch.is_whitespace() || "[]().:".contains(ch))
+        .trim_start_matches('0')
+}
+
+fn own_id(el: &Element) -> Option<&str> {
+    el.attr("id").map(str::trim).filter(|id| !id.is_empty())
+}
+
+fn holds_words(dom: &Dom, node: NodeId) -> bool {
+    matches!(dom.data(node), NodeData::Text(text) if !note_mark(text).is_empty())
+}
+
+fn without_emptied_brackets(text: &str) -> &str {
+    let rest = ["[]", "()", "]", ")"]
+        .iter()
+        .find_map(|signs| text.strip_prefix(signs))
+        .unwrap_or(text);
+    let rest = rest.strip_prefix(['.', ':']).unwrap_or(rest);
+    if rest.starts_with(char::is_whitespace) {
+        rest.trim_start()
+    } else {
+        text
     }
 }

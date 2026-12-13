@@ -88,6 +88,18 @@ pub(super) fn lists_page_numbers(grid: &[Vec<String>]) -> bool {
         || columns > 2 && counts_pages(columns - 1) && (1..columns - 1).all(holds_titles)
 }
 
+fn is_a_marked_list(grid: &[Vec<String>]) -> bool {
+    let is_mark = |ch: char| is_bullet_glyph(ch) || ch.is_ascii_digit() || matches!(ch, '.' | ')');
+    let marks = || {
+        grid.iter()
+            .filter(|row| filled(row) == 2)
+            .map(|row| row[0].as_str())
+    };
+    grid.first().is_some_and(|row| row.len() == 2)
+        && marks().any(|mark| mark.contains(is_bullet_glyph))
+        && marks().all(|mark| mark.chars().all(is_mark))
+}
+
 pub(super) fn row_extent(row: &[&TextPiece]) -> (f64, f64) {
     row.iter().fold(
         (f64::INFINITY, f64::NEG_INFINITY),
@@ -153,6 +165,7 @@ pub(super) fn table_in(
             header_ruled_off
                 && row.len() == 1
                 && row[0].iter().any(|p| (p.bbox.0 - left).abs() <= SNAP)
+                && words(&[cell_text(row[0].clone())]).count() <= MAX_SPANNING_HEADER_WORDS
         })
         .collect();
     let measures = header_ruled_off
@@ -215,6 +228,7 @@ pub(super) fn table_in(
         && (rows_fill_columns || blank_form)
         && (columns > 2 || header_ruled_off)
         && !lists_page_numbers(&grid)
+        && !is_a_marked_list(&grid)
         && mean_words <= max_mean_words
         && filled.iter().all(|&words| words <= MAX_BAND_CELL_WORDS))
     .then(|| {

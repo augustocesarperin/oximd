@@ -10,7 +10,7 @@ pub enum Block {
     Code {
         language: Option<String>,
         text: String,
-        styled: bool,
+        margin: Option<i32>,
     },
     List {
         ordered: bool,

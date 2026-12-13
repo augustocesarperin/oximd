@@ -4,8 +4,13 @@ use super::*;
 
 #[derive(Default)]
 pub(crate) struct Links {
-    pending: Vec<(String, String)>,
+    pending: Vec<Pending>,
     ids: HashMap<String, VecDeque<Vec<String>>>,
+}
+
+enum Pending {
+    Link { key: String, label: String },
+    Reference { note: usize, printed: String },
 }
 
 impl Links {
@@ -22,15 +27,34 @@ impl Links {
     }
 
     pub(super) fn defer(&mut self, key: &str, label: String) -> String {
-        let index = self.pending.len();
-        self.pending.push((key.to_owned(), label));
-        format!("\0{index}\0")
+        let key = key.to_owned();
+        self.settle_later(Pending::Link { key, label })
     }
 
-    pub(crate) fn resolve(mut self, paths: &[String], chapters: &mut [Vec<Block>]) {
-        if self.pending.is_empty() {
+    pub(super) fn defer_reference(&mut self, note: usize, printed: String) -> String {
+        self.settle_later(Pending::Reference { note, printed })
+    }
+
+    fn settle_later(&mut self, pending: Pending) -> String {
+        self.pending.push(pending);
+        format!("\0{}\0", self.pending.len() - 1)
+    }
+
+    pub(crate) fn resolve(mut self, notes: &Notes, paths: &[String], chapters: &mut [Vec<Block>]) {
+        if self.pending.is_empty() && notes.defined.is_empty() {
             return;
         }
+        let mut settled: Vec<String> = self
+            .pending
+            .iter()
+            .map(|pending| match pending {
+                Pending::Reference { note, .. } if notes.defined.contains(note) => {
+                    format!("[^{note}]")
+                }
+                Pending::Reference { printed, .. } => printed.clone(),
+                Pending::Link { .. } => String::new(),
+            })
+            .collect();
         let mut targets = HashMap::new();
         let mut used = HashMap::new();
         for (path, chapter) in paths.iter().zip(chapters.iter()) {
@@ -42,7 +66,7 @@ impl Links {
                     .ids
                     .get_mut(&format!("{path}\0{text}"))
                     .and_then(VecDeque::pop_front);
-                let Some(slug) = heading_slug(text, &mut used) else {
+                let Some(slug) = heading_slug(&filled(text, &settled), &mut used) else {
                     continue;
                 };
                 targets.entry(path.clone()).or_insert_with(|| slug.clone());
@@ -51,27 +75,27 @@ impl Links {
                 }
             }
         }
-        let replacements: Vec<_> = self
-            .pending
-            .into_iter()
-            .map(|(key, label)| {
-                let target = targets.get(&key).or_else(|| {
-                    let (path, fragment) = key.split_at(key.find('#').unwrap_or(key.len()));
-                    let stem = path.strip_suffix(".md")?;
-                    let mut matches = ["html", "xhtml", "htm"]
-                        .into_iter()
-                        .filter_map(|ext| targets.get(&format!("{stem}.{ext}{fragment}")));
-                    let found = matches.next()?;
-                    matches.next().is_none().then_some(found)
-                });
-                match target {
-                    Some(slug) => format!("[{label}](#{slug})"),
-                    None => label,
-                }
-            })
-            .collect();
+        for (at, pending) in self.pending.into_iter().enumerate() {
+            let Pending::Link { key, label } = pending else {
+                continue;
+            };
+            let target = targets.get(&key).or_else(|| {
+                let (path, fragment) = key.split_at(key.find('#').unwrap_or(key.len()));
+                let stem = path.strip_suffix(".md")?;
+                let mut matches = ["html", "xhtml", "htm"]
+                    .into_iter()
+                    .filter_map(|ext| targets.get(&format!("{stem}.{ext}{fragment}")));
+                let found = matches.next()?;
+                matches.next().is_none().then_some(found)
+            });
+            let label = filled(&label, &settled);
+            settled[at] = match target {
+                Some(slug) => format!("[{label}](#{slug})"),
+                None => label,
+            };
+        }
         for chapter in chapters {
-            resolve_blocks(chapter, &replacements);
+            resolve_blocks(chapter, &settled, notes);
         }
     }
 }
@@ -109,34 +133,42 @@ fn heading_slug(text: &str, used: &mut HashMap<String, usize>) -> Option<String>
     Some(candidate)
 }
 
-fn resolve_blocks(blocks: &mut [Block], replacements: &[String]) {
-    let resolve = |s: &mut String| {
-        if !s.contains('\0') {
-            return;
+fn filled(text: &str, settled: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, part) in text.split('\0').enumerate() {
+        let replacement = if index % 2 == 1 {
+            part.parse::<usize>().ok().and_then(|i| settled.get(i))
+        } else {
+            None
+        };
+        out.push_str(replacement.map_or(part, String::as_str));
+    }
+    out
+}
+
+fn resolve_blocks(blocks: &mut [Block], settled: &[String], notes: &Notes) {
+    let resolve = |text: &mut String| {
+        if text.contains('\0') {
+            *text = filled(text, settled);
         }
-        let mut out = String::with_capacity(s.len());
-        for (index, part) in s.split('\0').enumerate() {
-            let replacement = if index % 2 == 1 {
-                part.parse::<usize>().ok().and_then(|i| replacements.get(i))
-            } else {
-                None
-            };
-            out.push_str(replacement.map_or(part, String::as_str));
-        }
-        *s = out;
     };
     for block in blocks {
+        if let Block::Note { label, text } = block {
+            if !notes.marks.contains_key(label) {
+                *block = Block::Paragraph(escape_line_starts(text));
+            }
+        }
         match block {
             Block::Paragraph(text)
             | Block::Term(text)
             | Block::Note { text, .. }
             | Block::Heading { text, .. } => resolve(text),
             Block::Quote(children) | Block::Detail(children) => {
-                resolve_blocks(children, replacements)
+                resolve_blocks(children, settled, notes)
             }
             Block::List { items, .. } => items
                 .iter_mut()
-                .for_each(|item| resolve_blocks(item, replacements)),
+                .for_each(|item| resolve_blocks(item, settled, notes)),
             Block::Table(rows) => rows.iter_mut().flatten().for_each(resolve),
             Block::Code { .. } | Block::Rule => {}
         }

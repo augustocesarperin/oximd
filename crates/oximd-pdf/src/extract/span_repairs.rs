@@ -17,11 +17,19 @@ pub(super) fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {
                     (span.x / reach).floor() as i64,
                     (span.y / reach).floor() as i64,
                 );
+                let (run_x, run_y) = (span.end_x - span.x, span.end_y - span.y);
+                let width = run_x.hypot(run_y);
+                let is_the_letter_beside = |other: &TextSpanOut| {
+                    let (dx, dy) = (other.x - span.x, other.y - span.y);
+                    (dx * run_x + dy * run_y).abs() * 2.0 > width * width
+                        && (dx * run_y - dy * run_x).abs() <= SAME_LINE_EM * span.size * width
+                };
                 let overprints = |other: &TextSpanOut| {
                     other.sideways == span.sideways
                         && (other.size - span.size).abs() <= span.size * OVERPRINT_SIZE_TOLERANCE
                         && (other.x - span.x).abs() <= reach
                         && (other.y - span.y).abs() <= reach
+                        && !is_the_letter_beside(other)
                 };
                 let repeated = (-1..=1).any(|dx| {
                     (-1..=1).any(|dy| {
@@ -149,6 +157,7 @@ pub(super) const CAP_HEIGHT_EM: f64 = 0.7;
 
 pub(super) const OVERPRINT_TOLERANCE_EM: f64 = 0.2;
 pub(super) const OVERPRINT_SIZE_TOLERANCE: f64 = 0.05;
+const SAME_LINE_EM: f64 = 0.05;
 
 pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec<TextSpanOut> {
     let dots = paths.bullet_candidates();

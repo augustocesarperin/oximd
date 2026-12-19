@@ -7,12 +7,15 @@ license.workspace = true
 description = "Native PDF text, font and table extraction for OxiMD"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-flate2 = "1.1"
+flate2.workspace = true
 rustc-hash = "2.1"
-weezl = "0.1"
-lopdf = "*"
+weezl = "0.2"
+lopdf.workspace = true
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "glyph-names"] }
-rayon = "1.11"
+rayon.workspace = true
 unicode-normalization = "0.1"
-oximd-core = { path = "../oximd-core" }
+oximd-core.workspace = true

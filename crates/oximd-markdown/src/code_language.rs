@@ -478,10 +478,10 @@ impl LanguageScores {
             }
         }
         for dialect in LANGUAGES {
-            if let Some(base) = dialect.dialect_of() {
-                if scores[dialect as usize] > 0 {
-                    scores[dialect as usize] += scores[base as usize];
-                }
+            if let Some(base) = dialect.dialect_of()
+                && scores[dialect as usize] > 0
+            {
+                scores[dialect as usize] += scores[base as usize];
             }
         }
         Self(scores)

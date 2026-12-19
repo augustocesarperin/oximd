@@ -396,12 +396,10 @@ fn build_simple(
         glyph_name_to_char
     };
     let declared_encoding = declares_base_encoding(doc, dict);
-    if !declared_encoding {
-        if let Some(builtin) = builtin_encoding(doc, dict, by_name) {
-            for (slot, glyph) in encoding.iter_mut().zip(builtin) {
-                if glyph.is_some() {
-                    *slot = glyph;
-                }
+    if !declared_encoding && let Some(builtin) = builtin_encoding(doc, dict, by_name) {
+        for (slot, glyph) in encoding.iter_mut().zip(builtin) {
+            if glyph.is_some() {
+                *slot = glyph;
             }
         }
     }
@@ -606,10 +604,9 @@ fn page_font_dict(doc: &Document, page_id: ObjectId) -> Option<&lopdf::Dictionar
             .get(b"Resources")
             .ok()
             .and_then(|o| resolve_dict(doc, o))
+            && let Some(fonts) = res.get(b"Font").ok().and_then(|o| resolve_dict(doc, o))
         {
-            if let Some(fonts) = res.get(b"Font").ok().and_then(|o| resolve_dict(doc, o)) {
-                return Some(fonts);
-            }
+            return Some(fonts);
         }
         match current.get(b"Parent").ok() {
             Some(parent) => match resolve_dict(doc, parent) {

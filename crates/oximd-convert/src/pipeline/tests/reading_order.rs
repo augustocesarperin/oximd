@@ -672,7 +672,7 @@ fn compiled_markdown_keeps_interleaved_multicolumn_order() {
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
     let outputs =
-        compile_prepared_document_outputs(prepared, &Options::default(), false, &[], false, None)
+        compile_prepared_document_outputs(prepared, &Options::default(), false, &[], false)
             .expect("compiled");
     let text = outputs.markdown;
 

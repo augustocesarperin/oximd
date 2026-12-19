@@ -166,10 +166,10 @@ pub(crate) fn extract_epub(
         if blocks.is_empty() {
             continue;
         }
-        if let Some(entry) = contents.first() {
-            if contents.len() == 1 || !html::is_print_export(page) {
-                head_with_contents_title(&mut blocks, entry);
-            }
+        if let Some(entry) = contents.first()
+            && (contents.len() == 1 || !html::is_print_export(page))
+        {
+            head_with_contents_title(&mut blocks, entry);
         }
         if first_heading.is_none() {
             first_heading = blocks.iter().find_map(|block| match block {

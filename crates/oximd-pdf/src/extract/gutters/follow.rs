@@ -128,11 +128,11 @@ pub(super) fn gutters(rows: &[Row], body: f64, drawn: &DrawnLines) -> Vec<Gutter
 fn with_the_row_beside<'s>(rows: &[Row<'s>], at: usize) -> Vec<&'s TextSpanOut> {
     let (y, spans) = &rows[at];
     let mut seeds = spans.clone();
-    if let Some((below, others)) = rows.get(at + 1) {
-        if y - below <= usual_size(spans) * NEIGHBOUR_MAX_EM {
-            seeds.extend(others);
-            seeds.sort_by(|a, b| compare_f64_asc(a.ink_x, b.ink_x));
-        }
+    if let Some((below, others)) = rows.get(at + 1)
+        && y - below <= usual_size(spans) * NEIGHBOUR_MAX_EM
+    {
+        seeds.extend(others);
+        seeds.sort_by(|a, b| compare_f64_asc(a.ink_x, b.ink_x));
     }
     seeds
 }

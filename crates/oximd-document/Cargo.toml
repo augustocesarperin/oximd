@@ -8,11 +8,14 @@ description = "PDF probing, metadata, images and OCR input for OxiMD"
 
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-hayro = "*"
-image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
-lopdf = "*"
+hayro = "0.10"
+image.workspace = true
+lopdf.workspace = true
 png = "0.18.1"
-oximd-pdf = { path = "../oximd-pdf" }
-oximd-cache = { path = "../oximd-cache" }
-oximd-core = { path = "../oximd-core" }
+oximd-pdf.workspace = true
+oximd-cache.workspace = true
+oximd-core.workspace = true

@@ -153,10 +153,10 @@ fn resolve_blocks(blocks: &mut [Block], settled: &[String], notes: &Notes) {
         }
     };
     for block in blocks {
-        if let Block::Note { label, text } = block {
-            if !notes.marks.contains_key(label) {
-                *block = Block::Paragraph(escape_line_starts(text));
-            }
+        if let Block::Note { label, text } = block
+            && !notes.marks.contains_key(label)
+        {
+            *block = Block::Paragraph(escape_line_starts(text));
         }
         match block {
             Block::Paragraph(text)

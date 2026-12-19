@@ -66,11 +66,11 @@ fn push_region(builder: &mut BlockBuilder, region: &Region) {
     let mut entry = String::new();
     let mut rows = region.rows.as_slice();
     while let Some(((y, line), below)) = rows.split_first() {
-        if !region.index {
-            if let Some(count) = numbered_listings::push_listing(builder, rows) {
-                rows = &rows[count..];
-                continue;
-            }
+        if !region.index
+            && let Some(count) = numbered_listings::push_listing(builder, rows)
+        {
+            rows = &rows[count..];
+            continue;
         }
         builder.push_line(*y, line);
         rows = below;

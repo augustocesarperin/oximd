@@ -307,12 +307,11 @@ fn boundary(text: &str, available: usize, kind: ChunkKind) -> usize {
         return text.len();
     }
     let head = &text[..available];
-    if let Some(at) = head.rfind('\n') {
-        if matches!(kind, ChunkKind::Table | ChunkKind::Code | ChunkKind::List)
-            || at >= available / 2
-        {
-            return at + 1;
-        }
+    if let Some(at) = head.rfind('\n')
+        && (matches!(kind, ChunkKind::Table | ChunkKind::Code | ChunkKind::List)
+            || at >= available / 2)
+    {
+        return at + 1;
     }
     if !matches!(kind, ChunkKind::Table | ChunkKind::Code) {
         if let Some((at, _)) = head.rmatch_indices(['.', '?', '!', ';']).find(|(at, _)| {

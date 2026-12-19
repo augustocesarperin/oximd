@@ -57,10 +57,11 @@ impl Vocabulary {
         if parts.len() < 2 || !all_words {
             return;
         }
-        if let [verb, pronoun] = parts.as_slice() {
-            if TIED_PRONOUNS.contains(&pronoun.as_str()) && verb.chars().count() >= 2 {
-                self.tied_pronouns.insert(format!("{verb}-{pronoun}"));
-            }
+        if let [verb, pronoun] = parts.as_slice()
+            && TIED_PRONOUNS.contains(&pronoun.as_str())
+            && verb.chars().count() >= 2
+        {
+            self.tied_pronouns.insert(format!("{verb}-{pronoun}"));
         }
         for pair in parts.windows(2) {
             self.compounds.insert(format!("{}-{}", pair[0], pair[1]));

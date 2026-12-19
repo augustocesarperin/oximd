@@ -109,15 +109,16 @@ impl<'d> Converter<'d, '_> {
 
     pub(super) fn render_element(&mut self, id: NodeId, el: &'d Element) {
         let name = el.name();
-        if self.flatten == 0 && is_block(name) {
-            if let Some(label) = self.note_label(id, el) {
-                self.flush();
-                match self.note(id, label) {
-                    Some(note) => self.blocks.push(note),
-                    None => self.anchored_note = Some(label),
-                }
-                return;
+        if self.flatten == 0
+            && is_block(name)
+            && let Some(label) = self.note_label(id, el)
+        {
+            self.flush();
+            match self.note(id, label) {
+                Some(note) => self.blocks.push(note),
+                None => self.anchored_note = Some(label),
             }
+            return;
         }
         if self.is_chrome(id, el) {
             return;
@@ -1066,7 +1067,11 @@ impl<'d> Converter<'d, '_> {
         cited_inside > usize::from(self.cited_label(id, el).is_some()) && holds_blocks(self.dom, id)
     }
 
-    fn leading_ids(&self, id: NodeId, inside_note: bool) -> impl Iterator<Item = &'d str> + 'd {
+    fn leading_ids(
+        &self,
+        id: NodeId,
+        inside_note: bool,
+    ) -> impl Iterator<Item = &'d str> + use<'d> {
         let dom = self.dom;
         dom.descendants(id)
             .take(LEADING_ID_NODES)

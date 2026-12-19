@@ -436,16 +436,15 @@ pub(crate) fn unwrap_hard_breaks_text(lines: &[String]) -> String {
         buf.push(trimmed.to_string());
 
         if SENTENCE_END_RE.is_match(trimmed) && !is_list_line_text(&buf[0]) {
-            if let Some(next_line) = lines.get(i + 1).map(|line| line.trim()) {
-                if !next_line.is_empty()
-                    && next_line
-                        .chars()
-                        .next()
-                        .map(|ch| !ch.is_uppercase())
-                        .unwrap_or(false)
-                {
-                    continue;
-                }
+            if let Some(next_line) = lines.get(i + 1).map(|line| line.trim())
+                && !next_line.is_empty()
+                && next_line
+                    .chars()
+                    .next()
+                    .map(|ch| !ch.is_uppercase())
+                    .unwrap_or(false)
+            {
+                continue;
             }
             flush(&mut out, &mut buf);
         }

@@ -224,7 +224,7 @@ fn clean_gap_table_stays_high_confidence_without_noise_warning() {
         table,
     ];
 
-    let audit = build_document_audit_records(&[page], &[10.0], None);
+    let audit = build_document_audit_records(&[page], &[10.0]);
     assert!(!audit.suspicious_math);
     assert!(audit.suspicious_tables);
     assert!(
@@ -263,7 +263,7 @@ fn audit_flags_math_dense_pages_for_review() {
         ..Default::default()
     }];
 
-    let audit = build_document_audit_records(&[page], &[10.0], None);
+    let audit = build_document_audit_records(&[page], &[10.0]);
     assert!(audit.suspicious_math);
     assert!(audit.pages[0].suspicious_math);
     assert!(
@@ -308,7 +308,7 @@ fn audit_treats_positioned_numeric_tables_as_table_review_not_math() {
         table,
     ];
 
-    let audit = build_document_audit_records(&[page], &[10.0], None);
+    let audit = build_document_audit_records(&[page], &[10.0]);
     assert!(audit.suspicious_tables);
     assert!(!audit.suspicious_math);
     assert!(audit.pages_requiring_attention.contains(&1));
@@ -348,7 +348,7 @@ fn audit_treats_gap_numeric_tables_as_table_review_not_math() {
         table,
     ];
 
-    let audit = build_document_audit_records(&[page], &[10.0], None);
+    let audit = build_document_audit_records(&[page], &[10.0]);
     assert!(audit.suspicious_tables);
     assert!(!audit.suspicious_math);
     assert!(audit.confidence >= 0.78);
@@ -364,7 +364,7 @@ fn accounting_reference_formula_is_not_treated_as_math_line() {
 }
 
 #[test]
-fn coarse_table_flag_does_not_override_clean_page_table_audit() {
+fn a_page_of_equations_is_reviewed_for_math_and_not_for_tables() {
     let page = vec![record_block(
         0,
         "$$\\int_0^1 x^2 dx = 1/3$$\nY = µ(X, z) + ϵ",
@@ -374,22 +374,7 @@ fn coarse_table_flag_does_not_override_clean_page_table_audit() {
         0.0,
     )];
 
-    let coarse = PdfAnalysis {
-        page_count: 1,
-        has_images: true,
-        is_scanned: false,
-        has_tables: true,
-        has_encoding_issues: false,
-        avg_chars_per_page: 200,
-        recommended_processing: "manual_review".to_string(),
-        risk_signals: vec!["table_layout".to_string(), "math_notation".to_string()],
-        confidence: 0.79,
-        audit: None,
-        page_routing: Vec::new(),
-        error: None,
-    };
-
-    let audit = build_document_audit_records(&[page], &[10.0], Some(&coarse));
+    let audit = build_document_audit_records(&[page], &[10.0]);
     assert!(!audit.suspicious_tables);
     assert!(
         !audit
@@ -418,7 +403,7 @@ fn code_blocks_do_not_trigger_math_dense_audit() {
         Some((54.0, 80.0, 320.0, 180.0)),
     )];
 
-    let audit = build_document_audit_records(&[page], &[10.0], None);
+    let audit = build_document_audit_records(&[page], &[10.0]);
     assert!(!audit.suspicious_math);
     assert!(!audit.pages[0].suspicious_math);
 }
@@ -451,7 +436,7 @@ fn sparse_table_pages_do_not_raise_document_table_warning() {
     pages.insert(5, table_page);
 
     let body_sizes = vec![10.0; pages.len()];
-    let audit = build_document_audit_records(&pages, &body_sizes, None);
+    let audit = build_document_audit_records(&pages, &body_sizes);
 
     assert!(!audit.suspicious_tables);
     assert!(audit.pages[5].suspicious_tables);
@@ -598,7 +583,6 @@ fn audit_keeps_ambiguous_review_table_low_confidence() {
         &benchmark_fixture_path("table-ambiguous-review.pdf"),
         None,
         &options,
-        None,
     )
     .expect("audit path");
 

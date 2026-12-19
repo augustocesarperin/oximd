@@ -323,12 +323,11 @@ fn plan_pages(
             {
                 semantics = BlockSemantics::default();
             }
-            if semantics.kind == BlockKind::Heading {
-                if let Some(level) = semantics.heading_level {
-                    if let Some(title) = semantics.heading_text.clone() {
-                        outline_hierarchy::push_section(&mut section_stack, level, title);
-                    }
-                }
+            if semantics.kind == BlockKind::Heading
+                && let Some(level) = semantics.heading_level
+                && let Some(title) = semantics.heading_text.clone()
+            {
+                outline_hierarchy::push_section(&mut section_stack, level, title);
             }
 
             let section_path: Vec<String> = section_stack
@@ -416,15 +415,14 @@ pub(super) fn build_structured_block_output_records(
                 .join("\n")
         };
     let mut export_heading_line_count = *heading_line_count;
-    if *kind == BlockKind::Heading {
-        if let Some(title) = heading_text
+    if *kind == BlockKind::Heading
+        && let Some(title) = heading_text
             .as_ref()
             .filter(|title| !title.is_empty() && **title != export_text)
-        {
-            (export_text, line_outputs) =
-                retitled_heading_lines(block, title, *heading_line_count, line_outputs);
-            export_heading_line_count = 1;
-        }
+    {
+        (export_text, line_outputs) =
+            retitled_heading_lines(block, title, *heading_line_count, line_outputs);
+        export_heading_line_count = 1;
     }
 
     let region = region_for_semantics_kind(*kind).to_string();
@@ -489,11 +487,10 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
     ) && line.text.contains('⁄')
         && line.math_kind.is_none()
         && line.has_exact_positioned_text()
+        && let Some(tex) = oximd_markdown::inline_tex(line).filter(|s| s.contains("\\frac{"))
     {
-        if let Some(tex) = oximd_markdown::inline_tex(line).filter(|s| s.contains("\\frac{")) {
-            output.math_kind = Some("inline".into());
-            output.math_tex = Some(tex);
-        }
+        output.math_kind = Some("inline".into());
+        output.math_tex = Some(tex);
     }
     output.spans = style_runs(std::mem::take(&mut output.spans).into_iter());
     output
@@ -1368,13 +1365,13 @@ impl RenderedBlock {
         for line in self.lines.drain(..) {
             let after_blank = joined.last().is_some_and(String::is_empty);
             let previous = joined.iter_mut().rev().find(|line| !line.is_empty());
-            if let (true, false, Some(previous)) = (after_blank, line.is_empty(), previous) {
-                if append_continuation(previous, &line, vocabulary) {
-                    while joined.last().is_some_and(String::is_empty) {
-                        joined.pop();
-                    }
-                    continue;
+            if let (true, false, Some(previous)) = (after_blank, line.is_empty(), previous)
+                && append_continuation(previous, &line, vocabulary)
+            {
+                while joined.last().is_some_and(String::is_empty) {
+                    joined.pop();
                 }
+                continue;
             }
             joined.push(line);
         }

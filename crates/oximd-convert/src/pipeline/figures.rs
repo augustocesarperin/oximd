@@ -182,17 +182,18 @@ fn chart(page: &mut StructuredPageRecord, b: Bbox) -> Option<Bbox> {
     let (i, j) = axis?;
     let block = &mut page[i];
     let size = block.lines[j].spans.first()?.size;
-    if block.raw_lines.len() == block.lines.len() && block.line_sizes.len() == block.lines.len() {
-        if let Some(row) = labels(&block.lines[j..], size) {
-            block.raw_lines.truncate(j);
-            block.raw_lines.push(row.text.clone());
-            block.line_sizes.truncate(j);
-            block.line_sizes.push(size);
-            block.lines.truncate(j);
-            block.lines.push(row);
-            block.text = block.raw_lines.join("\n");
-            block.semantic_role = Some(FIGURE_TEXT_ROLE.into());
-        }
+    if block.raw_lines.len() == block.lines.len()
+        && block.line_sizes.len() == block.lines.len()
+        && let Some(row) = labels(&block.lines[j..], size)
+    {
+        block.raw_lines.truncate(j);
+        block.raw_lines.push(row.text.clone());
+        block.line_sizes.truncate(j);
+        block.line_sizes.push(size);
+        block.lines.truncate(j);
+        block.lines.push(row);
+        block.text = block.raw_lines.join("\n");
+        block.semantic_role = Some(FIGURE_TEXT_ROLE.into());
     }
     Some((area.0 - 3., area.1 - 3., area.2 + 3., area.3 + 3.))
 }
@@ -225,8 +226,8 @@ fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
         {
             continue;
         }
-        if count > 1 {
-            if let Some(labels) = page.iter_mut().find(|block| {
+        if count > 1
+            && let Some(labels) = page.iter_mut().find(|block| {
                 block
                     .bbox
                     .is_some_and(|a| a.1 >= b.3 && a.3 < cap.1 && a.0 >= cap.0 && a.2 <= cap.2)
@@ -239,10 +240,10 @@ fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
                         .filter(|s| matches!(s.as_bytes(), [b'(', b'a'..=b'z', b')']))
                         .count()
                         == count
-            }) {
-                b = bbox_union(b, labels.bbox.unwrap());
-                labels.semantic_role = Some(oximd_core::DIAGRAM_LABELS_ROLE.into());
-            }
+            })
+        {
+            b = bbox_union(b, labels.bbox.unwrap());
+            labels.semantic_role = Some(oximd_core::DIAGRAM_LABELS_ROLE.into());
         }
         let crop = (
             (b.0 - 4.).max(sheet.0),
@@ -271,15 +272,15 @@ pub(super) fn settle_labels(
         let mut index = 0;
         page.retain_mut(|block| {
             if block.semantic_role.as_deref() == Some(oximd_core::DIAGRAM_LABELS_ROLE) {
-                if let (Some(b), Some(images)) = (block.bbox, exports.get(i)) {
-                    if images.iter().any(|im| {
+                if let (Some(b), Some(images)) = (block.bbox, exports.get(i))
+                    && images.iter().any(|im| {
                         oximd_core::bbox_contains(im.bbox, b)
                             && signals
                                 .get(i)
                                 .is_some_and(|s| s.composite_figures.contains(&im.bbox))
-                    }) {
-                        return false;
-                    }
+                    })
+                {
+                    return false;
                 }
                 block.semantic_role = Some(FIGURE_TEXT_ROLE.to_owned());
             }

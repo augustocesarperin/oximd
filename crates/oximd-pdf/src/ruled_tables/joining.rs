@@ -15,17 +15,17 @@ pub(super) fn join_stacked_tables(
     tables.sort_by(|a, b| table_top(a).total_cmp(&table_top(b)));
     let mut joined: Vec<NativeTable> = Vec::new();
     for table in tables {
-        if let Some(upper) = joined.last_mut() {
-            if let Some(gap_rows) = rows_joining(upper, &table, &rows) {
-                let mut cells = upper.cells.clone();
-                cells.extend(gap_rows);
-                cells.extend(table.cells.iter().cloned());
-                if !lists_page_numbers(&cells) {
-                    upper.score = upper.score.min(table.score).min(grid_support(&cells));
-                    upper.cells = cells;
-                    upper.bbox = upper.bbox.zip(table.bbox).map(|(a, b)| bbox_union(a, b));
-                    continue;
-                }
+        if let Some(upper) = joined.last_mut()
+            && let Some(gap_rows) = rows_joining(upper, &table, &rows)
+        {
+            let mut cells = upper.cells.clone();
+            cells.extend(gap_rows);
+            cells.extend(table.cells.iter().cloned());
+            if !lists_page_numbers(&cells) {
+                upper.score = upper.score.min(table.score).min(grid_support(&cells));
+                upper.cells = cells;
+                upper.bbox = upper.bbox.zip(table.bbox).map(|(a, b)| bbox_union(a, b));
+                continue;
             }
         }
         joined.push(table);

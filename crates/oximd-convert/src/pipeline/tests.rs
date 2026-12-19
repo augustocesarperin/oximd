@@ -55,9 +55,8 @@ fn render_document_markdown_records(
 fn build_document_audit_records(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    coarse_analysis: Option<&PdfAnalysis>,
 ) -> DocumentAudit {
-    build_document_audit_records_with_images(pages, page_body_sizes, coarse_analysis, &[])
+    build_document_audit_records_with_images(pages, page_body_sizes, &[])
 }
 
 pub(super) fn extract_native_document_bundle_from_pdf_path(
@@ -527,7 +526,7 @@ fn audit_of_pdf(pdf: &[u8], options: &Options) -> DocumentAudit {
     let temp_dir = create_temp_dir("oximd_audit_test").expect("temp dir");
     let input = temp_dir.join("audited.pdf");
     fs::write(&input, pdf).expect("write pdf");
-    let audit = audit_path(&input.to_string_lossy(), None, options, None).expect("audit");
+    let audit = audit_path(&input.to_string_lossy(), None, options).expect("audit");
     let _ = fs::remove_dir_all(temp_dir);
     audit
 }

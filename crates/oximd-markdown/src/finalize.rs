@@ -28,9 +28,7 @@ pub struct FinalizeMarkdownOptions {
 }
 
 fn timed_finalize_pass<T>(name: &str, f: impl FnOnce() -> T) -> T {
-    static ENABLED: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("OXIMD_PHASE_TIMINGS").is_some());
-    if !*ENABLED {
+    if !oximd_core::phase_timings_are_shown() {
         return f();
     }
     let started = std::time::Instant::now();

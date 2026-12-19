@@ -8,6 +8,9 @@ description = "Block filtering and span merging for OxiMD"
 
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-oximd-core = { path = "../oximd-core" }
-oximd-markdown = { path = "../oximd-markdown" }
+oximd-core.workspace = true
+oximd-markdown.workspace = true

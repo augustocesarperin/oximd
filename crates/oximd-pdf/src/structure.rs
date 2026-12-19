@@ -111,10 +111,10 @@ impl Walk<'_> {
                 }
             }
             Object::Reference(id) => {
-                if self.visited.insert(*id) {
-                    if let Ok(resolved) = self.doc.get_object(*id) {
-                        self.collect(resolved, page, element, depth + 1);
-                    }
+                if self.visited.insert(*id)
+                    && let Ok(resolved) = self.doc.get_object(*id)
+                {
+                    self.collect(resolved, page, element, depth + 1);
                 }
             }
             Object::Dictionary(dict) => self.collect_from_dict(dict, page, element, depth),

@@ -124,27 +124,26 @@ impl BlockBuilder<'_> {
         let Some((mut record, bbox)) = self.line_record(line_spans, style.size) else {
             return;
         };
-        if !self.index_entries {
-            if let (Some(previous), Some(prev_y)) = (self.lines.last_mut(), self.prev_y) {
-                if wrapped_links::continues(previous, &record, prev_y - y, self.link_targets) {
-                    let above = &mut previous.record;
-                    above.text.truncate(above.text.trim_end().len());
-                    above.text.push_str(record.text.trim_start());
-                    if let Some(last) = above.spans.last_mut() {
-                        last.text.truncate(last.text.trim_end().len());
-                    }
-                    if let Some(first) = record.spans.first_mut() {
-                        first
-                            .text
-                            .drain(..first.text.len() - first.text.trim_start().len());
-                    }
-                    above.spans.extend(record.spans);
-                    previous.bbox = bbox_union(previous.bbox, bbox);
-                    self.prev_y = Some(y);
-                    self.prev_style = Some(style);
-                    return;
-                }
+        if !self.index_entries
+            && let (Some(previous), Some(prev_y)) = (self.lines.last_mut(), self.prev_y)
+            && wrapped_links::continues(previous, &record, prev_y - y, self.link_targets)
+        {
+            let above = &mut previous.record;
+            above.text.truncate(above.text.trim_end().len());
+            above.text.push_str(record.text.trim_start());
+            if let Some(last) = above.spans.last_mut() {
+                last.text.truncate(last.text.trim_end().len());
             }
+            if let Some(first) = record.spans.first_mut() {
+                first
+                    .text
+                    .drain(..first.text.len() - first.text.trim_start().len());
+            }
+            above.spans.extend(record.spans);
+            previous.bbox = bbox_union(previous.bbox, bbox);
+            self.prev_y = Some(y);
+            self.prev_style = Some(style);
+            return;
         }
         self.break_before(y, line_spans, style, element);
         self.prev_y = Some(y);

@@ -338,7 +338,7 @@ fn short_words_of_other_languages_are_not_broken_english_words() {
         "Das Programm an der Stelle, an der er es beendet, zeigt, wie er die Daten an den \
          Speicher gibt und was er danach an das System schreibt.",
     ] {
-        let audit = build_document_audit_records(&vec![page_of(text); 12], &[11.0; 12], None);
+        let audit = build_document_audit_records(&vec![page_of(text); 12], &[11.0; 12]);
         let spacing = &audit.pages[0].spacing;
 
         assert_eq!(spacing.suspicious_split_count, 0, "{:?}", spacing.samples);

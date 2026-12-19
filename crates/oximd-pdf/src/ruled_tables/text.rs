@@ -649,10 +649,10 @@ pub(super) fn body_gutters(rows: &[Vec<&TextPiece>], size: f64) -> Option<Vec<f6
         {
             break;
         }
-        if let Some(gutters) = column_gutters(body, size) {
-            if best.as_ref().is_none_or(|best| gutters.len() > best.len()) {
-                best = Some(gutters);
-            }
+        if let Some(gutters) = column_gutters(body, size)
+            && best.as_ref().is_none_or(|best| gutters.len() > best.len())
+        {
+            best = Some(gutters);
         }
     }
     best

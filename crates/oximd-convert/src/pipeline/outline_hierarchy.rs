@@ -31,10 +31,12 @@ fn title_keys(title: &str) -> Vec<String> {
         }
     }
     let words: Vec<&str> = title.split_whitespace().collect();
-    if let [label, number, rest @ ..] = words.as_slice() {
-        if !rest.is_empty() && label.chars().all(char::is_alphabetic) && is_ordinal(number) {
-            keys.push(heading_key(&rest.join(" ")));
-        }
+    if let [label, number, rest @ ..] = words.as_slice()
+        && !rest.is_empty()
+        && label.chars().all(char::is_alphabetic)
+        && is_ordinal(number)
+    {
+        keys.push(heading_key(&rest.join(" ")));
     }
     keys.retain(|key| key.chars().count() >= MIN_TITLE_KEY_CHARS);
     keys.dedup();
@@ -395,10 +397,11 @@ fn block_title_keys(block: &StructuredBlockRecord) -> Vec<String> {
         return Vec::new();
     }
     let mut keys = vec![heading_key(&block.text)];
-    if let [label, rest @ ..] = block.raw_lines.as_slice() {
-        if !rest.is_empty() && is_chapter_label(label) {
-            keys.push(heading_key(&rest.join(" ")));
-        }
+    if let [label, rest @ ..] = block.raw_lines.as_slice()
+        && !rest.is_empty()
+        && is_chapter_label(label)
+    {
+        keys.push(heading_key(&rest.join(" ")));
     }
     keys
 }

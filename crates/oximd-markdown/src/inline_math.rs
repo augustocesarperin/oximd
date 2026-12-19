@@ -30,10 +30,11 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
         .iter()
         .map(|span| {
             let current = role(span, base);
-            if current == Role::Math && span.text.contains(char::is_alphanumeric) {
-                if let Some(bbox) = span.bbox {
-                    base = Some((span.size, bbox.3));
-                }
+            if current == Role::Math
+                && span.text.contains(char::is_alphanumeric)
+                && let Some(bbox) = span.bbox
+            {
+                base = Some((span.size, bbox.3));
             }
             current
         })
@@ -212,14 +213,15 @@ fn main_baseline(spans: &[StructuredSpanRecord]) -> Option<(f64, f64)> {
 
 fn role(span: &StructuredSpanRecord, base: Option<(f64, f64)>) -> Role {
     let text = span.text.trim();
-    if let (Some((size, baseline)), Some(bbox)) = (base, span.bbox) {
-        if !text.is_empty() && span.size <= size * SCRIPT_MAX_SIZE_RATIO {
-            if bbox.3 <= baseline - size * SCRIPT_RAISE_MIN_EM {
-                return Role::Raised;
-            }
-            if bbox.3 >= baseline + size * SCRIPT_DROP_MIN_EM {
-                return Role::Lowered;
-            }
+    if let (Some((size, baseline)), Some(bbox)) = (base, span.bbox)
+        && !text.is_empty()
+        && span.size <= size * SCRIPT_MAX_SIZE_RATIO
+    {
+        if bbox.3 <= baseline - size * SCRIPT_RAISE_MIN_EM {
+            return Role::Raised;
+        }
+        if bbox.3 >= baseline + size * SCRIPT_DROP_MIN_EM {
+            return Role::Lowered;
         }
     }
     if span.is_math && !text.is_empty() && !text.chars().all(|ch| MARKS.contains(&ch)) {
@@ -688,17 +690,18 @@ fn latex(text: &str) -> String {
             }
         }
         let ch = math_variable(ch);
-        if !ch.is_ascii() && ch.is_numeric() {
-            if let Some(digit) = superscript_value(ch) {
-                out.push_str("^{");
-                out.push((b'0' + digit as u8) as char);
-                while let Some(next) = chars.peek().and_then(|next| superscript_value(*next)) {
-                    chars.next();
-                    out.push((b'0' + next as u8) as char);
-                }
-                out.push('}');
-                continue;
+        if !ch.is_ascii()
+            && ch.is_numeric()
+            && let Some(digit) = superscript_value(ch)
+        {
+            out.push_str("^{");
+            out.push((b'0' + digit as u8) as char);
+            while let Some(next) = chars.peek().and_then(|next| superscript_value(*next)) {
+                chars.next();
+                out.push((b'0' + next as u8) as char);
             }
+            out.push('}');
+            continue;
         }
         if let Some(letter) = oximd_core::math_letter_latex(ch) {
             out.push_str(&letter);

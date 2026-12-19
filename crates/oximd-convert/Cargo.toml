@@ -8,32 +8,34 @@ description = "Conversion pipeline for OxiMD"
 
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-aho-corasick = "1"
 encoding_rs = "0.8"
 epub = "2.1"
-html5ever = "0.27"
-image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
+html5ever = "0.40"
+image.workspace = true
 percent-encoding = "2.3"
-rayon = "1.11"
-regex = "1.12"
+rayon.workspace = true
+regex.workspace = true
 same-file = "1"
-serde_json = "1.0"
+serde_json.workspace = true
 tempfile = "3"
-oximd-cache = { path = "../oximd-cache" }
-oximd-core = { path = "../oximd-core" }
-oximd-layout = { path = "../oximd-layout" }
-oximd-pdf = { path = "../oximd-pdf" }
-oximd-ocr = { path = "../oximd-ocr" }
-oximd-document = { path = "../oximd-document", default-features = false }
-oximd-markdown = { path = "../oximd-markdown" }
-oximd-structured = { path = "../oximd-structured" }
-oximd-transform = { path = "../oximd-transform" }
+oximd-cache.workspace = true
+oximd-core.workspace = true
+oximd-layout.workspace = true
+oximd-pdf.workspace = true
+oximd-ocr.workspace = true
+oximd-document.workspace = true
+oximd-markdown.workspace = true
+oximd-structured.workspace = true
+oximd-transform.workspace = true
 url = "2.5"
-zip = { version = "3", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
 
 [[bench]]
 name = "hot_paths"

@@ -8,10 +8,13 @@ description = "Structured JSON and retrieval chunks for OxiMD"
 
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-regex = "1.12"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-oximd-core = { path = "../oximd-core" }
-oximd-markdown = { path = "../oximd-markdown" }
-tiktoken = { version = "*", default-features = false, features = ["vocab-o200k_base"] }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+oximd-core.workspace = true
+oximd-markdown.workspace = true
+tiktoken = { version = "~5.1.1", default-features = false, features = ["vocab-o200k_base"] }

@@ -59,21 +59,20 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
             upper.math = !numeric;
             upper.y = baseline;
             count = end;
-        } else if operand_token(&rest[0]) {
-            if let Some((n, baseline, right, text)) =
+        } else if operand_token(&rest[0])
+            && let Some((n, baseline, right, text)) =
                 stacked(rest, &bars, write.checked_sub(1).map(|i| &spans[i]))
-            {
-                let left = rest[..n].iter().map(|s| s.x).fold(right, f64::min);
-                let span = &mut spans[read];
-                span.x = left;
-                span.ink_x = left;
-                span.text = text;
-                span.math = true;
-                span.y = baseline;
-                span.end_x = right;
-                span.ink_end_x = right;
-                count = n;
-            }
+        {
+            let left = rest[..n].iter().map(|s| s.x).fold(right, f64::min);
+            let span = &mut spans[read];
+            span.x = left;
+            span.ink_x = left;
+            span.text = text;
+            span.math = true;
+            span.y = baseline;
+            span.end_x = right;
+            span.ink_end_x = right;
+            count = n;
         }
         if read != write {
             spans.swap(write, read);

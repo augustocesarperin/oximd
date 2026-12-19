@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use oximd_core::{
     BlockKind, ConvertPaths, ConvertRequest, DocumentAudit, DocumentRoutingProfileOut,
     LayoutInspectBlock, LayoutInspectDocument, LayoutInspectMetadata, LayoutInspectPage, PageAudit,
-    PageRoutingKindOut, PageRoutingProfileOut, PdfAnalysis, ReadRequest, StructuredBlockRecord,
+    PageRoutingKindOut, PageRoutingProfileOut, ReadRequest, StructuredBlockRecord,
     StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
     TextSpacingAudit,
 };
@@ -601,38 +601,38 @@ fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockRe
 }
 
 fn check_lines_in_step(pages: &[StructuredPageRecord], stage: &str) {
-    if cfg!(debug_assertions) {
-        if let Some(block) = pages.iter().flatten().find(|block| !block.lines_in_step()) {
-            let joined = block.raw_lines.join("\n");
-            let at = block
-                .text
-                .char_indices()
-                .zip(joined.chars())
-                .find(|((_, a), b)| a != b)
-                .map_or(block.text.len().min(joined.len()), |((at, _), _)| at);
-            let around = |text: &str| -> String {
-                text.chars()
-                    .skip(
-                        text[..at.min(text.len())]
-                            .chars()
-                            .count()
-                            .saturating_sub(20),
-                    )
-                    .take(60)
-                    .collect()
-            };
-            let line = block
-                .raw_lines
-                .iter()
-                .zip(&block.lines)
-                .find(|(raw, line)| raw.trim() != line.text.trim() || line.text.contains('\n'));
-            panic!(
-                "{stage} left a block's text out of step with its lines: text {:?} vs joined raw lines {:?}; first raw line unlike its line {:?}",
-                around(&block.text),
-                around(&joined),
-                line.map(|(raw, line)| (raw, &line.text))
-            );
-        }
+    if cfg!(debug_assertions)
+        && let Some(block) = pages.iter().flatten().find(|block| !block.lines_in_step())
+    {
+        let joined = block.raw_lines.join("\n");
+        let at = block
+            .text
+            .char_indices()
+            .zip(joined.chars())
+            .find(|((_, a), b)| a != b)
+            .map_or(block.text.len().min(joined.len()), |((at, _), _)| at);
+        let around = |text: &str| -> String {
+            text.chars()
+                .skip(
+                    text[..at.min(text.len())]
+                        .chars()
+                        .count()
+                        .saturating_sub(20),
+                )
+                .take(60)
+                .collect()
+        };
+        let line = block
+            .raw_lines
+            .iter()
+            .zip(&block.lines)
+            .find(|(raw, line)| raw.trim() != line.text.trim() || line.text.contains('\n'));
+        panic!(
+            "{stage} left a block's text out of step with its lines: text {:?} vs joined raw lines {:?}; first raw line unlike its line {:?}",
+            around(&block.text),
+            around(&joined),
+            line.map(|(raw, line)| (raw, &line.text))
+        );
     }
 }
 
@@ -721,19 +721,13 @@ fn prepare_document_records(
     })
 }
 
-fn phase_timings_enabled() -> bool {
-    static ENABLED: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("OXIMD_PHASE_TIMINGS").is_some());
-    *ENABLED
-}
-
 thread_local! {
     static RECORDED_PHASES: RefCell<Option<Vec<BenchmarkPhaseTiming>>> = const { RefCell::new(None) };
 }
 
 fn log_phase_timing(name: &'static str, started: Instant) {
     let millis = started.elapsed().as_millis();
-    if phase_timings_enabled() {
+    if oximd_core::phase_timings_are_shown() {
         eprintln!("[oximd-timing] {name}: {millis} ms");
     }
     RECORDED_PHASES.with_borrow_mut(|phases| {
@@ -749,7 +743,6 @@ fn compile_prepared_document_outputs(
     include_structured: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
     struct_tree_used: bool,
-    coarse_analysis: Option<&PdfAnalysis>,
 ) -> Result<CompiledDocumentOutputs, Error> {
     let large_document_scale = prepared.large_document_scale;
     let mut prose_column_demotions = prepared.prose_column_demotions;
@@ -820,7 +813,6 @@ fn compile_prepared_document_outputs(
     let mut audit = build_document_audit_records_with_images(
         processed.as_slice(),
         prepared.body_sizes.as_slice(),
-        coarse_analysis,
         prepared.page_images.as_slice(),
     );
     for &index in &navigation {
@@ -897,7 +889,7 @@ fn compile_extracted_document_outputs_for_request(
     include_structured: bool,
 ) -> Result<CompiledDocumentOutputs, Error> {
     let prepared = prepare_document_records(extracted, options)?;
-    compile_prepared_document_outputs(prepared, options, include_structured, &[], false, None)
+    compile_prepared_document_outputs(prepared, options, include_structured, &[], false)
 }
 
 fn compile_extracted_document_outputs_for_request_with_outline(
@@ -918,7 +910,6 @@ fn compile_extracted_document_outputs_for_request_with_outline(
         include_structured,
         pdf_outline,
         struct_tree_used,
-        None,
     )
 }
 
@@ -938,22 +929,21 @@ pub fn audit_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
     options: &oximd_core::Options,
-    coarse_analysis: Option<&PdfAnalysis>,
 ) -> Result<DocumentAudit, Error> {
-    let document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
-    let mut prepared = prepare_document_records(document.pages, options)?;
-    prepared.page_images = document.page_signals;
-    let outputs = compile_prepared_document_outputs(
-        prepared,
+    let mut document =
+        extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
+    figures::settle_labels(&mut document.pages, &document.page_signals, &[]);
+    compile_extracted_document_outputs_for_request_with_outline(
+        document.pages,
+        document.page_signals,
+        Vec::new(),
         options,
         false,
         document.outline.as_slice(),
         document.struct_tree_used,
-        coarse_analysis,
-    )?;
-    outputs
-        .audit
-        .ok_or_else(|| Error::from("audit was not compiled".to_string()))
+    )?
+    .audit
+    .ok_or_else(|| Error::from("audit was not compiled".to_string()))
 }
 
 pub fn inspect_layout_path(
@@ -966,7 +956,6 @@ pub fn inspect_layout_path(
     let mut audit = build_document_audit_records_with_images(
         prepared.transformed.as_slice(),
         prepared.body_sizes.as_slice(),
-        None,
         &document.page_signals,
     );
     let (plan, outline_applied) = structured_plan_from_records_with_flags(

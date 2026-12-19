@@ -125,12 +125,12 @@ fn positioned_row(line: &StructuredLineRecord) -> Option<Row> {
         {
             return None;
         }
-        if let Some(cell) = cells.last_mut() {
-            if bbox.0 - cell.bbox.2 <= size * 1.25 {
-                cell.text.push_str(&span.text);
-                cell.bbox = bbox_union(cell.bbox, bbox);
-                continue;
-            }
+        if let Some(cell) = cells.last_mut()
+            && bbox.0 - cell.bbox.2 <= size * 1.25
+        {
+            cell.text.push_str(&span.text);
+            cell.bbox = bbox_union(cell.bbox, bbox);
+            continue;
         }
         cells.push(Cell {
             bbox,

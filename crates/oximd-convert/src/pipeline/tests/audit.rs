@@ -331,7 +331,7 @@ fn audit_tracks_suspicious_spacing_decisions_without_rewriting_text() {
         0.0,
     )];
 
-    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let audit = build_document_audit_records(&[page], &[11.0]);
     let spacing = &audit.pages[0].spacing;
 
     assert_eq!(spacing.suspicious_split_count, 1);
@@ -355,7 +355,7 @@ fn audit_distinguishes_inline_identifiers_from_fused_prose() {
     let line =
         "Call client.fetchRecords or db_getResult and readStatus() before reading theseWords.";
     let page = vec![record_block(0, line, vec![line], None, None, 0.0)];
-    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let audit = build_document_audit_records(&[page], &[11.0]);
     let spacing = &audit.pages[0].spacing;
     assert_eq!(spacing.suspicious_fused_count, 1, "{spacing:?}");
     assert!(spacing.samples.iter().any(|s| s == "fused:'theseWords'"));
@@ -372,7 +372,7 @@ fn audit_tracks_dense_intra_word_pdf_spacing_fragments() {
         0.0,
     )];
 
-    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let audit = build_document_audit_records(&[page], &[11.0]);
     let spacing = &audit.pages[0].spacing;
 
     assert!(spacing.suspicious_split_count >= 4, "{spacing:?}");
@@ -397,7 +397,7 @@ fn audit_ignores_normal_short_word_pairs_in_prose() {
         0.0,
     )];
 
-    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let audit = build_document_audit_records(&[page], &[11.0]);
     let spacing = &audit.pages[0].spacing;
 
     assert_eq!(spacing.suspicious_split_count, 0);
@@ -421,7 +421,7 @@ fn audit_does_not_warn_for_repairable_bare_apostrophe_suffixes() {
         0.0,
     )];
 
-    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let audit = build_document_audit_records(&[page], &[11.0]);
     let spacing = &audit.pages[0].spacing;
 
     assert_eq!(spacing.suspicious_split_count, 0);
@@ -435,8 +435,8 @@ fn audit_does_not_warn_for_repairable_bare_apostrophe_suffixes() {
 
 #[test]
 fn audit_path_reports_high_confidence_for_simple_pdf() {
-    let audit = audit_path(&fixture_path("dummy.pdf"), None, &Options::default(), None)
-        .expect("audit path");
+    let audit =
+        audit_path(&fixture_path("dummy.pdf"), None, &Options::default()).expect("audit path");
     assert!(audit.confidence > 0.70);
     assert!(!audit.ocr_recommended);
     assert!(!audit.suspicious_encoding);
@@ -490,11 +490,8 @@ fn audit_records_flag_encoding_ocr_tables_and_reading_order() {
     let page_three: Vec<StructuredBlockRecord> = Vec::new();
     let body_sizes = vec![11.0, 11.0, 11.0];
 
-    let audit = build_document_audit_records(
-        &[page_one, page_two, page_three],
-        body_sizes.as_slice(),
-        None,
-    );
+    let audit =
+        build_document_audit_records(&[page_one, page_two, page_three], body_sizes.as_slice());
 
     assert!(!audit.suspicious_reading_order);
     assert!(audit.suspicious_encoding);
@@ -553,7 +550,6 @@ fn minority_ocr_pages_do_not_force_document_ocr() {
             empty_page,
         ],
         &[11.0, 11.0, 11.0, 11.0],
-        None,
     );
     assert!(!audit.ocr_recommended);
     assert!(
@@ -585,7 +581,7 @@ fn a_clean_document_full_of_tables_is_not_sent_to_ocr() {
         0.95,
     );
     let pages = vec![vec![table]; 12];
-    let audit = build_document_audit_records(&pages, &[11.0; 12], None);
+    let audit = build_document_audit_records(&pages, &[11.0; 12]);
 
     assert!(audit.pages.iter().all(|page| page.confidence < 0.70));
     assert!(!audit.ocr_recommended, "{:?}", audit.warnings);
@@ -607,7 +603,7 @@ fn broken_words_on_a_quarter_of_the_pages_recommend_ocr() {
     let document = |broken_pages: usize| {
         let mut pages = vec![page_of(BROKEN_WORDS); broken_pages];
         pages.resize(12, page_of(CLEAN_PROSE));
-        build_document_audit_records(&pages, &[11.0; 12], None)
+        build_document_audit_records(&pages, &[11.0; 12])
     };
     let audit = document(3);
     assert!(audit.ocr_recommended, "{:?}", audit.warnings);
@@ -628,7 +624,7 @@ fn a_scanned_cover_does_not_keep_the_pages_with_broken_words_from_ocr() {
     let mut signals = vec![oximd_core::PageSignals::default(); 12];
     signals[0].image_count = 1;
     signals[0].image_coverage = 0.95;
-    let audit = build_document_audit_records_with_images(&pages, &[11.0; 12], None, &signals);
+    let audit = build_document_audit_records_with_images(&pages, &[11.0; 12], &signals);
     let options = Options {
         ocr_mode: "auto".to_string(),
         ..Options::default()
@@ -661,7 +657,7 @@ fn dense_columns_need_review_only_when_the_output_disagrees_with_the_layout() {
         block(3, 300.0, 130.0),
     ];
     let check = |page| {
-        build_document_audit_records(&[page], &[11.0], None)
+        build_document_audit_records(&[page], &[11.0])
             .pages
             .remove(0)
     };
@@ -717,7 +713,7 @@ fn audit_tracks_low_risk_columns_without_reading_order_warning() {
         ),
     ];
 
-    let audit = build_document_audit_records(&[page], &[11.0], None);
+    let audit = build_document_audit_records(&[page], &[11.0]);
     assert!(audit.pages[0].suspicious_columns);
     assert!(!audit.pages[0].suspicious_reading_order);
     assert!(!audit.suspicious_reading_order);
@@ -735,7 +731,6 @@ fn audit_keeps_interleaved_multicolumn_fixture_high_confidence_after_reorder() {
         &benchmark_fixture_path("multi-column-interleaved.pdf"),
         None,
         &Options::default(),
-        None,
     )
     .expect("audit path");
 
@@ -949,7 +944,7 @@ fn one_damaged_page_does_not_flag_the_whole_document_encoding() {
         20,
         "Corrupted \u{FFFD}\u{FFFD}\u{FFFD} glyph \u{FFFD}\u{FFFD} run \u{FFFD}\u{FFFD}",
     );
-    let audit = build_document_audit_records(&pages, &[11.0; 40], None);
+    let audit = build_document_audit_records(&pages, &[11.0; 40]);
     assert!(audit.pages[20].suspicious_encoding);
     assert!(!audit.suspicious_encoding);
 }
@@ -960,7 +955,7 @@ fn widespread_encoding_damage_flags_the_document() {
     let pages = (0..10)
         .map(|index| prose_page(index, damaged))
         .collect::<Vec<_>>();
-    let audit = build_document_audit_records(&pages, &[11.0; 10], None);
+    let audit = build_document_audit_records(&pages, &[11.0; 10]);
     assert!(audit.suspicious_encoding);
 }
 
@@ -984,7 +979,7 @@ fn blank_pages_are_not_sent_to_ocr_when_image_signals_are_known() {
         },
         PageSignals::default(),
     ];
-    let audit = build_document_audit_records_with_images(&pages, &[11.0; 4], None, &images);
+    let audit = build_document_audit_records_with_images(&pages, &[11.0; 4], &images);
     let needs_ocr = audit
         .pages
         .iter()
@@ -1018,7 +1013,7 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
             0.0,
         ));
         page.extend(data);
-        build_document_audit_records_with_images(&[page], &[11.0], None, &signals)
+        build_document_audit_records_with_images(&[page], &[11.0], &signals)
     };
     let title = "Tabela 3: Custos por grupo";
     let audit = check(title, 60.0, 110.0, None);
@@ -1115,7 +1110,7 @@ fn code_read_from_pixels_needs_symbol_review_not_another_ocr_pass() {
             ..Default::default()
         },
     ];
-    let audit = build_document_audit_records_with_images(&pages, &[11.0; 2], None, &signals);
+    let audit = build_document_audit_records_with_images(&pages, &[11.0; 2], &signals);
     assert!(!audit.ocr_recommended);
     assert_eq!(
         audit.pages_requiring_attention,
@@ -1148,7 +1143,7 @@ fn a_failed_table_search_is_flagged_without_costing_the_page_its_confidence() {
         table_error: Some("index out of bounds".to_string()),
         ..PageSignals::default()
     }];
-    let audit = build_document_audit_records_with_images(&pages, &[11.0], None, &signals);
+    let audit = build_document_audit_records_with_images(&pages, &[11.0], &signals);
     let page = &audit.pages[0];
     assert!(page.confidence > 0.5);
     assert!(
@@ -1175,7 +1170,6 @@ fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
         let mut audit = build_document_audit_records_with_images(
             &vec![Vec::new(); signals.len()],
             &vec![11.; signals.len()],
-            None,
             &signals,
         );
         finish_document_audit(&mut audit, &Vec::new(), false, mode);
@@ -1224,7 +1218,7 @@ fn a_page_that_failed_to_extract_is_flagged_and_the_rest_keep_their_confidence()
         },
         PageSignals::default(),
     ];
-    let audit = build_document_audit_records_with_images(&pages, &[11.0; 3], None, &signals);
+    let audit = build_document_audit_records_with_images(&pages, &[11.0; 3], &signals);
     let failed = &audit.pages[1];
     assert_eq!(failed.confidence, 0.0);
     assert!(

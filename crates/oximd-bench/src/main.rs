@@ -278,21 +278,21 @@ fn expects_audit(case: &Case) -> bool {
 
 fn audit_failures(case: &Case, audit: &DocumentAudit) -> Vec<String> {
     let mut failures = Vec::new();
-    if let Some(expected) = case.expect_high_confidence {
-        if (audit.confidence >= HIGH_CONFIDENCE) != expected {
-            failures.push(format!(
-                "expected_high_confidence={expected} actual_confidence={:.2}",
-                audit.confidence
-            ));
-        }
+    if let Some(expected) = case.expect_high_confidence
+        && (audit.confidence >= HIGH_CONFIDENCE) != expected
+    {
+        failures.push(format!(
+            "expected_high_confidence={expected} actual_confidence={:.2}",
+            audit.confidence
+        ));
     }
-    if let Some(expected) = case.expect_ocr_recommended {
-        if audit.ocr_recommended != expected {
-            failures.push(format!(
-                "expected_ocr_recommended={expected} actual_ocr_recommended={}",
-                audit.ocr_recommended
-            ));
-        }
+    if let Some(expected) = case.expect_ocr_recommended
+        && audit.ocr_recommended != expected
+    {
+        failures.push(format!(
+            "expected_ocr_recommended={expected} actual_ocr_recommended={}",
+            audit.ocr_recommended
+        ));
     }
     let actual = warning_codes(audit);
     for code in &case.expect_warnings {

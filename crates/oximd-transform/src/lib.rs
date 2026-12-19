@@ -94,10 +94,11 @@ pub fn transform_owned(
                 let closes_entry = before > 1
                     && lines[before - 2].text.trim_end().ends_with(',')
                     && oximd_core::is_page_reference_list(lines[before - 1].text.trim());
-                if index == last && !closes_entry {
-                    if let Some(reason) = edge_reason(&lines[before - 1], number, footer.as_ref()) {
-                        leave_out(lines.remove(before - 1), reason);
-                    }
+                if index == last
+                    && !closes_entry
+                    && let Some(reason) = edge_reason(&lines[before - 1], number, footer.as_ref())
+                {
+                    leave_out(lines.remove(before - 1), reason);
                 }
                 let opens_the_page = lines.first().filter(|_| index == 0);
                 if let Some(reason) =

@@ -13,9 +13,13 @@ Before you push, run what the lint job runs:
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -W clippy::perf -W clippy::suspicious -W clippy::style
+CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
 git diff --check
 ```
+
+Libraries are taken in a week after their release (`.cargo/config.toml`, read by Cargo 1.100 or
+later). `deny.toml` holds the licences that are accepted; `cargo deny check` tests them and looks
+for known flaws.
 
 `docs/ARCHITECTURE.md` explains the stages and where each kind of defect is fixed.
 
@@ -39,7 +43,7 @@ git diff --check
 
 ## Style
 
-- Idiomatic Rust: names that explain themselves, small functions, no dead code.
+- Idiomatic Rust: names that explain themselves, small functions, no dead code, no `unsafe`.
 - No `//` comments in code, except a citation of the PDF specification (ISO 32000) or a label in
   a data table; a short `///` line may say what an item is for. If code needs a comment, rename
   or split it.

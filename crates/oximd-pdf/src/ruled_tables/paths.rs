@@ -205,10 +205,10 @@ impl PathCollector {
         for subpath in &paths {
             self.push_edges(subpath);
         }
-        if self.node_boxes.len() < MAX_SEGMENTS / 4 {
-            if let Some(b) = diagrams::node_box(&paths, &self.segments[start..]) {
-                self.node_boxes.push(b);
-            }
+        if self.node_boxes.len() < MAX_SEGMENTS / 4
+            && let Some(b) = diagrams::node_box(&paths, &self.segments[start..])
+        {
+            self.node_boxes.push(b);
         }
     }
 

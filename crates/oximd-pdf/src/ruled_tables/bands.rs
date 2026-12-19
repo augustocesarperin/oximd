@@ -77,11 +77,11 @@ pub(super) fn rule_bounded_tables(
             if vertical_edges_within(vertical, top, bottom) >= MAX_BAND_VERTICAL_EDGES {
                 continue;
             }
-            if inner_rules + 1 == same_width.len() {
-                if let Some(table) = grouped_rows(top, &same_width, pieces, &rules[index + 1..]) {
-                    tables.push(table);
-                    break;
-                }
+            if inner_rules + 1 == same_width.len()
+                && let Some(table) = grouped_rows(top, &same_width, pieces, &rules[index + 1..])
+            {
+                tables.push(table);
+                break;
             }
             let narrow = top.end - top.start <= text_width * MAX_NARROW_BAND_SHARE;
             let header_ruled_off = inner_rules > 0 || narrow;
@@ -129,15 +129,15 @@ pub(super) fn grouped_rows(
     let size = text_size(bands[0].iter().copied())?;
     let header = unbroken_runs(&bands[0], size);
     if header.len() >= MIN_ALIGNED_TABLE_CELLS {
-        if header.len() >= 4 {
-            if let Some(cells) = nested_groups(&bands, &header, ends, rules, size) {
-                return Some(NativeTable {
-                    bbox: Some(bbox),
-                    score: grid_support(&cells),
-                    cells,
-                    table_type: "rule_bounded",
-                });
-            }
+        if header.len() >= 4
+            && let Some(cells) = nested_groups(&bands, &header, ends, rules, size)
+        {
+            return Some(NativeTable {
+                bbox: Some(bbox),
+                score: grid_support(&cells),
+                cells,
+                table_type: "rule_bounded",
+            });
         }
         return aligned_bands(bbox, bands, header, size);
     }

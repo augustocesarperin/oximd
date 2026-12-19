@@ -252,8 +252,7 @@ fn two_cited_notes_do_not_interrupt_a_listing_at_a_page_turn() {
     ];
     let options = Options::default();
     let prepared = prepare_document_records(pages, &options).unwrap();
-    let out =
-        compile_prepared_document_outputs(prepared, &options, false, &[], false, None).unwrap();
+    let out = compile_prepared_document_outputs(prepared, &options, false, &[], false).unwrap();
     let md = out.markdown;
     assert!(
         md.contains("import pathlib\nprint(pathlib.Path.cwd())"),

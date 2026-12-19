@@ -14,10 +14,10 @@ pub(super) fn apply_encoding(
             None
         }
         Object::Dictionary(ed) => {
-            if let Ok(base) = ed.get(b"BaseEncoding") {
-                if let Object::Name(name) = resolve(doc, base) {
-                    *encoding = named_encoding(doc, name);
-                }
+            if let Ok(base) = ed.get(b"BaseEncoding")
+                && let Object::Name(name) = resolve(doc, base)
+            {
+                *encoding = named_encoding(doc, name);
             }
             let type3 = dict
                 .get(b"Subtype")
@@ -268,22 +268,22 @@ pub(super) fn glyph_name_to_char(name: &str) -> Option<char> {
     if name == ".notdef" || name.is_empty() {
         return None;
     }
-    if let Some(digits) = name.strip_prefix("uni").and_then(|rest| rest.get(..4)) {
-        if let Ok(cp) = u32::from_str_radix(digits, 16) {
-            return char::from_u32(cp);
-        }
+    if let Some(digits) = name.strip_prefix("uni").and_then(|rest| rest.get(..4))
+        && let Ok(cp) = u32::from_str_radix(digits, 16)
+    {
+        return char::from_u32(cp);
     }
-    if let Some(rest) = name.strip_prefix('u') {
-        if (4..=6).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if let Ok(cp) = u32::from_str_radix(rest, 16) {
-                return char::from_u32(cp);
-            }
-        }
+    if let Some(rest) = name.strip_prefix('u')
+        && (4..=6).contains(&rest.len())
+        && rest.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Ok(cp) = u32::from_str_radix(rest, 16)
+    {
+        return char::from_u32(cp);
     }
-    if let Some(dot) = name.find('.') {
-        if dot > 0 {
-            return glyph_name_to_char(&name[..dot]);
-        }
+    if let Some(dot) = name.find('.')
+        && dot > 0
+    {
+        return glyph_name_to_char(&name[..dot]);
     }
     if let Some(ch) = tex_extension_glyph(name)
         .or_else(|| standard_glyph(name))

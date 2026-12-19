@@ -39,10 +39,11 @@ fn render_payload_lines(
         return Vec::new();
     }
 
-    if kind != BlockKind::Code && kind != BlockKind::Heading {
-        if let Some(mixed) = render_box_drawing_mixed_block(lines) {
-            return mixed;
-        }
+    if kind != BlockKind::Code
+        && kind != BlockKind::Heading
+        && let Some(mixed) = render_box_drawing_mixed_block(lines)
+    {
+        return mixed;
     }
     if let Some(grid) = table_grid {
         return render_markdown_table(grid.as_slice());
@@ -56,33 +57,31 @@ fn render_payload_lines(
         return render_footnote_block(lines);
     }
 
-    if let (BlockKind::Paragraph, [line]) = (kind, lines) {
-        if is_email_line(&line.text) {
-            return vec![line.text.trim().to_string(), String::new()];
-        }
+    if let (BlockKind::Paragraph, [line]) = (kind, lines)
+        && is_email_line(&line.text)
+    {
+        return vec![line.text.trim().to_string(), String::new()];
     }
 
-    if kind == BlockKind::Code {
-        if let Some(code) = render_code_kind_block(lines, code_font_known) {
-            return code;
-        }
+    if kind == BlockKind::Code
+        && let Some(code) = render_code_kind_block(lines, code_font_known)
+    {
+        return code;
     }
 
     if kind != BlockKind::Heading
         && kind != BlockKind::List
         && !is_prose_quoting_code(lines, code_font_known)
-    {
-        if let Some(code) = render_mixed_code_block(lines, code_font_known)
+        && let Some(code) = render_mixed_code_block(lines, code_font_known)
             .or_else(|| render_code_block(lines, code_font_known))
-        {
-            return code;
-        }
+    {
+        return code;
     }
 
-    if let [line] = lines {
-        if is_plain_line_record(line) {
-            return render_single_plain_line(kind, heading_level, line.text.as_str());
-        }
+    if let [line] = lines
+        && is_plain_line_record(line)
+    {
+        return render_single_plain_line(kind, heading_level, line.text.as_str());
     }
 
     let rendered_lines: Vec<String> = lines
@@ -125,10 +124,10 @@ fn render_code_kind_block(
     if let Some(inline) = render_single_inline_code_word(lines) {
         return Some(inline);
     }
-    if block_ends_with_prose_tail(lines) {
-        if let Some(mixed_code_block) = render_mixed_code_block(lines, code_font_known) {
-            return Some(mixed_code_block);
-        }
+    if block_ends_with_prose_tail(lines)
+        && let Some(mixed_code_block) = render_mixed_code_block(lines, code_font_known)
+    {
+        return Some(mixed_code_block);
     }
     let explicit = render_explicit_code_block(lines);
     if !explicit.is_empty() {
@@ -765,12 +764,12 @@ fn repeated_code_margins(lines: &[StructuredLineRecord], indents: &mut [usize]) 
         last_top = top;
         starts.push((left, index));
         let cells = line.text.trim_end().chars().count();
-        if cells >= 4 {
-            if let Some((_, _, right, _)) = line.spans.last().and_then(|s| s.bbox) {
-                let width = (right - left) / cells as f64;
-                if (0.3 * em..=0.8 * em).contains(&width) {
-                    pitches.push(width);
-                }
+        if cells >= 4
+            && let Some((_, _, right, _)) = line.spans.last().and_then(|s| s.bbox)
+        {
+            let width = (right - left) / cells as f64;
+            if (0.3 * em..=0.8 * em).contains(&width) {
+                pitches.push(width);
             }
         }
     }

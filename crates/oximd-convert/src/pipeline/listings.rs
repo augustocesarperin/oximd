@@ -418,10 +418,10 @@ fn scanned_body(first: &StructuredBlockRecord, rest: &[StructuredBlockRecord]) -
             let span = line.spans.first()?;
             let (left, _, _, baseline) = span.bbox?;
             let em = span.size;
-            if let Some(y) = previous {
-                if !(0.4..=2.5).contains(&((baseline - y) / em)) {
-                    return None;
-                }
+            if let Some(y) = previous
+                && !(0.4..=2.5).contains(&((baseline - y) / em))
+            {
+                return None;
             }
             previous = Some(baseline);
             let signal = oximd_markdown::code_line_signals(text, 0.);

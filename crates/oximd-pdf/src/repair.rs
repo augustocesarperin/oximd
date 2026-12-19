@@ -19,7 +19,7 @@ pub(crate) fn rebuild_cross_reference(data: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(b"xref\n0 1\n0000000000 65535 f\r\n");
     let entries: Vec<(u32, u16, usize)> = objects
         .iter()
-        .filter(|(&num, _)| num != 0)
+        .filter(|&(&num, _)| num != 0)
         .map(|(&num, &(generation, offset))| (num, generation, offset))
         .collect();
     for run in entries.chunk_by(|a, b| b.0 == a.0 + 1) {
@@ -111,10 +111,10 @@ fn reference_after_last(data: &[u8], key: &[u8]) -> Option<(u32, u16)> {
     let mut end = data.len();
     while let Some(at) = rfind(&data[..end], key) {
         let after = at + key.len();
-        if data.get(after).is_none_or(|&b| !b.is_ascii_alphanumeric()) {
-            if let Some(reference) = parse_reference(&data[after..]) {
-                return Some(reference);
-            }
+        if data.get(after).is_none_or(|&b| !b.is_ascii_alphanumeric())
+            && let Some(reference) = parse_reference(&data[after..])
+        {
+            return Some(reference);
         }
         end = at;
     }

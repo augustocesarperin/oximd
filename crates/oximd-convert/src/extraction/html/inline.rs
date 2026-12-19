@@ -46,14 +46,16 @@ impl Inline {
     }
 
     pub(super) fn push_code(&mut self, content: &str) {
-        if let Some((start, end, held)) = self.code.take() {
-            if !self.space && end == self.text.len() && self.marks.iter().all(|mark| mark.shown) {
-                let joined = held + content;
-                self.text.truncate(start);
-                self.text.push_str(&code_span(&joined));
-                self.code = Some((start, self.text.len(), joined));
-                return;
-            }
+        if let Some((start, end, held)) = self.code.take()
+            && !self.space
+            && end == self.text.len()
+            && self.marks.iter().all(|mark| mark.shown)
+        {
+            let joined = held + content;
+            self.text.truncate(start);
+            self.text.push_str(&code_span(&joined));
+            self.code = Some((start, self.text.len(), joined));
+            return;
         }
         self.begin();
         let start = self.text.len();
@@ -62,12 +64,14 @@ impl Inline {
     }
 
     pub(super) fn open(&mut self, token: &'static str) {
-        if let Some((closed, end)) = self.closed.take() {
-            if closed == token && end == self.text.len() && !self.space {
-                self.text.truncate(end - token.len());
-                self.marks.push(Mark { token, shown: true });
-                return;
-            }
+        if let Some((closed, end)) = self.closed.take()
+            && closed == token
+            && end == self.text.len()
+            && !self.space
+        {
+            self.text.truncate(end - token.len());
+            self.marks.push(Mark { token, shown: true });
+            return;
         }
         self.marks.push(Mark {
             token,

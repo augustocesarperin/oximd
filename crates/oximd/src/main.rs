@@ -147,7 +147,6 @@ struct Args {
     layout_inspect: bool,
 }
 
-const PHASE_TIMINGS_VAR: &str = "OXIMD_PHASE_TIMINGS";
 const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
 const AUDIT_SAMPLE_PAGES: usize = 5;
 
@@ -175,7 +174,7 @@ fn mcp_entry(cli: Option<&Path>) -> serde_json::Value {
 fn run() -> Result<ExitCode, String> {
     let args = Args::parse();
     if args.verbose {
-        std::env::set_var(PHASE_TIMINGS_VAR, "1");
+        oximd_core::show_phase_timings();
     }
 
     let setup_command = args.input.as_deref() == Some("setup") && !Path::new("setup").exists();
@@ -480,7 +479,7 @@ impl<'a> StageTimer<'a> {
         Self {
             input,
             started: Instant::now(),
-            enabled: std::env::var_os(PHASE_TIMINGS_VAR).is_some(),
+            enabled: oximd_core::phase_timings_are_shown(),
         }
     }
 

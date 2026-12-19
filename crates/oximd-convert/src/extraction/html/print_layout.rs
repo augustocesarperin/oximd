@@ -120,13 +120,13 @@ pub(super) fn walk(c: &mut Converter<'_, '_>, nodes: &[NodeId]) {
                 i += count;
                 continue;
             }
-            if group[i].text.trim() == "1" {
-                if let Some((used, code)) = listing(&group[i..]) {
-                    c.flush();
-                    c.blocks.push(code);
-                    i += used;
-                    continue;
-                }
+            if group[i].text.trim() == "1"
+                && let Some((used, code)) = listing(&group[i..])
+            {
+                c.flush();
+                c.blocks.push(code);
+                i += used;
+                continue;
             }
             let start = i;
             while i + 1 < group.len() && group[i].continues(&group[i + 1]) {

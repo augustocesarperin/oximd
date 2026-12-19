@@ -601,16 +601,17 @@ impl<'a> Interpreter<'a> {
         }
         if let (Some((code, glyph)), [offset, Object::String(next, _), ..]) =
             (glyphs.last_mut(), following)
+            && glyph == " "
+            && !next.is_empty()
+            && !self.draws_invisibly()
         {
-            if glyph == " " && !next.is_empty() && !self.draws_invisibly() {
-                let units = self.fonts.advance_units(&font, *code);
-                let width = units / 1000.0 * self.font_size;
-                let back = as_f64(offset).unwrap_or_default() / 1000.0 * self.font_size;
-                let net = width + self.glyph_spacing(&font, *code) - back;
-                let em = self.font_size.abs() * self.fonts.em_scale(&font);
-                if back > 0. && net.abs() <= Self::minimum_space_width(em, width) {
-                    glyph.clear();
-                }
+            let units = self.fonts.advance_units(&font, *code);
+            let width = units / 1000.0 * self.font_size;
+            let back = as_f64(offset).unwrap_or_default() / 1000.0 * self.font_size;
+            let net = width + self.glyph_spacing(&font, *code) - back;
+            let em = self.font_size.abs() * self.fonts.em_scale(&font);
+            if back > 0. && net.abs() <= Self::minimum_space_width(em, width) {
+                glyph.clear();
             }
         }
         if self.sets_monospace(&font) {
@@ -702,10 +703,10 @@ impl<'a> Interpreter<'a> {
         } else {
             0.
         };
-        if let Some(first) = drawn(text.chars().next(), x, first_end_x) {
-            if self.join_drawn_marks(first, &mut text) {
-                x = first_end_x;
-            }
+        if let Some(first) = drawn(text.chars().next(), x, first_end_x)
+            && self.join_drawn_marks(first, &mut text)
+        {
+            x = first_end_x;
         }
         if text.is_empty() {
             return;
@@ -952,12 +953,11 @@ impl<'a> Interpreter<'a> {
             }
         }
         let plot = plots::identify(&self.spans, start, &ends);
-        if let Some(bbox) = region {
-            if self.images_drawn == images
-                && (plot.is_some() || self.paths.edge_count() + self.curves >= graphics + 8)
-            {
-                self.vector_forms.push(bbox);
-            }
+        if let Some(bbox) = region
+            && self.images_drawn == images
+            && (plot.is_some() || self.paths.edge_count() + self.curves >= graphics + 8)
+        {
+            self.vector_forms.push(bbox);
         }
         self.plots.extend(plot);
         self.marked_content.truncate(marked);

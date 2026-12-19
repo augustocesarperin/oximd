@@ -144,10 +144,10 @@ fn affiliations(block: &StructuredBlockRecord) -> Option<Vec<StructuredBlockReco
         }
         for (group, spans) in groups.iter_mut().zip(cells) {
             let bbox = spans.iter().filter_map(|s| s.bbox).reduce(bbox_union)?;
-            if let Some(b) = group.bbox {
-                if (bbox.0 + bbox.2 - b.0 - b.2).abs() > 2. * size {
-                    return None;
-                }
+            if let Some(b) = group.bbox
+                && (bbox.0 + bbox.2 - b.0 - b.2).abs() > 2. * size
+            {
+                return None;
             }
             let text = spans.iter().map(|s| s.text.as_str()).collect::<String>();
             if i + 1 == block.lines.len() && text.matches('@').count() != 1 {
@@ -248,16 +248,14 @@ fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
             continue;
         };
         for at in positions {
-            if role == BYLINE {
-                if let Some(next) = line.spans.get_mut(at + 1) {
-                    if next
-                        .text
-                        .strip_prefix(',')
-                        .is_some_and(|tail| tail.starts_with(char::is_alphabetic))
-                    {
-                        next.text.insert(1, ' ');
-                    }
-                }
+            if role == BYLINE
+                && let Some(next) = line.spans.get_mut(at + 1)
+                && next
+                    .text
+                    .strip_prefix(',')
+                    .is_some_and(|tail| tail.starts_with(char::is_alphabetic))
+            {
+                next.text.insert(1, ' ');
             }
             let span = &mut line.spans[at];
             span.text = span

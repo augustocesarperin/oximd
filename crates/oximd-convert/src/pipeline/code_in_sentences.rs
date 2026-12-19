@@ -195,10 +195,10 @@ impl ProseLayout {
             let mut above: Option<Ink> = None;
             for line in &block.lines {
                 let ink = Ink::of(line).filter(|ink| ink.prose.chars > ink.code.chars);
-                if let (Some(above), Some(ink)) = (&above, &ink) {
-                    if close_to(above.prose.size, ink.prose.size) {
-                        steps.push((ink.baseline - above.baseline) / ink.prose.size);
-                    }
+                if let (Some(above), Some(ink)) = (&above, &ink)
+                    && close_to(above.prose.size, ink.prose.size)
+                {
+                    steps.push((ink.baseline - above.baseline) / ink.prose.size);
                 }
                 lines.extend(ink.as_ref().map(|ink| (ink.bbox, ink.prose.size)));
                 above = ink;

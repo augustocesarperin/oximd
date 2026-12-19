@@ -33,10 +33,10 @@ pub fn extract_outline_from_document(doc: &Document) -> Vec<PdfOutlineEntry> {
         if entries.len() >= MAX_OUTLINE_ENTRIES {
             break;
         }
-        if let Object::Reference(id) = node {
-            if !visited.insert(*id) {
-                continue;
-            }
+        if let Object::Reference(id) = node
+            && !visited.insert(*id)
+        {
+            continue;
         }
         let Ok(item) = resolve(doc, node).as_dict() else {
             continue;
@@ -57,10 +57,10 @@ pub fn extract_outline_from_document(doc: &Document) -> Vec<PdfOutlineEntry> {
         if let Ok(next) = item.get(b"Next") {
             pending.push((next, level));
         }
-        if level < MAX_OUTLINE_DEPTH {
-            if let Ok(child) = item.get(b"First") {
-                pending.push((child, level + 1));
-            }
+        if level < MAX_OUTLINE_DEPTH
+            && let Ok(child) = item.get(b"First")
+        {
+            pending.push((child, level + 1));
         }
     }
     entries
@@ -135,10 +135,10 @@ fn named_destinations(doc: &Document) -> HashMap<&[u8], &Object> {
         .collect();
     let mut visited = HashSet::new();
     while let Some(node) = pending.pop() {
-        if let Object::Reference(id) = node {
-            if !visited.insert(*id) {
-                continue;
-            }
+        if let Object::Reference(id) = node
+            && !visited.insert(*id)
+        {
+            continue;
         }
         let Ok(node) = resolve(doc, node).as_dict() else {
             continue;

@@ -58,16 +58,16 @@ pub(super) fn push_algorithm(builder: &mut BlockBuilder, rows: &[Row]) -> Option
             keep = steps.len() + 1;
         } else if head.x < edge + tolerance {
             break;
-        } else if let Some(last) = steps.last_mut() {
-            if is_script_mark_of(spans, &last.spans, size) {
-                let row = last.spans.to_mut();
-                row.extend_from_slice(spans);
-                row.sort_by(|a, b| a.x.total_cmp(&b.x));
-                if last.numbered {
-                    consumed = i + 1;
-                }
-                continue;
+        } else if let Some(last) = steps.last_mut()
+            && is_script_mark_of(spans, &last.spans, size)
+        {
+            let row = last.spans.to_mut();
+            row.extend_from_slice(spans);
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
+            if last.numbered {
+                consumed = i + 1;
             }
+            continue;
         }
         steps.push(Step {
             numbered,

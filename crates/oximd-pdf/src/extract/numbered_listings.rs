@@ -22,10 +22,10 @@ enum Gutter {
 /// rest of a line too long for its row has no counter of its own.
 pub(super) fn push_listing(builder: &mut BlockBuilder, rows: &[Row]) -> Option<usize> {
     let first = *rows.first()?.1.first()?;
-    if matches!(first.text.trim(), "1" | "1:" | "//") {
-        if let Some(count) = algorithms::push_algorithm(builder, rows) {
-            return Some(count);
-        }
+    if matches!(first.text.trim(), "1" | "1:" | "//")
+        && let Some(count) = algorithms::push_algorithm(builder, rows)
+    {
+        return Some(count);
     }
     let first_number = number(first)?;
     let code = *rows.iter().find_map(|(_, spans)| spans.get(1))?;

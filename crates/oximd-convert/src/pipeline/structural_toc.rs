@@ -194,14 +194,14 @@ impl ContentsReader {
             self.heading.get_or_insert(normalized);
             return self.read();
         }
-        if is_standalone_toc_page_number(&normalized) {
-            if let Some(text) = self.pending_heading.take() {
-                self.entries.push(TocListEntry {
-                    text,
-                    page: Some(normalized),
-                });
-                return self.read();
-            }
+        if is_standalone_toc_page_number(&normalized)
+            && let Some(text) = self.pending_heading.take()
+        {
+            self.entries.push(TocListEntry {
+                text,
+                page: Some(normalized),
+            });
+            return self.read();
         }
         if structured_text_is_front_matter_page_label(&normalized) {
             return ContentsLine::Skipped;
@@ -345,16 +345,16 @@ pub(super) fn repair_structured_toc_entries(entries: Vec<TocListEntry>) -> Vec<T
         let text = squeeze_spaces(entry.text.as_str());
 
         if text.eq_ignore_ascii_case("part") {
-            if let Some(next) = entries.get(index + 1) {
-                if let Some(part_number) = parse_toc_part_number_fragment(next.text.as_str()) {
-                    repaired.push(TocListEntry {
-                        text: format!("PART {}", part_number),
-                        page: None,
-                    });
-                    index += 2;
-                    index = skip_toc_decorative_part_fragments(entries.as_slice(), index);
-                    continue;
-                }
+            if let Some(next) = entries.get(index + 1)
+                && let Some(part_number) = parse_toc_part_number_fragment(next.text.as_str())
+            {
+                repaired.push(TocListEntry {
+                    text: format!("PART {}", part_number),
+                    page: None,
+                });
+                index += 2;
+                index = skip_toc_decorative_part_fragments(entries.as_slice(), index);
+                continue;
             }
             index += 1;
             continue;

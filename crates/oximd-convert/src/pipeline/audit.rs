@@ -7,7 +7,7 @@ use super::text_normalization::squeeze_spaces;
 use super::text_spacing_audit::build_page_text_spacing_audit;
 use oximd_core::{
     AuditSeverity, AuditWarning, DocumentAudit, Error, PageAudit, PageClassifierSignals,
-    PdfAnalysis, StructuredBlockRecord, StructuredPageRecord, audit_average_page_confidence,
+    StructuredBlockRecord, StructuredPageRecord, audit_average_page_confidence,
     audit_confidence_adjustment_reason, audit_low_confidence_pages, audit_reliable_page_confidence,
     body_size_at, classify_pages_from_audits, compute_readiness_score,
 };
@@ -259,6 +259,7 @@ pub(super) fn calculate_page_confidence(
     confidence.clamp(0.05, 0.99)
 }
 
+const EMPTY_DOCUMENT_CONFIDENCE: f64 = 0.25;
 const ATTENTION_CONFIDENCE: f64 = 0.75;
 const SUSPICIOUS_SPACING_CONFIDENCE: f64 = 0.70;
 
@@ -336,7 +337,6 @@ fn has_suspicious_spacing(page: &PageAudit) -> bool {
 pub(super) fn build_document_audit_records_with_images(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    coarse_analysis: Option<&PdfAnalysis>,
     page_images: &[oximd_core::PageSignals],
 ) -> DocumentAudit {
     let findings = pages
@@ -366,7 +366,7 @@ pub(super) fn build_document_audit_records_with_images(
         flags,
         confidence,
         text_layer_untrusted,
-    } = document_risk(&page_audits, &counts, coarse_analysis, document_text_chars);
+    } = document_risk(&page_audits, &counts, document_text_chars);
     let native_text_unusable = !page_audits.is_empty() && document_text_chars < 800;
     let ocr_page_majority = !page_audits.is_empty() && counts.ocr * 2 >= total_pages;
     let needs_ocr =
@@ -430,7 +430,6 @@ struct DocumentRisk {
 fn document_risk(
     page_audits: &[PageAudit],
     counts: &PageCounts,
-    coarse_analysis: Option<&PdfAnalysis>,
     document_text_chars: usize,
 ) -> DocumentRisk {
     let total_pages = page_audits.len();
@@ -440,9 +439,7 @@ fn document_risk(
     };
 
     let mut confidence = if page_audits.is_empty() {
-        coarse_analysis
-            .map(|analysis| analysis.confidence)
-            .unwrap_or(0.25)
+        EMPTY_DOCUMENT_CONFIDENCE
     } else {
         page_audits.iter().map(|page| page.confidence).sum::<f64>() / total_pages as f64
     };
@@ -450,17 +447,6 @@ fn document_risk(
         && counts.encoding as f64 >= DOCUMENT_ENCODING_PAGE_SHARE * total_pages as f64
     {
         flags.encoding = true;
-    }
-    if let Some(analysis) = coarse_analysis {
-        let math_notation = analysis
-            .risk_signals
-            .iter()
-            .any(|signal| signal == "math_notation");
-        flags.ocr |= analysis.is_scanned;
-        flags.encoding |= analysis.has_encoding_issues;
-        flags.tables |= analysis.has_tables && page_audits.is_empty();
-        flags.math |= math_notation;
-        confidence = (confidence + analysis.confidence) * 0.5;
     }
     if !page_audits.is_empty() {
         flags.tables = counts.high_risk_tables.saturating_mul(16) > total_pages

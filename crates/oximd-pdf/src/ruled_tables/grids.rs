@@ -170,14 +170,13 @@ pub(super) fn grids_of(
     let mut parent: Vec<usize> = (0..horizontal.len() + vertical.len()).collect();
     let mut crossed = vec![false; vertical.len()];
     for (h_index, h) in horizontal.iter().enumerate() {
-        if let Some(next) = horizontal.get(h_index + 1) {
-            if (next.pos - h.pos).abs() <= TOUCH
-                && (h.start - next.start).abs() <= SNAP
-                && (h.end - next.end).abs() <= SNAP
-            {
-                let current = root(&mut parent, h_index);
-                parent[current] = h_index + 1;
-            }
+        if let Some(next) = horizontal.get(h_index + 1)
+            && (next.pos - h.pos).abs() <= TOUCH
+            && (h.start - next.start).abs() <= SNAP
+            && (h.end - next.end).abs() <= SNAP
+        {
+            let current = root(&mut parent, h_index);
+            parent[current] = h_index + 1;
         }
         for (v_index, v) in vertical.iter().enumerate() {
             if h.covers(v.pos) && v.covers(h.pos) {

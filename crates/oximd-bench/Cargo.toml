@@ -8,10 +8,13 @@ description = "Benchmark harness for OxiMD"
 
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-toml = "0.8"
-oximd-core = { path = "../oximd-core" }
-oximd-convert = { path = "../oximd-convert" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = "1"
+oximd-core.workspace = true
+oximd-convert.workspace = true

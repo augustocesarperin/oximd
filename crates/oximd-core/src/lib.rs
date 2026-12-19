@@ -11,6 +11,7 @@ mod math_alphabet;
 mod process;
 mod sizes;
 mod structure_words;
+mod timings;
 mod typography;
 pub use block_kind::BlockKind;
 pub use chunk_kind::ChunkKind;
@@ -27,6 +28,7 @@ pub use structure_words::{
     Division, has_caption_label, has_table_caption_label, is_back_matter_title, is_contents_title,
     is_front_matter_title, is_index_title, opening_division, opens_a_caption,
 };
+pub use timings::{phase_timings_are_shown, show_phase_timings};
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
     is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference, is_page_reference_list,
@@ -1043,10 +1045,11 @@ impl Default for Options {
 impl Options {
     pub fn cache_key(&self) -> Result<String, String> {
         let encoded = serde_json::to_vec(self).map_err(|err| err.to_string())?;
-        let mut hasher = Sha256::new();
-        hasher.update(&encoded);
-        let digest = format!("{:x}", hasher.finalize());
-        Ok(digest[..16].to_string())
+        let digest = Sha256::digest(&encoded);
+        Ok(digest[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
     }
 }
 

@@ -133,11 +133,11 @@ pub fn extract_document(
         }
     };
     let mut pages = read_pages(&FontCache::default());
-    if code_font::shows_code_in_no_code_font(&pages) {
-        if let Some(family) = learn_code_family(&doc, &page_ids) {
-            pages = read_pages(&FontCache::with_code_family(family));
-            code_font::set_titles_apart(&mut pages);
-        }
+    if code_font::shows_code_in_no_code_font(&pages)
+        && let Some(family) = learn_code_family(&doc, &page_ids)
+    {
+        pages = read_pages(&FontCache::with_code_family(family));
+        code_font::set_titles_apart(&mut pages);
     }
     Ok(ExtractedDocument {
         pages,

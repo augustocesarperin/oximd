@@ -8,7 +8,9 @@ description = "Markdown rendering for OxiMD"
 
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-aho-corasick = "1"
-regex = "1.12"
-oximd-core = { path = "../oximd-core" }
+regex.workspace = true
+oximd-core.workspace = true

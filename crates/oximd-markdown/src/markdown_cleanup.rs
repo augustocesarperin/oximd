@@ -107,11 +107,11 @@ pub(super) fn normalize_plain_markdown_lines(text: &str) -> String {
             continue;
         }
 
-        if !kind.is_code() {
-            if let Some(normalized) = normalize_fused_markdown_bullet_line(line) {
-                out.push(normalized);
-                continue;
-            }
+        if !kind.is_code()
+            && let Some(normalized) = normalize_fused_markdown_bullet_line(line)
+        {
+            out.push(normalized);
+            continue;
         }
 
         if kind.is_code()

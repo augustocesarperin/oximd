@@ -489,14 +489,13 @@ pub(super) fn build_loose_token_table_row(
         return None;
     }
 
-    if let Some(time_column) = loose_time_column_index(headers) {
-        if time_column > 0 && time_column + 1 < column_count {
-            if let Some(row) =
-                build_loose_token_table_row_with_time_anchor(headers, tokens, time_column)
-            {
-                return Some(row);
-            }
-        }
+    if let Some(time_column) = loose_time_column_index(headers)
+        && time_column > 0
+        && time_column + 1 < column_count
+        && let Some(row) =
+            build_loose_token_table_row_with_time_anchor(headers, tokens, time_column)
+    {
+        return Some(row);
     }
 
     let mut row = Vec::with_capacity(column_count);
@@ -544,11 +543,11 @@ pub(super) fn build_loose_token_table_row_with_time_anchor(
         }
     }
 
-    if let Some(anchor_index) = anchor {
-        if anchor_index >= cursor {
-            row[time_column] = tokens[anchor_index].to_string();
-            cursor = anchor_index + 1;
-        }
+    if let Some(anchor_index) = anchor
+        && anchor_index >= cursor
+    {
+        row[time_column] = tokens[anchor_index].to_string();
+        cursor = anchor_index + 1;
     }
 
     if cursor > tokens.len() {

@@ -20,17 +20,16 @@ pub(super) fn targets(doc: &Document, page: ObjectId, page_top: f64) -> (Vec<&st
             {
                 urls.push(url);
             }
-        } else if link.has(b"Dest")
-            || (kind == Some(b"GoTo") && action.is_some_and(|a| a.has(b"D")))
+        } else if (link.has(b"Dest")
+            || (kind == Some(b"GoTo") && action.is_some_and(|a| a.has(b"D"))))
+            && let Some([x0, y0, x1, y1]) = link.get(b"Rect").ok().and_then(rect_from_object)
         {
-            if let Some([x0, y0, x1, y1]) = link.get(b"Rect").ok().and_then(rect_from_object) {
-                internal.push((
-                    x0.min(x1),
-                    page_top - y0.max(y1),
-                    x0.max(x1),
-                    page_top - y0.min(y1),
-                ));
-            }
+            internal.push((
+                x0.min(x1),
+                page_top - y0.max(y1),
+                x0.max(x1),
+                page_top - y0.min(y1),
+            ));
         }
     }
     (urls, internal)

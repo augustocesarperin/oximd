@@ -24,6 +24,8 @@ struct CacheEntry {
 
 type CacheIndex = HashMap<String, CacheEntry>;
 
+const HASH_BUFFER_BYTES: usize = 64 << 10;
+
 static INDEX_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -107,13 +109,25 @@ pub fn make_cache_key(pdf_path: &Path, options_hash: Option<&str>) -> String {
         hasher.update(b":");
         hasher.update(value.as_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    hex(&hasher.finalize())
 }
 
 pub fn hash_file_full(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    io::copy(&mut fs::File::open(path)?, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; HASH_BUFFER_BYTES];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hex(&hasher.finalize())),
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub fn file_hash_prefix_from_path(path: &str) -> io::Result<String> {
@@ -227,15 +241,17 @@ mod tests {
     }
 
     #[test]
-    fn file_hash_prefix_is_16_chars() {
+    fn the_hash_of_a_file_is_its_sha256() {
         let dir = scratch_dir("hash");
         let file = dir.join("input.txt");
         fs::write(&file, "hello").unwrap();
         assert_eq!(
-            file_hash_prefix_from_path(&file.to_string_lossy())
-                .unwrap()
-                .len(),
-            16
+            hash_file_full(&file).unwrap(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(
+            file_hash_prefix_from_path(&file.to_string_lossy()).unwrap(),
+            "2cf24dba5fb0a30e"
         );
         let _ = fs::remove_dir_all(dir);
     }

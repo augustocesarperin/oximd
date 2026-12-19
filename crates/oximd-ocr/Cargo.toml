@@ -7,9 +7,12 @@ license.workspace = true
 description = "Reads the text of page images for OxiMD"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
-image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
-rayon = "1.11"
-rten = "*"
-rten-tensor = "*"
-oximd-core = { path = "../oximd-core" }
+image.workspace = true
+rayon.workspace = true
+rten = "0.28"
+rten-tensor = "0.28"
+oximd-core.workspace = true

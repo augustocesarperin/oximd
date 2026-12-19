@@ -117,13 +117,12 @@ pub(super) fn rejoin_scanned_scopes(
     let mut scopes = HashSet::new();
     for text in lines() {
         for (pos, sep) in text.match_indices(": :") {
-            if let Some((prefix, member)) = qualifier(text, pos, sep) {
-                if names
+            if let Some((prefix, member)) = qualifier(text, pos, sep)
+                && names
                     .get(prefix)
                     .is_some_and(|words| words.len() >= 2 && words.contains(member))
-                {
-                    scopes.insert(prefix.to_owned());
-                }
+            {
+                scopes.insert(prefix.to_owned());
             }
         }
     }

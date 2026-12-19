@@ -222,7 +222,6 @@ fn compile_with_ocr_where_text_is_missing(
             should_compile_sidecar_analysis(options),
             &native.outline,
             native.struct_tree_used,
-            None,
         )?;
         return write_outputs(paths, options, outputs);
     }
@@ -260,7 +259,6 @@ fn pages_to_read_with_ocr(
     let mut audit = build_document_audit_records_with_images(
         prepared.transformed.as_slice(),
         prepared.body_sizes.as_slice(),
-        None,
         signals,
     );
     normalize_document_audit_confidence(&mut audit);

@@ -131,13 +131,7 @@ pub fn inspect_path(
     sample_pages: usize,
 ) -> Result<DocumentInfo, Error> {
     let mut info = pdf::inspect_path(input_pdf, pdf_password, sample_pages)?;
-    let audit_options = Options::default();
-    let audit = pipeline::audit_path(
-        input_pdf,
-        pdf_password,
-        &audit_options,
-        info.analysis.as_ref(),
-    )?;
+    let audit = pipeline::audit_path(input_pdf, pdf_password, &Options::default())?;
     attach_audit(&mut info, audit);
     Ok(info)
 }
@@ -759,18 +753,38 @@ mod tests {
     }
 
     #[test]
-    fn inspect_path_matches_audit_path_confidence_for_attention_fixture() {
-        let options = Options::default();
-        let input_pdf = benchmark_fixture_path("table-ambiguous-review.pdf");
-        let coarse = super::pdf::inspect_path(&input_pdf, None, 3).expect("coarse inspect");
-        let audit =
-            audit_path(&input_pdf, None, &options, coarse.analysis.as_ref()).expect("audit path");
-        let info = inspect_path(&input_pdf, None, 3).expect("inspect");
-        let analysis = info.analysis.expect("analysis");
-
-        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
-        assert!(analysis.confidence > 0.70);
-        assert!(analysis.confidence < 0.95);
+    fn the_quick_audit_gives_the_figures_of_a_conversion() {
+        for name in [
+            "dummy.pdf",
+            "multi-column-interleaved.pdf",
+            "scientific-math-mixed.pdf",
+            "table-ambiguous-review.pdf",
+            "table-borderless-whitespace.pdf",
+            "table-numeric-misaligned.pdf",
+        ] {
+            let input = benchmark_fixture_path(name);
+            let folder = tempfile::tempdir().expect("folder");
+            let output = folder.path().join("out.md").to_string_lossy().into_owned();
+            let options = Options {
+                export_audit: true,
+                ..Options::default()
+            };
+            let request = conversion_request(&input, &output, None, options);
+            convert_request(&request).expect("convert");
+            let exported = std::fs::read(request.paths.output_audit.unwrap()).expect("audit file");
+            let exported: DocumentAudit = serde_json::from_slice(&exported).expect("audit");
+            let quick = inspect_path(&input, None, 3).expect("inspect");
+            let quick = quick.analysis.and_then(|analysis| analysis.audit).unwrap();
+            for (quick, exported) in [
+                (quick.confidence, exported.confidence),
+                (quick.readiness_score, exported.readiness_score),
+            ] {
+                assert!(
+                    (quick - exported).abs() < 1e-6,
+                    "{name}: {quick} {exported}"
+                );
+            }
+        }
     }
 
     fn report_with_dotted_pages_and_ragged_tables() -> String {

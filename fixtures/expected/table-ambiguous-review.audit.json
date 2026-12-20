@@ -2,7 +2,6 @@
   "average_page_confidence": 0.66,
   "confidence": 0.72,
   "confidence_is_adjusted": false,
-  "confidence_is_capped": false,
   "furniture_blocks": 0,
   "low_confidence_pages": [
     1
@@ -23,7 +22,6 @@
           "confidence": 0.66,
           "image_coverage": 0.0,
           "image_op_count": 0,
-          "invisible_text_ratio": 0.0,
           "needs_ocr_hint": false,
           "replacement_char_ratio": 0.0,
           "suspicious_encoding": false,
@@ -43,9 +41,7 @@
       "classifier": {
         "image_coverage": 0.0,
         "image_op_count": 0,
-        "invisible_text_ratio": 0.0,
-        "replacement_char_ratio": 0.0,
-        "text_op_density": 0.82
+        "replacement_char_ratio": 0.0
       },
       "confidence": 0.66,
       "needs_ocr": false,

@@ -67,10 +67,9 @@ impl BlockBuilder<'_> {
             let Some(element) = span.mcid.and_then(|mcid| *tags.get(&mcid)?) else {
                 continue;
             };
-            let chars = span.text.chars().filter(|c| !c.is_whitespace()).count();
             match weights.iter_mut().find(|(e, _)| *e == element) {
-                Some((_, weight)) => *weight += chars,
-                None => weights.push((element, chars)),
+                Some((_, weight)) => *weight += visible_chars(span),
+                None => weights.push((element, visible_chars(span))),
             }
         }
         weights
@@ -109,9 +108,9 @@ impl BlockBuilder<'_> {
                 .collect::<Vec<_>>();
             if code.iter().all(|s| s.text.trim().is_empty()) {
                 if self.prev_style.is_some_and(|s| s.monospace)
-                    && self
-                        .prev_y
-                        .is_some_and(|previous| (previous - y).abs() <= line_spans[0].size * 1.8)
+                    && self.prev_y.is_some_and(|previous| {
+                        (previous - y).abs() <= line_spans[0].size * MAX_LINE_PITCH_EM
+                    })
                 {
                     return;
                 }
@@ -232,7 +231,7 @@ impl BlockBuilder<'_> {
         let same_listing = style.monospace
             && !style_changed
             && self.prev_style.is_some_and(|previous| previous.monospace);
-        if same_listing && gap <= style.size * 1.8 {
+        if same_listing && gap <= style.size * MAX_LINE_PITCH_EM {
             self.code_pitch = Some(gap);
         }
         let paragraph_size = self
@@ -241,7 +240,7 @@ impl BlockBuilder<'_> {
             .map_or(style.size, |previous| previous.size.max(style.size));
         match self.blank_lines_within_listing(gap, style.size) {
             Some(blank) if same_listing => self.push_blank_lines(blank, style.size),
-            _ if gap > paragraph_size * 1.8
+            _ if gap > paragraph_size * MAX_LINE_PITCH_EM
                 || ((style_changed || paragraph_gap) && !self.awaits_page_numbers()) =>
             {
                 self.flush()
@@ -313,7 +312,7 @@ impl BlockBuilder<'_> {
     }
 
     pub(super) fn blank_lines_within_listing(&self, gap: f64, size: f64) -> Option<usize> {
-        if gap <= size * 1.8 {
+        if gap <= size * MAX_LINE_PITCH_EM {
             return None;
         }
         let pitch = self.code_pitch.unwrap_or(size * DEFAULT_CODE_PITCH_EM);
@@ -330,9 +329,7 @@ impl BlockBuilder<'_> {
         let (x, _, _, bottom) = last.bbox;
         let element = last.element;
         let blank = BuiltLine {
-            record: oximd_core::StructuredLineRecord {
-                ..Default::default()
-            },
+            record: Default::default(),
             size,
             bbox: (x, bottom, x, bottom),
             monospace: true,
@@ -384,14 +381,13 @@ impl BlockBuilder<'_> {
 
     pub(super) fn finish(mut self) -> Vec<oximd_core::StructuredBlockRecord> {
         self.flush();
-        for (index, block) in self.blocks.iter_mut().enumerate() {
-            block.index = index;
-        }
+        number_blocks(&mut self.blocks);
         self.blocks
     }
 }
 
 pub(super) const KASHIDA: char = '\u{0640}';
+const MAX_LINE_PITCH_EM: f64 = 1.8;
 pub(super) const PARAGRAPH_GAP_RATIO: f64 = 1.25;
 pub(super) const DEFAULT_CODE_PITCH_EM: f64 = 1.2;
 pub(super) const LISTING_PITCH_TOLERANCE: f64 = 0.3;
@@ -668,9 +664,11 @@ fn draws_word_by_word<'a>(pieces: impl IntoIterator<Item = &'a str>, gaps: &[f64
     has_letters && chars >= words * WHOLE_WORD_CHARS
 }
 
+const JUSTIFIED_GAP_ROUNDING_EM: f64 = 0.0015;
+
 fn close_word_gap(size: f64, gaps: &[f64], typeset: bool) -> Option<f64> {
     let ordinary = size * WORD_GAP_EM;
-    let tolerance = size * 1.5 / 1000.0;
+    let tolerance = size * JUSTIFIED_GAP_ROUNDING_EM;
     let (mut total, mut close, mut near) = (0, 0, 0);
     for &gap in gaps {
         if gap >= size * TRACKED_WORD_GAP_EM {

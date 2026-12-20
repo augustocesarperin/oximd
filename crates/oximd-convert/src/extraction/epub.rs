@@ -75,14 +75,6 @@ fn refuse_oversized_archive(input_path: &str, max_entry: u64, max_total: u64) ->
     Ok(())
 }
 
-pub fn convert_epub_to_markdown(
-    input_path: &str,
-    output_md: &str,
-    export_images: bool,
-) -> Result<String, Error> {
-    Ok(extract_epub(input_path, output_md, export_images, false)?.markdown())
-}
-
 pub(crate) fn extract_epub(
     input_path: &str,
     output_md: &str,
@@ -427,6 +419,14 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
+
+    fn convert_epub_to_markdown(
+        input_path: &str,
+        output_md: &str,
+        export_images: bool,
+    ) -> Result<String, Error> {
+        Ok(extract_epub(input_path, output_md, export_images, false)?.markdown(false))
+    }
 
     #[test]
     fn chapter_styles_follow_local_links_in_document_order() {

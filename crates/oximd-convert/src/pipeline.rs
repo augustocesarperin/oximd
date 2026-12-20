@@ -7,19 +7,19 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oximd_core::{
-    BlockKind, ConvertPaths, ConvertRequest, DocumentAudit, DocumentRoutingProfileOut,
-    LayoutInspectBlock, LayoutInspectDocument, LayoutInspectMetadata, LayoutInspectPage, PageAudit,
-    PageRoutingKindOut, PageRoutingProfileOut, ReadRequest, StructuredBlockRecord,
-    StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
-    TextSpacingAudit,
+    BlockKind, ConvertPaths, ConvertRequest, DocumentAudit, LayoutInspectBlock,
+    LayoutInspectDocument, LayoutInspectMetadata, LayoutInspectPage, PageAudit, PageRoutingKindOut,
+    PageRoutingProfileOut, ReadRequest, StructuredBlockRecord, StructuredDocumentRecord,
+    StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord, TextSpacingAudit,
 };
-use oximd_core::{Error, path_operand, run_bounded, starts_with_list_marker};
+use oximd_core::{
+    Error, PhaseTiming, number_blocks, path_operand, run_bounded, starts_with_list_marker,
+};
 use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
-use oximd_layout::{LayoutSpan, XYCutStrategy};
-use oximd_markdown::{FinalizeMarkdownOptions, finalize_markdown_output_with_options};
+use oximd_markdown::finalize_markdown_output;
 use oximd_markdown::{NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE};
 use oximd_structured::{ChunkOptions, build_chunks, export_document_json};
-use oximd_transform::{TransformOptions, TransformedDocument, transform_owned};
+use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
 use rayon::prelude::*;
 use regex::Regex;
 
@@ -29,10 +29,7 @@ use self::audit::{
     serialize_document_audit_json,
 };
 use self::block_semantics::*;
-use self::document_routing::{
-    block_looks_like_code_for_routing, classify_document_routing_records,
-    classify_page_routing_records,
-};
+use self::document_routing::{block_looks_like_code_for_routing, classify_page_routing_records};
 use self::markdown_finalization::*;
 use self::math::{annotate_math_document_records, contains_explicit_latex, math_density};
 use self::ocr_routing::compile_pdf_document_outputs_with_ocr_backend_from_path_to_files;
@@ -40,7 +37,9 @@ use self::page_furniture::looks_page_edge_marker_block;
 use self::quality_notice::{
     prepend_extraction_quality_notice, strict_embed_error, strict_quality_error,
 };
-use self::reading_order::*;
+use self::reading_order::{
+    reorder_structured_document_for_reading, reorder_structured_page_for_reading,
+};
 use self::structural_toc::*;
 use self::structured_output::{
     DocumentPlan, HeadingRules, PageAssembly, compile_structured_document_records,
@@ -52,11 +51,9 @@ use self::text_normalization::{
     repair_bare_apostrophe_suffixes, repair_spaced_apostrophe_suffixes,
     should_repair_bare_apostrophe_suffix,
 };
-use crate::{BenchmarkDocumentPhaseProfile, BenchmarkPhaseTiming};
+use table_processing::median_size;
 
 const PDFTOTEXT_TIMEOUT: Duration = Duration::from_secs(300);
-#[cfg(test)]
-use oximd_markdown::finalize_markdown_output;
 
 mod audit;
 mod block_semantics;
@@ -97,7 +94,6 @@ mod text_frame;
 mod text_normalization;
 mod text_spacing_audit;
 pub(crate) use self::audit::normalize_document_audit_confidence;
-pub(crate) use self::block_semantics::benchmark_classify_block;
 pub(crate) use self::document_routing::page_routing_from_document_audit;
 #[cfg(test)]
 use self::math::is_explicit_math_line;
@@ -109,7 +105,6 @@ use self::structured_output::{
     build_structured_block_output_records,
 };
 pub(crate) use self::text_normalization::squeeze_spaces;
-pub(crate) use table_processing::{benchmark_apply_basic_table_heuristics, median_size};
 
 static MULTI_NUMBERED_HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(\d+(?:\.\d+){1,5})\.?|(\d+)[\.\:\)])\s+\S").unwrap());
@@ -119,10 +114,6 @@ static STRUCT_DATE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})$",
     )
     .unwrap()
-});
-
-static STRUCT_COPYRIGHT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:copyright|all rights reserved|printed in(?: the)? [a-z ]+)\b").unwrap()
 });
 
 static STRUCT_CAPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -243,7 +234,6 @@ struct StructuredCompileRequest<'a> {
     header: Option<&'a str>,
     footer: Option<&'a str>,
     options: &'a oximd_core::Options,
-    routing_profile: DocumentRoutingProfileOut,
     page_routing: Vec<PageRoutingProfileOut>,
     plan: &'a DocumentPlan,
     assembly: &'a PageAssembly<'a>,
@@ -296,7 +286,7 @@ fn write_markup_outputs(
     for chapter in &mut source.chapters {
         clean_markup_prose(chapter);
     }
-    let mut markdown = source.markdown_with_spacing(compact_markdown(&options.content_mode));
+    let mut markdown = source.markdown(compact_markdown(&options.content_mode));
     if !should_compile_sidecar_analysis(options)
         && !options.strict_quality
         && !options.quality_notice
@@ -495,6 +485,37 @@ fn create_temp_dir(prefix: &str) -> Result<PathBuf, Error> {
     }
 }
 
+fn extract_native_document_from_pdf_path(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    options: &oximd_core::Options,
+) -> Result<NativeDocument, Error> {
+    let limit = if options.preview_only { 3 } else { usize::MAX };
+    let phase = std::time::Instant::now();
+    let mut document = oximd_document::extract_native_document(input_pdf, pdf_password, limit)?;
+    log_phase_timing("extract.native_pages", phase);
+    let pages = std::mem::take(&mut document.pages)
+        .into_iter()
+        .map(reorder_structured_page_for_reading)
+        .collect();
+    document.pages = if options.remove_headers_footers {
+        page_furniture::remove_repeated_page_furniture(pages)
+    } else {
+        pages
+    };
+    if options.remove_headers_footers && !is_fast_profile(options) {
+        let phase = std::time::Instant::now();
+        seen_edges::mark_edges_seen_on_pages(
+            input_pdf,
+            pdf_password,
+            &mut document.pages,
+            &document.page_signals,
+        );
+        log_phase_timing("extract.seen_edges", phase);
+    }
+    Ok(document)
+}
+
 fn extract_native_document_with_text_fallback(
     input_pdf: &str,
     pdf_password: Option<&str>,
@@ -578,24 +599,7 @@ fn pdftotext_page_to_structured_blocks(page_text: &str) -> Vec<StructuredBlockRe
         .enumerate()
         .map(|(index, line)| StructuredBlockRecord {
             index,
-            text: line.to_string(),
-            raw_lines: vec![line.to_string()],
-            line_sizes: vec![10.0],
-            lines: vec![StructuredLineRecord {
-                text: line.to_string(),
-                spans: vec![StructuredSpanRecord {
-                    text: line.to_string(),
-                    size: 10.0,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    is_math: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            }],
-            ..Default::default()
+            ..StructuredBlockRecord::of_plain_lines(vec![line.to_string()], 10.0)
         })
         .collect()
 }
@@ -663,7 +667,7 @@ fn prepare_document_records(
         header,
         footer,
         left_out: mut taken_from_blocks,
-    } = transform_owned(
+    } = transform_document(
         extracted_records,
         &TransformOptions {
             wide_edge_bands: options.content_mode == "llm",
@@ -682,8 +686,8 @@ fn prepare_document_records(
     let phase = Instant::now();
     let before_math = transformed.iter().map(Vec::len).sum::<usize>();
     transformed = annotate_math_document_records(transformed);
-    if rejoined > 0 || listed > 0 || transformed.iter().map(Vec::len).sum::<usize>() != before_math
-    {
+    let equations_joined = transformed.iter().map(Vec::len).sum::<usize>() != before_math;
+    if rejoined > 0 || listed > 0 || equations_joined {
         transformed = reorder_structured_document_for_reading(transformed);
     }
     transformed = assemble_document_page_fragments(transformed);
@@ -722,7 +726,7 @@ fn prepare_document_records(
 }
 
 thread_local! {
-    static RECORDED_PHASES: RefCell<Option<Vec<BenchmarkPhaseTiming>>> = const { RefCell::new(None) };
+    static RECORDED_PHASES: RefCell<Option<Vec<PhaseTiming>>> = const { RefCell::new(None) };
 }
 
 fn log_phase_timing(name: &'static str, started: Instant) {
@@ -732,7 +736,7 @@ fn log_phase_timing(name: &'static str, started: Instant) {
     }
     RECORDED_PHASES.with_borrow_mut(|phases| {
         if let Some(phases) = phases {
-            phases.push(BenchmarkPhaseTiming { name, millis });
+            phases.push(PhaseTiming { name, millis });
         }
     });
 }
@@ -748,16 +752,6 @@ fn compile_prepared_document_outputs(
     let mut prose_column_demotions = prepared.prose_column_demotions;
     let needs_structure = include_structured
         && (options.export_json || options.export_chunks || options.strict_embed);
-    let routing_profile = needs_structure.then(|| {
-        let phase = Instant::now();
-        let routing = classify_document_routing_records(
-            &prepared.transformed,
-            &prepared.body_sizes,
-            HeadingRules::of(options),
-        );
-        log_phase_timing("compile.routing", phase);
-        routing
-    });
     let phase = Instant::now();
     letter_spacing::rejoin_scanned_scopes(&mut prepared.transformed, &prepared.page_images);
     let omitted = prepare_render_pages(
@@ -803,7 +797,7 @@ fn compile_prepared_document_outputs(
     );
     let markdown = render_planned_markdown(&processed, &plan, &assembly);
     log_phase_timing("compile.render_markdown", phase);
-    let markdown = finalize_pdf_markdown(&markdown, options, large_document_scale);
+    let markdown = finalize_pdf_markdown(&markdown, options);
     let phase = Instant::now();
     let mut navigation = Vec::with_capacity(omitted.len());
     for (index, page) in omitted {
@@ -848,7 +842,7 @@ fn compile_prepared_document_outputs(
     } else {
         None
     };
-    let Some(routing_profile) = routing_profile else {
+    if !needs_structure {
         return Ok(CompiledDocumentOutputs {
             markdown,
             json_text: None,
@@ -856,16 +850,15 @@ fn compile_prepared_document_outputs(
             audit_text,
             audit: Some(audit),
         });
-    };
-    let page_routing = classify_page_routing_records(processed.as_slice(), Some(&audit));
-    let artifacts = compile_structured_document_records(StructuredCompileRequest {
+    }
+    let page_routing = classify_page_routing_records(&processed, &audit);
+    let document = compile_structured_document_records(StructuredCompileRequest {
         pages: processed.as_slice(),
         assembly: &assembly,
         page_body_sizes: prepared.body_sizes.as_slice(),
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),
         options,
-        routing_profile,
         page_routing,
         plan: &plan,
         audit: audit.clone(),
@@ -873,7 +866,7 @@ fn compile_prepared_document_outputs(
     let Sidecars {
         json: json_text,
         chunks: chunks_text,
-    } = export_sidecars(&artifacts.document, options)?;
+    } = export_sidecars(&document, options)?;
     Ok(CompiledDocumentOutputs {
         markdown,
         json_text,
@@ -883,16 +876,7 @@ fn compile_prepared_document_outputs(
     })
 }
 
-fn compile_extracted_document_outputs_for_request(
-    extracted: Vec<Vec<StructuredBlockRecord>>,
-    options: &oximd_core::Options,
-    include_structured: bool,
-) -> Result<CompiledDocumentOutputs, Error> {
-    let prepared = prepare_document_records(extracted, options)?;
-    compile_prepared_document_outputs(prepared, options, include_structured, &[], false)
-}
-
-fn compile_extracted_document_outputs_for_request_with_outline(
+fn compile_document_outputs(
     extracted: Vec<Vec<StructuredBlockRecord>>,
     page_images: Vec<oximd_core::PageSignals>,
     exported_images: Vec<Vec<ExportedImage>>,
@@ -913,18 +897,6 @@ fn compile_extracted_document_outputs_for_request_with_outline(
     )
 }
 
-pub fn compile_extracted_document_outputs(
-    extracted: Vec<Vec<StructuredBlockRecord>>,
-    options: &oximd_core::Options,
-) -> Result<(String, String, String), Error> {
-    let outputs = compile_extracted_document_outputs_for_request(extracted, options, true)?;
-    Ok((
-        outputs.markdown,
-        outputs.json_text.unwrap_or_default(),
-        outputs.chunks_text.unwrap_or_default(),
-    ))
-}
-
 pub fn audit_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
@@ -933,7 +905,7 @@ pub fn audit_path(
     let mut document =
         extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?;
     figures::settle_labels(&mut document.pages, &document.page_signals, &[]);
-    compile_extracted_document_outputs_for_request_with_outline(
+    compile_document_outputs(
         document.pages,
         document.page_signals,
         Vec::new(),
@@ -965,13 +937,8 @@ pub fn inspect_layout_path(
         &document.outline,
     );
     finish_document_audit(&mut audit, &plan, outline_applied, &options.ocr_mode);
-    let routing_profile = classify_document_routing_records(
-        prepared.transformed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        HeadingRules::of(options),
-    );
-    let page_routing = classify_page_routing_records(prepared.transformed.as_slice(), Some(&audit));
-    let artifacts = compile_structured_document_records(StructuredCompileRequest {
+    let page_routing = classify_page_routing_records(&prepared.transformed, &audit);
+    let structured = compile_structured_document_records(StructuredCompileRequest {
         pages: prepared.transformed.as_slice(),
         assembly: &PageAssembly::new(
             &prepared.transformed,
@@ -983,14 +950,12 @@ pub fn inspect_layout_path(
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),
         options,
-        routing_profile,
         page_routing: page_routing.clone(),
         plan: &plan,
         audit: audit.clone(),
     })?;
 
-    let pages = artifacts
-        .document
+    let pages = structured
         .pages
         .iter()
         .enumerate()
@@ -1058,14 +1023,14 @@ pub fn inspect_layout_path(
             .unwrap_or(input_pdf)
             .to_string(),
         metadata: LayoutInspectMetadata {
-            page_count: artifacts.document.metadata.page_count,
-            header: artifacts.document.metadata.header.clone(),
-            footer: artifacts.document.metadata.footer.clone(),
-            profile: artifacts.document.metadata.profile.clone(),
-            ocr_mode: artifacts.document.metadata.ocr_mode.clone(),
-            ocr_backend: artifacts.document.metadata.ocr_backend.clone(),
+            page_count: structured.metadata.page_count,
+            header: structured.metadata.header.clone(),
+            footer: structured.metadata.footer.clone(),
+            profile: structured.metadata.profile.clone(),
+            ocr_mode: structured.metadata.ocr_mode.clone(),
+            ocr_backend: structured.metadata.ocr_backend.clone(),
             content_mode: options.content_mode.clone(),
-            preview_only: artifacts.document.metadata.preview_only,
+            preview_only: structured.metadata.preview_only,
             caps_to_headings: options.caps_to_headings,
             remove_headers_footers: options.remove_headers_footers,
             insert_page_breaks: options.insert_page_breaks,
@@ -1076,16 +1041,15 @@ pub fn inspect_layout_path(
     })
 }
 
-pub fn benchmark_profile_document_phases(
+pub fn time_conversion_phases(
     input_pdf: &str,
     pdf_password: Option<&str>,
     options: &oximd_core::Options,
-) -> Result<BenchmarkDocumentPhaseProfile, Error> {
+) -> Result<Vec<PhaseTiming>, Error> {
     RECORDED_PHASES.set(Some(Vec::new()));
     let compiled = extract_native_document_with_text_fallback(input_pdf, pdf_password, options)
         .and_then(|document| {
-            let block_count = document.pages.iter().map(Vec::len).sum();
-            compile_extracted_document_outputs_for_request_with_outline(
+            compile_document_outputs(
                 document.pages,
                 document.page_signals,
                 Vec::new(),
@@ -1094,24 +1058,9 @@ pub fn benchmark_profile_document_phases(
                 document.outline.as_slice(),
                 document.struct_tree_used,
             )
-            .map(|outputs| (block_count, outputs))
         });
     let phases = RECORDED_PHASES.take().unwrap_or_default();
-    let (block_count, outputs) = compiled?;
-    let audit = outputs.audit.unwrap_or_default();
-    Ok(BenchmarkDocumentPhaseProfile {
-        page_count: audit.pages.len(),
-        block_count,
-        markdown_bytes: outputs.markdown.len(),
-        attention_pages: audit.pages_requiring_attention.len(),
-        warning_count: audit.warnings.len()
-            + audit
-                .pages
-                .iter()
-                .map(|page| page.warnings.len())
-                .sum::<usize>(),
-        phases,
-    })
+    compiled.map(|_| phases)
 }
 
 fn compile_pdf_document_outputs_from_path_to_files(
@@ -1134,7 +1083,7 @@ fn compile_pdf_document_outputs_from_path_to_files(
         &document.page_signals,
         &exported_images,
     );
-    let outputs = compile_extracted_document_outputs_for_request_with_outline(
+    let outputs = compile_document_outputs(
         document.pages,
         document.page_signals,
         exported_images,
@@ -1146,20 +1095,13 @@ fn compile_pdf_document_outputs_from_path_to_files(
     write_outputs(paths, options, outputs)
 }
 
-fn finalize_pdf_markdown(
-    markdown: &str,
-    options: &oximd_core::Options,
-    large_document_scale: bool,
-) -> String {
+fn finalize_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> String {
     let phase = Instant::now();
-    let finalized = finalize_markdown_output_with_options(
+    let finalized = finalize_markdown_output(
         markdown,
         options.defragment_short,
         options.orphan_max_len,
-        finalize_options_for_routing_profile_scaled(
-            options.content_mode.as_str(),
-            large_document_scale,
-        ),
+        compact_markdown(&options.content_mode),
     );
     log_phase_timing("finalize.render_crate", phase);
     let finalized = apply_format_independent_cleanups(&finalized);

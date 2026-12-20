@@ -15,7 +15,7 @@ pub(super) fn simple_widths(
         .and_then(as_i64)
         .unwrap_or(0)
         .max(0) as u32;
-    if let Some(arr) = dict.get(b"Widths").ok().and_then(|o| resolve_array(doc, o)) {
+    if let Some(arr) = array_at(doc, dict, b"Widths") {
         for (i, w) in arr.iter().enumerate() {
             let Some(code) = u32::try_from(i).ok().and_then(|i| first.checked_add(i)) else {
                 break;
@@ -40,10 +40,7 @@ pub(super) fn type3_width_scale(doc: &Document, dict: &lopdf::Dictionary) -> Opt
     if !is_type3 {
         return None;
     }
-    let matrix = dict
-        .get(b"FontMatrix")
-        .ok()
-        .and_then(|o| resolve_array(doc, o))?;
+    let matrix = array_at(doc, dict, b"FontMatrix")?;
     let scale = matrix.first().and_then(as_f64)?.abs() * 1000.0;
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
@@ -80,7 +77,7 @@ pub(super) fn composite_widths(
 ) -> (FxHashMap<u32, f64>, f64) {
     let mut widths = FxHashMap::default();
     let default = cid.get(b"DW").ok().and_then(as_f64).unwrap_or(1000.0);
-    if let Some(w) = cid.get(b"W").ok().and_then(|o| resolve_array(doc, o)) {
+    if let Some(w) = array_at(doc, cid, b"W") {
         let mut i = 0;
         while i < w.len() {
             let start = match as_i64(&w[i]) {
@@ -232,27 +229,11 @@ fn family_of(bare: &str) -> u64 {
 }
 
 pub(super) fn is_math_font_name(bare: &str) -> bool {
-    const MATH_FAMILIES: [&str; 13] = [
+    const MATH_FAMILIES: [&str; 14] = [
         "cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "eurm", "rsfs", "txmi", "txsy",
-        "txex", "pxmi",
+        "txex", "pxmi", "mt2",
     ];
     MATH_FAMILIES.iter().any(|family| bare.starts_with(family)) || bare.contains("math")
-}
-
-pub(super) fn as_i64(obj: &Object) -> Option<i64> {
-    match obj {
-        Object::Integer(v) => Some(*v),
-        Object::Real(v) => Some(*v as i64),
-        _ => None,
-    }
-}
-
-pub(super) fn as_f64(obj: &Object) -> Option<f64> {
-    match obj {
-        Object::Integer(v) => Some(*v as f64),
-        Object::Real(v) => Some(*v),
-        _ => None,
-    }
 }
 
 pub(super) const MONOSPACE_FAMILIES: [&str; 9] = [

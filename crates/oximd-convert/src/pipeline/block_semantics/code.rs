@@ -17,7 +17,7 @@ pub(in crate::pipeline) fn annotate_code_related_semantics(
     let code_flags = code_block_flags(page, code_font_known);
     for (semantics, is_code) in page_semantics.iter_mut().zip(code_flags) {
         if is_code && matches!(semantics.kind, BlockKind::Paragraph | BlockKind::Furniture) {
-            set_auxiliary_code_semantics(semantics);
+            *semantics = BlockSemantics::of_kind(BlockKind::Code);
         }
     }
 }
@@ -172,14 +172,6 @@ fn continues_code(
     previous_is_code || next_is_code
 }
 
-fn set_auxiliary_code_semantics(semantics: &mut BlockSemantics) {
-    semantics.kind = BlockKind::Code;
-    semantics.heading_level = None;
-    semantics.heading_text = None;
-    semantics.heading_line_count = 0;
-    semantics.heading_source = None;
-}
-
 struct PreRepairLineSource<'a> {
     raw: &'a str,
     line: Cow<'a, StructuredLineRecord>,
@@ -214,9 +206,7 @@ pub(in crate::pipeline) fn annotate_pre_repair_semantic_roles(
                 split_page.extend(split_mixed_code_prose_block(block, code_font_known, &prose));
             }
             annotate_pre_repair_page_semantic_roles(&mut split_page, code_font_known);
-            for (index, block) in split_page.iter_mut().enumerate() {
-                block.index = index;
-            }
+            number_blocks(&mut split_page);
             split_page
         })
         .collect()
@@ -229,35 +219,18 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
     if block.is_part_of_a_text && semantics.kind == BlockKind::Heading {
         *semantics = BlockSemantics::default();
     }
-    match block.semantic_role.as_deref() {
-        Some("furniture") => {
-            semantics.kind = BlockKind::Furniture;
-            semantics.heading_level = None;
-            semantics.heading_text = None;
-            semantics.heading_line_count = 0;
-            semantics.heading_source = None;
-        }
-        Some("table") if block_has_structural_table(block) => {
-            set_auxiliary_table_semantics(semantics, BlockKind::Table);
-        }
-        Some("code") => set_auxiliary_code_semantics(semantics),
-        Some("caption") => *semantics = BlockSemantics::of_kind(BlockKind::Caption),
-        Some("footnote") => *semantics = BlockSemantics::of_kind(BlockKind::Footnote),
-        Some(crate::pipeline::list_items::LIST_ROLE) => {
-            *semantics = BlockSemantics::of_kind(BlockKind::List);
-        }
-        Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => {
-            *semantics = BlockSemantics::default();
-        }
-        Some("math") => {
-            semantics.kind = BlockKind::Math;
-            semantics.heading_level = None;
-            semantics.heading_text = None;
-            semantics.heading_line_count = 0;
-            semantics.heading_source = None;
-        }
-        _ => {}
-    }
+    let kind = match block.semantic_role.as_deref() {
+        Some("furniture") => BlockKind::Furniture,
+        Some("table") if block_has_structural_table(block) => BlockKind::Table,
+        Some("code") => BlockKind::Code,
+        Some("caption") => BlockKind::Caption,
+        Some("footnote") => BlockKind::Footnote,
+        Some("math") => BlockKind::Math,
+        Some(crate::pipeline::list_items::LIST_ROLE) => BlockKind::List,
+        Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => BlockKind::Paragraph,
+        _ => return,
+    };
+    *semantics = BlockSemantics::of_kind(kind);
 }
 
 const MIN_CODE_FONT_CHARS: usize = 200;
@@ -479,19 +452,7 @@ fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSo
                 .copied()
                 .unwrap_or(fallback_size);
             PreRepairLineSource {
-                line: Cow::Owned(StructuredLineRecord {
-                    text: raw.to_string(),
-                    spans: vec![StructuredSpanRecord {
-                        text: raw.to_string(),
-                        size,
-                        bold: false,
-                        italic: false,
-                        is_monospace: false,
-                        is_math: false,
-                        bbox: None,
-                    }],
-                    ..Default::default()
-                }),
+                line: Cow::Owned(StructuredLineRecord::plain(raw, size)),
                 raw,
                 size,
             }

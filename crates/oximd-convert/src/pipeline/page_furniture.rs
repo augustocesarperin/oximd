@@ -2,9 +2,8 @@ mod page_text;
 
 use std::collections::{BTreeMap, HashSet};
 
-use oximd_core::{LeftOutLine, LeftOutReason};
+use oximd_core::{LeftOutLine, LeftOutReason, roman_numeral_value};
 
-use super::broken_items::line_box;
 use super::*;
 use page_text::{PAGE_AFTER_PAGE, PageText};
 
@@ -16,7 +15,7 @@ const MIN_FURNITURE_LETTERS: usize = 3;
 const RUNNING_HEAD_MIN_PAGES: usize = 3;
 const STAMP_MIN_PAGES: usize = 6;
 const LARGE_SIZE_RATIO: f64 = 1.35;
-const OTHER_PAGES_NUMBERED_LEVEL: usize = 2;
+const OTHER_PAGES_NUMBERED_ALIKE: usize = 2;
 const RUNNING_HEAD_HEIGHT_TOLERANCE_EM: f64 = 0.5;
 const RUNNING_HEAD_SIZE_TOLERANCE: f64 = 0.1;
 const RUNNING_HEAD_SLOT_PAGE_SHARE: usize = 4;
@@ -147,7 +146,7 @@ fn furniture_lines(
             else {
                 continue;
             };
-            let size = largest_line_size(record);
+            let size = record.largest_size();
             let line = Sighting {
                 page,
                 block,
@@ -269,11 +268,51 @@ impl RepeatRules {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct PageNumber {
+    is_roman: bool,
+    value: i64,
+}
+
+impl PageNumber {
+    fn read(word: &str) -> Option<Self> {
+        let all = |is_part: fn(&u8) -> bool| word.bytes().all(|byte| is_part(&byte));
+        if word.len() <= PAGE_NUMBER_MAX_DIGITS && all(u8::is_ascii_digit) {
+            let value = word.parse().ok()?;
+            return Some(Self {
+                is_roman: false,
+                value,
+            });
+        }
+        let value = roman_numeral_value(word).filter(|_| all(u8::is_ascii_lowercase))?;
+        Some(Self {
+            is_roman: true,
+            value: value.into(),
+        })
+    }
+
+    fn moved_by(self, pages: i64) -> Self {
+        Self {
+            value: self.value + pages,
+            ..self
+        }
+    }
+
+    fn min_pages_in_a_row(self) -> usize {
+        if self.is_roman {
+            MIN_PAGES_FOR_DETECTION
+        } else {
+            PAGE_AFTER_PAGE
+        }
+    }
+}
+
 struct NumberedLine {
     page: usize,
     block: usize,
     top: f64,
     size: f64,
+    words: String,
     is_large: bool,
     has_words: bool,
     is_number_alone: bool,
@@ -292,19 +331,20 @@ impl NumberedLine {
         let numbered_elsewhere = on_its_page
             .iter()
             .any(|other| other.is_number_alone && !self.is_level_with(other));
-        let level = lines
+        let alike = lines
             .iter()
-            .filter(|other| other.page != self.page && self.is_level_with(other))
-            .take(OTHER_PAGES_NUMBERED_LEVEL)
+            .filter(|other| other.page != self.page)
+            .filter(|other| self.is_level_with(other) || self.words == other.words)
+            .take(OTHER_PAGES_NUMBERED_ALIKE)
             .count();
-        !self.is_large && !numbered_elsewhere && level == OTHER_PAGES_NUMBERED_LEVEL
+        !self.is_large && !numbered_elsewhere && alike == OTHER_PAGES_NUMBERED_ALIKE
     }
 }
 
 fn set_page_numbers_apart(
     pages: &mut [StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-    numbers: &[Option<i64>],
+    numbers: &[Option<PageNumber>],
 ) {
     for ((blocks, geometry), number) in pages.iter_mut().zip(geometries).zip(numbers) {
         let (Some(geometry), Some(number)) = (geometry, number) else {
@@ -324,7 +364,7 @@ fn set_page_numbers_apart(
 fn mark_numbered_page_edges(
     pages: &mut [StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-    numbers: &[Option<i64>],
+    numbers: &[Option<PageNumber>],
 ) {
     let lines = numbered_lines(pages, geometries, numbers);
     for on_its_page in lines.chunk_by(|line, next| line.page == next.page) {
@@ -343,7 +383,7 @@ fn mark_numbered_page_edges(
 fn numbered_lines(
     pages: &[StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-    numbers: &[Option<i64>],
+    numbers: &[Option<PageNumber>],
 ) -> Vec<NumberedLine> {
     let mut lines = Vec::new();
     for (page, ((blocks, geometry), number)) in
@@ -357,12 +397,13 @@ fn numbered_lines(
                 continue;
             };
             if edge_page_numbers(record, geometry).contains(number) {
-                let size = largest_line_size(record);
+                let size = record.largest_size();
                 lines.push(NumberedLine {
                     page,
                     block,
                     top,
                     size,
+                    words: normalize_furniture_text(&record.text),
                     is_large: geometry.is_large(size),
                     has_words: has_words(&record.text),
                     is_number_alone: looks_standalone_page_number_block(record),
@@ -376,58 +417,62 @@ fn numbered_lines(
 fn page_numbers(
     pages: &[StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-) -> Vec<Option<i64>> {
-    let seen = offsets_seen(pages, geometries);
+) -> Vec<Option<PageNumber>> {
+    let seen = first_numbers_seen(pages, geometries);
     let needed = (pages.len() / NUMBERED_PAGES_MIN_SHARE).max(MIN_PAGES_FOR_DETECTION);
     let throughout = seen
         .iter()
         .filter(|(_, on)| on.len() >= needed)
-        .max_by_key(|(offset, on)| (on.len(), -offset.abs()))
-        .map(|(offset, _)| *offset);
-    let mut stretches: Vec<(i64, &[usize])> = seen
+        .max_by_key(|(first, on)| (on.len(), -first.value.abs()))
+        .map(|(first, _)| *first);
+    let mut stretches: Vec<(PageNumber, &[usize])> = seen
         .iter()
-        .flat_map(|(offset, on)| {
+        .flat_map(|(first, on)| {
             on.chunk_by(|page, next| next - page <= 2)
-                .map(move |stretch| (*offset, stretch))
+                .map(move |stretch| (*first, stretch))
         })
-        .filter(|(_, stretch)| stretch.len() >= PAGE_AFTER_PAGE)
+        .filter(|(first, stretch)| stretch.len() >= first.min_pages_in_a_row())
         .collect();
-    stretches.sort_by_key(|(offset, stretch)| (stretch.len(), -offset.abs()));
-    let mut offsets = vec![throughout; pages.len()];
-    for (offset, stretch) in stretches {
-        offsets[stretch[0]..=stretch[stretch.len() - 1]].fill(Some(offset));
+    stretches.sort_by_key(|(first, stretch)| (stretch.len(), -first.value.abs()));
+    let mut firsts = vec![throughout; pages.len()];
+    for (first, stretch) in stretches {
+        firsts[stretch[0]..=stretch[stretch.len() - 1]].fill(Some(first));
     }
-    (0..)
-        .zip(offsets)
-        .map(|(page, offset): (i64, _)| offset.map(|offset| page + offset))
+    firsts
+        .into_iter()
+        .enumerate()
+        .map(|(page, first)| Some(first?.moved_by(page as i64)))
         .collect()
 }
 
-fn offsets_seen(
+fn first_numbers_seen(
     pages: &[StructuredPageRecord],
     geometries: &[Option<PageBandGeometry>],
-) -> BTreeMap<i64, Vec<usize>> {
-    let mut seen: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+) -> BTreeMap<PageNumber, Vec<usize>> {
+    let mut seen: BTreeMap<PageNumber, Vec<usize>> = BTreeMap::new();
     for (page_index, (page, geometry)) in pages.iter().zip(geometries).enumerate() {
         let Some(geometry) = geometry else {
             continue;
         };
-        let offsets: HashSet<i64> = page
+        let firsts: HashSet<PageNumber> = page
             .iter()
             .flat_map(|block| {
                 let numbers = edge_page_numbers(block, geometry).into_iter();
                 numbers.chain(closing_number(block, geometry))
             })
-            .map(|number| number - page_index as i64)
+            .map(|number| number.moved_by(-(page_index as i64)))
             .collect();
-        for offset in offsets {
-            seen.entry(offset).or_default().push(page_index);
+        for first in firsts {
+            seen.entry(first).or_default().push(page_index);
         }
     }
     seen
 }
 
-fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry) -> Vec<i64> {
+fn edge_page_numbers(
+    block: &StructuredBlockRecord,
+    geometry: &PageBandGeometry,
+) -> Vec<PageNumber> {
     let Some((_, y0, _, y1)) = block.bbox else {
         return Vec::new();
     };
@@ -447,24 +492,21 @@ fn edge_page_numbers(block: &StructuredBlockRecord, geometry: &PageBandGeometry)
     [words.first(), words.last()]
         .into_iter()
         .flatten()
-        .filter_map(|word| page_number(word))
+        .filter_map(|word| PageNumber::read(word))
         .collect()
 }
 
-fn closing_number(block: &StructuredBlockRecord, geometry: &PageBandGeometry) -> Option<i64> {
+fn closing_number(
+    block: &StructuredBlockRecord,
+    geometry: &PageBandGeometry,
+) -> Option<PageNumber> {
     let is_text = block.table_grid.is_none() && block.lines.len() == block.raw_lines.len();
     let line = block
         .lines
         .last()
         .filter(|_| is_text && block.lines.len() > 1)?;
-    let (_, top, _, _) = line_box(line)?;
-    page_number(line.text.trim()).filter(|_| top >= geometry.bottom_limit)
-}
-
-fn page_number(word: &str) -> Option<i64> {
-    let is_number =
-        word.len() <= PAGE_NUMBER_MAX_DIGITS && word.bytes().all(|b| b.is_ascii_digit());
-    is_number.then_some(word)?.parse().ok()
+    let (_, top, _, _) = line.bbox()?;
+    PageNumber::read(line.text.trim()).filter(|_| top >= geometry.bottom_limit)
 }
 
 fn reads_as_title(text: &str) -> bool {
@@ -773,11 +815,6 @@ fn page_band_geometry(page: &[StructuredBlockRecord]) -> Option<PageBandGeometry
     })
 }
 
-fn largest_line_size(block: &StructuredBlockRecord) -> f64 {
-    let finite = block.line_sizes.iter().filter(|size| size.is_finite());
-    finite.copied().fold(0.0, f64::max)
-}
-
 fn furniture_key(
     block: &StructuredBlockRecord,
     geometry: &PageBandGeometry,
@@ -792,7 +829,7 @@ fn furniture_key(
     {
         return None;
     }
-    if geometry.is_large(largest_line_size(block)) {
+    if geometry.is_large(block.largest_size()) {
         return Some((PageBand::Stamp, squeeze_spaces(text).to_lowercase()));
     }
     let band = if bottom <= geometry.top_limit {
@@ -845,65 +882,16 @@ fn follows_the_pages(seen: &[&Sighting], position: usize) -> bool {
     })
 }
 
-const ROMAN_DIGITS: [(u32, &str); 13] = [
-    (1000, "m"),
-    (900, "cm"),
-    (500, "d"),
-    (400, "cd"),
-    (100, "c"),
-    (90, "xc"),
-    (50, "l"),
-    (40, "xl"),
-    (10, "x"),
-    (9, "ix"),
-    (5, "v"),
-    (4, "iv"),
-    (1, "i"),
-];
-const MAX_ROMAN: u32 = 3999;
-
-fn roman(mut value: u32) -> String {
-    let mut out = String::new();
-    for (step, digits) in ROMAN_DIGITS {
-        while value >= step {
-            out.push_str(digits);
-            value -= step;
-        }
-    }
-    out
-}
-
-pub(super) fn is_roman_numeral(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    let one_case = token == lower || token == token.to_ascii_uppercase();
-    let digit = |ch: char| match ch {
-        'i' => Some(1),
-        'v' => Some(5),
-        'x' => Some(10),
-        'l' => Some(50),
-        'c' => Some(100),
-        'd' => Some(500),
-        'm' => Some(1000),
-        _ => None,
-    };
-    let Some(values) = lower.chars().map(digit).collect::<Option<Vec<u32>>>() else {
-        return false;
-    };
-    let value: u32 = values
-        .iter()
-        .enumerate()
-        .map(|(index, &value)| match values.get(index + 1) {
-            Some(&next) if next > value => 0u32.wrapping_sub(value),
-            _ => value,
-        })
-        .fold(0u32, u32::wrapping_add);
-    one_case && !values.is_empty() && (1..=MAX_ROMAN).contains(&value) && roman(value) == lower
-}
-
 fn normalize_furniture_text(text: &str) -> String {
     let text = text
         .split_whitespace()
-        .map(|token| if is_roman_numeral(token) { "#" } else { token })
+        .map(|token| {
+            if roman_numeral_value(token).is_some() {
+                "#"
+            } else {
+                token
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ");
     let mut normalized = String::with_capacity(text.len());
@@ -1278,9 +1266,11 @@ mod running_head_tests {
 
     #[test]
     fn a_front_matter_head_numbered_in_roman_is_furniture() {
-        let mut pages: Vec<StructuredPageRecord> = (0..12)
-            .map(|number| {
-                let numeral = roman(number + 14);
+        let numerals = "xiv xv xvi xvii xviii xix xx xxi xxii xxiii xxiv xxv";
+        let mut pages: Vec<StructuredPageRecord> = numerals
+            .split(' ')
+            .enumerate()
+            .map(|(number, numeral)| {
                 let head = match number % 2 {
                     0 => format!("{numeral} Foreword"),
                     _ => format!("Foreword {numeral}"),
@@ -1290,8 +1280,59 @@ mod running_head_tests {
             .collect();
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages).iter().all(|marked| *marked));
-        assert!(is_roman_numeral("XXIV") && is_roman_numeral("xiv"));
-        assert!(!is_roman_numeral("iiii") && !is_roman_numeral("Mix") && !is_roman_numeral("mid"));
+    }
+
+    fn book_with_front_matter(heads: &[&str]) -> Vec<StructuredPageRecord> {
+        let front = heads.iter().map(|head| line_block(head, 58.0, 9.0, false));
+        let chapters = (1..=30).map(|number| {
+            let head = format!("Chapter Title {number}");
+            line_block(&head, 40.0, 9.0, false)
+        });
+        front
+            .chain(chapters)
+            .enumerate()
+            .map(|(index, head)| page_of_its_own(index, head))
+            .collect()
+    }
+
+    #[test]
+    fn page_numbers_in_small_roman_go_up_with_the_pages_of_the_front_matter() {
+        let heads = ["iv Contents", "Contents v", "vi Preface", "Thanks vii"];
+        let bracketed = ["[ ii ]", "[ iii ]", "[ iv ]", "[ v ]", "[ vi ]"];
+        for front in [&heads[..], &bracketed[..]] {
+            let mut pages = book_with_front_matter(front);
+            mark_repeated_page_furniture(&mut pages);
+            assert!(roles(&pages).iter().all(|marked| *marked), "{front:?}");
+        }
+    }
+
+    #[test]
+    fn roman_numerals_that_do_not_go_up_with_the_pages_are_text() {
+        let front = [
+            "i. The Field",
+            "iii. The River",
+            "iv. The Mill",
+            "ix. The Road",
+        ];
+        let mut pages = book_with_front_matter(&front);
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(reasons(&pages)[..4], [None; 4]);
+    }
+
+    #[test]
+    fn a_numbered_head_that_a_scan_shows_at_many_heights_is_told_by_its_words() {
+        let mut pages: Vec<StructuredPageRecord> = (0..8)
+            .map(|index| {
+                let head = match index % 2 {
+                    0 => format!("{} THE MILL", index + 1),
+                    _ => format!("THE RIVER {}", index + 1),
+                };
+                let top = 20.0 + 9.0 * (index * 3 % 8) as f64;
+                page_of_its_own(index, line_block(&head, top, 10.0, false))
+            })
+            .collect();
+        mark_repeated_page_furniture(&mut pages);
+        assert_eq!(roles(&pages), [true; 8]);
     }
 
     #[test]

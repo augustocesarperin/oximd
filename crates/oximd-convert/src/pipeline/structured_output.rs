@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    Bbox, BlockKind, CompiledStructuredArtifacts, DEFAULT_BODY_SIZE, DocumentAudit, Error,
-    StructuredBlockOut, StructuredBlockRecord, StructuredDocumentOut, StructuredLineOut,
-    StructuredLineRecord, StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut,
-    StructuredPageRecord, StructuredSpanOut, StructuredSpanRecord, StructuredTableOut,
-    body_size_at, compute_readiness_score, weighted_median,
+    Bbox, BlockKind, DEFAULT_BODY_SIZE, DocumentAudit, Error, StructuredBlockOut,
+    StructuredBlockRecord, StructuredDocumentOut, StructuredLineOut, StructuredLineRecord,
+    StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord,
+    StructuredSpanOut, StructuredSpanRecord, StructuredTableOut, body_size_at,
+    compute_readiness_score, weighted_median,
 };
 use oximd_document::ExportedImage;
 use oximd_markdown::{Vocabulary, render_structured_payload_markdown};
@@ -18,7 +18,7 @@ use super::block_semantics::{
     PageHeadingScale, annotate_code_related_semantics, annotate_table_related_semantics,
     apply_materialized_semantic_role, classify_block, collect_repeated_heading_style_counts,
     demote_callout_labels, demote_chart_label_headings, document_sets_code_in_monospace,
-    is_compact_toc_list_block, looks_like_false_heading_payload, normalize_document_heading_levels,
+    looks_like_false_heading_payload, normalize_document_heading_levels,
     normalize_page_semantics_for_document_context, page_document_context,
     promote_repeated_heading_style, promote_standalone_bold_titles, rank_sections_under_the_title,
     title_a_document_without_headings, title_the_first_page,
@@ -98,17 +98,10 @@ impl HeadingRules {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MaterializedRoles {
-    Apply,
-    Skip,
-}
-
 pub(super) fn classify_pages(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
     headings: HeadingRules,
-    roles: MaterializedRoles,
 ) -> (Vec<Vec<BlockSemantics>>, Vec<PageDocumentContext>) {
     let oximd_structured::SizeProfile {
         body_size: profile_body_size,
@@ -127,7 +120,7 @@ pub(super) fn classify_pages(
                 caps_to_headings: headings.caps_to_headings,
                 page_index,
             };
-            classify_page_blocks(page, scale, roles)
+            classify_page_blocks(page, scale)
         })
         .collect();
 
@@ -156,7 +149,6 @@ pub(super) fn classify_pages(
 fn classify_page_blocks(
     page: &StructuredPageRecord,
     scale: PageHeadingScale,
-    roles: MaterializedRoles,
 ) -> Vec<BlockSemantics> {
     let mut page_semantics: Vec<BlockSemantics> = page
         .iter()
@@ -177,9 +169,7 @@ fn classify_page_blocks(
                 caps_to_headings: scale.caps_to_headings,
                 page_index: scale.page_index,
             });
-            if roles == MaterializedRoles::Apply {
-                apply_materialized_semantic_role(block, &mut semantics);
-            }
+            apply_materialized_semantic_role(block, &mut semantics);
             semantics
         })
         .collect();
@@ -236,8 +226,7 @@ pub(super) fn structured_plan_from_records_with_flags(
     headings: HeadingRules,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
 ) -> (DocumentPlan, bool) {
-    let (mut all_page_semantics, page_contexts) =
-        classify_pages(pages, page_body_sizes, headings, MaterializedRoles::Apply);
+    let (mut all_page_semantics, page_contexts) = classify_pages(pages, page_body_sizes, headings);
 
     let outline_applied = settle_document_semantics(
         pages,
@@ -314,7 +303,9 @@ fn plan_pages(
             .unwrap_or_default();
         let page_context = page_contexts.get(page_index).copied().unwrap_or_default();
         for (block, mut semantics) in page.iter().zip(page_semantics) {
-            settle_contents_block(block, &mut semantics);
+            if semantics.kind != BlockKind::Furniture {
+                make_a_contents_title(block, &mut semantics);
+            }
 
             let contents_entry = page_context.probable_toc
                 && oximd_markdown::ends_with_page_number(block.text.as_str());
@@ -355,22 +346,12 @@ fn plan_pages(
     planned_pages
 }
 
-fn settle_contents_block(block: &StructuredBlockRecord, semantics: &mut BlockSemantics) {
+fn make_a_contents_title(block: &StructuredBlockRecord, semantics: &mut BlockSemantics) {
     if structured_block_is_toc_heading(block) {
-        let toc_text = squeeze_spaces(block.text.as_str());
-        if !looks_like_false_heading_payload(toc_text.as_str()) {
-            semantics.kind = BlockKind::Heading;
-            semantics.heading_level = Some(2);
-            semantics.heading_text = Some(toc_text);
-            semantics.heading_line_count = 1;
-            semantics.heading_source = Some("style");
+        let title = squeeze_spaces(&block.text);
+        if !looks_like_false_heading_payload(&title) {
+            *semantics = BlockSemantics::heading(2, title, 1, "style");
         }
-    } else if is_compact_toc_list_block(block, semantics) {
-        semantics.kind = BlockKind::List;
-        semantics.heading_level = None;
-        semantics.heading_text = None;
-        semantics.heading_line_count = 0;
-        semantics.heading_source = None;
     }
 }
 
@@ -645,14 +626,13 @@ fn structured_heading_title_from_block(block: &StructuredBlockOut) -> String {
 
 pub(super) fn compile_structured_document_records(
     request: StructuredCompileRequest<'_>,
-) -> Result<CompiledStructuredArtifacts, Error> {
+) -> Result<StructuredDocumentOut, Error> {
     let StructuredCompileRequest {
         pages,
         page_body_sizes,
         header,
         footer,
         options,
-        routing_profile,
         page_routing,
         plan,
         assembly,
@@ -661,26 +641,21 @@ pub(super) fn compile_structured_document_records(
     let page_outputs = structured_page_outputs(pages, page_body_sizes, plan, assembly)?;
     let page_router = audit.page_router.clone();
 
-    Ok(CompiledStructuredArtifacts {
-        document: StructuredDocumentOut {
-            metadata: StructuredMetadataOut {
-                page_count: page_outputs.len(),
-                header: header.map(str::to_string),
-                footer: footer.map(str::to_string),
-                profile: options.profile.clone(),
-                ocr_mode: options.ocr_mode.clone(),
-                ocr_backend: options.ocr_backend.clone(),
-                preview_only: options.preview_only,
-                audit: Some(audit),
-                document_routing: Some(routing_profile),
-                table_of_contents: build_document_outline_from_structured_pages(
-                    page_outputs.as_slice(),
-                ),
-                page_routing,
-                page_router,
-            },
-            pages: page_outputs,
+    Ok(StructuredDocumentOut {
+        metadata: StructuredMetadataOut {
+            page_count: page_outputs.len(),
+            header: header.map(str::to_string),
+            footer: footer.map(str::to_string),
+            profile: options.profile.clone(),
+            ocr_mode: options.ocr_mode.clone(),
+            ocr_backend: options.ocr_backend.clone(),
+            preview_only: options.preview_only,
+            audit: Some(audit),
+            table_of_contents: build_document_outline_from_structured_pages(&page_outputs),
+            page_routing,
+            page_router,
         },
+        pages: page_outputs,
     })
 }
 

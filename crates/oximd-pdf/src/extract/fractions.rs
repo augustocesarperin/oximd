@@ -104,7 +104,8 @@ fn join_bar_segments(spans: &mut Vec<TextSpanOut>) {
             return false;
         }
         run = Some((first, next.y));
-        prev.y = if prev.text == "‖" && (first - next.y).abs() > prev.size {
+        let reaches_past_the_limits = prev.text == "‖" && (first - next.y).abs() > prev.size;
+        prev.y = if reaches_past_the_limits {
             (first + next.y) * 0.5
         } else {
             prev.y.min(next.y)

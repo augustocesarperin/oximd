@@ -200,27 +200,24 @@ pub(super) fn table_in(
         grid.push(cells.into_iter().map(cell_text).collect());
     }
     put_titles_over_their_values(&mut grid);
-    let filled: Vec<usize> = grid
+    let words_in_cells: Vec<usize> = grid
         .iter()
         .flatten()
         .filter(|cell| !cell.is_empty())
         .map(|cell| cell.split_whitespace().count())
         .collect();
     let columns = grid[0].len();
-    let mean_words = filled.iter().sum::<usize>() as f64 / filled.len().max(1) as f64;
+    let mean_words =
+        words_in_cells.iter().sum::<usize>() as f64 / words_in_cells.len().max(1) as f64;
     let every_column_used = (0..columns).all(|col| grid.iter().any(|row| !row[col].is_empty()));
-    let complete_rows = grid
-        .iter()
-        .filter(|row| row.iter().filter(|cell| !cell.is_empty()).count() >= 2)
-        .count();
+    let complete_rows = grid.iter().filter(|row| filled(row) >= 2).count();
     let rows_fill_columns = complete_rows as f64 >= grid.len() as f64 * MIN_COMPLETE_ROW_SHARE
-        && filled.len() as f64 >= (grid.len() * columns) as f64 * MIN_BAND_OCCUPANCY;
+        && words_in_cells.len() as f64 >= (grid.len() * columns) as f64 * MIN_BAND_OCCUPANCY;
     let blank_form = header_ruled_off
         && grid.len() > MIN_ALIGNED_ROWS
         && grid[0].iter().all(|cell| !cell.is_empty())
         && grid[1..].iter().all(|row| {
-            row.iter().filter(|cell| !cell.is_empty()).count() == 1
-                && row[0].split_whitespace().count() <= MAX_FORM_LABEL_WORDS
+            filled(row) == 1 && row[0].split_whitespace().count() <= MAX_FORM_LABEL_WORDS
         });
     bbox.1 = bbox.1.min(row_extent(&rows[0]).0);
     bbox.3 = bbox.3.max(row_extent(rows.last()?).1);
@@ -230,7 +227,9 @@ pub(super) fn table_in(
         && !lists_page_numbers(&grid)
         && !is_a_marked_list(&grid)
         && mean_words <= max_mean_words
-        && filled.iter().all(|&words| words <= MAX_BAND_CELL_WORDS))
+        && words_in_cells
+            .iter()
+            .all(|&words| words <= MAX_BAND_CELL_WORDS))
     .then(|| {
         let cells = join_wrapped_rows(grid);
         NativeTable {
@@ -546,10 +545,7 @@ pub(super) fn centered_between(
         let (top, bottom) = row_extent(line);
         (top + bottom) / 2.0
     };
-    let height = middle
-        .iter()
-        .map(|piece| piece.bbox.3 - piece.bbox.1)
-        .fold(0.0, f64::max);
+    let height = tallest(middle);
     let midway = (middle_of(above) + middle_of(below)) / 2.0;
     let size_of = |line: &[&TextPiece]| line.iter().map(|piece| piece.size).fold(0.0, f64::max);
     let same_size = |line: &[&TextPiece]| {
@@ -581,19 +577,13 @@ pub(super) fn full_size<'l>(
 }
 
 pub(super) fn interlocks(above: &[&TextPiece], below: &[&TextPiece]) -> bool {
-    let bottom = above
-        .iter()
-        .map(|piece| piece.bbox.3)
-        .fold(f64::MIN, f64::max);
-    let top = below
-        .iter()
-        .map(|piece| piece.bbox.1)
-        .fold(f64::MAX, f64::min);
-    let height = below
-        .iter()
-        .map(|piece| piece.bbox.3 - piece.bbox.1)
-        .fold(0.0, f64::max);
-    bottom - top >= height * INTERLOCKED_LINE_SHARE
+    row_extent(above).1 - row_extent(below).0 >= tallest(below) * INTERLOCKED_LINE_SHARE
+}
+
+fn tallest(line: &[&TextPiece]) -> f64 {
+    line.iter()
+        .map(|piece| piece_height(piece))
+        .fold(0.0, f64::max)
 }
 
 pub(super) fn is_visible(piece: &TextPiece) -> bool {
@@ -793,8 +783,7 @@ pub(super) fn cell_text(mut pieces: Vec<&TextPiece>) -> String {
 }
 
 pub(super) fn same_line(a: &TextPiece, b: &TextPiece) -> bool {
-    let height = (a.bbox.3 - a.bbox.1).min(b.bbox.3 - b.bbox.1);
-    (center(a.bbox).1 - center(b.bbox).1).abs() <= height / 2.0
+    (center(a.bbox).1 - center(b.bbox).1).abs() <= piece_height(a).min(piece_height(b)) / 2.0
 }
 
 pub(super) fn script_of(a: &TextPiece, b: &TextPiece) -> bool {

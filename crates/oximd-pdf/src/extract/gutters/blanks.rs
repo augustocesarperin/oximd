@@ -50,11 +50,6 @@ pub(super) fn put_back<'s>(regions: &mut [Region<'s>], blanks: Vec<&'s TextSpanO
 
 impl Region<'_> {
     fn extent(&self) -> (f64, f64) {
-        self.rows
-            .iter()
-            .map(|(_, spans)| side_extent(spans))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |all, row| {
-                (all.0.min(row.0), all.1.max(row.1))
-            })
+        extent(self.rows.iter().map(|(_, spans)| side_extent(spans)))
     }
 }

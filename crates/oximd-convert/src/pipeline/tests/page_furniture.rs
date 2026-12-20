@@ -59,12 +59,7 @@ fn a_page_number_that_closes_an_index_entry_is_not_furniture() {
         size_ratio: 1.2,
         caps_to_headings: false,
     };
-    let (semantics, _) = super::super::structured_output::classify_pages(
-        &[page],
-        &[9.0],
-        headings,
-        super::super::structured_output::MaterializedRoles::Apply,
-    );
+    let (semantics, _) = super::super::structured_output::classify_pages(&[page], &[9.0], headings);
     let kinds: Vec<BlockKind> = semantics[0].iter().map(|block| block.kind).collect();
     assert_eq!(kinds, vec![BlockKind::Paragraph; 4]);
 }

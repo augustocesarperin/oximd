@@ -1,7 +1,7 @@
 use super::audit::{has_blocking_ocr_need, page_has_blocking_low_confidence};
 use oximd_core::{
-    DocumentAudit, audit_average_page_confidence, audit_confidence_adjustment_reason,
-    audit_low_confidence_pages,
+    DocumentAudit, EPUB_MISSING_CHAPTER, IMAGE_TABLE_UNREAD, OCR_CODE_REVIEW, PageAudit,
+    audit_average_page_confidence, audit_confidence_adjustment_reason, audit_low_confidence_pages,
 };
 
 const CRITICAL_TEXT_RECALL: f64 = 0.85;
@@ -65,47 +65,31 @@ pub(super) fn strict_embed_error(
     ))
 }
 
+fn names_of(signals: &[(bool, &'static str)]) -> Vec<&'static str> {
+    let given = signals.iter().filter(|(given, _)| *given);
+    given.map(|&(_, name)| name).collect()
+}
+
 fn strict_quality_blocking_signals(audit: &DocumentAudit) -> Vec<&'static str> {
-    let mut signals = Vec::new();
-    if audit.has_missing_chapter() {
-        signals.push(oximd_core::EPUB_MISSING_CHAPTER);
-    }
-    if audit.has_unread_table() {
-        signals.push(oximd_core::IMAGE_TABLE_UNREAD);
-    }
-    if audit.has_ocr_code() {
-        signals.push(oximd_core::OCR_CODE_REVIEW);
-    }
-    if audit.confidence < 0.75 {
-        signals.push("low_confidence");
-    }
-    if has_blocking_ocr_need(audit) {
-        signals.push("ocr_recommended");
-    }
-    if audit.suspicious_encoding {
-        signals.push("encoding_suspect");
-    }
-    if audit.suspicious_reading_order {
-        signals.push("reading_order_suspect");
-    }
-    if loses_text(audit) {
-        signals.push("text_loss");
-    }
-    if audit
-        .pages
-        .iter()
-        .any(|page| page_has_blocking_low_confidence(audit, page))
-    {
-        signals.push("page_confidence_critical");
-    }
-    if audit
-        .pages
-        .iter()
-        .any(|page| page.spacing.confidence < 0.45)
-    {
-        signals.push("spacing_confidence_critical");
-    }
-    signals
+    let some_page = |test: &dyn Fn(&PageAudit) -> bool| audit.pages.iter().any(test);
+    names_of(&[
+        (audit.has_missing_chapter(), EPUB_MISSING_CHAPTER),
+        (audit.has_unread_table(), IMAGE_TABLE_UNREAD),
+        (audit.has_ocr_code(), OCR_CODE_REVIEW),
+        (audit.confidence < 0.75, "low_confidence"),
+        (has_blocking_ocr_need(audit), "ocr_recommended"),
+        (audit.suspicious_encoding, "encoding_suspect"),
+        (audit.suspicious_reading_order, "reading_order_suspect"),
+        (loses_text(audit), "text_loss"),
+        (
+            some_page(&|page| page_has_blocking_low_confidence(audit, page)),
+            "page_confidence_critical",
+        ),
+        (
+            some_page(&|page| page.spacing.confidence < 0.45),
+            "spacing_confidence_critical",
+        ),
+    ])
 }
 
 pub(super) fn prepend_extraction_quality_notice(
@@ -132,7 +116,7 @@ pub(super) fn prepend_extraction_quality_notice(
         summarize_attention_pages(&pages).map_or(String::new(), |list| format!(" (pages {list})"))
     };
     if audit.has_unread_table() {
-        let pages = affected_pages(oximd_core::IMAGE_TABLE_UNREAD);
+        let pages = affected_pages(IMAGE_TABLE_UNREAD);
         let action = if options.ocr_mode.eq_ignore_ascii_case("off") {
             "try --ocr auto or check the original for missing values"
         } else {
@@ -143,7 +127,7 @@ pub(super) fn prepend_extraction_quality_notice(
         ));
     }
     if audit.has_ocr_code() {
-        let pages = affected_pages(oximd_core::OCR_CODE_REVIEW);
+        let pages = affected_pages(OCR_CODE_REVIEW);
         notice.push_str(&format!("> OCR code{pages}: verify symbols and indentation against the original image before use.\n\n"));
     }
     if !document_is_unreliable(audit)
@@ -284,36 +268,20 @@ fn confidence_adjustment_reason_label(reason: &str) -> &'static str {
 }
 
 pub(super) fn extraction_quality_notice_signals(audit: &DocumentAudit) -> Vec<&'static str> {
-    let mut signals = Vec::new();
-    if audit.confidence < 0.75 {
-        signals.push("low_confidence");
-    }
-    if has_blocking_ocr_need(audit) {
-        signals.push("ocr_recommended");
-    }
-    if audit.suspicious_encoding {
-        signals.push("encoding_suspect");
-    }
-    if loses_text(audit) {
-        signals.push("text_loss");
-    }
-    if audit.suspicious_reading_order {
-        signals.push("reading_order_review");
-    }
-    if audit.suspicious_tables {
-        signals.push("table_review");
-    }
-    if audit.suspicious_math {
-        signals.push("math_review");
-    }
-    if audit
+    let spacing_is_doubtful = audit
         .pages
         .iter()
-        .any(|page| page.spacing.confidence < 0.70)
-    {
-        signals.push("spacing_review");
-    }
-    signals
+        .any(|page| page.spacing.confidence < 0.70);
+    names_of(&[
+        (audit.confidence < 0.75, "low_confidence"),
+        (has_blocking_ocr_need(audit), "ocr_recommended"),
+        (audit.suspicious_encoding, "encoding_suspect"),
+        (loses_text(audit), "text_loss"),
+        (audit.suspicious_reading_order, "reading_order_review"),
+        (audit.suspicious_tables, "table_review"),
+        (audit.suspicious_math, "math_review"),
+        (spacing_is_doubtful, "spacing_review"),
+    ])
 }
 
 fn summarize_attention_pages(pages: &[usize]) -> Option<String> {

@@ -4,6 +4,8 @@ use std::io::Write;
 use lopdf::xref::XrefEntry;
 use lopdf::{Object, ObjectStream};
 
+use crate::bytes::{find, is_whitespace, rfind};
+
 pub(crate) fn rebuild_cross_reference(data: &[u8]) -> Option<Vec<u8>> {
     let objects = scan_objects(data);
     let size = objects.keys().next_back()? + 1;
@@ -52,8 +54,32 @@ pub(crate) fn rebuild_cross_reference(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+struct NextKeyword<'a> {
+    word: &'static [u8],
+    data: &'a [u8],
+    next: Option<usize>,
+}
+
+impl<'a> NextKeyword<'a> {
+    fn new(word: &'static [u8], data: &'a [u8]) -> Self {
+        Self {
+            word,
+            data,
+            next: find(data, word),
+        }
+    }
+
+    fn at_or_after(&mut self, from: usize) -> Option<usize> {
+        if self.next.is_some_and(|next| next < from) {
+            self.next = find(&self.data[from..], self.word).map(|found| from + found);
+        }
+        self.next
+    }
+}
+
 fn scan_objects(data: &[u8]) -> BTreeMap<u32, (u16, usize)> {
     let mut objects = BTreeMap::new();
+    let mut bodies = ObjectBodies::new(data);
     let mut pos = 0;
     while let Some(found) = find(&data[pos..], b"obj") {
         let at = pos + found;
@@ -61,7 +87,7 @@ fn scan_objects(data: &[u8]) -> BTreeMap<u32, (u16, usize)> {
         match terminated.then(|| object_header(data, at)).flatten() {
             Some((num, generation, start)) => {
                 objects.insert(num, (generation, start));
-                pos = skip_object_body(data, at + 3);
+                pos = bodies.end_of_the_one_at(at + 3);
             }
             None => pos = at + 3,
         }
@@ -84,27 +110,41 @@ fn object_header(data: &[u8], obj_at: usize) -> Option<(u32, u16, usize)> {
     Some((number, generation, number_start))
 }
 
-fn skip_object_body(data: &[u8], from: usize) -> usize {
-    let rest = &data[from..];
-    let endobj = find(rest, b"endobj");
-    let stream = find_stream_keyword(rest).filter(|&s| endobj.is_none_or(|e| s < e));
-    let resume = match stream {
-        Some(s) => find(&rest[s..], b"endstream").map(|e| s + e + b"endstream".len()),
-        None => endobj.map(|e| e + b"endobj".len()),
-    };
-    from + resume.unwrap_or(0)
+struct ObjectBodies<'a> {
+    data: &'a [u8],
+    endobj: NextKeyword<'a>,
+    stream: NextKeyword<'a>,
+    endstream: NextKeyword<'a>,
 }
 
-fn find_stream_keyword(data: &[u8]) -> Option<usize> {
-    let mut pos = 0;
-    while let Some(found) = find(&data[pos..], b"stream") {
-        let at = pos + found;
-        if data[..skip_whitespace_back(data, at)].ends_with(b">>") {
-            return Some(at);
+impl<'a> ObjectBodies<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            endobj: NextKeyword::new(b"endobj", data),
+            stream: NextKeyword::new(b"stream", data),
+            endstream: NextKeyword::new(b"endstream", data),
         }
-        pos = at + 1;
     }
-    None
+
+    fn end_of_the_one_at(&mut self, from: usize) -> usize {
+        let endobj = self.endobj.at_or_after(from);
+        let end = match self.stream_before(from, endobj.unwrap_or(self.data.len())) {
+            Some(stream) => (self.endstream.at_or_after(stream)).map(|at| at + b"endstream".len()),
+            None => endobj.map(|at| at + b"endobj".len()),
+        };
+        end.unwrap_or(from)
+    }
+
+    fn stream_before(&mut self, mut from: usize, end: usize) -> Option<usize> {
+        while let Some(at) = self.stream.at_or_after(from).filter(|&at| at < end) {
+            if self.data[..skip_whitespace_back(self.data, at)].ends_with(b">>") {
+                return Some(at);
+            }
+            from = at + 1;
+        }
+        None
+    }
 }
 
 fn reference_after_last(data: &[u8], key: &[u8]) -> Option<(u32, u16)> {
@@ -170,22 +210,6 @@ fn skip_digits_back(data: &[u8], mut at: usize) -> usize {
 
 fn parse_number<T: std::str::FromStr>(digits: &[u8]) -> Option<T> {
     std::str::from_utf8(digits).ok()?.parse().ok()
-}
-
-fn is_whitespace(byte: u8) -> bool {
-    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .rposition(|window| window == needle)
 }
 
 pub(crate) fn fill_streams_without_length(doc: &mut lopdf::Document, data: &[u8]) {
@@ -257,6 +281,7 @@ fn blank_nul_separators(stream: &mut lopdf::Stream) {
 mod tests {
     use super::*;
     use lopdf::{Document, Object, Stream, dictionary};
+    use std::time::{Duration, Instant};
 
     fn sample_pdf() -> Vec<u8> {
         let mut doc = Document::with_version("1.5");
@@ -323,6 +348,20 @@ mod tests {
         assert!(rebuilt.len() < broken.len() + 1024);
         let repaired = Document::load_mem(&rebuilt).unwrap();
         assert!(page_text(&repaired).contains("(endobj stream obj)"));
+    }
+
+    #[test]
+    fn many_small_objects_are_found_in_one_pass_over_the_file() {
+        for end in ["endobj\n", ""] {
+            let mut broken = break_startxref(sample_pdf());
+            let known = scan_objects(&broken).len();
+            for number in 100..60_100 {
+                broken.extend_from_slice(format!("{number} 0 obj\n7\n{end}").as_bytes());
+            }
+            let started = Instant::now();
+            assert_eq!(scan_objects(&broken).len(), known + 60_000);
+            assert!(started.elapsed() < Duration::from_secs(5), "{end:?}");
+        }
     }
 
     #[test]

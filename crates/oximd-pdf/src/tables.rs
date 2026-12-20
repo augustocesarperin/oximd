@@ -1,5 +1,11 @@
-use oximd_core::{Bbox, StructuredBlockRecord, StructuredLineRecord, bbox_union};
+use oximd_core::{Bbox, StructuredBlockRecord, StructuredLineRecord, bbox_union, number_blocks};
 use rayon::prelude::*;
+
+const MAX_CELL_BLANK_EM: f64 = 1.25;
+const MIN_ROW_PITCH_EM: f64 = 0.35;
+const MAX_ROW_PITCH_EM: f64 = 2.0;
+const MAX_HEADER_PITCH_EM: f64 = 2.5;
+const MAX_COLUMN_SHIFT_EM: f64 = 0.6;
 
 #[derive(Debug, Clone)]
 pub struct NativeTable {
@@ -126,7 +132,7 @@ fn positioned_row(line: &StructuredLineRecord) -> Option<Row> {
             return None;
         }
         if let Some(cell) = cells.last_mut()
-            && bbox.0 - cell.bbox.2 <= size * 1.25
+            && bbox.0 - cell.bbox.2 <= size * MAX_CELL_BLANK_EM
         {
             cell.text.push_str(&span.text);
             cell.bbox = bbox_union(cell.bbox, bbox);
@@ -155,7 +161,7 @@ fn heads_columns(header: &Row, run: &[Row]) -> bool {
     };
     header.cells.len() == first.cells.len()
         && gap > 0.0
-        && gap <= header.size.max(first.size) * 2.5
+        && gap <= header.size.max(first.size) * MAX_HEADER_PITCH_EM
         && header.cells.iter().enumerate().all(|(column, cell)| {
             let after_previous = column
                 .checked_sub(1)
@@ -171,8 +177,7 @@ fn sparse_cells(template: &Row, above: &Row, row: &Row) -> Option<Vec<String>> {
     let gap = row.bbox.1 - above.bbox.1;
     if row.cells.len() < 2
         || row.cells.len() >= template.cells.len()
-        || gap <= size * 0.35
-        || gap > size * 2.0
+        || !follows_at(gap, size)
         || !row.cells.iter().skip(1).any(|cell| value_cell(&cell.text))
     {
         return None;
@@ -180,10 +185,10 @@ fn sparse_cells(template: &Row, above: &Row, row: &Row) -> Option<Vec<String>> {
     let mut cells = vec![String::new(); template.cells.len()];
     let mut previous: Option<usize> = None;
     for cell in &row.cells {
-        let column = template.cells.iter().position(|column| {
-            (column.bbox.0 - cell.bbox.0).abs() <= size * 0.6
-                || (column.bbox.2 - cell.bbox.2).abs() <= size * 0.6
-        })?;
+        let column = template
+            .cells
+            .iter()
+            .position(|column| in_one_column(column, cell, size))?;
         if previous.is_some_and(|previous| column <= previous) {
             return None;
         }
@@ -197,11 +202,21 @@ fn rows_align(above: &Row, below: &Row) -> bool {
     let size = above.size.max(below.size);
     let gap = below.bbox.1 - above.bbox.1;
     above.cells.len() == below.cells.len()
-        && gap > size * 0.35
-        && gap <= size * 2.0
-        && above.cells.iter().zip(&below.cells).all(|(a, b)| {
-            (a.bbox.0 - b.bbox.0).abs() <= size * 0.6 || (a.bbox.2 - b.bbox.2).abs() <= size * 0.6
-        })
+        && follows_at(gap, size)
+        && above
+            .cells
+            .iter()
+            .zip(&below.cells)
+            .all(|(a, b)| in_one_column(a, b, size))
+}
+
+fn follows_at(gap: f64, size: f64) -> bool {
+    gap > size * MIN_ROW_PITCH_EM && gap <= size * MAX_ROW_PITCH_EM
+}
+
+fn in_one_column(a: &Cell, b: &Cell, size: f64) -> bool {
+    let shift = size * MAX_COLUMN_SHIFT_EM;
+    (a.bbox.0 - b.bbox.0).abs() <= shift || (a.bbox.2 - b.bbox.2).abs() <= shift
 }
 
 fn lists_page_references(run: &[Row]) -> bool {
@@ -243,13 +258,6 @@ fn value_cell(text: &str) -> bool {
         && text.chars().count() <= MAX_VALUE_CELL_CHARS
 }
 
-fn line_bbox(line: &StructuredLineRecord) -> Option<Bbox> {
-    line.spans
-        .iter()
-        .filter_map(|span| span.bbox)
-        .reduce(bbox_union)
-}
-
 fn contains(outer: Bbox, inner: Bbox) -> bool {
     inner.0 >= outer.0 - 0.5
         && inner.1 >= outer.1 - 0.5
@@ -269,7 +277,7 @@ fn table_fragments(
             .iter()
             .position(|table| table.bbox.is_some_and(|region| contains(region, bbox)))
     };
-    let whole = line_bbox(line).and_then(owner);
+    let whole = line.bbox().and_then(owner);
     if whole.is_some()
         || line.spans.len() < 2
         || line.math_tex.is_some()
@@ -362,13 +370,8 @@ pub fn apply_tables_to_page(
         }
         append_text_run(&mut out, block, &mut remaining);
     }
-    out.into_iter()
-        .enumerate()
-        .map(|(index, mut block)| {
-            block.index = index;
-            block
-        })
-        .collect()
+    number_blocks(&mut out);
+    out
 }
 
 fn append_text_run(
@@ -394,7 +397,11 @@ fn append_text_run(
         .iter()
         .map(|line| line.spans.first().map_or(12.0, |span| span.size))
         .collect();
-    block.bbox = block.lines.iter().filter_map(line_bbox).reduce(bbox_union);
+    block.bbox = block
+        .lines
+        .iter()
+        .filter_map(StructuredLineRecord::bbox)
+        .reduce(bbox_union);
     out.push(block);
 }
 

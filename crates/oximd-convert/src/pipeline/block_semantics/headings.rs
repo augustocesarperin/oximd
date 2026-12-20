@@ -285,19 +285,6 @@ pub(in crate::pipeline) fn looks_like_prose_heading(
     false
 }
 
-pub(super) fn heading_source_for_explicit(
-    level: Option<usize>,
-    text: &str,
-) -> Option<&'static str> {
-    if level.is_some() && explicit_heading_level_hint(text).is_some() {
-        Some("numbering")
-    } else if level.is_some() {
-        Some("style")
-    } else {
-        None
-    }
-}
-
 pub(super) fn explicit_heading_level_hint(text: &str) -> Option<usize> {
     let normalized = squeeze_spaces(text);
     if normalized.is_empty() || normalized.chars().count() > 120 {
@@ -608,6 +595,23 @@ pub(in crate::pipeline) struct PageHeadingScale<'a> {
     pub(in crate::pipeline) page_index: usize,
 }
 
+pub(super) fn heading_of(
+    title: HeadingCandidate,
+    explicit_level: Option<usize>,
+    line_size: f64,
+    body_size: f64,
+    heading_sizes: &[f64],
+) -> BlockSemantics {
+    let (level, source) = match explicit_level {
+        Some(level) => (level, "numbering"),
+        None => (
+            resolve_heading_level(line_size, body_size, heading_sizes),
+            "style",
+        ),
+    };
+    BlockSemantics::heading(level, title.joined_text, title.lines.len(), source)
+}
+
 pub(super) fn normalize_leading_mixed_heading_block(
     block: &StructuredBlockRecord,
     semantics: &BlockSemantics,
@@ -656,19 +660,13 @@ pub(super) fn normalize_leading_mixed_heading_block(
         return None;
     }
 
-    let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
-    });
-    let joined = heading_candidate.joined_text;
-    let source =
-        heading_source_for_explicit(explicit_heading_level, joined.as_str()).or(Some("style"));
-    Some(BlockSemantics {
-        kind: BlockKind::Heading,
-        heading_level: Some(heading_level),
-        heading_text: Some(joined),
-        heading_line_count: heading_candidate.lines.len(),
-        heading_source: source,
-    })
+    Some(heading_of(
+        heading_candidate,
+        explicit_heading_level,
+        avg_line_size,
+        page_body_size,
+        profile_heading_sizes,
+    ))
 }
 
 pub(in crate::pipeline) fn compact_heading_signal_text(text: &str) -> String {
@@ -691,7 +689,7 @@ fn heading_style_signature(
     if !(avg_line_size.is_finite() && avg_line_size > 0.0) {
         return None;
     }
-    let boldish = block_is_all_bold(block) || block_bold_ratio(block) >= 0.55;
+    let boldish = block_is_all_bold(block) || block.bold_share() >= 0.55;
     if !boldish && avg_line_size < page_body_size * 1.08 {
         return None;
     }
@@ -772,20 +770,13 @@ pub(in crate::pipeline) fn promote_repeated_heading_style(
     ) {
         return None;
     }
-    let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
-    });
-
-    let joined = heading_candidate.joined_text;
-    let source =
-        heading_source_for_explicit(explicit_heading_level, joined.as_str()).or(Some("style"));
-    Some(BlockSemantics {
-        kind: BlockKind::Heading,
-        heading_level: Some(heading_level),
-        heading_text: Some(joined),
-        heading_line_count: heading_candidate.lines.len(),
-        heading_source: source,
-    })
+    Some(heading_of(
+        heading_candidate,
+        explicit_heading_level,
+        avg_line_size,
+        page_body_size,
+        profile_heading_sizes,
+    ))
 }
 
 const SIZE_ROUNDING: f64 = 0.01;
@@ -875,17 +866,12 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles(
 
     for (page_index, index, title) in candidates {
         let line_count = pages[page_index][index].raw_lines.len();
-        all_page_semantics[page_index][index] = BlockSemantics {
-            kind: BlockKind::Heading,
-            heading_level: Some(explicit_heading_level_hint(&title).unwrap_or(deepest_level + 1)),
-            heading_source: Some(if explicit_heading_level_hint(&title).is_some() {
-                "numbering"
-            } else {
-                "style"
-            }),
-            heading_text: Some(title),
-            heading_line_count: line_count,
+        let (level, source) = match explicit_heading_level_hint(&title) {
+            Some(level) => (level, "numbering"),
+            None => (deepest_level + 1, "style"),
         };
+        all_page_semantics[page_index][index] =
+            BlockSemantics::heading(level, title, line_count, source);
     }
 }
 
@@ -899,42 +885,18 @@ fn opens_with_section_number(title: &str) -> bool {
             .split('.')
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
     let lettered = number.len() == 1 && number.bytes().all(|b| b.is_ascii_uppercase());
-    let roman = token.ends_with(['.', ')']) && (lettered || is_roman_numeral(number));
+    let roman = token.ends_with(['.', ')']) && (lettered || is_section_numeral(number));
     (arabic || roman)
         && rest
             .trim_start_matches(['-', '\u{2013}', ':', ' '])
             .starts_with(char::is_uppercase)
 }
 
-fn is_roman_numeral(text: &str) -> bool {
-    const NUMERALS: [(usize, &str); 9] = [
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut value = 0usize;
-    let mut rest = text;
-    for (amount, numeral) in NUMERALS {
-        while let Some(tail) = rest.strip_prefix(numeral) {
-            value += amount;
-            rest = tail;
-        }
-    }
-    let mut canonical = String::new();
-    let mut left = value;
-    for (amount, numeral) in NUMERALS {
-        while left >= amount {
-            canonical.push_str(numeral);
-            left -= amount;
-        }
-    }
-    value > 0 && rest.is_empty() && canonical == text
+const LAST_ROMAN_SECTION: u32 = 399;
+
+fn is_section_numeral(number: &str) -> bool {
+    number.bytes().all(|b| b.is_ascii_uppercase())
+        && oximd_core::roman_numeral_value(number).is_some_and(|value| value <= LAST_ROMAN_SECTION)
 }
 
 fn continues_a_sentence(text: &str) -> bool {
@@ -1048,7 +1010,7 @@ pub(in crate::pipeline) fn demote_callout_labels(
         .zip(all_page_semantics.iter())
         .flat_map(|(page, semantics)| page.iter().zip(semantics))
         .filter(|(_, semantics)| semantics.kind == BlockKind::Heading)
-        .map(|(block, _)| largest_size(block))
+        .map(|(block, _)| block.largest_size())
         .fold(0.0, f64::max);
     let mut labels: Vec<(usize, usize, Option<String>)> = Vec::new();
     for (page_index, (page, semantics)) in pages.iter().zip(all_page_semantics.iter()).enumerate() {
@@ -1068,7 +1030,7 @@ pub(in crate::pipeline) fn demote_callout_labels(
             }
             if column.sets_beside(block) {
                 labels.push((page_index, index, Some(squeeze_spaces(text).to_lowercase())));
-            } else if largest_size(block) < largest_heading
+            } else if block.largest_size() < largest_heading
                 && column.titles_a_box(page, semantics, index)
             {
                 labels.push((page_index, index, None));
@@ -1114,10 +1076,6 @@ const COLUMN_SPAN_MIN_CHARS: usize = 4;
 const BOX_ENTRY_EM: f64 = 0.25;
 const BOX_MIN_INSET_EM: f64 = 0.5;
 
-fn largest_size(block: &StructuredBlockRecord) -> f64 {
-    block.line_sizes.iter().copied().fold(0.0, f64::max)
-}
-
 struct TextColumn {
     left: f64,
     right: f64,
@@ -1150,7 +1108,7 @@ impl TextColumn {
     }
 
     fn sets_beside(&self, block: &StructuredBlockRecord) -> bool {
-        largest_size(block) < self.body_size * SMALLER_THAN_BODY
+        block.largest_size() < self.body_size * SMALLER_THAN_BODY
             && block
                 .bbox
                 .is_some_and(|(x0, _, x1, _)| x1 <= self.left || x0 >= self.right)
@@ -1240,13 +1198,7 @@ pub(in crate::pipeline) fn title_a_document_without_headings(
             {
                 continue;
             }
-            semantics[index] = BlockSemantics {
-                kind: BlockKind::Heading,
-                heading_level: Some(1),
-                heading_text: Some(title),
-                heading_line_count: block.raw_lines.len(),
-                heading_source: Some("fallback"),
-            };
+            semantics[index] = BlockSemantics::heading(1, title, block.raw_lines.len(), "fallback");
             return;
         }
     }
@@ -1284,11 +1236,11 @@ pub(in crate::pipeline) fn confirm_cover_title(
     let Some((at, block)) = cover
         .iter()
         .enumerate()
-        .max_by(|(_, a), (_, b)| largest_size(a).total_cmp(&largest_size(b)))
+        .max_by(|(_, a), (_, b)| a.largest_size().total_cmp(&b.largest_size()))
     else {
         return;
     };
-    let size = largest_size(block);
+    let size = block.largest_size();
     let title = squeeze_spaces(&block.text);
     if !reads_like_a_title(&title)
         || title.chars().filter(|c| c.is_alphabetic()).count() < TITLE_MIN_LETTERS
@@ -1296,7 +1248,7 @@ pub(in crate::pipeline) fn confirm_cover_title(
         || cover
             .iter()
             .enumerate()
-            .any(|(i, b)| i != at && largest_size(b) >= size)
+            .any(|(i, b)| i != at && b.largest_size() >= size)
         || !matches!(
             kinds[front][at].kind,
             BlockKind::Paragraph | BlockKind::Heading | BlockKind::Code
@@ -1318,7 +1270,7 @@ pub(in crate::pipeline) fn confirm_cover_title(
                 page.iter()
                     .take(2)
                     .position(|b| {
-                        largest_size(b) > body
+                        b.largest_size() > body
                             && b.text.split_whitespace().eq(title.split_whitespace())
                     })
                     .map(|index| (p, index))
@@ -1334,13 +1286,7 @@ pub(in crate::pipeline) fn confirm_cover_title(
             *other = BlockSemantics::default();
         }
     }
-    kinds[front][at] = BlockSemantics {
-        kind: BlockKind::Heading,
-        heading_level: Some(1),
-        heading_text: Some(title),
-        heading_line_count: block.raw_lines.len(),
-        heading_source: Some("title"),
-    };
+    kinds[front][at] = BlockSemantics::heading(1, title, block.raw_lines.len(), "title");
 }
 
 pub(in crate::pipeline) fn title_the_first_page(
@@ -1386,7 +1332,7 @@ pub(in crate::pipeline) fn title_the_first_page(
     let mut title: Option<(usize, f64)> = None;
     for (at, &index) in front.iter().enumerate() {
         let block = &page[index];
-        let size = largest_size(block);
+        let size = block.largest_size();
         let lines = block
             .raw_lines
             .iter()
@@ -1394,7 +1340,7 @@ pub(in crate::pipeline) fn title_the_first_page(
             .count();
         let letters = block.text.chars().filter(|ch| ch.is_alphabetic()).count();
         let set_apart =
-            bold_share(block) >= TITLE_BOLD_SHARE || size >= body_size * TITLE_LARGER_THAN_BODY;
+            block.bold_share() >= TITLE_BOLD_SHARE || size >= body_size * TITLE_LARGER_THAN_BODY;
         let fits = matches!(
             semantics[index].kind,
             BlockKind::Paragraph | BlockKind::Heading
@@ -1411,7 +1357,7 @@ pub(in crate::pipeline) fn title_the_first_page(
         return;
     };
     let index = front[at];
-    let bold = bold_share(&page[index]) >= TITLE_BOLD_SHARE;
+    let bold = page[index].bold_share() >= TITLE_BOLD_SHARE;
     let mut parts = vec![index];
     for &next in &front[at + 1..] {
         let block = &page[next];
@@ -1425,8 +1371,8 @@ pub(in crate::pipeline) fn title_the_first_page(
             .chain([&next])
             .map(|&part| page[part].text.split_whitespace().count())
             .sum();
-        let alike = (largest_size(block) - size).abs() <= TITLE_SIZE_MATCH
-            && (bold_share(block) >= TITLE_BOLD_SHARE) == bold;
+        let alike = (block.largest_size() - size).abs() <= TITLE_SIZE_MATCH
+            && (block.bold_share() >= TITLE_BOLD_SHARE) == bold;
         let before = &page[parts[parts.len() - 1]];
         if !alike
             || lines > TITLE_MAX_LINES
@@ -1453,13 +1399,8 @@ pub(in crate::pipeline) fn title_the_first_page(
         .map(|&part| squeeze_spaces(&page[part].text))
         .collect::<Vec<_>>()
         .join(" ");
-    semantics[index] = BlockSemantics {
-        kind: BlockKind::Heading,
-        heading_level: Some(1),
-        heading_text: Some(heading_text),
-        heading_line_count: page[index].raw_lines.len(),
-        heading_source: Some("title"),
-    };
+    semantics[index] =
+        BlockSemantics::heading(1, heading_text, page[index].raw_lines.len(), "title");
     for &part in &parts[1..] {
         semantics[part] = BlockSemantics::of_kind(BlockKind::Furniture);
     }
@@ -1467,7 +1408,7 @@ pub(in crate::pipeline) fn title_the_first_page(
         let block = &page[other];
         let (letters, upper) = caps_counts_lines(&block.raw_lines);
         if semantics[other].kind == BlockKind::Heading
-            && largest_size(block) < body_size * SMALLER_THAN_BODY
+            && block.largest_size() < body_size * SMALLER_THAN_BODY
             && capitals_look_like_a_heading(letters, upper)
             && block.text.split_whitespace().count() > 1
         {
@@ -1492,21 +1433,6 @@ fn opens_the_text(text: &str, kind: BlockKind) -> bool {
     words > TITLE_MAX_WORDS
         || kind == BlockKind::Heading && opens_with_section_number(text)
         || run_in && TEXT_OPENERS.contains(&label.to_lowercase().as_str())
-}
-
-fn bold_share(block: &StructuredBlockRecord) -> f64 {
-    let (bold, all) = block.lines.iter().flat_map(|line| &line.spans).fold(
-        (0usize, 0usize),
-        |(bold, all), span| {
-            let letters = span.text.chars().filter(|ch| ch.is_alphabetic()).count();
-            (bold + if span.bold { letters } else { 0 }, all + letters)
-        },
-    );
-    if all == 0 {
-        0.0
-    } else {
-        bold as f64 / all as f64
-    }
 }
 
 fn reads_unfinished(text: &str) -> bool {
@@ -1763,7 +1689,7 @@ pub(in crate::pipeline) fn rank_sections_under_the_title(
     let weight = |(page, index): (usize, usize)| {
         let block = &pages[page][index];
         (
-            (largest_size(block) * 2.0).round() as i32,
+            (block.largest_size() * 2.0).round() as i32,
             block_is_all_bold(block),
         )
     };

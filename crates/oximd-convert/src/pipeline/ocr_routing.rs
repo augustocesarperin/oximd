@@ -11,8 +11,7 @@ use super::audit::{
 use super::image_ocr::read_text_in_page_images;
 use super::page_router::{ensure_page_router_audit, ocr_page_indexes_from_router};
 use super::{
-    ConvertPathsBorrowed, PreparedDocumentRecords,
-    compile_extracted_document_outputs_for_request_with_outline,
+    ConvertPathsBorrowed, PreparedDocumentRecords, compile_document_outputs,
     compile_pdf_document_outputs_from_path_to_files, compile_prepared_document_outputs,
     create_temp_dir, default_probe_pages, export_page_images,
     extract_native_document_with_text_fallback, prepare_document_records,
@@ -76,7 +75,7 @@ fn compile_with_ocr(
         }
         let images =
             export_page_images(input_pdf, pdf_password, paths.output_md, options, &signals)?;
-        let outputs = compile_extracted_document_outputs_for_request_with_outline(
+        let outputs = compile_document_outputs(
             structured_pages,
             signals,
             images,
@@ -237,7 +236,7 @@ fn compile_with_ocr_where_text_is_missing(
     );
     let _ = fs::remove_dir_all(&tmpdir);
     replaced?;
-    let outputs = compile_extracted_document_outputs_for_request_with_outline(
+    let outputs = compile_document_outputs(
         native.pages,
         native.page_signals,
         exported_images,

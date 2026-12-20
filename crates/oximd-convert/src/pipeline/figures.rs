@@ -116,33 +116,6 @@ fn diagram(
     Some((region, row))
 }
 
-#[test]
-fn second_line_belongs_to_the_label_above_it() {
-    let glyph = |x: f64, y: f64, text: &str| StructuredSpanRecord {
-        bbox: Some((x, y, x + 12., y + 8.)),
-        text: text.into(),
-        size: 8.,
-        ..Default::default()
-    };
-    let mut rows = [
-        StructuredLineRecord {
-            spans: vec![
-                glyph(10., 0., "A"),
-                glyph(35., 0., "B"),
-                glyph(60., 0., "C"),
-            ],
-            ..Default::default()
-        },
-        StructuredLineRecord {
-            spans: vec![glyph(35., 9., "2.1")],
-            ..Default::default()
-        },
-    ];
-    assert_eq!(labels(&rows, 8.).unwrap().text, "A; B 2.1; C");
-    rows[1].spans[0] = glyph(41., 9., "2.1");
-    assert!(labels(&rows, 8.).is_none());
-}
-
 fn chart(page: &mut StructuredPageRecord, b: Bbox) -> Option<Bbox> {
     let cap = caption_below(page, b)?;
     let w = b.2 - b.0;
@@ -392,17 +365,20 @@ fn diagram_area(
             continue;
         }
         let line_height = (b.3 - b.1) / block.lines.len().max(1) as f64;
-        if b.1 - area.3 > line_height
-            || block.table_grid.is_some()
-            || block.raw_lines.is_empty()
-            || !block.raw_lines.iter().all(|s| s.contains('='))
-        {
+        let explains_the_nodes =
+            !block.raw_lines.is_empty() && block.raw_lines.iter().all(|s| s.contains('='));
+        if b.1 - area.3 > line_height || block.table_grid.is_some() || !explains_the_nodes {
             return None;
         }
         area = bbox_union(area, b);
     }
-    let bottom = area.3 + ((caption.1 - area.3) * 0.5).min(6.);
-    Some((area.0 - 2., area.1, area.2 + 2., bottom))
+    let room_for_descenders = ((caption.1 - area.3) * 0.5).min(6.);
+    Some((
+        area.0 - 2.,
+        area.1,
+        area.2 + 2.,
+        area.3 + room_for_descenders,
+    ))
 }
 
 pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
@@ -499,189 +475,221 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
     }
 }
 
-#[test]
-fn captioned_panels_stay_together_without_absorbing_prose() {
-    let mut signal = PageSignals {
-        sheet: Some((0., 0., 500., 600.)),
-        ..Default::default()
-    };
-    for (x, y) in [(40., 40.), (140., 40.), (40., 100.), (140., 100.)] {
-        signal.images.push(oximd_core::PlacedImage {
-            bbox: (x, y, x + 80., y + 50.),
-            object: (1, 0),
-        });
-    }
-    let mut page = vec![StructuredBlockRecord {
-        text: "Figure 2: Overview".into(),
-        bbox: Some((30., 160., 250., 170.)),
-        ..Default::default()
-    }];
-    assert_eq!(image_grid(&page, &signal), Some((30., 30., 250., 158.)));
-    page.push(StructuredBlockRecord {
-        text: "Authors".into(),
-        bbox: Some((40., 26., 120., 34.)),
-        ..Default::default()
-    });
-    page.push(StructuredBlockRecord {
-        text: "(right-split wave 4)".into(),
-        bbox: Some((40., 91., 120., 99.)),
-        ..Default::default()
-    });
-    identify(&mut page, &mut signal);
-    assert_eq!(signal.composite_figures, [(30., 37., 250., 158.)]);
-    assert!(page.iter().all(|block| block.semantic_role.is_none()));
-    signal.composite_figures.clear();
-    page.push(StructuredBlockRecord {
-        text: "A paragraph across the page".into(),
-        bbox: Some((30., 92., 470., 99.)),
-        ..Default::default()
-    });
-    assert!(image_grid(&page, &signal).is_none());
-    assert!(image_grid(&vec![], &signal).is_none());
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn dense_gallery_is_not_discarded_or_confused_with_tiny_glyphs() {
-    let mut signal = PageSignals {
-        sheet: Some((0., 0., 500., 600.)),
-        ..Default::default()
-    };
-    for i in 0..=oximd_document::MAX_IMAGES_PER_PAGE {
-        let x = 40. * (i % 8) as f64;
-        let y = 40. * (i / 8) as f64;
-        signal.images.push(oximd_core::PlacedImage {
-            bbox: (x, y, x + 35., y + 35.),
-            object: (i as u32 + 1, 0),
-        });
-    }
-    let page = Vec::new();
-    assert!(image_grid(&page, &signal).is_some());
-    for image in &mut signal.images {
-        image.bbox.2 = image.bbox.0 + 5.;
-    }
-    assert!(image_grid(&page, &signal).is_none());
-}
-
-#[test]
-fn caption_selects_a_vector_figure_without_raster_images() {
-    let mut page = vec![StructuredBlockRecord {
-        bbox: Some((50., 220., 240., 232.)),
-        text: "Fig. 2. Measurements".into(),
-        ..Default::default()
-    }];
-    page.push(StructuredBlockRecord {
-        bbox: Some((80., 100., 210., 116.)),
-        text: "Activity".into(),
-        ..Default::default()
-    });
-    let plot = (60., 60., 230., 210.);
-    let mut signal = PageSignals {
-        sheet: Some((0., 0., 612., 792.)),
-        vector_forms: vec![plot, plot, (340., 60., 540., 210.)],
-        ..Default::default()
-    };
-    identify(&mut page, &mut signal);
-    assert_eq!(signal.composite_figures, [plot]);
-    assert!(page[1].semantic_role.is_none());
-    page[0].text = "Table 2. Measurements".into();
-    signal.composite_figures.clear();
-    identify(&mut page, &mut signal);
-    assert!(signal.composite_figures.is_empty());
-}
-
-#[test]
-fn keep_labels_until_the_diagram_has_been_exported() {
-    let mut page = vec![
-        StructuredBlockRecord {
-            text: "A · B · C · D".into(),
-            semantic_role: Some(oximd_core::DIAGRAM_LABELS_ROLE.into()),
-            bbox: Some((40., 40., 180., 150.)),
+    #[test]
+    fn second_line_belongs_to_the_label_above_it() {
+        let glyph = |x: f64, y: f64, text: &str| StructuredSpanRecord {
+            bbox: Some((x, y, x + 12., y + 8.)),
+            text: text.into(),
+            size: 8.,
             ..Default::default()
-        },
-        StructuredBlockRecord {
-            text: "Figure 1: Map".into(),
+        };
+        let mut rows = [
+            StructuredLineRecord {
+                spans: vec![
+                    glyph(10., 0., "A"),
+                    glyph(35., 0., "B"),
+                    glyph(60., 0., "C"),
+                ],
+                ..Default::default()
+            },
+            StructuredLineRecord {
+                spans: vec![glyph(35., 9., "2.1")],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(labels(&rows, 8.).unwrap().text, "A; B 2.1; C");
+        rows[1].spans[0] = glyph(41., 9., "2.1");
+        assert!(labels(&rows, 8.).is_none());
+    }
+
+    #[test]
+    fn captioned_panels_stay_together_without_absorbing_prose() {
+        let mut signal = PageSignals {
+            sheet: Some((0., 0., 500., 600.)),
+            ..Default::default()
+        };
+        for (x, y) in [(40., 40.), (140., 40.), (40., 100.), (140., 100.)] {
+            signal.images.push(oximd_core::PlacedImage {
+                bbox: (x, y, x + 80., y + 50.),
+                object: (1, 0),
+            });
+        }
+        let mut page = vec![StructuredBlockRecord {
+            text: "Figure 2: Overview".into(),
             bbox: Some((30., 160., 250., 170.)),
             ..Default::default()
-        },
-    ];
-    let mut signal = PageSignals {
-        sheet: Some((0., 0., 500., 600.)),
-        ..Default::default()
-    };
-    identify(&mut page, &mut signal);
-    let bbox = signal.composite_figures[0];
-    let mut pages = vec![page.clone()];
-    settle_labels(&mut pages, std::slice::from_ref(&signal), &[]);
-    assert_eq!(pages[0][0].text, "A · B · C · D");
-    let mut pages = vec![page];
-    settle_labels(
-        &mut pages,
-        &[signal],
-        &[vec![oximd_document::ExportedImage {
-            bbox,
-            path: "map.png".into(),
-        }]],
-    );
-    assert_eq!(pages[0].len(), 1);
-    assert_eq!(pages[0][0].text, "Figure 1: Map");
-}
+        }];
+        assert_eq!(image_grid(&page, &signal), Some((30., 30., 250., 158.)));
+        page.push(StructuredBlockRecord {
+            text: "Authors".into(),
+            bbox: Some((40., 26., 120., 34.)),
+            ..Default::default()
+        });
+        page.push(StructuredBlockRecord {
+            text: "(right-split wave 4)".into(),
+            bbox: Some((40., 91., 120., 99.)),
+            ..Default::default()
+        });
+        identify(&mut page, &mut signal);
+        assert_eq!(signal.composite_figures, [(30., 37., 250., 158.)]);
+        assert!(page.iter().all(|block| block.semantic_role.is_none()));
+        signal.composite_figures.clear();
+        page.push(StructuredBlockRecord {
+            text: "A paragraph across the page".into(),
+            bbox: Some((30., 92., 470., 99.)),
+            ..Default::default()
+        });
+        assert!(image_grid(&page, &signal).is_none());
+        assert!(image_grid(&vec![], &signal).is_none());
+    }
 
-#[test]
-fn panels_with_a_common_caption_include_their_equations_only() {
-    let blocks = |top: f64, text: &str| StructuredBlockRecord {
-        text: text.into(),
-        raw_lines: vec![text.into()],
-        bbox: Some((40., top, 280., top + 12.)),
-        ..Default::default()
-    };
-    let mut page = vec![
-        blocks(32., "first second"),
-        blocks(69., "third fourth"),
-        blocks(102., "P(A) = 0.5"),
-        blocks(124., "Figure 1: Network"),
-        blocks(151., "Next paragraph"),
-    ];
-    let mut signal = PageSignals {
-        sheet: Some((0., 0., 400., 700.)),
-        node_diagrams: vec![(30., 24., 100., 58.), (140., 65., 290., 95.)],
-        node_frames: vec![(272., 60., 300., 86.), (30., 18., 101., 60.)],
-        ..Default::default()
-    };
-    identify(&mut page, &mut signal);
-    assert_eq!(signal.composite_figures, [(28., 17., 302., 119.)]);
-    assert!(
-        page[..3]
-            .iter()
-            .all(|b| b.semantic_role.as_deref() == Some(FIGURE_TEXT_ROLE))
-    );
-    assert!(page[4].semantic_role.is_none());
-}
+    #[test]
+    fn dense_gallery_is_not_discarded_or_confused_with_tiny_glyphs() {
+        let mut signal = PageSignals {
+            sheet: Some((0., 0., 500., 600.)),
+            ..Default::default()
+        };
+        for i in 0..=oximd_document::MAX_IMAGES_PER_PAGE {
+            let x = 40. * (i % 8) as f64;
+            let y = 40. * (i / 8) as f64;
+            signal.images.push(oximd_core::PlacedImage {
+                bbox: (x, y, x + 35., y + 35.),
+                object: (i as u32 + 1, 0),
+            });
+        }
+        let page = Vec::new();
+        assert!(image_grid(&page, &signal).is_some());
+        for image in &mut signal.images {
+            image.bbox.2 = image.bbox.0 + 5.;
+        }
+        assert!(image_grid(&page, &signal).is_none());
+    }
 
-#[test]
-fn an_existing_form_keeps_titles_outside_the_network() {
-    let title = (100., 85., 210., 94.);
-    let nodes = (75., 100., 245., 172.);
-    let frame = (70., 82., 250., 175.);
-    let mut page: Vec<_> = [
-        (title, "Time"),
-        ((68., 104., 222., 116.), "hour minute"),
-        ((50., 184., 260., 196.), "Figure 1: State"),
-    ]
-    .into_iter()
-    .map(|(bbox, text)| StructuredBlockRecord {
-        bbox: Some(bbox),
-        text: text.into(),
-        ..Default::default()
-    })
-    .collect();
-    let mut signal = PageSignals {
-        sheet: Some((0., 0., 300., 400.)),
-        vector_forms: vec![frame],
-        node_diagrams: vec![nodes],
-        ..Default::default()
-    };
-    identify(&mut page, &mut signal);
-    assert_eq!(signal.composite_figures, [frame]);
-    assert_eq!(page[0].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
-    assert_eq!(page[1].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
+    #[test]
+    fn caption_selects_a_vector_figure_without_raster_images() {
+        let mut page = vec![StructuredBlockRecord {
+            bbox: Some((50., 220., 240., 232.)),
+            text: "Fig. 2. Measurements".into(),
+            ..Default::default()
+        }];
+        page.push(StructuredBlockRecord {
+            bbox: Some((80., 100., 210., 116.)),
+            text: "Activity".into(),
+            ..Default::default()
+        });
+        let plot = (60., 60., 230., 210.);
+        let mut signal = PageSignals {
+            sheet: Some((0., 0., 612., 792.)),
+            vector_forms: vec![plot, plot, (340., 60., 540., 210.)],
+            ..Default::default()
+        };
+        identify(&mut page, &mut signal);
+        assert_eq!(signal.composite_figures, [plot]);
+        assert!(page[1].semantic_role.is_none());
+        page[0].text = "Table 2. Measurements".into();
+        signal.composite_figures.clear();
+        identify(&mut page, &mut signal);
+        assert!(signal.composite_figures.is_empty());
+    }
+
+    #[test]
+    fn keep_labels_until_the_diagram_has_been_exported() {
+        let mut page = vec![
+            StructuredBlockRecord {
+                text: "A · B · C · D".into(),
+                semantic_role: Some(oximd_core::DIAGRAM_LABELS_ROLE.into()),
+                bbox: Some((40., 40., 180., 150.)),
+                ..Default::default()
+            },
+            StructuredBlockRecord {
+                text: "Figure 1: Map".into(),
+                bbox: Some((30., 160., 250., 170.)),
+                ..Default::default()
+            },
+        ];
+        let mut signal = PageSignals {
+            sheet: Some((0., 0., 500., 600.)),
+            ..Default::default()
+        };
+        identify(&mut page, &mut signal);
+        let bbox = signal.composite_figures[0];
+        let mut pages = vec![page.clone()];
+        settle_labels(&mut pages, std::slice::from_ref(&signal), &[]);
+        assert_eq!(pages[0][0].text, "A · B · C · D");
+        let mut pages = vec![page];
+        settle_labels(
+            &mut pages,
+            &[signal],
+            &[vec![oximd_document::ExportedImage {
+                bbox,
+                path: "map.png".into(),
+            }]],
+        );
+        assert_eq!(pages[0].len(), 1);
+        assert_eq!(pages[0][0].text, "Figure 1: Map");
+    }
+
+    #[test]
+    fn panels_with_a_common_caption_include_their_equations_only() {
+        let blocks = |top: f64, text: &str| StructuredBlockRecord {
+            text: text.into(),
+            raw_lines: vec![text.into()],
+            bbox: Some((40., top, 280., top + 12.)),
+            ..Default::default()
+        };
+        let mut page = vec![
+            blocks(32., "first second"),
+            blocks(69., "third fourth"),
+            blocks(102., "P(A) = 0.5"),
+            blocks(124., "Figure 1: Network"),
+            blocks(151., "Next paragraph"),
+        ];
+        let mut signal = PageSignals {
+            sheet: Some((0., 0., 400., 700.)),
+            node_diagrams: vec![(30., 24., 100., 58.), (140., 65., 290., 95.)],
+            node_frames: vec![(272., 60., 300., 86.), (30., 18., 101., 60.)],
+            ..Default::default()
+        };
+        identify(&mut page, &mut signal);
+        assert_eq!(signal.composite_figures, [(28., 17., 302., 119.)]);
+        assert!(
+            page[..3]
+                .iter()
+                .all(|b| b.semantic_role.as_deref() == Some(FIGURE_TEXT_ROLE))
+        );
+        assert!(page[4].semantic_role.is_none());
+    }
+
+    #[test]
+    fn an_existing_form_keeps_titles_outside_the_network() {
+        let title = (100., 85., 210., 94.);
+        let nodes = (75., 100., 245., 172.);
+        let frame = (70., 82., 250., 175.);
+        let mut page: Vec<_> = [
+            (title, "Time"),
+            ((68., 104., 222., 116.), "hour minute"),
+            ((50., 184., 260., 196.), "Figure 1: State"),
+        ]
+        .into_iter()
+        .map(|(bbox, text)| StructuredBlockRecord {
+            bbox: Some(bbox),
+            text: text.into(),
+            ..Default::default()
+        })
+        .collect();
+        let mut signal = PageSignals {
+            sheet: Some((0., 0., 300., 400.)),
+            vector_forms: vec![frame],
+            node_diagrams: vec![nodes],
+            ..Default::default()
+        };
+        identify(&mut page, &mut signal);
+        assert_eq!(signal.composite_figures, [frame]);
+        assert_eq!(page[0].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
+        assert_eq!(page[1].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
+    }
 }

@@ -44,7 +44,6 @@ pub(super) fn structured_document_from_blocks(
             ocr_backend: options.ocr_backend.clone(),
             preview_only: false,
             audit: Some(audit),
-            document_routing: None,
             table_of_contents: build_document_outline_from_structured_pages(&pages),
             page_routing: Vec::new(),
             page_router: None,
@@ -379,12 +378,12 @@ mod tests {
 
     fn embed_gate_of(markdown: &str) -> serde_json::Value {
         let document = from_html(markdown);
-        let export = oximd_structured::export_structured_document(
+        let chunks = oximd_structured::export_chunks_json(
             &document,
             &oximd_structured::ChunkOptions::default(),
         )
         .unwrap();
-        let chunks: serde_json::Value = serde_json::from_str(&export.chunks).unwrap();
+        let chunks: serde_json::Value = serde_json::from_str(&chunks).unwrap();
         chunks["embed_gate"].clone()
     }
 
@@ -423,12 +422,12 @@ mod tests {
     #[test]
     fn markup_chunks_follow_the_sections_of_the_book() {
         let document = from_html(BOOK);
-        let export = oximd_structured::export_structured_document(
+        let chunks = oximd_structured::export_chunks_json(
             &document,
             &oximd_structured::ChunkOptions::default(),
         )
         .unwrap();
-        let chunks: serde_json::Value = serde_json::from_str(&export.chunks).unwrap();
+        let chunks: serde_json::Value = serde_json::from_str(&chunks).unwrap();
         let paths: Vec<String> = chunks["chunks"]
             .as_array()
             .unwrap()
@@ -439,10 +438,7 @@ mod tests {
             paths.iter().any(|path| path.contains("Patterns")),
             "{paths:?}"
         );
-        assert!(
-            export
-                .json
-                .contains("\"document_type\":\"structured_document\"")
-        );
+        let json = oximd_structured::export_document_json(&document).unwrap();
+        assert!(json.contains("\"document_type\":\"structured_document\""));
     }
 }

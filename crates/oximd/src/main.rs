@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs;
+use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -171,6 +173,13 @@ fn mcp_entry(cli: Option<&Path>) -> serde_json::Value {
     serde_json::json!({ "oximd": { "command": command } })
 }
 
+fn print_line(line: impl Display) -> io::Result<()> {
+    match writeln!(io::stdout(), "{line}") {
+        Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(err),
+        _ => Ok(()),
+    }
+}
+
 fn run() -> Result<ExitCode, String> {
     let args = Args::parse();
     if args.verbose {
@@ -179,17 +188,19 @@ fn run() -> Result<ExitCode, String> {
 
     let setup_command = args.input.as_deref() == Some("setup") && !Path::new("setup").exists();
     if args.setup || setup_command {
-        println!("{:#}", mcp_entry(std::env::current_exe().ok().as_deref()));
+        let entry = mcp_entry(std::env::current_exe().ok().as_deref());
+        print_line(format_args!("{entry:#}")).map_err(|err| err.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     if args.clear_cache {
         let cache_dir = default_cache_dir();
         cache_clear_all(&cache_dir).map_err(|err| err.to_string())?;
-        println!("Cleared cache at {}", cache_dir.display());
+        print_line(format_args!("Cleared cache at {}", cache_dir.display()))
+            .map_err(|err| err.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     if args.ocr_doctor {
-        print_ocr_doctor(&inspect_ocr_environment());
+        print_line(ocr_doctor_report(&inspect_ocr_environment())).map_err(|err| err.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -228,7 +239,7 @@ fn report_each<T: Serialize>(
     };
     if !batch {
         let json = serde_json::to_string_pretty(&inspect_one(input)?);
-        println!("{}", json.map_err(|err| err.to_string())?);
+        print_line(json.map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     let mut reports = Vec::new();
@@ -243,7 +254,7 @@ fn report_each<T: Serialize>(
         }
     }
     let json = serde_json::to_string_pretty(&reports).map_err(|err| err.to_string())?;
-    println!("{json}");
+    print_line(json).map_err(|err| err.to_string())?;
     Ok(if failed {
         ExitCode::FAILURE
     } else {
@@ -312,26 +323,28 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn print_ocr_doctor(status: &OcrEnvironmentStatus) {
-    println!("OxiMD OCR doctor");
-    println!("strategy: {}", status.default_strategy);
-    println!("auto_backend: {}", status.auto_backend);
+fn ocr_doctor_report(status: &OcrEnvironmentStatus) -> String {
+    let mut lines = vec![
+        "OxiMD OCR doctor".to_string(),
+        format!("strategy: {}", status.default_strategy),
+        format!("auto_backend: {}", status.auto_backend),
+    ];
     for backend in &status.backends {
         let state = if backend.available {
             "available"
         } else {
             "unavailable"
         };
-        println!();
-        println!("backend: {} ({state})", backend.name);
-        println!("detail: {}", backend.detail);
-        for (label, path) in &backend.resolved_paths {
-            println!("{label}: {path}");
-        }
+        lines.push(String::new());
+        lines.push(format!("backend: {} ({state})", backend.name));
+        lines.push(format!("detail: {}", backend.detail));
+        let paths = backend.resolved_paths.iter();
+        lines.extend(paths.map(|(label, path)| format!("{label}: {path}")));
         if !backend.languages.is_empty() {
-            println!("languages: {}", backend.languages.join(", "));
+            lines.push(format!("languages: {}", backend.languages.join(", ")));
         }
     }
+    lines.join("\n")
 }
 
 fn options_cache_hash(options: &Options, build: Option<&str>) -> Option<String> {
@@ -432,7 +445,7 @@ fn convert_one(
         if let Some(markdown) = cached {
             oximd_convert::write_cached_markdown(input_path, output_path, &markdown)?;
             timer.log_total();
-            println!("Cached -> {}", output_path.display());
+            print_line(format_args!("Cached -> {}", output_path.display()))?;
             return Ok(());
         }
     }
@@ -464,7 +477,7 @@ fn convert_one(
     }
 
     timer.log_total();
-    println!("Saved -> {}", output_path.display());
+    print_line(format_args!("Saved -> {}", output_path.display()))?;
     Ok(())
 }
 

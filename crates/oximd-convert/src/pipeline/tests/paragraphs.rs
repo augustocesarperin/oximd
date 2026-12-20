@@ -426,7 +426,7 @@ fn render_document_markdown_records_normalizes_curly_quote_prose_from_realistic_
     ];
 
     let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
-    let markdown = finalize_markdown_output(&markdown, true, 45);
+    let markdown = finalize(&markdown, true, 45);
     assert!(
         markdown.contains("Number of pages in the zone's active list."),
         "{markdown}"

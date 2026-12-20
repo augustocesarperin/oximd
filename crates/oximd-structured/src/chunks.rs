@@ -289,11 +289,6 @@ fn build_ai_rag_document(
             profile: document.metadata.profile.clone(),
             ocr_mode: document.metadata.ocr_mode.clone(),
             ocr_backend: document.metadata.ocr_backend.clone(),
-            document_kind: document
-                .metadata
-                .document_routing
-                .as_ref()
-                .map(|routing| routing.document_kind.clone()),
             document_confidence: document
                 .metadata
                 .audit

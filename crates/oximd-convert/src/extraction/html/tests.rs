@@ -1,5 +1,13 @@
 use super::*;
 
+fn convert_html_to_markdown(
+    input_path: &str,
+    output_md: &str,
+    export_images: bool,
+) -> Result<String, Error> {
+    Ok(extract_html(input_path, output_md, export_images, false, false)?.markdown(false))
+}
+
 #[test]
 fn linked_callout_is_not_a_literal_part_of_code() {
     let md = markdown(

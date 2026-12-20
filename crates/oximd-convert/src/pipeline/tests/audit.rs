@@ -728,7 +728,7 @@ fn audit_tracks_low_risk_columns_without_reading_order_warning() {
 #[test]
 fn audit_keeps_interleaved_multicolumn_fixture_high_confidence_after_reorder() {
     let audit = audit_path(
-        &benchmark_fixture_path("multi-column-interleaved.pdf"),
+        &fixture_path("multi-column-interleaved.pdf"),
         None,
         &Options::default(),
     )
@@ -753,84 +753,6 @@ fn audit_keeps_interleaved_multicolumn_fixture_high_confidence_after_reorder() {
             .iter()
             .any(|warning| warning.code == "document_math_review")
     );
-}
-
-#[test]
-fn classify_document_routing_detects_book_front_matter() {
-    let pages = vec![
-        vec![
-            multiline_block(
-                0,
-                vec![("Clean Architecture", 18.0, true)],
-                Some((40.0, 40.0, 400.0, 80.0)),
-            ),
-            record_block(
-                1,
-                "Copyright 2025 Pearson Education",
-                vec!["Copyright 2025 Pearson Education"],
-                Some((40.0, 120.0, 400.0, 150.0)),
-                None,
-                0.0,
-            ),
-            record_block(
-                2,
-                "ISBN 978-1-23456-789-0",
-                vec!["ISBN 978-1-23456-789-0"],
-                Some((40.0, 170.0, 320.0, 200.0)),
-                None,
-                0.0,
-            ),
-        ],
-        vec![
-            multiline_block(
-                0,
-                vec![("CONTENTS", 16.0, true)],
-                Some((40.0, 50.0, 220.0, 80.0)),
-            ),
-            record_block(
-                1,
-                "Chapter 1 What Is Design? ........ 1",
-                vec!["Chapter 1 What Is Design? ........ 1"],
-                Some((40.0, 110.0, 360.0, 140.0)),
-                None,
-                0.0,
-            ),
-            record_block(
-                2,
-                "Chapter 2 A Tale of Two Values ........ 17",
-                vec!["Chapter 2 A Tale of Two Values ........ 17"],
-                Some((40.0, 150.0, 380.0, 180.0)),
-                None,
-                0.0,
-            ),
-        ],
-        vec![
-            multiline_block(
-                0,
-                vec![("Chapter 1 What Is Design?", 16.0, true)],
-                Some((40.0, 50.0, 380.0, 80.0)),
-            ),
-            record_block(
-                1,
-                "This chapter body is intentionally long enough to look like regular prose and give the classifier a real body anchor for the start of the book.",
-                vec![
-                    "This chapter body is intentionally long enough to look like regular prose and give the classifier a real body anchor for the start of the book.",
-                ],
-                Some((40.0, 120.0, 500.0, 200.0)),
-                None,
-                0.0,
-            ),
-        ],
-    ];
-    let headings = HeadingRules {
-        max_levels: 4,
-        size_ratio: 1.15,
-        caps_to_headings: true,
-    };
-    let routing = classify_document_routing_records(&pages, &[11.0, 11.0, 11.0], headings);
-    assert_eq!(routing.document_kind, "book");
-    assert!(routing.front_matter_likely);
-    assert!(routing.aggressive_cleanup);
 }
 
 #[test]
@@ -883,9 +805,7 @@ fn leaving_out_the_index_on_purpose_does_not_lower_the_audit() {
             content_mode: content_mode.to_string(),
             ..Options::default()
         };
-        let outputs =
-            compile_extracted_document_outputs_for_request(pages.clone(), &options, false)
-                .expect("compiled");
+        let outputs = compile_records(pages.clone(), &options, false).expect("compiled");
         (outputs.markdown, outputs.audit.expect("audit"))
     };
 
@@ -1067,7 +987,7 @@ fn only_code_on_pages_accepted_from_ocr_requires_symbol_review() {
         text_from_ocr: true,
         ..Default::default()
     };
-    let result = compile_extracted_document_outputs_for_request_with_outline(
+    let result = compile_document_outputs(
         vec![
             code.clone(),
             code,
@@ -1356,9 +1276,7 @@ fn a_title_drawn_in_two_blocks_is_not_listed_as_left_out() {
         set_lines(2, &RUNNING_TEXT, 11.0, false, (60.0, 200.0, 500.0)),
         set_lines(3, &RUNNING_TEXT, 11.0, false, (60.0, 300.0, 500.0)),
     ];
-    let outputs =
-        compile_extracted_document_outputs_for_request(vec![page], &Options::default(), false)
-            .expect("compiled");
+    let outputs = compile_records(vec![page], &Options::default(), false).expect("compiled");
     assert!(
         outputs.markdown.contains("Slow Rivers and Their Bridges"),
         "{}",

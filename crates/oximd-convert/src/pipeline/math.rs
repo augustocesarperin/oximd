@@ -1,20 +1,11 @@
-use std::sync::LazyLock;
-
-use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord};
+use super::document_routing::block_looks_like_code_for_routing;
+use super::table_processing::looks_table_like_numeric_row;
+use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord, number_blocks};
 use oximd_document::detect_math_signal;
 use oximd_markdown::code_line_signals;
 use rayon::prelude::*;
-use regex::Regex;
 
-use super::document_routing::block_looks_like_code_for_routing;
-use super::table_processing::looks_table_like_numeric_row;
-
-static ACCOUNTING_REF_FORMULA_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)(?:^|[A-Za-z ]+)\([A-Z]\)\s*=\s*\([A-Z]\)\(\d+\)(?:\s*[+/-]\s*\([A-Z]\)\(\d+\))+",
-    )
-    .unwrap()
-});
+const MATH_SIGNS: &str = "=+-*/<>^_()[]{}±×÷";
 
 pub(super) fn contains_explicit_latex(text: &str) -> bool {
     has_paired_latex_dollar_delimiters(text)
@@ -48,73 +39,19 @@ fn has_paired_latex_dollar_delimiters(text: &str) -> bool {
     false
 }
 
-fn has_explicit_math_markers(text: &str) -> bool {
-    contains_explicit_latex(text)
-        || text.contains('=')
-        || text.contains('^')
-        || text.contains('∫')
-        || text.contains('∑')
-        || text.contains('√')
-        || text.contains('≤')
-        || text.contains('≥')
-}
-
 pub(super) fn is_explicit_math_line(text: &str) -> bool {
-    if ACCOUNTING_REF_FORMULA_RE.is_match(text.trim()) {
-        return false;
-    }
-    if contains_explicit_latex(text) {
-        return true;
-    }
-    if text.contains('∫')
-        || text.contains('∑')
-        || text.contains('√')
-        || text.contains('≤')
-        || text.contains('≥')
-    {
-        return true;
-    }
-    has_explicit_math_markers(text) && math_density(text) >= 0.25
+    contains_explicit_latex(text)
+        || text.contains(['∫', '∑', '√', '≤', '≥'])
+        || text.contains(['=', '^']) && math_density(text) >= 0.25
 }
 
 pub(super) fn math_density(text: &str) -> f64 {
-    let mut non_space = 0usize;
-    let mut math_chars = 0usize;
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            continue;
-        }
-        non_space += 1;
-        if ch.is_ascii_digit()
-            || matches!(
-                ch,
-                '=' | '+'
-                    | '-'
-                    | '*'
-                    | '/'
-                    | '<'
-                    | '>'
-                    | '^'
-                    | '_'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '±'
-                    | '×'
-                    | '÷'
-            )
-        {
-            math_chars += 1;
-        }
-    }
-    if non_space == 0 {
-        0.0
-    } else {
-        math_chars as f64 / non_space as f64
-    }
+    let visible = text.chars().filter(|ch| !ch.is_whitespace());
+    let (math, all) = visible.fold((0, 0), |(math, all), ch| {
+        let is_math = ch.is_ascii_digit() || MATH_SIGNS.contains(ch);
+        (math + usize::from(is_math), all + 1)
+    });
+    math as f64 / all.max(1) as f64
 }
 
 fn looks_math_heavy_inline(text: &str) -> bool {
@@ -170,7 +107,7 @@ fn closes_arithmetic_group(spans: &[oximd_core::StructuredSpanRecord]) -> bool {
     false
 }
 
-fn preserve_raised_numbers(block: &mut StructuredBlockRecord) {
+fn write_exponents_in_plain_text(block: &mut StructuredBlockRecord) {
     let mut updated = false;
     for (line, raw) in block.lines.iter_mut().zip(&mut block.raw_lines) {
         if line.math_kind.is_some() {
@@ -254,7 +191,7 @@ pub(super) fn annotate_math_document_records(
                 }
                 let code_like = block_looks_like_code_for_routing(block);
                 if !code_like {
-                    preserve_raised_numbers(block);
+                    write_exponents_in_plain_text(block);
                 }
                 for line in block
                     .lines
@@ -314,9 +251,7 @@ fn join_numbered_equations(page: &mut Vec<StructuredBlockRecord>) {
         at += 1;
     }
     if count != page.len() {
-        for (i, block) in page.iter_mut().enumerate() {
-            block.index = i;
-        }
+        number_blocks(page);
     }
 }
 

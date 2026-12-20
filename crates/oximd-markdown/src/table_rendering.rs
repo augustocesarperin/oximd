@@ -48,15 +48,6 @@ pub fn render_markdown_table(grid: &[Vec<String>]) -> Vec<String> {
     lines
 }
 
-pub fn estimate_table_row_capacity(row: &[String], n_cols: usize) -> usize {
-    let cell_bytes = row
-        .iter()
-        .take(n_cols)
-        .map(|cell| cell.len().saturating_mul(2) + 2)
-        .sum::<usize>();
-    1 + n_cols.saturating_mul(3) + cell_bytes
-}
-
 fn infer_column_alignments(grid: &[Vec<String>]) -> Vec<&'static str> {
     if grid.len() < 2 {
         return Vec::new();
@@ -165,11 +156,7 @@ fn push_markdown_table_cell(out: &mut String, text: &str) {
     let normalized_breaks = fix_hyphenation_text(&normalized_breaks);
     let segments: Vec<String> = normalized_breaks
         .lines()
-        .map(|segment| {
-            normalize_table_cell_spacing(
-                normalize_spaces(&tighten_punctuation_spacing(segment)).as_str(),
-            )
-        })
+        .map(|segment| normalize_spaces(&tighten_punctuation_spacing(segment)))
         .filter(|segment| !segment.trim().is_empty())
         .collect();
 
@@ -197,10 +184,6 @@ fn render_markdown_table_row(row: &[String], n_cols: usize) -> String {
         out.push('|');
     }
     out
-}
-
-pub(crate) fn normalize_table_cell_spacing(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) enum BoxDrawingPiece {

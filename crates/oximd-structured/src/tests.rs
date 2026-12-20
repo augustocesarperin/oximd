@@ -7,6 +7,21 @@ use oximd_core::{
 };
 use serde_json::Value;
 
+struct StructuredExport {
+    json: String,
+    chunks: String,
+}
+
+fn export_structured_document(
+    document: &StructuredDocumentOut,
+    options: &ChunkOptions,
+) -> serde_json::Result<StructuredExport> {
+    Ok(StructuredExport {
+        json: export_document_json(document)?,
+        chunks: export_chunks_json(document, options)?,
+    })
+}
+
 #[test]
 fn export_structured_document_writes_json_and_chunks() {
     let document = StructuredDocumentOut {
@@ -19,7 +34,6 @@ fn export_structured_document_writes_json_and_chunks() {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -131,7 +145,6 @@ fn export_structured_document_ai_rag_mode_compacts_payload() {
                 struct_tree_used: false,
                 text_coverage: None,
             }),
-            document_routing: None,
             table_of_contents: vec![StructuredOutlineEntryOut {
                 id: "p1-b1".to_string(),
                 title: "Chapter 1".to_string(),
@@ -313,7 +326,6 @@ fn export_structured_document_ai_rag_marks_ocr_only_payload() {
                 struct_tree_used: false,
                 text_coverage: None,
             }),
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -420,7 +432,6 @@ fn export_structured_document_includes_audit_metadata() {
                 struct_tree_used: false,
                 text_coverage: None,
             }),
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: vec![PageRoutingProfileOut {
                 page: 1,
@@ -501,7 +512,6 @@ fn export_structured_document_groups_semantic_chunks() {
                 struct_tree_used: false,
                 text_coverage: None,
             }),
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -657,7 +667,6 @@ fn table_chunk_split_repeats_header_and_reports_quality() {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -737,7 +746,6 @@ fn absorb_undersized_section_text_into_neighbors() {
                 ocr_backend: "auto".to_string(),
                 preview_only: false,
                 audit: None,
-                document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
                 page_router: None,
@@ -822,7 +830,6 @@ fn fold_caption_and_micro_code_into_neighbors() {
                 ocr_backend: "auto".to_string(),
                 preview_only: false,
                 audit: None,
-                document_routing: None,
                 table_of_contents: Vec::new(),
                 page_routing: Vec::new(),
                 page_router: None,
@@ -933,7 +940,6 @@ fn export_structured_document_respects_token_budget() {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -1026,7 +1032,6 @@ fn export_structured_document_splits_single_oversized_block() {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -1093,7 +1098,6 @@ fn export_structured_document_splits_large_tables_and_repeats_header() {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -1187,7 +1191,6 @@ fn merge_peers_combines_undersized_same_path_chunks() {
                 struct_tree_used: false,
                 text_coverage: None,
             }),
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -1279,7 +1282,6 @@ fn a_contents_title_joins_the_text_after_it() {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -1371,7 +1373,6 @@ fn embed_gate_refuses_zero_readiness_document() {
                 struct_tree_used: false,
                 text_coverage: None,
             }),
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,
@@ -1548,7 +1549,6 @@ fn document_of(blocks: Vec<StructuredBlockOut>) -> StructuredDocumentOut {
             ocr_backend: "auto".to_string(),
             preview_only: false,
             audit: None,
-            document_routing: None,
             table_of_contents: Vec::new(),
             page_routing: Vec::new(),
             page_router: None,

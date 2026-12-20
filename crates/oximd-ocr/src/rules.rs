@@ -97,7 +97,7 @@ fn strokes(
                     }
                     stroke.lane = lane;
                     let width = last - first + 1;
-                    let seam = lane > 0
+                    let grey_seam_of_a_double_rule = lane > 0
                         && lane + 1 < lanes
                         && (first..=last)
                             .filter(|&x| {
@@ -106,7 +106,7 @@ fn strokes(
                             })
                             .count()
                             > width / 2;
-                    if !seam {
+                    if !grey_seam_of_a_double_rule {
                         stroke.ink += width;
                     }
                 }

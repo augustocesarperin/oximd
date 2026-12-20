@@ -191,16 +191,14 @@ fn render_heading_with_tail(
 }
 
 fn render_box_drawing_mixed_block(lines: &[StructuredLineRecord]) -> Option<Vec<String>> {
-    lines
-        .iter()
-        .filter(|line| {
-            line.text.contains(table_rendering::BOX_VERTICAL)
-                || line
-                    .spans
-                    .iter()
-                    .any(|span| span.text.contains(table_rendering::BOX_VERTICAL))
-        })
-        .nth(1)?;
+    let may_be_a_table_row = |line: &&StructuredLineRecord| {
+        line.text.contains(table_rendering::BOX_VERTICAL)
+            || line
+                .spans
+                .iter()
+                .any(|span| span.text.contains(table_rendering::BOX_VERTICAL))
+    };
+    lines.iter().filter(may_be_a_table_row).nth(1)?;
     if lines
         .iter()
         .any(|line| line.math_kind.as_deref() == Some("display"))

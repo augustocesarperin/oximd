@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use super::vocabulary::{JOINING_WORDS, hyphen_hangs_before};
 use super::{
     ALPHA_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, LONE_DASH_RE, MARKDOWN_LIST_RE,
-    NUMBERED_PREFIX_RE, SENTENCE_END_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE,
-    STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
+    NUMBERED_PREFIX_RE, SENTENCE_END_RE, SPACED_BRACKETS_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE,
+    STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::{
     StructuredLineRecord, StructuredSpanRecord, is_list_marker_glyph, needs_space_between,
@@ -244,6 +244,7 @@ fn bullet_item_body(line: &str) -> Option<Cow<'_, str>> {
 }
 
 pub(crate) fn normalize_list_line_text(line: &str) -> String {
+    let line = &tighten_item(line);
     let s = line.trim_start();
     if let Some(body) = bullet_item_body(s) {
         return format!("- {body}");
@@ -260,8 +261,19 @@ pub(crate) fn normalize_list_line_text(line: &str) -> String {
     line.trim().to_string()
 }
 
+fn tighten_item(line: &str) -> Cow<'_, str> {
+    if line.contains('`') || SPACED_BRACKETS_RE.is_match(line) {
+        line.into()
+    } else {
+        normalize_spaces(&tighten_punctuation_spacing(line)).into()
+    }
+}
+
 pub(crate) fn tighten_space_before_punctuation(line: &str) -> Cow<'_, str> {
     let body_start = line.len() - line.trim_start().len();
+    let item_start = MARKDOWN_LIST_RE
+        .find(&line[body_start..])
+        .map(|marker| body_start + marker.end());
     let bytes = line.as_bytes();
     let mut out: Option<String> = None;
     let mut in_inline_code = false;
@@ -276,7 +288,11 @@ pub(crate) fn tighten_space_before_punctuation(line: &str) -> Cow<'_, str> {
                     .iter()
                     .take_while(|b| matches!(b, b' ' | b'\t'))
                     .count();
-            if run_end > index && punctuation_closes_word(&line[run_end..]) {
+            if run_end > index
+                && item_start != Some(run_end)
+                && !ends_at_a_cell_wall(&line[..index])
+                && punctuation_closes_word(&line[..index], &line[run_end..])
+            {
                 let kept = out.get_or_insert_with(|| line[..index].to_string());
                 index = run_end;
                 kept.push(char::from(bytes[index]));
@@ -295,12 +311,22 @@ pub(crate) fn tighten_space_before_punctuation(line: &str) -> Cow<'_, str> {
     out.map_or(Cow::Borrowed(line), Cow::Owned)
 }
 
-fn punctuation_closes_word(rest: &str) -> bool {
+fn ends_at_a_cell_wall(text: &str) -> bool {
+    text.ends_with('|') && !text.ends_with("\\|")
+}
+
+fn punctuation_closes_word(before: &str, rest: &str) -> bool {
     let mut chars = rest.chars();
     matches!(chars.next(), Some(',' | '.' | ';' | ':' | '?' | '!'))
         && chars.next().is_none_or(|next| {
             next.is_whitespace() || matches!(next, ')' | ']' | '"' | '\u{2019}' | '\u{201D}')
         })
+        && (before.ends_with('.') || !opens_a_row_of_dots(rest))
+}
+
+fn opens_a_row_of_dots(text: &str) -> bool {
+    text.strip_prefix('.')
+        .is_some_and(|rest| rest.trim_start().starts_with('.'))
 }
 
 pub(crate) fn strip_markdown_probe_chars(text: &str) -> String {
@@ -1045,9 +1071,15 @@ pub(crate) fn tighten_punctuation_spacing(text: &str) -> String {
     const TRAILING: &[char] = &[
         ')', ']', '}', ',', '.', ';', ':', '\'', '"', '\u{2019}', '\u{201D}',
     ];
-    for token in text.split_whitespace() {
+    let mut tokens = text.split_whitespace().peekable();
+    while let Some(token) = tokens.next() {
         let mut chars = token.chars();
-        let closes_previous = chars.next().is_some_and(|first| CLOSING.contains(&first))
+        let opens_dots = !out.ends_with('.')
+            && token.starts_with('.')
+            && (token[1..].starts_with('.')
+                || token == "." && tokens.peek().is_some_and(|next| next.starts_with('.')));
+        let closes_previous = !opens_dots
+            && chars.next().is_some_and(|first| CLOSING.contains(&first))
             && chars.all(|ch| TRAILING.contains(&ch));
         if !out.is_empty() && !closes_previous && !out.ends_with(['(', '[', '{']) {
             out.push(' ');
@@ -1070,33 +1102,4 @@ pub(crate) fn push_normalized_fragment(out: &mut String, text: &str) {
             last_was_space = false;
         }
     }
-}
-
-pub(crate) fn split_token_affixes(token: &str) -> (&str, &str, &str) {
-    let mut start = None;
-    let mut end = None;
-    for (index, ch) in token.char_indices() {
-        if ch.is_ascii_alphabetic() {
-            start.get_or_insert(index);
-            end = Some(index + ch.len_utf8());
-        }
-    }
-
-    let Some(start) = start else {
-        return ("", "", token);
-    };
-    let Some(end) = end else {
-        return ("", "", token);
-    };
-    (&token[..start], &token[start..end], &token[end..])
-}
-
-pub(crate) fn is_leader_dot(ch: char) -> bool {
-    matches!(ch, '.' | '·' | '․' | '‥' | '…')
-}
-
-pub(crate) fn is_special_spacing_character(ch: char) -> bool {
-    ('\u{0370}'..='\u{03FF}').contains(&ch)
-        || ('\u{2200}'..='\u{22FF}').contains(&ch)
-        || ('\u{2000}'..='\u{206F}').contains(&ch)
 }

@@ -1,6 +1,6 @@
 use oximd_core::{
     Division, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
-    opening_division,
+    number_blocks, opening_division,
 };
 
 const MIN_CHAPTERS: usize = 3;
@@ -35,9 +35,7 @@ fn list_page_chapters(page: &mut StructuredPageRecord) -> usize {
         }
     }
     if listed > 0 {
-        for (index, block) in page.iter_mut().enumerate() {
-            block.index = index;
-        }
+        number_blocks(page);
     }
     listed
 }

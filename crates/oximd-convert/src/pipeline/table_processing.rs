@@ -43,7 +43,8 @@ pub(super) fn apply_basic_table_heuristics_to_page(
             block.table_score = block.table_score.max(0.58);
         }
     }
-    normalize_structural_table_metadata_for_page(reindex_page_blocks(page))
+    number_blocks(&mut page);
+    normalize_structural_table_metadata_for_page(page)
 }
 
 fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool {
@@ -688,23 +689,6 @@ pub(super) fn looks_like_numeric_or_code_cell(token: &str) -> bool {
         || trimmed.contains('/')
 }
 
-pub(crate) fn benchmark_apply_basic_table_heuristics(
-    page: &[StructuredBlockRecord],
-) -> (usize, usize) {
-    let page = page.to_vec();
-    let writes_in_monospace = document_writes_in_monospace(std::slice::from_ref(&page));
-    let page = apply_basic_table_heuristics_to_page(page, writes_in_monospace);
-    let table_blocks = page
-        .iter()
-        .filter(|block| block.table_grid.is_some())
-        .count();
-    let total_table_rows = page
-        .iter()
-        .filter_map(|block| block.table_grid.as_ref().map(|grid| grid.len()))
-        .sum();
-    (table_blocks, total_table_rows)
-}
-
 pub(super) fn split_line_into_gap_segments(line: &str) -> Vec<GapCellSegment> {
     let mut segments = Vec::new();
     let mut start = 0usize;
@@ -993,30 +977,15 @@ pub(super) fn demote_mirrored_diagram_table_blocks(pages: &mut [StructuredPageRe
 }
 
 fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec<String>) {
-    let default_size = block.line_sizes.first().copied().unwrap_or(TABLE_TEXT_SIZE);
-    block.lines = lines
-        .iter()
-        .map(|line| StructuredLineRecord {
-            text: line.clone(),
-            spans: vec![StructuredSpanRecord {
-                text: line.clone(),
-                size: default_size,
-                bold: false,
-                italic: false,
-                is_monospace: false,
-                is_math: false,
-                bbox: None,
-            }],
-            ..Default::default()
-        })
-        .collect();
-    block.line_sizes = vec![default_size; lines.len()];
-    block.text = lines.join("\n");
-    block.raw_lines = lines;
-    block.table_grid = None;
-    block.table_type = None;
-    block.table_score = 0.0;
-    block.semantic_role = Some("paragraph".to_string());
+    let size = block.line_sizes.first().copied().unwrap_or(TABLE_TEXT_SIZE);
+    *block = StructuredBlockRecord {
+        index: block.index,
+        bbox: block.bbox,
+        semantic_role: Some("paragraph".to_string()),
+        left_out: block.left_out,
+        is_part_of_a_text: block.is_part_of_a_text,
+        ..StructuredBlockRecord::of_plain_lines(lines, size)
+    };
 }
 
 fn table_grid_is_mirrored_diagram(grid: &[Vec<String>]) -> bool {

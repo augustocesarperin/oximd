@@ -356,11 +356,13 @@ fn a_slash_or_a_bar_drawn_over_a_sign_reads_as_one_sign_with_it() {
     let mut widths = vec![Object::Integer(500); 30];
     widths[54 - 33] = Object::Integer(0);
     widths[55 - 33] = Object::Integer(0);
+    widths[56 - 33] = Object::Integer(200);
     let names = [
         (33, "arrowright"),
         (50, "element"),
         (54, "negationslash"),
         (55, "mapstochar"),
+        (56, "arrowhookleft"),
     ];
     let differences: Vec<Object> = names
         .into_iter()
@@ -384,11 +386,12 @@ fn a_slash_or_a_bar_drawn_over_a_sign_reads_as_one_sign_with_it() {
             }
         },
         b"BT /F1 10 Tf 72 700 Td (when a ) Tj /F4 10 Tf (6) Tj /F1 10 Tf (= b, x ) Tj \
-          /F4 10 Tf (62) Tj /F1 10 Tf ( S and f: x ) Tj /F4 10 Tf (7!) Tj /F1 10 Tf ( y) Tj ET",
+          /F4 10 Tf (62) Tj /F1 10 Tf ( S and f: x ) Tj /F4 10 Tf (7!) Tj /F1 10 Tf ( y or x ) Tj \
+          /F4 10 Tf (8!) Tj /F1 10 Tf ( y) Tj ET",
     );
     assert_eq!(
         text_of(pages),
-        "when a \u{2260} b, x \u{2209} S and f: x \u{21A6} y"
+        "when a \u{2260} b, x \u{2209} S and f: x \u{21A6} y or x \u{21AA} y"
     );
 }
 
@@ -3130,7 +3133,7 @@ fn signals_of(
     content: &[u8],
 ) -> crate::PageExtractSignals {
     let (doc, page) = single_page_document(resources, content);
-    crate::extract::measure_page_signals(&doc, page).unwrap()
+    crate::extract::measure_page_signals(&doc, page, &Default::default()).unwrap()
 }
 
 fn image_resources(doc: &mut Document) -> lopdf::Dictionary {
@@ -3615,8 +3618,6 @@ fn page_signals(text_chars: usize, image_coverage: f64) -> crate::PageExtractSig
         image_op_count: usize::from(image_coverage > 0.0),
         inline_images: 0,
         image_coverage,
-        invisible_show_count: 0,
-        show_count: text_chars / 40,
         text_chars,
         replacement_chars: 0,
         curve_count: 0,

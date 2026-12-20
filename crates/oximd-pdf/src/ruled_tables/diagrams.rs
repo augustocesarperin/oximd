@@ -3,10 +3,10 @@ use super::*;
 use oximd_core::bbox_union;
 
 pub(super) fn node_box(paths: &[Subpath], sides: &[Segment]) -> Option<Bbox> {
-    if sides.len() <= 1
+    let drawn_with_rounded_corners = sides.len() <= 1
         && (5..=6).contains(&paths.len())
-        && paths[..5].iter().all(|p| p.points.len() == 1)
-    {
+        && paths[..5].iter().all(|p| p.points.len() == 1);
+    if drawn_with_rounded_corners {
         let [a, b, c, d, e] = std::array::from_fn(|i| paths[i].points[0]);
         let close = |v: f64| v.abs() <= CROSSING_SLACK;
         if close(a.0 - e.0)
@@ -64,11 +64,13 @@ fn endpoint(nodes: &[Bbox], (x, y): Point, (u, v): Point) -> Option<(usize, f64)
         .iter()
         .enumerate()
         .filter_map(|(i, &(l, b, r, t))| {
-            if (l + r - 2. * x) * (u - x) + (b + t - 2. * y) * (v - y) >= 0. {
+            let is_behind_the_arrow = (l + r - 2. * x) * (u - x) + (b + t - 2. * y) * (v - y) < 0.;
+            if !is_behind_the_arrow {
                 return None;
             }
             let gap = (l - x).max(x - r).max(b - y).max(y - t);
-            (-CROSSING_SLACK..=(t - b).min(r - l) / 3.)
+            let arrowhead = (t - b).min(r - l) / 3.;
+            (-CROSSING_SLACK..=arrowhead)
                 .contains(&gap)
                 .then_some((i, gap.abs()))
         })
@@ -121,44 +123,49 @@ impl PathCollector {
     }
 }
 
-#[test]
-fn diagram_needs_connectors_between_separate_nodes() {
-    let mut paths = PathCollector::default();
-    for x in [10., 50., 90.] {
-        if x == 50. {
-            paths.move_to((x + 2., 10.));
-            paths.line_to((x + 18., 10.));
-            paths.curve_to((x + 20., 12.));
-            paths.line_to((x + 20., 23.));
-            paths.curve_to((x + 18., 25.));
-            paths.line_to((x + 2., 25.));
-            paths.curve_to((x, 23.));
-            paths.line_to((x, 12.));
-            paths.curve_to((x + 2., 10.));
-            paths.close();
-            paths.move_to((x, 10.));
-        } else if x == 90. {
-            paths.move_to((x, 17.5));
-            for end in [(x + 10., 10.), (x + 20., 17.5), (x + 10., 25.), (x, 17.5)] {
-                paths.curve_to(end);
-            }
-            paths.close();
-        } else {
-            paths.rectangle([(x, 10.), (x + 20., 10.), (x + 20., 25.), (x, 25.)]);
-        }
-        paths.stroke();
-    }
-    assert!(paths.node_diagrams().is_empty());
-    for x in [30., 70.] {
-        paths.move_to((x, 17.));
-        paths.line_to((x + 16., 17.));
-        paths.stroke();
-    }
-    assert_eq!(paths.node_diagrams(), [(8., 8., 112., 27.)]);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn a_short_arrow_points_away_from_its_source() {
-    let nodes = [(0., 0., 20., 20.), (29., 0., 49., 20.)];
-    assert_eq!(endpoint(&nodes, (24., 10.), (20., 10.)), Some((1, 5.)));
+    #[test]
+    fn diagram_needs_connectors_between_separate_nodes() {
+        let mut paths = PathCollector::default();
+        for x in [10., 50., 90.] {
+            if x == 50. {
+                paths.move_to((x + 2., 10.));
+                paths.line_to((x + 18., 10.));
+                paths.curve_to((x + 20., 12.));
+                paths.line_to((x + 20., 23.));
+                paths.curve_to((x + 18., 25.));
+                paths.line_to((x + 2., 25.));
+                paths.curve_to((x, 23.));
+                paths.line_to((x, 12.));
+                paths.curve_to((x + 2., 10.));
+                paths.close();
+                paths.move_to((x, 10.));
+            } else if x == 90. {
+                paths.move_to((x, 17.5));
+                for end in [(x + 10., 10.), (x + 20., 17.5), (x + 10., 25.), (x, 17.5)] {
+                    paths.curve_to(end);
+                }
+                paths.close();
+            } else {
+                paths.rectangle([(x, 10.), (x + 20., 10.), (x + 20., 25.), (x, 25.)]);
+            }
+            paths.stroke();
+        }
+        assert!(paths.node_diagrams().is_empty());
+        for x in [30., 70.] {
+            paths.move_to((x, 17.));
+            paths.line_to((x + 16., 17.));
+            paths.stroke();
+        }
+        assert_eq!(paths.node_diagrams(), [(8., 8., 112., 27.)]);
+    }
+
+    #[test]
+    fn a_short_arrow_points_away_from_its_source() {
+        let nodes = [(0., 0., 20., 20.), (29., 0., 49., 20.)];
+        assert_eq!(endpoint(&nodes, (24., 10.), (20., 10.)), Some((1, 5.)));
+    }
 }

@@ -55,9 +55,7 @@ pub(super) fn spans_to_blocks(
     }
     plots::insert(&mut blocks, beside);
     blocks.append(&mut left_out);
-    for (index, block) in blocks.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(&mut blocks);
     blocks
 }
 

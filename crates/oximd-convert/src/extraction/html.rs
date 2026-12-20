@@ -89,14 +89,6 @@ pub fn file_looks_like_html(input_path: &str) -> bool {
     head.contains("<!doctype html") || head.contains("<html")
 }
 
-pub fn convert_html_to_markdown(
-    input_path: &str,
-    output_md: &str,
-    export_images: bool,
-) -> Result<String, Error> {
-    Ok(extract_html(input_path, output_md, export_images, false, false)?.markdown())
-}
-
 pub(crate) fn extract_html(
     input_path: &str,
     output_md: &str,
@@ -152,6 +144,7 @@ fn read_within(root: &Path, file: &str, usage: ImageUse) -> Option<Vec<u8>> {
     fs::read(target).ok()
 }
 
+/// The word that EPUB generators write where a picture has no description.
 fn placeholder_alt(alt: &str) -> bool {
     let alt = alt.trim();
     let label = alt

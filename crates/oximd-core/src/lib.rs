@@ -9,6 +9,7 @@ mod geometry;
 mod left_out;
 mod math_alphabet;
 mod process;
+mod roman_numerals;
 mod sizes;
 mod structure_words;
 mod timings;
@@ -22,13 +23,14 @@ pub use error::Error;
 pub use geometry::{Bbox, bbox_union};
 pub use left_out::{LeftOutLine, LeftOutReason};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
-pub use process::{path_operand, run_bounded};
+pub use process::{full_path, path_operand, run_bounded};
+pub use roman_numerals::roman_numeral_value;
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
     Division, has_caption_label, has_table_caption_label, is_back_matter_title, is_contents_title,
     is_front_matter_title, is_index_title, opening_division, opens_a_caption,
 };
-pub use timings::{phase_timings_are_shown, show_phase_timings};
+pub use timings::{PhaseTiming, phase_timings_are_shown, show_phase_timings};
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
     is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference, is_page_reference_list,
@@ -139,11 +141,7 @@ impl Default for TextSpacingAudit {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct PageClassifierSignals {
     #[serde(default)]
-    pub text_op_density: f64,
-    #[serde(default)]
     pub image_op_count: usize,
-    #[serde(default)]
-    pub invisible_text_ratio: f64,
     #[serde(default)]
     pub replacement_char_ratio: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -480,6 +478,12 @@ pub fn bbox_contains(a: Bbox, b: Bbox) -> bool {
 pub type StructuredPageRecord = Vec<StructuredBlockRecord>;
 pub type StructuredDocumentRecord = Vec<StructuredPageRecord>;
 
+pub fn number_blocks(page: &mut [StructuredBlockRecord]) {
+    for (index, block) in page.iter_mut().enumerate() {
+        block.index = index;
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StructuredSpanRecord {
     pub text: String,
@@ -502,6 +506,25 @@ pub struct StructuredLineRecord {
 }
 
 impl StructuredLineRecord {
+    pub fn plain(text: &str, size: f64) -> Self {
+        Self {
+            text: text.to_string(),
+            spans: vec![StructuredSpanRecord {
+                text: text.to_string(),
+                size,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    pub fn bbox(&self) -> Option<Bbox> {
+        self.spans
+            .iter()
+            .filter_map(|span| span.bbox)
+            .reduce(bbox_union)
+    }
+
     pub fn has_exact_positioned_text(&self) -> bool {
         !self.spans.is_empty()
             && self.spans.iter().all(|span| span.bbox.is_some())
@@ -534,6 +557,34 @@ pub struct StructuredBlockRecord {
 }
 
 impl StructuredBlockRecord {
+    pub fn largest_size(&self) -> f64 {
+        let sizes = self.line_sizes.iter().copied();
+        sizes.filter(|size| size.is_finite()).fold(0.0, f64::max)
+    }
+
+    pub fn bold_share(&self) -> f64 {
+        let (mut bold, mut all) = (0usize, 0usize);
+        for span in self.lines.iter().flat_map(|line| &line.spans) {
+            let letters = span.text.chars().filter(|ch| ch.is_alphabetic()).count();
+            all += letters;
+            bold += if span.bold { letters } else { 0 };
+        }
+        bold as f64 / all.max(1) as f64
+    }
+
+    pub fn of_plain_lines(lines: Vec<String>, size: f64) -> Self {
+        Self {
+            text: lines.join("\n"),
+            line_sizes: vec![size; lines.len()],
+            lines: lines
+                .iter()
+                .map(|line| StructuredLineRecord::plain(line, size))
+                .collect(),
+            raw_lines: lines,
+            ..Default::default()
+        }
+    }
+
     pub fn leave_out(&mut self, reason: LeftOutReason) {
         self.semantic_role = Some("furniture".to_string());
         self.left_out = Some(reason);
@@ -675,17 +726,6 @@ pub struct StructuredPageOut {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DocumentRoutingProfileOut {
-    pub document_kind: String,
-    pub front_matter_likely: bool,
-    pub back_matter_likely: bool,
-    pub multi_column: bool,
-    pub table_heavy: bool,
-    pub code_heavy: bool,
-    pub aggressive_cleanup: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocumentAstNode {
     pub id: String,
     #[serde(rename = "type")]
@@ -737,8 +777,6 @@ pub struct StructuredMetadataOut {
         serialize_with = "serialize_audit_summary"
     )]
     pub audit: Option<DocumentAudit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_routing: Option<DocumentRoutingProfileOut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_of_contents: Vec<StructuredOutlineEntryOut>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -767,7 +805,7 @@ fn serialize_coords<S: serde::Serializer>(
 }
 
 #[derive(Serialize)]
-struct AuditSummary<'a> {
+pub struct AuditSummary<'a> {
     #[serde(flatten)]
     audit: &'a DocumentAudit,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -780,24 +818,25 @@ struct AuditSummary<'a> {
     confidence_adjustment_reason: Option<&'static str>,
 }
 
+impl<'a> AuditSummary<'a> {
+    pub fn of(audit: &'a DocumentAudit) -> Self {
+        let reason = audit_confidence_adjustment_reason(audit);
+        Self {
+            audit,
+            average_page_confidence: audit_average_page_confidence(audit),
+            reliable_page_confidence: audit_reliable_page_confidence(audit),
+            low_confidence_pages: audit_low_confidence_pages(audit),
+            confidence_is_adjusted: reason.is_some(),
+            confidence_adjustment_reason: reason,
+        }
+    }
+}
+
 fn serialize_audit_summary<S: serde::Serializer>(
     audit: &Option<DocumentAudit>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    audit
-        .as_ref()
-        .map(|audit| {
-            let reason = audit_confidence_adjustment_reason(audit);
-            AuditSummary {
-                audit,
-                average_page_confidence: audit_average_page_confidence(audit),
-                reliable_page_confidence: audit_reliable_page_confidence(audit),
-                low_confidence_pages: audit_low_confidence_pages(audit),
-                confidence_is_adjusted: reason.is_some(),
-                confidence_adjustment_reason: reason,
-            }
-        })
-        .serialize(serializer)
+    audit.as_ref().map(AuditSummary::of).serialize(serializer)
 }
 
 pub const STRUCTURED_DOCUMENT_SCHEMA_VERSION: &str = "oximd.structured.v2";
@@ -805,11 +844,6 @@ pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v2";
 pub const AI_RAG_SCHEMA_VERSION: &str = "oximd.ai_rag.v2";
 pub const EMBED_READY_THRESHOLD: f64 = 0.70;
 pub const EMBED_REFUSE_THRESHOLD: f64 = 0.35;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CompiledStructuredArtifacts {
-    pub document: StructuredDocumentOut,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EmbedGateOut {
@@ -892,8 +926,6 @@ pub struct AiRagSourceOut {
     pub profile: String,
     pub ocr_mode: String,
     pub ocr_backend: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

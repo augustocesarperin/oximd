@@ -6,16 +6,17 @@ use rayon::prelude::*;
 use unicode_normalization::char::compose;
 
 use oximd_core::{
-    PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, trim_closing_marks,
-    weighted_median,
+    PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, number_blocks,
+    trim_closing_marks, weighted_median,
 };
 
 use crate::bidi::{in_reading_order, reads_right_to_left};
 use crate::content_stream;
+use crate::objects::{as_f64, dict_at, inherited, resolve};
 use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
 use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
 use crate::structure::{PageTags, TagRole, TaggedElement, document_tags};
-use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources, resolve_dict};
+use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources};
 
 mod blocks;
 mod code_font;
@@ -168,9 +169,12 @@ pub fn probe_page_signals(
 ) -> Result<Vec<PageExtractSignals>, oximd_core::Error> {
     let doc = crate::open_document(input_pdf, pdf_password)?;
     let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let font_cache = FontCache::default();
     Ok(sample_page_indexes(page_ids.len(), pages_to_check.max(1))
         .into_iter()
-        .filter_map(|index| isolated(|| measure_page_signals(&doc, page_ids[index])).ok())
+        .filter_map(|index| {
+            isolated(|| measure_page_signals(&doc, page_ids[index], &font_cache)).ok()
+        })
         .collect())
 }
 
@@ -193,8 +197,6 @@ pub struct PageExtractSignals {
     pub image_op_count: usize,
     pub inline_images: usize,
     pub image_coverage: f64,
-    pub invisible_show_count: usize,
-    pub show_count: usize,
     pub text_chars: usize,
     pub replacement_chars: usize,
     pub curve_count: usize,
@@ -204,13 +206,6 @@ impl PageExtractSignals {
     pub fn text_op_density(&self) -> f64 {
         let denom = (self.text_op_count + self.image_op_count).max(1) as f64;
         self.text_op_count as f64 / denom
-    }
-
-    pub fn invisible_text_ratio(&self) -> f64 {
-        if self.show_count == 0 {
-            return 0.0;
-        }
-        self.invisible_show_count as f64 / self.show_count as f64
     }
 
     pub fn replacement_char_ratio(&self) -> f64 {
@@ -387,12 +382,13 @@ fn screen_down_image(image: &PlacedImage, page_top: f64) -> PlacedImage {
     }
 }
 
-const MAX_PAGE_TREE_DEPTH: usize = 32;
-
 fn page_box(doc: &Document, page_id: ObjectId) -> Option<[f64; 4]> {
-    [b"CropBox".as_slice(), b"MediaBox".as_slice()]
-        .into_iter()
-        .find_map(|key| inherited_page_rect(doc, page_id, key))
+    let rect_at = |key: &[u8]| {
+        inherited(doc, page_id, |node| {
+            rect_from_object(resolve(doc, node.get(key).ok()?))
+        })
+    };
+    rect_at(b"CropBox").or_else(|| rect_at(b"MediaBox"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -429,23 +425,6 @@ fn level_page([x0, y0, x1, y1]: [f64; 4], text: SidewaysText) -> ([f64; 6], [f64
     (turn, [0.0, 0.0, top - bottom, right - left])
 }
 
-fn inherited_page_rect(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
-    let mut node = doc.get_dictionary(page_id).ok()?;
-    for _ in 0..MAX_PAGE_TREE_DEPTH {
-        if let Some(rect) = node
-            .get(key)
-            .ok()
-            .and_then(|value| doc.dereference(value).ok())
-            .and_then(|(_, value)| rect_from_object(value))
-        {
-            return Some(rect);
-        }
-        let parent = node.get(b"Parent").ok()?.as_reference().ok()?;
-        node = doc.get_dictionary(parent).ok()?;
-    }
-    None
-}
-
 fn rect_from_object(value: &Object) -> Option<[f64; 4]> {
     let values = value.as_array().ok()?;
     if values.len() != 4 {
@@ -453,7 +432,7 @@ fn rect_from_object(value: &Object) -> Option<[f64; 4]> {
     }
     let mut rect = [0.0; 4];
     for (slot, value) in rect.iter_mut().zip(values) {
-        *slot = as_f64(value).ok().filter(|number| number.is_finite())?;
+        *slot = as_f64(value).filter(|number| number.is_finite())?;
     }
     Some(rect)
 }
@@ -469,9 +448,9 @@ fn highest_span_top(spans: &[TextSpanOut]) -> f64 {
 pub(crate) fn measure_page_signals(
     doc: &Document,
     page_id: ObjectId,
+    font_cache: &FontCache,
 ) -> Result<PageExtractSignals, String> {
-    let font_cache = FontCache::default();
-    let (interpreter, inline_images) = interpret_page(doc, page_id, IDENTITY, &font_cache)?;
+    let (interpreter, inline_images) = interpret_page(doc, page_id, IDENTITY, font_cache)?;
     let images = image_signals(&interpreter, doc, page_id);
     let (text_chars, replacement_chars) = interpreter
         .spans
@@ -486,8 +465,6 @@ pub(crate) fn measure_page_signals(
         image_op_count: images.image_count,
         inline_images,
         image_coverage: images.image_coverage,
-        invisible_show_count: interpreter.invisible_shows,
-        show_count: interpreter.shows,
         text_chars,
         replacement_chars,
         curve_count: interpreter.curves,
@@ -505,7 +482,7 @@ fn interpret_page<'a>(
     let mut interpreter = Interpreter::new(doc, page_id, font_cache);
     interpreter.ctm = ctm;
     for op in &page.operations {
-        let _ = interpreter.handle(op);
+        interpreter.handle(op);
     }
     if content_data.filter_failed
         && interpreter.spans.is_empty()
@@ -518,9 +495,7 @@ fn interpret_page<'a>(
 }
 
 fn page_area(doc: &Document, page_id: ObjectId) -> f64 {
-    [b"CropBox".as_slice(), b"MediaBox".as_slice()]
-        .into_iter()
-        .find_map(|key| inherited_page_rect(doc, page_id, key))
+    page_box(doc, page_id)
         .map(|[x0, y0, x1, y1]| ((x1 - x0) * (y1 - y0)).abs())
         .filter(|area| *area > 1.0)
         .unwrap_or(LETTER_PAGE_AREA)
@@ -590,14 +565,6 @@ fn compare_f64_asc(a: f64, b: f64) -> std::cmp::Ordering {
 
 fn compare_f64_desc(a: f64, b: f64) -> std::cmp::Ordering {
     compare_f64_asc(b, a)
-}
-
-fn as_f64(obj: &Object) -> Result<f64, String> {
-    match obj {
-        Object::Integer(v) => Ok(*v as f64),
-        Object::Real(v) => Ok(*v),
-        _ => Err("not a number".to_string()),
-    }
 }
 
 #[cfg(test)]

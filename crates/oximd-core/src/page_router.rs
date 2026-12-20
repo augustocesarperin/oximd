@@ -19,7 +19,6 @@ const SCANNED_MAX_TEXT_CHARS: usize = 80;
 const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
 const GARBLE_REPLACEMENT_RATIO: f64 = 0.02;
 const LOW_DENSITY: f64 = 0.12;
-const MOSTLY_INVISIBLE_TEXT: f64 = 0.35;
 const LOW_CONFIDENCE: f64 = 0.70;
 const TABLEY_MIN_TEXT_CHARS: usize = 200;
 
@@ -60,8 +59,6 @@ pub struct PageRouteSignals {
     pub suspicious_tables: bool,
     #[serde(default)]
     pub confidence: f64,
-    #[serde(default)]
-    pub invisible_text_ratio: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_coverage: Option<f64>,
 }
@@ -207,10 +204,9 @@ fn garbled_route(signals: &PageRouteSignals) -> Option<Route> {
 
 fn mixed_route(signals: &PageRouteSignals) -> Option<Route> {
     let sparse = signals.text_density < LOW_DENSITY;
-    let hidden = signals.invisible_text_ratio >= MOSTLY_INVISIBLE_TEXT;
     if signals.image_op_count == 0
         || signals.text_chars <= SCANNED_MAX_TEXT_CHARS
-        || !(signals.needs_ocr_hint || sparse || hidden)
+        || !(signals.needs_ocr_hint || sparse)
     {
         return None;
     }
@@ -221,7 +217,7 @@ fn mixed_route(signals: &PageRouteSignals) -> Option<Route> {
     if signals.needs_ocr_hint {
         found.push(REASON_NEEDS_OCR_HINT.to_string());
     }
-    let decision = if sparse || hidden {
+    let decision = if sparse {
         OcrDecision::ForcePage
     } else {
         OcrDecision::RedoLike
@@ -287,7 +283,6 @@ fn signals_from_page_audit(page: &crate::PageAudit) -> PageRouteSignals {
         suspicious_encoding: page.suspicious_encoding,
         suspicious_tables: page.suspicious_tables,
         confidence: page.confidence,
-        invisible_text_ratio: page.classifier.invisible_text_ratio,
         image_coverage: page.classifier.image_coverage,
     }
 }
@@ -323,7 +318,6 @@ mod tests {
             suspicious_encoding: false,
             suspicious_tables: false,
             confidence: 0.94,
-            invisible_text_ratio: 0.0,
             image_coverage: None,
         };
         let route = classify_page(1, &signals);
@@ -343,7 +337,6 @@ mod tests {
             suspicious_encoding: false,
             suspicious_tables: false,
             confidence: 0.40,
-            invisible_text_ratio: 0.0,
             image_coverage: None,
         };
         let route = classify_page(4, &signals);
@@ -382,7 +375,6 @@ mod tests {
             suspicious_encoding: true,
             suspicious_tables: false,
             confidence: 0.55,
-            invisible_text_ratio: 0.0,
             image_coverage: None,
         };
         let route = classify_page(3, &signals);
@@ -402,7 +394,6 @@ mod tests {
             suspicious_encoding: false,
             suspicious_tables: true,
             confidence: 0.88,
-            invisible_text_ratio: 0.0,
             image_coverage: None,
         };
         let route = classify_page(7, &signals);

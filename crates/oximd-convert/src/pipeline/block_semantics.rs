@@ -23,10 +23,22 @@ impl BlockSemantics {
     pub(in crate::pipeline) fn of_kind(kind: BlockKind) -> Self {
         Self {
             kind,
-            heading_level: None,
-            heading_text: None,
-            heading_line_count: 0,
-            heading_source: None,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::pipeline) fn heading(
+        level: usize,
+        text: String,
+        line_count: usize,
+        source: &'static str,
+    ) -> Self {
+        Self {
+            kind: BlockKind::Heading,
+            heading_level: Some(level),
+            heading_text: Some(text),
+            heading_line_count: line_count,
+            heading_source: Some(source),
         }
     }
 }
@@ -43,14 +55,8 @@ pub(super) fn separate_caption_lines(page: &mut StructuredPageRecord) {
         {
             continue;
         }
-        let line_box = |line: &StructuredLineRecord| {
-            line.spans
-                .iter()
-                .filter_map(|s| s.bbox)
-                .reduce(oximd_core::bbox_union)
-        };
         let cut = block.lines.windows(2).take(4).position(|pair| {
-            let Some((a, b)) = line_box(&pair[0]).zip(line_box(&pair[1])) else {
+            let Some((a, b)) = pair[0].bbox().zip(pair[1].bbox()) else {
                 return false;
             };
             let gap = b.1 - a.3;
@@ -83,9 +89,7 @@ pub(super) fn separate_caption_lines(page: &mut StructuredPageRecord) {
         }
     }
     if split {
-        for (i, block) in page.iter_mut().enumerate() {
-            block.index = i;
-        }
+        number_blocks(page);
     }
 }
 
@@ -162,12 +166,11 @@ pub(in crate::pipeline) fn is_list_block(raw_lines: &[String]) -> bool {
         }
     }
     let wraps = items.len() < raw_lines.len();
-    let letter_marker = items
-        .first()
-        .and_then(|item| item.chars().next())
-        .is_some_and(char::is_alphabetic);
-    !items.is_empty()
-        && !(wraps && letter_marker)
+    let Some(first) = items.first() else {
+        return false;
+    };
+    let starts_with_a_letter = first.starts_with(char::is_alphabetic);
+    !(wraps && starts_with_a_letter)
         && items
             .iter()
             .all(|item| !looks_numbered_heading_normalized(item))
@@ -202,25 +205,6 @@ fn are_all_bold<'a>(spans: impl Iterator<Item = &'a StructuredSpanRecord>) -> bo
         span.bold && (all_bold || !span.is_monospace) && span.text.chars().any(char::is_alphabetic)
     };
     (all_bold || bold_around_code()) && spans.iter().any(has_words)
-}
-
-pub(in crate::pipeline) fn block_bold_ratio(block: &StructuredBlockRecord) -> f64 {
-    let mut total = 0usize;
-    let mut bold = 0usize;
-    for line in &block.lines {
-        for span in &line.spans {
-            let span_alpha = span.text.chars().filter(|ch| ch.is_alphabetic()).count();
-            total += span_alpha;
-            if span.bold {
-                bold += span_alpha;
-            }
-        }
-    }
-    if total == 0 {
-        0.0
-    } else {
-        bold as f64 / total as f64
-    }
 }
 
 pub(in crate::pipeline) fn block_is_mostly_numeric(block: &StructuredBlockRecord) -> bool {
@@ -320,19 +304,13 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
     let Some(candidate) = heading_candidate else {
         return BlockSemantics::default();
     };
-    let heading_level = explicit_heading_level.unwrap_or_else(|| {
-        resolve_heading_level(avg_line_size, page_body_size, profile_heading_sizes)
-    });
-    let source =
-        heading_source_for_explicit(explicit_heading_level, candidate.joined_text.as_str())
-            .or(Some("style"));
-    BlockSemantics {
-        kind: BlockKind::Heading,
-        heading_level: Some(heading_level),
-        heading_text: Some(candidate.joined_text),
-        heading_line_count: candidate.lines.len(),
-        heading_source: source,
-    }
+    heading_of(
+        candidate,
+        explicit_heading_level,
+        avg_line_size,
+        page_body_size,
+        profile_heading_sizes,
+    )
 }
 
 fn reads_as_a_body_sentence(
@@ -386,30 +364,6 @@ pub(in crate::pipeline) fn average_positive_line_size(line_sizes: &[f64], fallba
     }
 }
 
-pub(crate) fn benchmark_classify_block(
-    text: &str,
-    raw_lines: &[String],
-    line_sizes: &[f64],
-) -> (BlockKind, Option<usize>, usize) {
-    let semantics = classify_block(BlockClassificationInput {
-        text,
-        raw_lines,
-        line_sizes,
-        is_structural_table: false,
-        page_body_size: 11.0,
-        profile_body_size: 11.0,
-        profile_heading_sizes: &[18.0, 14.0],
-        heading_size_ratio: 1.18,
-        caps_to_headings: true,
-        page_index: 1,
-    });
-    (
-        semantics.kind,
-        semantics.heading_level,
-        semantics.heading_line_count,
-    )
-}
-
 pub(in crate::pipeline) fn annotate_table_related_semantics(
     page: &StructuredPageRecord,
     page_semantics: &mut [BlockSemantics],
@@ -433,16 +387,13 @@ pub(in crate::pipeline) fn annotate_table_related_semantics(
                 && average_positive_line_size(&credit.line_sizes, 0.0)
                     <= average_positive_line_size(&caption.line_sizes, 0.0)
             {
-                set_auxiliary_table_semantics(
-                    &mut page_semantics[table_index],
-                    BlockKind::Footnote,
-                );
+                settle_text_beside_a_table(&mut page_semantics[table_index], BlockKind::Footnote);
             }
         }
         if !block_has_structural_table(&page[table_index]) {
             continue;
         }
-        set_auxiliary_table_semantics(&mut page_semantics[table_index], BlockKind::Table);
+        page_semantics[table_index] = BlockSemantics::of_kind(BlockKind::Table);
 
         if table_index > 0 {
             let candidate_index = table_index - 1;
@@ -450,7 +401,7 @@ pub(in crate::pipeline) fn annotate_table_related_semantics(
             if is_table_caption_candidate(candidate.text.as_str())
                 && blocks_are_near(candidate, &page[table_index])
             {
-                set_auxiliary_table_semantics(
+                settle_text_beside_a_table(
                     &mut page_semantics[candidate_index],
                     BlockKind::Caption,
                 );
@@ -467,12 +418,12 @@ pub(in crate::pipeline) fn annotate_table_related_semantics(
                 continue;
             }
             if is_table_footnote_candidate(candidate.text.as_str()) {
-                set_auxiliary_table_semantics(
+                settle_text_beside_a_table(
                     &mut page_semantics[candidate_index],
                     BlockKind::Footnote,
                 );
             } else if is_table_caption_candidate(candidate.text.as_str()) {
-                set_auxiliary_table_semantics(
+                settle_text_beside_a_table(
                     &mut page_semantics[candidate_index],
                     BlockKind::Caption,
                 );
@@ -489,15 +440,10 @@ pub(in crate::pipeline) fn block_has_structural_table(block: &StructuredBlockRec
         .unwrap_or(false)
 }
 
-fn set_auxiliary_table_semantics(semantics: &mut BlockSemantics, kind: BlockKind) {
-    if kind != BlockKind::Table && semantics.kind == BlockKind::Table {
-        return;
+fn settle_text_beside_a_table(semantics: &mut BlockSemantics, kind: BlockKind) {
+    if semantics.kind != BlockKind::Table {
+        *semantics = BlockSemantics::of_kind(kind);
     }
-    semantics.kind = kind;
-    semantics.heading_level = None;
-    semantics.heading_text = None;
-    semantics.heading_line_count = 0;
-    semantics.heading_source = None;
 }
 
 fn is_table_caption_candidate(text: &str) -> bool {

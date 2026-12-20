@@ -50,6 +50,13 @@ fn drain(mut source: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> 
     })
 }
 
+pub fn full_path(path: &Path) -> String {
+    std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub fn path_operand(path: &str) -> OsString {
     if path.starts_with('-') {
         Path::new(".").join(path).into_os_string()

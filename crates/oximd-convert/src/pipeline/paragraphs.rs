@@ -6,7 +6,7 @@
 //! the lines that open something and joined to the one above where its text goes on. Where the lines
 //! leave it open the sentence has a say.
 
-use oximd_core::is_page_reference;
+use oximd_core::{is_page_reference, number_blocks};
 use oximd_layout::{Flow, Mark, TextLine, line_flow};
 
 use super::block_semantics::{
@@ -17,9 +17,7 @@ use super::line_shapes::text_line;
 use super::list_items::mark_items;
 use super::sentence_breaks::{SentenceBreak, sentence_break};
 use super::structured_output::estimate_body_sizes_from_structured_document_records;
-use super::table_processing::{
-    heads_an_index_group, is_index_page, merge_adjacent_plain_blocks, reindex_page_blocks,
-};
+use super::table_processing::{heads_an_index_group, is_index_page, merge_adjacent_plain_blocks};
 use super::{
     AdjacentFragmentMergeKind, StructuredBlockRecord, StructuredDocumentRecord,
     StructuredPageRecord, image_ocr,
@@ -147,7 +145,8 @@ fn settle_page(
         settled.extend(parts);
         above_is_open = true;
     }
-    reindex_page_blocks(settled)
+    number_blocks(&mut settled);
+    settled
 }
 
 fn goes_on(

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use oximd_core::{
     BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
+    number_blocks,
 };
 use oximd_pdf::PdfOutlineEntry;
 
@@ -41,10 +42,6 @@ fn title_keys(title: &str) -> Vec<String> {
     keys.retain(|key| key.chars().count() >= MIN_TITLE_KEY_CHARS);
     keys.dedup();
     keys
-}
-
-fn largest_line(block: &StructuredBlockRecord) -> f64 {
-    block.line_sizes.iter().copied().fold(0.0, f64::max)
 }
 
 fn is_ordinal(word: &str) -> bool {
@@ -90,7 +87,7 @@ pub(super) fn join_labels_to_outline_titles(
         };
         let title = page.remove(at + 1);
         append_title(&mut page[at], title, separator);
-        renumber(page);
+        number_blocks(page);
         joined += 1;
     }
     joined
@@ -106,7 +103,7 @@ fn join_wrapped_title(page: &mut StructuredPageRecord, title: &str) -> bool {
     }
     for at in 0..page.len().saturating_sub(1) {
         let first = &page[at];
-        let size = largest_line(first);
+        let size = first.largest_size();
         if !may_be_part_of_a_title(first) || size <= 0. || first.bbox.is_none() {
             continue;
         }
@@ -123,7 +120,7 @@ fn join_wrapped_title(page: &mut StructuredPageRecord, title: &str) -> bool {
             };
             if lines > MAX_TITLE_LINES
                 || !may_be_part_of_a_title(part)
-                || (largest_line(part) - size).abs() > size * 0.1
+                || (part.largest_size() - size).abs() > size * 0.1
                 || b.0 >= a.2
                 || b.2 <= a.0
                 || b.1 <= a.1
@@ -137,7 +134,7 @@ fn join_wrapped_title(page: &mut StructuredPageRecord, title: &str) -> bool {
                     let following = page.remove(at + 1);
                     append_title(&mut page[at], following, "");
                 }
-                renumber(page);
+                number_blocks(page);
                 return true;
             }
             if !key.starts_with(&printed) {
@@ -167,7 +164,7 @@ fn join_chapter_label(page: &mut StructuredPageRecord, title: &str) -> bool {
         ":"
     };
     append_title(&mut page[at], title, separator);
-    renumber(page);
+    number_blocks(page);
     true
 }
 
@@ -180,12 +177,6 @@ fn is_chapter_label(text: &str) -> bool {
         && words
             .last()
             .is_some_and(|word| is_ordinal(word.trim_end_matches(['.', ':'])))
-}
-
-fn renumber(page: &mut StructuredPageRecord) {
-    for (index, block) in page.iter_mut().enumerate() {
-        block.index = index;
-    }
 }
 
 fn label_of_title(title: &str) -> Option<(&str, &str)> {
@@ -264,9 +255,7 @@ pub(super) fn split_blocks_at_outline_titles(
         };
         let body = page[position].split_off_lines(title_lines);
         page.insert(position + 1, body);
-        for (index, block) in page.iter_mut().enumerate() {
-            block.index = index;
-        }
+        number_blocks(page);
         split += 1;
     }
     split
@@ -337,8 +326,9 @@ pub(super) fn apply_pdf_outline_heading_levels(
                         block_key.contains(key) && (furniture_ok || !is_furniture(block))
                     })
                     .max_by(|(a, (block_a, _)), (b, (block_b, _))| {
-                        largest_line(block_a)
-                            .total_cmp(&largest_line(block_b))
+                        block_a
+                            .largest_size()
+                            .total_cmp(&block_b.largest_size())
                             .then(b.cmp(a))
                     })
                     .map(|(at, _)| at)
@@ -350,11 +340,12 @@ pub(super) fn apply_pdf_outline_heading_levels(
         let (Some(block), Some(block_semantics)) = (blocks.get(at), semantics.get_mut(at)) else {
             continue;
         };
-        block_semantics.kind = BlockKind::Heading;
-        block_semantics.heading_level = Some(entry.level.clamp(1, 6));
-        block_semantics.heading_text = Some(printed_title(&block.text, &entry.title));
-        block_semantics.heading_line_count = block.raw_lines.len().max(1);
-        block_semantics.heading_source = Some("outline");
+        *block_semantics = BlockSemantics::heading(
+            entry.level.clamp(1, 6),
+            printed_title(&block.text, &entry.title),
+            block.raw_lines.len().max(1),
+            "outline",
+        );
         applied += 1;
     }
     applied

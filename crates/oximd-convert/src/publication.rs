@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use oximd_core::{ConvertRequest, Error};
 use tempfile::TempDir;
 
+/// Held while the files are put in place, not while a document is read.
 static PUBLISH: Mutex<()> = Mutex::new(());
 
 struct Output {

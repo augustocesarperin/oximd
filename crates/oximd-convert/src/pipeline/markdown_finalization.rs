@@ -1,39 +1,26 @@
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use oximd_core::{CodeFences, FenceLine};
+use oximd_core::CodeFences;
 
 use super::*;
-
-static ESCAPED_PTR_IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*)((?:\\\*)+)").expect("valid ptr regex")
-});
 
 static CLICK_HERE_CODE_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\s*(?:\[\s*)?Click here to view code image(?:\s*\]\([^)]*\))?\s*:?\s*")
         .expect("valid click-here regex")
 });
 
-static ASM_FUSED_INSTR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)([a-z0-9])(mov|movsxd|movzx|mul|imul|add|sub|push|pop|call|lea|xor|cmp|inc|dec|shl|shr|test|xchg)[ \t]+((?:r(?:ax|bx|cx|dx|si|di|bp|sp|8|9|1[0-5])|e(?:ax|bx|cx|dx|si|di|bp|sp)|[abcd][xlh])\b|\[[^\]\n]+\])",
-    )
-    .expect("valid asm fused regex")
-});
-
 static ESCAPED_UNDERSCORE_IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b([A-Za-z][A-Za-z0-9]*)((?:\\_[A-Za-z0-9]+)+)\b").expect("valid us regex")
+    Regex::new(r"\b[A-Za-z][A-Za-z0-9]*(?:\\_[A-Za-z0-9]+)+\b").expect("valid us regex")
 });
 
 static ESCAPED_LEADING_UNDERSCORE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:\\_)+[A-Za-z][A-Za-z0-9]*(?:(?:\\_)+[A-Za-z0-9]*)*").expect("valid lus regex")
 });
 
-static ESCAPED_INCLUDE_STMT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"# ?include +\\+<([A-Za-z0-9_/]+\.h)\\+>").expect("valid inc stmt regex")
+static ESCAPED_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:#include +)?\\<[A-Za-z0-9_/.+\\-]+\.h\\>").expect("valid header regex")
 });
-
-static ESCAPED_INCLUDE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\+<([A-Za-z0-9_/]+\.h)\\+>").expect("valid include regex"));
 
 pub(super) fn strip_zero_width_noise(markdown: &str) -> String {
     if !markdown.contains('\u{200b}') && !markdown.contains('\u{feff}') {
@@ -45,32 +32,11 @@ pub(super) fn strip_zero_width_noise(markdown: &str) -> String {
         .collect()
 }
 
-pub(super) fn split_fused_assembly_comment_instructions(markdown: &str) -> String {
-    if !markdown.contains(';') {
-        return markdown.to_string();
-    }
-    let mut out = String::with_capacity(markdown.len());
-    let mut fences = CodeFences::default();
-    for line in markdown.split_inclusive('\n') {
-        if fences.classify(line) == FenceLine::Code && line.contains(';') {
-            let split = ASM_FUSED_INSTR_RE.replace_all(line, |caps: &regex::Captures| {
-                format!("{}\n{} {}", &caps[1], caps[2].to_lowercase(), &caps[3])
-            });
-            out.push_str(&split);
-            continue;
-        }
-        out.push_str(line);
-    }
-    out
-}
-
 pub(super) fn apply_format_independent_cleanups(markdown: &str) -> String {
     let mut out = strip_zero_width_noise(markdown);
     out = strip_click_here_code_links(out.as_str());
     out = normalize_exotic_bullet_glyphs(out.as_str());
-    out = split_fused_assembly_comment_instructions(out.as_str());
-    out = render_escaped_identifiers_as_inline_code(out.as_str());
-    tighten_spaced_includes_in_code(out.as_str())
+    oximd_markdown::map_prose_lines(&out, mark_escaped_names_as_code)
 }
 
 pub(super) fn clean_markup_prose(blocks: &mut Vec<oximd_markdown::Block>) {
@@ -99,21 +65,7 @@ pub(super) fn clean_markup_prose(blocks: &mut Vec<oximd_markdown::Block>) {
             clean_markup_inline(text);
             true
         }
-        Block::Code { language, text, .. } => {
-            if matches!(
-                language.as_deref(),
-                None | Some("c" | "cpp" | "c++" | "objc")
-            ) && text.contains("# include <")
-            {
-                *text = text
-                    .lines()
-                    .map(tighten_include)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
-            true
-        }
-        Block::Rule => true,
+        Block::Code { .. } | Block::Rule => true,
     });
 }
 
@@ -121,8 +73,14 @@ fn clean_markup_inline(text: &mut String) {
     if text.contains("Click here to view code") && !text.contains('`') {
         *text = strip_click_here_code_links(text);
     }
-    if !text.contains("\\_") && !text.contains("\\*") {
-        return;
+    if let Cow::Owned(marked) = mark_escaped_names_as_code(text) {
+        *text = marked;
+    }
+}
+
+fn mark_escaped_names_as_code(text: &str) -> Cow<'_, str> {
+    if !text.contains("\\_") && !text.contains("\\<") {
+        return Cow::Borrowed(text);
     }
     static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`+").unwrap());
     let mut out = String::with_capacity(text.len());
@@ -133,9 +91,7 @@ fn clean_markup_inline(text: &mut String) {
             if text[..ticks.start()].ends_with('\\') {
                 continue;
             }
-            out.push_str(&render_escaped_identifiers_as_inline_code(
-                &text[start..ticks.start()],
-            ));
+            out.push_str(&mark_escaped_names(&text[start..ticks.start()]));
             start = ticks.start();
             fence = ticks.len();
         } else if ticks.len() == fence {
@@ -145,11 +101,29 @@ fn clean_markup_inline(text: &mut String) {
         }
     }
     if fence == 0 {
-        out.push_str(&render_escaped_identifiers_as_inline_code(&text[start..]));
+        out.push_str(&mark_escaped_names(&text[start..]));
     } else {
         out.push_str(&text[start..]);
     }
-    *text = out;
+    Cow::Owned(out)
+}
+
+fn mark_escaped_names(prose: &str) -> String {
+    let marked = ESCAPED_HEADER_RE.replace_all(prose, unescaped_code);
+    let marked = ESCAPED_UNDERSCORE_IDENT_RE.replace_all(&marked, unescaped_code);
+    ESCAPED_LEADING_UNDERSCORE_RE
+        .replace_all(&marked, |caps: &regex::Captures| {
+            let start = caps.get(0).map_or(0, |whole| whole.start());
+            if marked[..start].ends_with(char::is_alphanumeric) {
+                return caps[0].to_string();
+            }
+            unescaped_code(caps)
+        })
+        .into_owned()
+}
+
+fn unescaped_code(caps: &regex::Captures) -> String {
+    format!("`{}`", caps[0].replace('\\', ""))
 }
 
 pub(super) fn strip_click_here_code_links(markdown: &str) -> String {
@@ -234,94 +208,6 @@ fn splits_into_bullets(ch: char, line: &str) -> bool {
             '\u{274d}' | '\u{274f}' | '\u{2751}' | '\u{25aa}' | '\u{2043}' | '\u{25d8}'
         ),
     }
-}
-
-pub(super) fn render_escaped_identifiers_as_inline_code(markdown: &str) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    let mut fences = CodeFences::default();
-    for line in markdown.split_inclusive('\n') {
-        let (content, newline) = split_line_ending(line);
-        if fences.classify(content).is_code()
-            || !(content.contains("\\*") || content.contains("\\_") || content.contains("\\<"))
-        {
-            out.push_str(content);
-            out.push_str(newline);
-            continue;
-        }
-        let repaired = ESCAPED_PTR_IDENT_RE.replace_all(content, |caps: &regex::Captures| {
-            let whole = caps.get(0).expect("match");
-
-            let ident = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-            if content[..whole.start()].ends_with("\\*")
-                || !names_a_pointer(ident, &content[whole.end()..])
-            {
-                return whole.as_str().to_string();
-            }
-            let stars = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-            format!("`{ident}{}`", stars.replace('\\', ""))
-        });
-        let repaired =
-            ESCAPED_UNDERSCORE_IDENT_RE.replace_all(repaired.as_ref(), |caps: &regex::Captures| {
-                let head = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-                let tail = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-                format!("`{head}{}`", tail.replace('\\', ""))
-            });
-        let repaired = ESCAPED_LEADING_UNDERSCORE_RE
-            .replace_all(repaired.as_ref(), |caps: &regex::Captures| {
-                let start = caps.get(0).map_or(0, |whole| whole.start());
-                if repaired[..start].ends_with(char::is_alphanumeric) {
-                    return caps[0].to_string();
-                }
-                format!("`{}`", caps[0].replace('\\', ""))
-            })
-            .into_owned();
-        let repaired = ESCAPED_INCLUDE_STMT_RE
-            .replace_all(repaired.as_str(), |caps: &regex::Captures| {
-                let header = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-                format!("`#include <{header}>`")
-            })
-            .into_owned();
-        let repaired =
-            ESCAPED_INCLUDE_RE.replace_all(repaired.as_str(), |caps: &regex::Captures| {
-                let header = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-                format!("`<{header}>`")
-            });
-        out.push_str(repaired.as_ref());
-        out.push_str(newline);
-    }
-    out
-}
-
-fn names_a_pointer(ident: &str, rest: &str) -> bool {
-    let mut chars = ident.chars();
-    let capitalized_word =
-        chars.next().is_some_and(char::is_uppercase) && chars.all(|ch| ch.is_lowercase());
-    !capitalized_word
-        && rest
-            .strip_prefix(' ')
-            .and_then(|tail| tail.chars().next())
-            .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '(')
-}
-
-fn tighten_include(line: &str) -> String {
-    if line.trim_start().starts_with("# include <") {
-        line.replacen("# include <", "#include <", 1)
-    } else {
-        line.to_string()
-    }
-}
-
-pub(super) fn tighten_spaced_includes_in_code(markdown: &str) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    let mut fences = CodeFences::default();
-    for line in markdown.split_inclusive('\n') {
-        if fences.classify(line) == FenceLine::Code && line.contains("# include <") {
-            out.push_str(&tighten_include(line));
-        } else {
-            out.push_str(line);
-        }
-    }
-    out
 }
 
 pub(super) fn rebuild_structured_line_text_from_spans(
@@ -617,44 +503,8 @@ pub(super) fn is_english_stopword(word: &str) -> bool {
 }
 
 #[cfg(test)]
-mod asm_split_tests {
-    use super::split_fused_assembly_comment_instructions as split;
-
-    #[test]
-    fn splits_fused_assembly_instructions() {
-        let md = "```
-mul rcx;rax = a * b * c * dmul r8;rax = product
-```
-";
-        let out = split(md);
-        assert!(
-            out.contains("d\nmul r8"),
-            "split before fused mul r8: {out}"
-        );
-    }
-
-    #[test]
-    fn leaves_prose_outside_code_alone() {
-        let md = "The latest changes; recall changes.
-";
-        assert_eq!(split(md), md);
-    }
-
-    #[test]
-    fn does_not_split_english_words() {
-        let md = "Store the address and remove the command from the list.";
-        assert_eq!(split(md), md, "English words untouched");
-    }
-
-    #[test]
-    fn does_not_split_c_for_loop() {
-        let md = "for (i = 0; i < n; i++) { total += arr[i]; }";
-        assert_eq!(split(md), md, "C semicolons untouched");
-    }
-}
-
-#[cfg(test)]
-mod bullet_glyph_tests {
+mod tests {
+    use super::apply_format_independent_cleanups as clean;
     use super::normalize_exotic_bullet_glyphs as norm;
 
     #[test]
@@ -678,11 +528,6 @@ mod bullet_glyph_tests {
         let md = "No exotic bullets here.";
         assert_eq!(norm(md), md);
     }
-}
-
-#[cfg(test)]
-mod format_independent_cleanup_tests {
-    use super::apply_format_independent_cleanups as clean;
 
     #[test]
     fn epub_grade_noise_is_removed_by_the_shared_chain() {
@@ -715,6 +560,47 @@ mod format_independent_cleanup_tests {
         let out = clean(md);
         assert!(!out.contains('\u{274d}'), "exotic bullet converted: {out}");
         assert!(out.contains("first item"), "list text kept: {out}");
+    }
+
+    #[test]
+    fn a_star_after_a_word_is_not_a_pointer() {
+        for line in [
+            "The weak\\* topology is not metrizable.",
+            "You earn commissions\\* on all sales.",
+            "R. Ames1\\* and T. Burke2",
+        ] {
+            assert_eq!(clean(line), line);
+        }
+    }
+
+    #[test]
+    fn a_name_that_ends_like_an_instruction_stays_whole() {
+        let code = "```cs\nwordsToTest [12345] = \"one\";     // a comment\n```\n";
+        assert_eq!(clean(code), code);
+    }
+
+    #[test]
+    fn a_c_header_is_marked_as_code() {
+        for (line, marked) in [
+            (
+                "It is declared in \\<sys/types.h\\>, once.",
+                "It is declared in `<sys/types.h>`, once.",
+            ),
+            (
+                "#include \\<my\\_file.h\\> comes first.",
+                "`#include <my_file.h>` comes first.",
+            ),
+        ] {
+            assert_eq!(clean(line), marked);
+        }
+        let key = "Press \\<Enter\\> to go on.";
+        assert_eq!(clean(key), key);
+    }
+
+    #[test]
+    fn a_name_already_marked_as_code_is_left_alone() {
+        let line = "The function is `db\\_open()`, and `b\\_c` too.";
+        assert_eq!(clean(line), line);
     }
 
     #[test]

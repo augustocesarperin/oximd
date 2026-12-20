@@ -5,8 +5,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
-use oximd_convert::{benchmark_profile_document_phases_for_perf, convert_path};
-use oximd_core::{DocumentAudit, Options};
+use oximd_convert::{convert_path, time_conversion_phases};
+use oximd_core::{DocumentAudit, Options, PhaseTiming, full_path};
 use serde::{Deserialize, Serialize};
 
 const HIGH_CONFIDENCE: f64 = 0.80;
@@ -91,12 +91,6 @@ struct CaseReport {
     phases: Vec<PhaseTiming>,
 }
 
-#[derive(Debug, Serialize)]
-struct PhaseTiming {
-    name: &'static str,
-    millis: u128,
-}
-
 struct Conversion {
     markdown: String,
     audit: Option<DocumentAudit>,
@@ -132,7 +126,7 @@ fn run() -> Result<bool, String> {
         .map(|case| run_case(case, manifest_dir, &args))
         .collect();
     let report = Report {
-        manifest: display_path(&args.manifest),
+        manifest: full_path(&args.manifest),
         warmup_runs: args.warmup_runs,
         measured_runs: args.repeat.max(1),
         cases: reports,
@@ -174,7 +168,7 @@ fn run_case(case: &Case, manifest_dir: &Path, args: &Args) -> CaseReport {
     let mut report = CaseReport {
         id: case.id.clone(),
         category: case.category.clone(),
-        input: display_path(&input),
+        input: full_path(&input),
         ..CaseReport::default()
     };
 
@@ -236,21 +230,9 @@ fn convert(input: &Path, output: &Path, password: Option<&str>) -> Result<Conver
 }
 
 fn profile_phases(input: &Path, password: Option<&str>) -> Vec<PhaseTiming> {
-    let Ok(profile) = benchmark_profile_document_phases_for_perf(
-        &input.to_string_lossy(),
-        password,
-        &Options::default(),
-    ) else {
-        return Vec::new();
-    };
-    let mut phases: Vec<PhaseTiming> = profile
-        .phases
-        .into_iter()
-        .map(|phase| PhaseTiming {
-            name: phase.name,
-            millis: phase.millis,
-        })
-        .collect();
+    let mut phases =
+        time_conversion_phases(&input.to_string_lossy(), password, &Options::default())
+            .unwrap_or_default();
     phases.sort_by_key(|phase| std::cmp::Reverse(phase.millis));
     phases
 }
@@ -359,13 +341,6 @@ fn resolve_path(base_dir: &Path, input: &str) -> PathBuf {
     } else {
         base_dir.join(path)
     }
-}
-
-fn display_path(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn or_dash(value: Option<String>) -> String {

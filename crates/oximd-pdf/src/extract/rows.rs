@@ -134,7 +134,7 @@ pub(super) fn side_extent(spans: &[&TextSpanOut]) -> (f64, f64) {
     extent(spans.iter().map(|span| (span.ink_x, ink_end(span))))
 }
 
-fn extent(reaches: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
+pub(super) fn extent(reaches: impl Iterator<Item = (f64, f64)>) -> (f64, f64) {
     reaches.fold((f64::INFINITY, f64::NEG_INFINITY), |all, one| {
         (all.0.min(one.0), all.1.max(one.1))
     })

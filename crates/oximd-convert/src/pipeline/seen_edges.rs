@@ -93,7 +93,7 @@ fn matching_edges(
 ) -> Vec<bool> {
     let band = (sheet.3 - sheet.1) * EDGE_BAND_SHARE;
     let is_title = |block: &StructuredBlockRecord| {
-        title.is_some_and(|size| largest_size(block) >= size)
+        title.is_some_and(|size| block.largest_size() >= size)
             && block.bbox.is_some_and(|bbox| bbox.3 <= sheet.1 + band)
     };
     let seen: Vec<bool> = page
@@ -190,12 +190,11 @@ fn runs_as_a_sentence(text: &str) -> bool {
 }
 
 fn title_size(page: &[StructuredBlockRecord]) -> Option<f64> {
-    let largest = page.iter().map(largest_size).fold(0.0, f64::max);
+    let largest = page
+        .iter()
+        .map(StructuredBlockRecord::largest_size)
+        .fold(0.0, f64::max);
     (largest >= page_body_size(page)? * TITLE_MIN_SIZE).then_some(largest)
-}
-
-fn largest_size(block: &StructuredBlockRecord) -> f64 {
-    block.line_sizes.iter().copied().fold(0.0, f64::max)
 }
 
 fn is_text(block: &StructuredBlockRecord) -> bool {

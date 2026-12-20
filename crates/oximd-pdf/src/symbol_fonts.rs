@@ -82,7 +82,70 @@ impl SymbolFont {
         self.code_of_mapped_text(text)
             .map(|code| self.char_for(code))
     }
+
+    pub(crate) fn signs_in_glyph_order(self, glyph_count: u16) -> Vec<(u32, char)> {
+        let runs = match (self, glyph_count) {
+            (Self::Symbol, 192 | 193) => SYMBOL_GLYPH_RUNS,
+            (Self::Wingdings, 226) => WINGDINGS_GLYPH_RUNS,
+            (Self::Wingdings2, 220) => WINGDINGS_2_GLYPH_RUNS,
+            (Self::Webdings, 227) => WEBDINGS_GLYPH_RUNS,
+            _ => return Vec::new(),
+        };
+        let ends = runs[1..]
+            .iter()
+            .map(|&(first, _)| first)
+            .chain([u32::from(glyph_count)]);
+        runs.iter()
+            .zip(ends)
+            .flat_map(|(&(first, code), end)| (first..end).map(move |g| (g, code + g - first)))
+            .filter_map(|(glyph, code)| Some((glyph, self.char_for(code)?)))
+            .collect()
+    }
 }
+
+type GlyphRuns = &'static [(u32, u32)];
+
+const SYMBOL_GLYPH_RUNS: GlyphRuns = &[(3, 0x20), (98, 0xA1)];
+const WINGDINGS_2_GLYPH_RUNS: GlyphRuns = &[(3, 0x20), (98, 0x80)];
+const WEBDINGS_GLYPH_RUNS: GlyphRuns = &[
+    (3, 0x20),
+    (98, 0x80),
+    (127, 0xD2),
+    (129, 0x9D),
+    (132, 0xA2),
+    (180, 0xA1),
+    (181, 0xD4),
+    (189, 0xA0),
+    (190, 0xDC),
+];
+const WINGDINGS_GLYPH_RUNS: GlyphRuns = &[
+    (3, 0x20),
+    (56, 0xFB),
+    (60, 0x55),
+    (83, 0x7D),
+    (85, 0x7B),
+    (87, 0x96),
+    (95, 0x78),
+    (98, 0x80),
+    (120, 0x9E),
+    (122, 0x6C),
+    (123, 0xA1),
+    (129, 0x6D),
+    (130, 0xA0),
+    (131, 0xA7),
+    (132, 0x6E),
+    (133, 0xA8),
+    (134, 0x6F),
+    (136, 0x72),
+    (137, 0x71),
+    (138, 0x77),
+    (139, 0x75),
+    (140, 0x73),
+    (142, 0xA9),
+    (153, 0x76),
+    (154, 0xB4),
+    (225, 0xFF),
+];
 
 const SYMBOL: [u32; 224] = [
     0x0020, 0x0021, 0x2200, 0x0023, 0x2203, 0x0025, 0x0026, 0x220B, 0x0028, 0x0029, 0x2217, 0x002B,
@@ -208,6 +271,7 @@ const WEBDINGS: [u32; 224] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustc_hash::FxHashMap;
 
     #[test]
     fn symbol_fonts_are_known_by_their_base_font_name() {
@@ -248,5 +312,36 @@ mod tests {
         assert_eq!(SymbolFont::Symbol.char_for(0x60), None);
         assert_eq!(SymbolFont::Wingdings.char_for(0x1F), None);
         assert_eq!(SymbolFont::Wingdings.char_for(0x100), None);
+    }
+
+    #[test]
+    fn whole_symbol_fonts_tell_the_sign_of_each_glyph_by_its_place() {
+        for (font, glyph_count, glyph, code) in [
+            (SymbolFont::Symbol, 192, 4, 0x21),
+            (SymbolFont::Symbol, 192, 111, 0xAE),
+            (SymbolFont::Symbol, 193, 120, 0xB7),
+            (SymbolFont::Wingdings, 226, 57, 0xFC),
+            (SymbolFont::Wingdings, 226, 97, 0x7A),
+            (SymbolFont::Wingdings, 226, 110, 0x8C),
+            (SymbolFont::Wingdings, 226, 122, 0x6C),
+            (SymbolFont::Wingdings, 226, 131, 0xA7),
+            (SymbolFont::Wingdings, 226, 197, 0xDF),
+            (SymbolFont::Wingdings, 226, 212, 0xEE),
+            (SymbolFont::Wingdings2, 220, 88, 0x75),
+            (SymbolFont::Wingdings2, 220, 131, 0xA1),
+            (SymbolFont::Wingdings2, 220, 219, 0xF9),
+            (SymbolFont::Webdings, 227, 23, 0x34),
+            (SymbolFont::Webdings, 227, 98, 0x80),
+        ] {
+            let signs: FxHashMap<u32, char> =
+                font.signs_in_glyph_order(glyph_count).into_iter().collect();
+            assert_eq!(
+                signs.get(&glyph).copied(),
+                font.char_for(code),
+                "{font:?} {glyph}"
+            );
+        }
+        assert!(SymbolFont::Wingdings.signs_in_glyph_order(24).is_empty());
+        assert!(SymbolFont::Wingdings3.signs_in_glyph_order(226).is_empty());
     }
 }

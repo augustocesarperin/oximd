@@ -154,12 +154,10 @@ fn records(
                 .iter()
                 .any(|r| left < r.pos && r.pos < right && r.covers(top) && r.covers(bottom))
         };
-        if lines.len() < MIN_ALIGNED_ROWS
-            || filled.next().is_some()
-            || (y(&lines[index]) - (top + bottom) / 2.).abs() > SNAP
-            || !divided(x[col - 1], x[col])
-            || !divided(x[col], x[col + 1])
-        {
+        let stands_alone = filled.next().is_none();
+        let is_centred = (y(&lines[index]) - (top + bottom) / 2.).abs() <= SNAP;
+        let has_dividers = divided(x[col - 1], x[col]) && divided(x[col], x[col + 1]);
+        if lines.len() < MIN_ALIGNED_ROWS || !stands_alone || !is_centred || !has_dividers {
             return None;
         }
         let value = row[col].clone();

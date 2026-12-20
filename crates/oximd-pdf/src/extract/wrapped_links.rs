@@ -8,10 +8,7 @@ pub(super) fn targets(doc: &Document, page: ObjectId, page_top: f64) -> (Vec<&st
         if link.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Link") {
             continue;
         }
-        let action = link
-            .get(b"A")
-            .ok()
-            .and_then(|value| resolve_dict(doc, value));
+        let action = dict_at(doc, link, b"A");
         let kind = action.and_then(|a| a.get(b"S").ok()?.as_name().ok());
         if kind == Some(b"URI") {
             if let Some(url) = action

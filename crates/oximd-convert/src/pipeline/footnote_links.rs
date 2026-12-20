@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use oximd_core::{BlockKind, StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord};
+use oximd_core::{
+    BlockKind, StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord, number_blocks,
+};
 
 const MARK_MAX_SIZE_RATIO: f64 = 0.8;
 const MARK_MIN_RISE_RATIO: f64 = 0.15;
@@ -147,9 +149,7 @@ pub(super) fn reattach_note_labels(page: &mut StructuredPageRecord) {
         }
         note.semantic_role = Some("footnote".into());
     }
-    for (index, block) in page.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(page);
 }
 
 /// A series of small numbered paragraphs can be a list. Split it as notes only
@@ -203,9 +203,7 @@ pub(super) fn separate_cited_notes(page: &mut StructuredPageRecord) {
         }
         page[index].semantic_role = Some("footnote".into());
     }
-    for (index, block) in page.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(page);
 }
 
 pub(super) fn find_note_links(

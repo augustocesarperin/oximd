@@ -31,11 +31,12 @@ pub(super) fn apply_tagged_heading_roles(
                 if text.is_empty() {
                     continue;
                 }
-                block_semantics.kind = BlockKind::Heading;
-                block_semantics.heading_level = Some(level.clamp(1, 6));
-                block_semantics.heading_text = Some(text);
-                block_semantics.heading_line_count = block.raw_lines.len().max(1);
-                block_semantics.heading_source = Some("tag");
+                *block_semantics = BlockSemantics::heading(
+                    level.clamp(1, 6),
+                    text,
+                    block.raw_lines.len().max(1),
+                    "tag",
+                );
                 applied += 1;
             } else if block.semantic_role.as_deref() == Some("paragraph")
                 && block_semantics.kind == BlockKind::Heading

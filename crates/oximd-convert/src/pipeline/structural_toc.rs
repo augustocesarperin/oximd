@@ -4,16 +4,6 @@ pub(super) fn compact_markdown(content_mode: &str) -> bool {
     matches!(content_mode.trim(), "smart" | "llm")
 }
 
-pub(super) fn finalize_options_for_routing_profile_scaled(
-    content_mode: &str,
-    large_document_scale: bool,
-) -> FinalizeMarkdownOptions {
-    FinalizeMarkdownOptions {
-        compact_for_ai: compact_markdown(content_mode),
-        large_document_scale,
-    }
-}
-
 pub(super) fn should_preserve_book_context_for_content_mode(content_mode: &str) -> bool {
     matches!(content_mode.trim(), "preserve" | "smart")
 }
@@ -241,19 +231,16 @@ fn contents_page(
     rest: Vec<StructuredBlockRecord>,
 ) -> StructuredPageRecord {
     let mut page = Vec::new();
-    if let Some(heading) = heading {
-        page.push(build_structured_toc_heading_block(
-            page.len(),
-            heading.as_str(),
+    page.extend(heading.map(contents_heading));
+    if !entries.is_empty() {
+        let lines = entries.iter().map(render_toc_list_entry).collect();
+        page.push(StructuredBlockRecord::of_plain_lines(
+            lines,
+            CONTENTS_ENTRY_SIZE,
         ));
     }
-    if !entries.is_empty() {
-        page.push(build_structured_toc_list_block(page.len(), entries));
-    }
-    for mut block in rest {
-        block.index = page.len();
-        page.push(block);
-    }
+    page.extend(rest);
+    number_blocks(&mut page);
     page
 }
 
@@ -271,61 +258,13 @@ fn page_numbers_read_as_contents(entries: &[TocListEntry], page_count: usize) ->
     in_bounds * 10 >= numbers.len() * 9 && climbing * 4 >= (numbers.len() - 1) * 3
 }
 
-fn build_structured_toc_heading_block(index: usize, heading: &str) -> StructuredBlockRecord {
-    StructuredBlockRecord {
-        index,
-        text: heading.to_string(),
-        raw_lines: vec![heading.to_string()],
-        line_sizes: vec![16.0],
-        lines: vec![StructuredLineRecord {
-            text: heading.to_string(),
-            spans: vec![StructuredSpanRecord {
-                text: heading.to_string(),
-                size: 16.0,
-                bold: true,
-                italic: false,
-                is_monospace: false,
-                is_math: false,
-                bbox: None,
-            }],
-            math_kind: None,
-            math_tex: None,
-        }],
-        bbox: None,
-        ..Default::default()
-    }
-}
+const CONTENTS_HEADING_SIZE: f64 = 16.0;
+const CONTENTS_ENTRY_SIZE: f64 = 11.0;
 
-fn build_structured_toc_list_block(
-    index: usize,
-    entries: &[TocListEntry],
-) -> StructuredBlockRecord {
-    let lines: Vec<String> = entries.iter().map(render_toc_list_entry).collect();
-    StructuredBlockRecord {
-        index,
-        text: lines.join("\n"),
-        raw_lines: lines.clone(),
-        line_sizes: vec![11.0; lines.len()],
-        lines: lines
-            .into_iter()
-            .map(|line| StructuredLineRecord {
-                text: line.clone(),
-                spans: vec![StructuredSpanRecord {
-                    text: line,
-                    size: 11.0,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    is_math: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            })
-            .collect(),
-        bbox: None,
-        ..Default::default()
-    }
+fn contents_heading(text: String) -> StructuredBlockRecord {
+    let mut heading = StructuredBlockRecord::of_plain_lines(vec![text], CONTENTS_HEADING_SIZE);
+    heading.lines[0].spans[0].bold = true;
+    heading
 }
 
 pub(super) fn render_toc_list_entry(entry: &TocListEntry) -> String {

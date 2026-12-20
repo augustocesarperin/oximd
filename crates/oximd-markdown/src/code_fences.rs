@@ -12,7 +12,7 @@ use super::{
     closing_fence, code_fence_open, parse_markdown_heading_line, strip_markdown_probe_chars,
 };
 
-pub(crate) fn map_prose_lines(
+pub fn map_prose_lines(
     text: &str,
     mut repair: impl for<'a> FnMut(&'a str) -> Cow<'a, str>,
 ) -> String {
@@ -29,42 +29,6 @@ pub(crate) fn map_prose_lines(
         }
     }
     out
-}
-
-pub(crate) fn remove_empty_code_fence_blocks(text: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut fences = CodeFences::default();
-    let mut open_fence = String::new();
-    let mut fence_body: Vec<String> = Vec::new();
-
-    for line in text.lines() {
-        match fences.classify(line) {
-            FenceLine::Opening => {
-                open_fence = line.to_string();
-                fence_body.clear();
-            }
-            FenceLine::Closing => {
-                if fence_body.iter().any(|body| !body.trim().is_empty()) {
-                    out.push(open_fence.clone());
-                    out.append(&mut fence_body);
-                    out.push(line.to_string());
-                } else {
-                    fence_body.clear();
-                }
-            }
-            FenceLine::Code => fence_body.push(line.to_string()),
-            FenceLine::Text => out.push(line.to_string()),
-        }
-    }
-
-    if fences.is_open() && fence_body.iter().any(|body| !body.trim().is_empty()) {
-        let close = closing_fence(&open_fence);
-        out.push(open_fence);
-        out.append(&mut fence_body);
-        out.push(close);
-    }
-
-    out.join("\n")
 }
 
 pub(crate) fn fence_code_blocks(text: &str) -> String {

@@ -181,6 +181,19 @@ fn take_leading_word(
     Some(pieces)
 }
 
+fn take_word_from(
+    line: &mut StructuredLineRecord,
+    word: &str,
+) -> Option<Vec<StructuredSpanRecord>> {
+    let mut rest = line.text.clone();
+    if !drop_leading_word(&mut rest, word) {
+        return None;
+    }
+    let pieces = take_leading_word(&mut line.spans, word)?;
+    line.text = rest;
+    Some(pieces)
+}
+
 fn is_set_alike(piece: &StructuredSpanRecord, next: &StructuredSpanRecord) -> bool {
     (piece.size - next.size).abs() <= SAME_SIZE_TOLERANCE
         && (piece.bold, piece.italic, piece.is_monospace)
@@ -229,11 +242,7 @@ fn move_word_end_up(
     else {
         return false;
     };
-    let mut rest = current.text.clone();
-    if !drop_leading_word(&mut rest, token) {
-        return false;
-    }
-    let Some(word_end) = take_leading_word(&mut current.spans, token) else {
+    let Some(word_end) = take_word_from(current, token) else {
         return false;
     };
 
@@ -241,7 +250,6 @@ fn move_word_end_up(
     attach_tail(&mut previous.spans[hyphen_at].text, "", keep);
     end_last_word(&mut previous.spans, &word_end);
     attach_tail(&mut previous.text, token, keep);
-    current.text = rest;
     settle_lines(block, index, aligned);
     true
 }
@@ -362,15 +370,11 @@ fn move_code_end_up(block: &mut StructuredBlockRecord, index: usize, token: &str
     else {
         return false;
     };
-    let mut rest = current.text.clone();
-    if !drop_leading_word(&mut rest, token)
-        || take_leading_word(&mut current.spans, token).is_none()
-    {
+    if take_word_from(current, token).is_none() {
         return false;
     }
     code_span.text.push_str(token);
     attach_tail(&mut previous.text, token, true);
-    current.text = rest;
     settle_lines(block, index, aligned);
     true
 }

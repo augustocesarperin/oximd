@@ -77,7 +77,8 @@ pub(super) fn rule_bounded_tables(
             if vertical_edges_within(vertical, top, bottom) >= MAX_BAND_VERTICAL_EDGES {
                 continue;
             }
-            if inner_rules + 1 == same_width.len()
+            let whole_region = inner_rules + 1 == same_width.len();
+            if whole_region
                 && let Some(table) = grouped_rows(top, &same_width, pieces, &rules[index + 1..])
             {
                 tables.push(table);
@@ -168,6 +169,7 @@ pub(super) fn grouped_rows(
         if values.is_empty() || labels.len() > 1 || (index == 0 && values.len() != 1) {
             return None;
         }
+        let continues_the_page_before = index == 1;
         let mut label = if let Some(line) = labels.into_iter().next() {
             let (y0, y1) = row_extent(&line);
             let midpoint = (row_extent(values.first()?).0 + row_extent(values.last()?).1) / 2.0;
@@ -176,7 +178,7 @@ pub(super) fn grouped_rows(
             }
             spanning |= values.len() > 1;
             cell_text(line)
-        } else if index == 1 {
+        } else if continues_the_page_before {
             String::new()
         } else {
             return None;
@@ -323,7 +325,8 @@ fn aligned_bands<'p>(
         }
         for line in text_rows(body) {
             let runs = unbroken_runs(&line, size);
-            if rows.len() == 1 && runs.len() == rows[0].len() + 1 {
+            let row_names_have_no_header = rows.len() == 1 && runs.len() == rows[0].len() + 1;
+            if row_names_have_no_header {
                 rows[0].insert(0, Vec::new());
             }
             if runs.len() != rows[0].len() {

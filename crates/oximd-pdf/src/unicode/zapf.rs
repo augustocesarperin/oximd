@@ -24,7 +24,10 @@ pub(super) fn by_name(name: &str) -> Option<char> {
     name.strip_prefix('a')
         .and_then(|n| n.parse().ok())
         .and_then(glyph)
-        .or_else(|| super::encodings::glyph_name_to_char(name))
+        .or_else(|| match super::encodings::glyph_name_to_char(name)? {
+            letter @ '!'..='~' => encoding()[letter as usize],
+            other => Some(other),
+        })
 }
 
 pub(super) fn encoding() -> [Option<char>; 256] {

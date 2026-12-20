@@ -49,9 +49,7 @@ pub(in crate::pipeline) fn separate_clauses(page: &mut StructuredPageRecord) {
         page.push(block);
         page.extend(tail);
     }
-    for (index, block) in page.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(page);
 }
 
 #[cfg(test)]

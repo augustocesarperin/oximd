@@ -11,7 +11,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string};
 use oximd_cache::file_hash_prefix_from_path;
 use oximd_core::{
     Bbox, DocumentInfo, Error, PageRoutingKindOut, PageRoutingProfileOut, PageSignals, PdfAnalysis,
-    StructuredBlockRecord,
+    StructuredBlockRecord, full_path,
 };
 use oximd_pdf::PageExtractSignals;
 
@@ -55,7 +55,7 @@ pub fn inspect_path(
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        path: absolute_display_path(path),
+        path: full_path(path),
         size_bytes,
         size_mb: size_bytes as f64 / (1024.0 * 1024.0),
         extension,
@@ -184,13 +184,6 @@ fn info_value(dict: &Dictionary, key: &[u8]) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn absolute_display_path(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
-}
-
 pub fn needs_ocr_probe(
     input_pdf: &str,
     pdf_password: Option<&str>,
@@ -313,16 +306,6 @@ fn decode_within(bytes: &[u8], max_pixels: u64) -> Option<image::DynamicImage> {
     limits.max_alloc = Some(max_pixels * BYTES_PER_PIXEL);
     reader.limits(limits);
     reader.decode().ok()
-}
-
-pub fn write_page_images_for_ocr(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    pages: &[PageSignals],
-    dir: &Path,
-    min_area: f64,
-) -> Result<Vec<ImageForOcr>, Error> {
-    write_selected_images_for_ocr(input_pdf, pdf_password, pages, dir, min_area, |_, _| true)
 }
 
 pub fn write_selected_images_for_ocr(

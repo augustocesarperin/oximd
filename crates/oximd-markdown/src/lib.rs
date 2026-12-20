@@ -5,7 +5,6 @@ mod document;
 mod heading_markdown;
 mod heading_repair;
 mod inline_math;
-mod markdown_readability;
 mod prose_spacing;
 mod table_rendering;
 mod text_repair;
@@ -28,19 +27,16 @@ use self::markdown_cleanup::*;
 use code_detection::{has_structural_code_signal, lines_quoting_code};
 use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_fenced_blocks};
 use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
-use markdown_readability::polish_markdown_for_ai_readability;
 
 pub use self::block_rendering::{listing_indents, render_structured_payload_markdown};
-pub use self::finalize::{
-    FinalizeMarkdownOptions, finalize_markdown_output, finalize_markdown_output_with_options,
-    repair_plain_text_for_structured_output,
-};
+pub use self::finalize::finalize_markdown_output;
 pub use code_detection::{
     CodeLineSignals, code_line_signals, holds_a_remark, is_logic_clause, is_web_reference,
     line_monospace_ratio, looks_like_c_family_code_line, looks_like_c_preprocessor_line,
     looks_like_code_continuation_line, looks_like_shebang_line, looks_like_shell_command_signal,
     quotes_code_inline, set_in_code_font, take_in_notation_beside_code,
 };
+pub use code_fences::map_prose_lines;
 pub use code_language::label_code_fences;
 pub fn code_language_tag(code: &str) -> Option<&'static str> {
     code_language::detect_code_language(code.lines()).map(code_language::CodeLanguage::tag)
@@ -53,8 +49,7 @@ pub fn inline_tex(line: &oximd_core::StructuredLineRecord) -> Option<String> {
 }
 pub use markdown_cleanup::join_paragraph_continuation;
 pub use prose_spacing::tidy_prose_spacing;
-pub(crate) use table_rendering::normalize_table_cell_spacing;
-pub use table_rendering::{estimate_table_row_capacity, render_markdown_table};
+pub use table_rendering::render_markdown_table;
 pub(crate) use text_repair::*;
 pub use vocabulary::{CutWord, HYPHENS, Vocabulary, hyphen_hangs_before};
 
@@ -91,24 +86,17 @@ static FOOTER_PAGENUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\s
 static FOOTER_PAGE_LABEL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*#{0,6}\s*\*?\s*Page\s+\d+\s*\*?\s*$").unwrap());
 
-static FRONT_MATTER_PAGE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*\*{0,2}(?:[ivxlcdm]{2,8}|\d{1,4})\*{0,2}\s+(?:preface|foreword|contents|acknowledgments?|index)\b\s*").unwrap()
-});
-
-static FRONT_MATTER_HEADER_PAGE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:preface|foreword|contents|acknowledgments?|index)\s+\*{0,2}(?:[ivxlcdm]{2,8}|\d{1,4})\*{0,2}\s*$").unwrap()
-});
-
-static FRONT_MATTER_PAGE_HEADER_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\s+\*{0,2}(?:[ivxlcdm]{2,8}|\d{1,4})\*{0,2}\s+(?:preface|foreword|contents|acknowledgments?|index)\s*$").unwrap()
-});
-
 static LONE_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-–—]\s*[-–—]?$").unwrap());
 
 static STRAY_QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^["'`“”‘’]+$"#).unwrap());
 
 static MARKDOWN_LIST_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[-*+]\s+|\d+\.\s+)").unwrap());
+
+static SPACED_BRACKETS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let pair = |open, close| format!(r"\{open}(?: [^*_](?:.*[^*_])?)? \\?\{close}");
+    Regex::new(&[pair('(', ')'), pair('[', ']'), pair('{', '}')].join("|")).unwrap()
+});
 
 static HYPHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(\p{Alphabetic}{2,})([-\x{2010}\x{AD}])\n\s*(\p{Alphabetic}{2,})\b").unwrap()
@@ -117,9 +105,6 @@ static HYPHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
 static INLINE_HYPHENATION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(\p{Alphabetic}{2,})([-\x{2010}\x{AD}])\s+(\p{Alphabetic}{2,})\b").unwrap()
 });
-
-static DECORATIVE_RULE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[─-](?:\s*[─-]){5,}").unwrap());
 
 pub static NUMBERED_PREFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+)[\.\)]\s+").unwrap());
@@ -195,52 +180,13 @@ fn page_numeral_value(numeral: &str) -> Option<u32> {
     if (1..=4).contains(&numeral.len()) && numeral.bytes().all(|b| b.is_ascii_digit()) {
         return numeral.parse().ok();
     }
-    is_canonical_roman(numeral).then_some(0)
+    is_page_roman_numeral(numeral).then_some(0)
 }
 
-pub(crate) fn is_canonical_roman(numeral: &str) -> bool {
-    const PARTS: [(u32, &str); 9] = [
-        (100, "c"),
-        (90, "xc"),
-        (50, "l"),
-        (40, "xl"),
-        (10, "x"),
-        (9, "ix"),
-        (5, "v"),
-        (4, "iv"),
-        (1, "i"),
-    ];
-    let digit = |ch: char| match ch {
-        'i' => Some(1),
-        'v' => Some(5),
-        'x' => Some(10),
-        'l' => Some(50),
-        'c' => Some(100),
-        _ => None,
-    };
-    let Some(values) = numeral.chars().map(digit).collect::<Option<Vec<u32>>>() else {
-        return false;
-    };
-    if values.is_empty() || values.len() > 7 {
-        return false;
-    }
-    let mut total = 0;
-    for (index, value) in values.iter().enumerate() {
-        if values.get(index + 1).is_some_and(|next| next > value) {
-            total -= *value as i64;
-        } else {
-            total += *value as i64;
-        }
-    }
-    let mut remaining = u32::try_from(total).unwrap_or(0);
-    let mut canonical = String::new();
-    for (value, letters) in PARTS {
-        while remaining >= value {
-            canonical.push_str(letters);
-            remaining -= value;
-        }
-    }
-    canonical == numeral
+const LAST_ROMAN_PAGE: u32 = 399;
+
+pub(crate) fn is_page_roman_numeral(numeral: &str) -> bool {
+    oximd_core::roman_numeral_value(numeral).is_some_and(|value| value <= LAST_ROMAN_PAGE)
 }
 
 fn closes_an_entry(head: &str) -> bool {

@@ -1,5 +1,7 @@
 use super::{SCRIPT_MAX_SIZE_RATIO, TextSpanOut, screen_down_bbox};
-use oximd_core::{StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, bbox_union};
+use oximd_core::{
+    StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, bbox_union, number_blocks,
+};
 
 pub(super) const MAX_LABELS: usize = 256;
 
@@ -290,7 +292,5 @@ pub(super) fn insert(blocks: &mut Vec<StructuredBlockRecord>, figures: Vec<Struc
             .unwrap_or(blocks.len());
         blocks.insert(at, figure);
     }
-    for (i, block) in blocks.iter_mut().enumerate() {
-        block.index = i;
-    }
+    number_blocks(blocks);
 }

@@ -393,7 +393,7 @@ fn markup_cleans_prose_without_rewriting_examples_or_link_targets() {
             2,
             "{result}"
         );
-        assert!(result.contains("#include <stdint.h>"), "{result}");
+        assert!(result.contains("# include <stdint.h>"), "{result}");
         assert!(result.contains("❍ example\n;tracemov eax, 8"), "{result}");
     }
 }
@@ -559,7 +559,7 @@ fn the_embed_gate_uses_the_final_audited_confidence() {
         false,
     )
     .unwrap();
-    let outputs = compile_extracted_document_outputs_for_request(
+    let outputs = compile_records(
         records,
         &Options {
             export_chunks: true,
@@ -587,7 +587,7 @@ fn a_single_requested_export_does_not_build_the_other() {
         let records =
             extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None, false)
                 .unwrap();
-        let outputs = compile_extracted_document_outputs_for_request(
+        let outputs = compile_records(
             records,
             &Options {
                 export_json: json,
@@ -949,8 +949,7 @@ fn markdown_only_compile_skips_structured_payload_generation() {
         extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None, false)
             .expect("extract dummy");
     let outputs =
-        compile_extracted_document_outputs_for_request(extracted, &Options::default(), false)
-            .expect("compile markdown only");
+        compile_records(extracted, &Options::default(), false).expect("compile markdown only");
     assert!(outputs.markdown.contains("Dummy PDF file"));
     assert!(outputs.json_text.is_none());
     assert!(outputs.chunks_text.is_none());

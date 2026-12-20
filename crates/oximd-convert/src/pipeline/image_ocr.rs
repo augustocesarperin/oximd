@@ -8,7 +8,9 @@ use std::path::Path;
 
 use super::block_semantics::BlockSemantics;
 use crate::extraction::ocr::{OcrOptions, on_threads, read_image};
-use oximd_core::{BlockKind, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord};
+use oximd_core::{
+    BlockKind, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord, number_blocks,
+};
 use oximd_pdf::{ReadPage, ReadText, lay_out_read_page};
 
 use oximd_core::Bbox;
@@ -116,9 +118,7 @@ pub(super) fn read_text_in_page_images(
         read += 1;
     }
     for page in pages.iter_mut() {
-        for (index, block) in page.iter_mut().enumerate() {
-            block.index = index;
-        }
+        number_blocks(page);
     }
     Ok(read)
 }

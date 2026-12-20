@@ -3,6 +3,7 @@ use std::ops::RangeInclusive;
 
 use oximd_core::{
     Bbox, BlockKind, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    number_blocks,
 };
 
 mod algorithms;
@@ -148,20 +149,6 @@ fn source_path(line: &StructuredLineRecord) -> bool {
         && line.spans.iter().all(|s| s.italic)
 }
 
-#[test]
-fn plain_code_is_not_a_source_label() {
-    let mut line = StructuredLineRecord {
-        text: "example.org/ch/sample".into(),
-        spans: vec![Default::default()],
-        ..Default::default()
-    };
-    assert!(!source_path(&line));
-    line.spans[0].italic = true;
-    assert!(source_path(&line));
-    line.text = "total/count".into();
-    assert!(!source_path(&line));
-}
-
 pub(super) fn separate_source_paths(page: &mut StructuredPageRecord) {
     let mut updated = false;
     for i in (0..page.len()).rev() {
@@ -190,9 +177,7 @@ pub(super) fn separate_source_paths(page: &mut StructuredPageRecord) {
         page[i].semantic_role = Some("listing_source".into());
     }
     if updated {
-        for (i, b) in page.iter_mut().enumerate() {
-            b.index = i;
-        }
+        number_blocks(page);
     }
 }
 
@@ -344,9 +329,7 @@ pub(super) fn rejoin_listings_split_at_blank_lines(pages: &mut [StructuredPageRe
                 _ => rejoined.push(block),
             }
         }
-        for (index, block) in rejoined.iter_mut().enumerate() {
-            block.index = index;
-        }
+        number_blocks(&mut rejoined);
         *page = rejoined;
     }
 }
@@ -749,9 +732,11 @@ mod tests {
             ai_rag: true,
             ..Default::default()
         };
-        let (md, json, chunks) =
-            crate::compile_extracted_document_outputs(vec![vec![algorithm, tail, caption]], &opts)
-                .unwrap();
+        let (md, json, chunks) = super::super::tests::compile_extracted_document_outputs(
+            vec![vec![algorithm, tail, caption]],
+            &opts,
+        )
+        .unwrap();
         let listing = "Visit\n  x ← root\n  while active\n    if any branches of the current node are ready\n      x ← next[x]\n    emit x\n  return x";
         assert!(md.contains(&format!("{listing}\n```")), "{md}");
         assert!(md.contains("Figure 2: Traversal."), "{md}");
@@ -871,5 +856,19 @@ mod tests {
         let mut pages = vec![page];
         rejoin_listings_split_at_blank_lines(&mut pages);
         assert_eq!(pages[0].len(), 2);
+    }
+
+    #[test]
+    fn plain_code_is_not_a_source_label() {
+        let mut line = StructuredLineRecord {
+            text: "example.org/ch/sample".into(),
+            spans: vec![Default::default()],
+            ..Default::default()
+        };
+        assert!(!source_path(&line));
+        line.spans[0].italic = true;
+        assert!(source_path(&line));
+        line.text = "total/count".into();
+        assert!(!source_path(&line));
     }
 }

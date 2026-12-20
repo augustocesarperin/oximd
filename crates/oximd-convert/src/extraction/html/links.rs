@@ -35,6 +35,8 @@ impl Links {
         self.settle_later(Pending::Reference { note, printed })
     }
 
+    /// Leaves a mark, made with the NUL that no HTML text can hold, for a link settled when the
+    /// whole book is in order.
     fn settle_later(&mut self, pending: Pending) -> String {
         self.pending.push(pending);
         format!("\0{}\0", self.pending.len() - 1)

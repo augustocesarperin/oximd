@@ -1,4 +1,15 @@
 use super::*;
+use crate::pipeline::reading_order::{
+    LayoutBlock, TwoColumnPlan, build_two_column_plan, layout_of, stands_in_columns,
+};
+
+fn column_plan_of(boxes: &[(usize, f64, f64, f64, f64)]) -> Option<TwoColumnPlan> {
+    let layout: Vec<LayoutBlock> = boxes
+        .iter()
+        .map(|&(index, x0, y0, x1, y1)| LayoutBlock::new(index, (x0, y0, x1, y1)))
+        .collect();
+    build_two_column_plan(&layout)
+}
 
 #[test]
 fn adjacent_fragment_assembly_does_not_merge_across_columns() {
@@ -42,7 +53,7 @@ fn two_column_plan_handles_middle_full_width_separator() {
         (9, 210.0, 164.0, 310.0, 182.0),
     ];
 
-    let plan = build_two_column_plan(layout.as_slice()).expect("two-column plan");
+    let plan = column_plan_of(&layout).expect("two-column plan");
     assert!(plan.reordered);
     assert_eq!(plan.band_count, 2);
     assert_eq!(plan.ordered_indices, vec![0, 1, 3, 2, 4, 5, 6, 8, 7, 9]);
@@ -66,7 +77,7 @@ fn two_columns_of_short_lines_of_dialogue_are_read_one_after_the_other() {
         (12, 319.0, 722.0, 340.0, 732.0),
     ];
 
-    let plan = build_two_column_plan(layout.as_slice()).expect("two-column plan");
+    let plan = column_plan_of(&layout).expect("two-column plan");
 
     assert_eq!(
         plan.ordered_indices,
@@ -94,7 +105,7 @@ fn two_column_plan_reorders_interleaved_fixture_geometry() {
         (14, 54.0, 64.0, 340.0, 74.0),
     ];
 
-    let plan = build_two_column_plan(layout.as_slice()).expect("two-column plan");
+    let plan = column_plan_of(&layout).expect("two-column plan");
     assert!(plan.reordered);
     assert_eq!(
         plan.ordered_indices,
@@ -154,15 +165,7 @@ fn reading_order_handles_wide_column_layout_without_dropping_blocks() {
             0.0,
         ),
     ];
-    let layout: Vec<(usize, f64, f64, f64, f64)> = page
-        .iter()
-        .filter_map(|block| {
-            block
-                .bbox
-                .map(|bbox| (block.index, bbox.0, bbox.1, bbox.2, bbox.3))
-        })
-        .collect();
-    assert!(layout_supports_xycut_reorder(layout.as_slice()));
+    assert!(stands_in_columns(&layout_of(&page)));
 
     let reordered = reorder_structured_page_for_reading(page);
     let texts: Vec<&str> = reordered.iter().map(|block| block.text.as_str()).collect();
@@ -226,7 +229,7 @@ fn columns_that_keep_narrowing_do_not_nest_without_end() {
             (index, x, 0.0, x, 10.0)
         })
         .collect();
-    let plan = build_two_column_plan(&blocks);
+    let plan = column_plan_of(&blocks);
     assert_eq!(plan.unwrap().ordered_indices.len(), blocks.len());
 }
 
@@ -562,9 +565,7 @@ fn compile_extracted_outputs_preserves_single_column_visual_reading_order() {
         ),
     ];
     let extracted = vec![page];
-    let outputs =
-        compile_extracted_document_outputs_for_request(extracted, &Options::default(), false)
-            .expect("compile outputs");
+    let outputs = compile_records(extracted, &Options::default(), false).expect("compile outputs");
 
     let req_pos = outputs
         .markdown
@@ -592,7 +593,7 @@ fn compile_extracted_outputs_preserves_single_column_visual_reading_order() {
 #[test]
 fn read_path_reorders_interleaved_multicolumn_fixture() {
     let request = ReadRequest {
-        input_pdf: benchmark_fixture_path("multi-column-interleaved.pdf"),
+        input_pdf: fixture_path("multi-column-interleaved.pdf"),
         pdf_password: None,
         options: Options::default(),
     };
@@ -624,7 +625,7 @@ fn read_path_reorders_interleaved_multicolumn_fixture() {
 #[test]
 fn native_bundle_reorders_interleaved_multicolumn_fixture() {
     let pages = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("multi-column-interleaved.pdf"),
+        &fixture_path("multi-column-interleaved.pdf"),
         None,
         false,
     )
@@ -644,7 +645,7 @@ fn native_bundle_reorders_interleaved_multicolumn_fixture() {
 #[test]
 fn prepared_records_keep_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("multi-column-interleaved.pdf"),
+        &fixture_path("multi-column-interleaved.pdf"),
         None,
         false,
     )
@@ -665,7 +666,7 @@ fn prepared_records_keep_interleaved_multicolumn_order() {
 #[test]
 fn compiled_markdown_keeps_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("multi-column-interleaved.pdf"),
+        &fixture_path("multi-column-interleaved.pdf"),
         None,
         false,
     )
@@ -685,7 +686,7 @@ fn compiled_markdown_keeps_interleaved_multicolumn_order() {
 #[test]
 fn pre_render_processors_keep_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("multi-column-interleaved.pdf"),
+        &fixture_path("multi-column-interleaved.pdf"),
         None,
         false,
     )
@@ -710,7 +711,7 @@ fn pre_render_processors_keep_interleaved_multicolumn_order() {
 #[test]
 fn post_pre_render_reorder_is_idempotent_for_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("multi-column-interleaved.pdf"),
+        &fixture_path("multi-column-interleaved.pdf"),
         None,
         false,
     )

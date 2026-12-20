@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
+use crate::objects::{array_at, as_dict, dict_at, resolve};
 use crate::unicode::decode_pdf_text_string;
 
 const MAX_OUTLINE_DEPTH: usize = 32;
@@ -19,8 +20,7 @@ pub fn extract_outline_from_document(doc: &Document) -> Vec<PdfOutlineEntry> {
     let Some(first) = doc
         .catalog()
         .ok()
-        .and_then(|catalog| catalog.get(b"Outlines").ok())
-        .and_then(|outlines| resolve(doc, outlines).as_dict().ok())
+        .and_then(|catalog| dict_at(doc, catalog, b"Outlines"))
         .and_then(|outlines| outlines.get(b"First").ok())
     else {
         return Vec::new();
@@ -38,7 +38,7 @@ pub fn extract_outline_from_document(doc: &Document) -> Vec<PdfOutlineEntry> {
         {
             continue;
         }
-        let Ok(item) = resolve(doc, node).as_dict() else {
+        let Some(item) = as_dict(doc, node) else {
             continue;
         };
         let title = match item.get(b"Title").map(|title| resolve(doc, title)) {
@@ -91,7 +91,7 @@ impl<'a> Destinations<'a> {
             .ok()
             .and_then(|dest| self.page_at(dest, 0))
             .or_else(|| {
-                let action = resolve(self.doc, item.get(b"A").ok()?).as_dict().ok()?;
+                let action = dict_at(self.doc, item, b"A")?;
                 if !matches!(action.get(b"S"), Ok(Object::Name(kind)) if kind == b"GoTo") {
                     return None;
                 }
@@ -123,13 +123,10 @@ fn named_destinations(doc: &Document) -> HashMap<&[u8], &Object> {
     let Ok(catalog) = doc.catalog() else {
         return named;
     };
-    if let Ok(Object::Dictionary(dests)) = catalog.get(b"Dests").map(|dests| resolve(doc, dests)) {
+    if let Some(dests) = dict_at(doc, catalog, b"Dests") {
         named.extend(dests.iter().map(|(name, dest)| (name.as_slice(), dest)));
     }
-    let mut pending: Vec<&Object> = catalog
-        .get(b"Names")
-        .ok()
-        .and_then(|names| resolve(doc, names).as_dict().ok())
+    let mut pending: Vec<&Object> = dict_at(doc, catalog, b"Names")
         .and_then(|names| names.get(b"Dests").ok())
         .into_iter()
         .collect();
@@ -140,28 +137,21 @@ fn named_destinations(doc: &Document) -> HashMap<&[u8], &Object> {
         {
             continue;
         }
-        let Ok(node) = resolve(doc, node).as_dict() else {
+        let Some(node) = as_dict(doc, node) else {
             continue;
         };
-        if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|pairs| resolve(doc, pairs)) {
+        if let Some(pairs) = array_at(doc, node, b"Names") {
             for [key, dest] in pairs.as_chunks::<2>().0 {
                 if let Object::String(key, _) = resolve(doc, key) {
                     named.insert(key.as_slice(), dest);
                 }
             }
         }
-        if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|kids| resolve(doc, kids)) {
+        if let Some(kids) = array_at(doc, node, b"Kids") {
             pending.extend(kids);
         }
     }
     named
-}
-
-fn resolve<'a>(doc: &'a Document, object: &'a Object) -> &'a Object {
-    match object {
-        Object::Reference(id) => doc.get_object(*id).unwrap_or(object),
-        other => other,
-    }
 }
 
 fn sanitize_outline_title(title: &str) -> String {

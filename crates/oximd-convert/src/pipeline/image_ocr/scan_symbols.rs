@@ -1,7 +1,7 @@
 use image::{GrayImage, imageops};
 use oximd_core::{
     Bbox, StructuredBlockRecord as Block, StructuredLineRecord as Line, StructuredPageRecord,
-    StructuredSpanRecord as Span, bbox_union,
+    StructuredSpanRecord as Span, bbox_union, number_blocks,
 };
 use oximd_document::PageImage;
 
@@ -299,27 +299,30 @@ pub(super) fn repair<'a>(
         prior.semantic_role = Some("code".into());
     }
     if changed {
-        for (i, b) in page.iter_mut().enumerate() {
-            b.index = i;
-        }
+        number_blocks(page);
     }
     changed
 }
 
-#[test]
-fn reflection_must_match_the_actual_glyph() {
-    let mut opening = GrayImage::new(10, 32);
-    for y in 0..32 {
-        let x = match y {
-            0..=3 | 28..=31 => 7,
-            14..=17 => 0,
-            _ => 4,
-        };
-        for d in 0..3 {
-            opening.put_pixel(x + d, y, image::Luma([255]));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflection_must_match_the_actual_glyph() {
+        let mut opening = GrayImage::new(10, 32);
+        for y in 0..32 {
+            let x = match y {
+                0..=3 | 28..=31 => 7,
+                14..=17 => 0,
+                _ => 4,
+            };
+            for d in 0..3 {
+                opening.put_pixel(x + d, y, image::Luma([255]));
+            }
         }
+        assert!(mirrors(&opening, &imageops::flip_horizontal(&opening)));
+        assert!(!mirrors(&opening, &opening));
+        assert!(!mirrors(&opening, &GrayImage::new(10, 32)));
     }
-    assert!(mirrors(&opening, &imageops::flip_horizontal(&opening)));
-    assert!(!mirrors(&opening, &opening));
-    assert!(!mirrors(&opening, &GrayImage::new(10, 32)));
 }

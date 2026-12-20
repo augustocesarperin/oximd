@@ -108,7 +108,7 @@ fn isolated_definition_page_does_not_trip_toc_suppression_without_toc_anchors() 
     );
 
     let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
-    let markdown = finalize_markdown_output(&markdown, true, 45);
+    let markdown = finalize(&markdown, true, 45);
     assert!(
         markdown.contains("Identifies the blocks of free page frames in the zone"),
         "{markdown}"
@@ -289,6 +289,22 @@ fn an_introduction_that_walks_through_the_chapters_is_not_contents() {
 }
 
 #[test]
+fn a_running_head_over_the_contents_is_no_title() {
+    let place = |top| Some((40.0, top, 240.0, top + 10.0));
+    let mut head = record_block(0, "CONTENTS", vec!["CONTENTS"], place(20.0), None, 0.0);
+    head.leave_out(oximd_core::LeftOutReason::RepeatedLine);
+    let entry = "6 Testing ........ 58";
+    let page = vec![
+        head,
+        record_block(1, entry, vec![entry], place(90.0), None, 0.0),
+    ];
+
+    let plan = structured_plan_from_records(&[page], &[10.0], 3, 1.2, false, &[]);
+
+    assert_eq!(plan[0][0].kind, BlockKind::Furniture);
+}
+
+#[test]
 fn a_dropped_contents_page_keeps_later_pages_at_their_numbers() {
     let entries = [
         "1 Getting Started ........ 1",
@@ -413,25 +429,10 @@ fn smart_pre_render_preserves_book_front_matter_before_body_start() {
 }
 
 #[test]
-fn ai_structure_content_modes_control_book_front_matter_cleanup() {
-    let routing = DocumentRoutingProfileOut {
-        document_kind: "book".to_string(),
-        front_matter_likely: true,
-        back_matter_likely: false,
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        aggressive_cleanup: true,
-    };
-
-    let llm_options = finalize_options_for_routing_profile(&routing, "llm");
-    assert!(llm_options.compact_for_ai);
-
-    let preserve_options = finalize_options_for_routing_profile(&routing, "preserve");
-    assert!(!preserve_options.compact_for_ai);
-
-    let smart_options = finalize_options_for_routing_profile(&routing, "smart");
-    assert!(smart_options.compact_for_ai);
+fn only_the_modes_that_tidy_the_text_make_it_compact() {
+    assert!(compact_markdown("llm"));
+    assert!(compact_markdown("smart"));
+    assert!(!compact_markdown("preserve"));
 }
 
 #[test]

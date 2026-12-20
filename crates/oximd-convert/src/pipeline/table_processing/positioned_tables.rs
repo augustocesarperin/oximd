@@ -86,29 +86,9 @@ pub(in crate::pipeline) fn rebuild_plain_block_text(
         .collect();
     StructuredBlockRecord {
         index: block.index,
-        text: lines.join("\n"),
-        raw_lines: lines.clone(),
-        line_sizes: vec![size; lines.len()],
-        lines: lines
-            .iter()
-            .map(|line| StructuredLineRecord {
-                text: line.clone(),
-                spans: vec![StructuredSpanRecord {
-                    text: line.clone(),
-                    size,
-                    bold: false,
-                    italic: false,
-                    is_monospace: false,
-                    is_math: false,
-                    bbox: None,
-                }],
-                math_kind: None,
-                math_tex: None,
-            })
-            .collect(),
         bbox: block.bbox,
         table_score: block.table_score,
-        ..Default::default()
+        ..StructuredBlockRecord::of_plain_lines(lines, size)
     }
 }
 
@@ -237,15 +217,6 @@ pub(in crate::pipeline) fn looks_table_like_numeric_row(text: &str) -> bool {
         .count();
 
     numeric_cells >= 2 && alpha_cells >= 1 && formulaish_cells == 0
-}
-
-pub(in crate::pipeline) fn reindex_page_blocks(
-    mut page: StructuredPageRecord,
-) -> StructuredPageRecord {
-    for (index, block) in page.iter_mut().enumerate() {
-        block.index = index;
-    }
-    page
 }
 
 pub(in crate::pipeline) fn normalize_structural_table_metadata_in_place(

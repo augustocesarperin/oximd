@@ -2,6 +2,8 @@ use std::borrow::Cow;
 
 use lopdf::content::{Content, Operation};
 
+use crate::bytes::{find, is_whitespace};
+
 const EI_LOOKAHEAD: usize = 32;
 const MAX_OPERATIONS: usize = 2_000_000;
 
@@ -185,16 +187,6 @@ fn end_of_image_data(data: &[u8], from: usize) -> Option<usize> {
         at = ei + 1;
     }
     None
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-fn is_whitespace(byte: u8) -> bool {
-    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 
 fn is_delimiter(byte: u8) -> bool {

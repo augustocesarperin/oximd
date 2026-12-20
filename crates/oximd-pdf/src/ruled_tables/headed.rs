@@ -195,7 +195,7 @@ impl Lines<'_> {
         let mut first = lines.len();
         let mut below_the_header = true;
         for (index, line) in lines.iter().enumerate().rev() {
-            let (top, bottom) = heights(line);
+            let (top, bottom) = text::row_extent(line);
             let ruled_off = self.ruled_across(bottom, edge);
             if edge - bottom > self.size * MAX_ROW_GAP_EM
                 || self.runs_past(line)
@@ -225,7 +225,7 @@ impl Lines<'_> {
         let mut held: Vec<Vec<&TextPiece>> = Vec::new();
         let mut edge = self.bar.3;
         for line in text_rows(below) {
-            let (top, bottom) = heights(&line);
+            let (top, bottom) = text::row_extent(&line);
             if top - edge > self.size * MAX_ROW_GAP_EM
                 || self.runs_past(&line)
                 || self.ruled_across(edge, top)
@@ -269,7 +269,7 @@ impl Lines<'_> {
     }
 
     fn wraps(&self, row: &Row, line: &[&TextPiece]) -> bool {
-        let (above, bottom) = (heights(&row.pieces).1, heights(line).1);
+        let (above, bottom) = (text::row_extent(&row.pieces).1, text::row_extent(line).1);
         bottom - above <= self.size * MAX_WRAP_EM
             && !self
                 .shading
@@ -289,13 +289,6 @@ impl Lines<'_> {
                 && rule.end.min(right) - rule.start.max(left) >= (right - left) * MIN_RULE_SHARE
         })
     }
-}
-
-fn heights(line: &[&TextPiece]) -> (f64, f64) {
-    line.iter()
-        .fold((f64::MAX, f64::MIN), |(top, bottom), piece| {
-            (top.min(piece.bbox.1), bottom.max(piece.bbox.3))
-        })
 }
 
 fn runs_across(line: &[&TextPiece], columns: &[Bbox]) -> bool {

@@ -1,5 +1,7 @@
 use super::footnote_links::{is_raised_label, is_raised_mark};
-use oximd_core::{StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union};
+use oximd_core::{
+    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union, number_blocks,
+};
 
 const BYLINE: &str = "byline";
 const AFFILIATION: &str = "affiliation";
@@ -83,9 +85,7 @@ pub(super) fn separate_affiliations(page: &mut StructuredPageRecord) {
             }
         }
     }
-    for (index, block) in page.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(page);
 }
 
 fn split_contact_columns(page: &mut StructuredPageRecord) -> bool {
@@ -108,9 +108,7 @@ fn split_contact_columns(page: &mut StructuredPageRecord) -> bool {
         end += 1;
     }
     page.splice(start..end, groups);
-    for (i, block) in page.iter_mut().enumerate() {
-        block.index = i;
-    }
+    number_blocks(page);
     true
 }
 
@@ -191,38 +189,6 @@ fn marks(line: &StructuredLineRecord) -> impl Iterator<Item = usize> + '_ {
         })
 }
 
-#[test]
-fn contact_columns_keep_names_with_their_own_address() {
-    let mut b = StructuredBlockRecord::default();
-    for (row, pair) in [["Ana ", "Bob"], ["South ", "North"], ["a@s.br ", "b@n.ca"]]
-        .iter()
-        .enumerate()
-    {
-        b.lines.push(StructuredLineRecord {
-            text: pair.concat(),
-            spans: pair
-                .iter()
-                .enumerate()
-                .map(|(i, text)| {
-                    let x = i as f64 * 80.;
-                    oximd_core::StructuredSpanRecord {
-                        text: text.to_string(),
-                        bold: row == 0,
-                        bbox: Some((x, 0., x + 35., 10.)),
-                        ..Default::default()
-                    }
-                })
-                .collect(),
-            ..Default::default()
-        });
-        b.line_sizes.push(10.);
-    }
-    let split = affiliations(&b).unwrap();
-    assert_eq!(split[1].text, "Bob\nNorth\nb@n.ca");
-    b.lines[1].spans[1].bbox = Some((110., 0., 145., 10.));
-    assert!(affiliations(&b).is_none());
-}
-
 fn label(line: &StructuredLineRecord) -> Option<&str> {
     let [mark, body, ..] = &line.spans[..] else {
         return None;
@@ -273,4 +239,41 @@ fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
         *raw = line.text.trim().to_string();
     }
     block.text = block.raw_lines.join("\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contact_columns_keep_names_with_their_own_address() {
+        let mut b = StructuredBlockRecord::default();
+        for (row, pair) in [["Ana ", "Bob"], ["South ", "North"], ["a@s.br ", "b@n.ca"]]
+            .iter()
+            .enumerate()
+        {
+            b.lines.push(StructuredLineRecord {
+                text: pair.concat(),
+                spans: pair
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| {
+                        let x = i as f64 * 80.;
+                        oximd_core::StructuredSpanRecord {
+                            text: text.to_string(),
+                            bold: row == 0,
+                            bbox: Some((x, 0., x + 35., 10.)),
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            b.line_sizes.push(10.);
+        }
+        let split = affiliations(&b).unwrap();
+        assert_eq!(split[1].text, "Bob\nNorth\nb@n.ca");
+        b.lines[1].spans[1].bbox = Some((110., 0., 145., 10.));
+        assert!(affiliations(&b).is_none());
+    }
 }

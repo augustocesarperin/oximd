@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use oximd_core::{
-    Bbox, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union, number_blocks,
     trim_closing_marks,
 };
 
@@ -57,9 +57,7 @@ fn rejoin_page_items(page: &mut StructuredPageRecord, last_number: &mut u32) -> 
             }
         }
     }
-    for (index, block) in rebuilt.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(&mut rebuilt);
     *page = rebuilt;
     pieces.joined.len()
 }
@@ -140,7 +138,7 @@ fn is_bold_name(line: &StructuredLineRecord) -> bool {
 }
 
 fn sits_right_below(above: &StructuredLineRecord, line: &StructuredLineRecord, size: f64) -> bool {
-    let (Some(above), Some(below)) = (line_box(above), line_box(line)) else {
+    let (Some(above), Some(below)) = (above.bbox(), line.bbox()) else {
         return false;
     };
     (above.0 - below.0).abs() <= size * SAME_EDGE_EM
@@ -148,19 +146,8 @@ fn sits_right_below(above: &StructuredLineRecord, line: &StructuredLineRecord, s
         && below.1 - above.3 <= size * MAX_GAP_EM
 }
 
-pub(super) fn line_box(line: &StructuredLineRecord) -> Option<Bbox> {
-    line.spans
-        .iter()
-        .filter_map(|span| span.bbox)
-        .reduce(bbox_union)
-}
-
 fn push_line(block: &mut StructuredBlockRecord, line: StructuredLineRecord, size: f64) {
-    block.bbox = block
-        .bbox
-        .into_iter()
-        .chain(line_box(&line))
-        .reduce(bbox_union);
+    block.bbox = block.bbox.into_iter().chain(line.bbox()).reduce(bbox_union);
     block.raw_lines.push(line.text.clone());
     block.line_sizes.push(size);
     block.lines.push(line);
@@ -181,11 +168,7 @@ fn join_to_last_line(block: &mut StructuredBlockRecord, line: StructuredLineReco
             span.text.push(' ');
         }
     }
-    block.bbox = block
-        .bbox
-        .into_iter()
-        .chain(line_box(&line))
-        .reduce(bbox_union);
+    block.bbox = block.bbox.into_iter().chain(line.bbox()).reduce(bbox_union);
     last.text.push_str(&line.text);
     last.spans.extend(line.spans);
     raw.clone_from(&last.text);

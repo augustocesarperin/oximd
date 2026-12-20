@@ -60,15 +60,17 @@ const STYLED_DIGITS_FIRST: u32 = 0x1D7CE;
 const STYLED_DIGITS_LAST: u32 = 0x1D7FF;
 const LETTERLIKE_SMALL_HOLES: [(char, char); 4] = [('h', 'ℎ'), ('e', 'ℯ'), ('g', 'ℊ'), ('o', 'ℴ')];
 
-const FONT_FAMILIES: [(&str, MathAlphabet); 10] = [
+const FONT_FAMILIES: [(&str, MathAlphabet); 12] = [
     ("msbm", MathAlphabet::DoubleStruck),
     ("dsrom", MathAlphabet::DoubleStruck),
     ("bbm", MathAlphabet::DoubleStruck),
+    ("mt2hrb", MathAlphabet::DoubleStruck),
     ("cmsy", MathAlphabet::Script),
     ("cmbsy", MathAlphabet::Script),
     ("txsy", MathAlphabet::Script),
     ("pxsy", MathAlphabet::Script),
     ("rsfs", MathAlphabet::Script),
+    ("mt2ms", MathAlphabet::Script),
     ("eufm", MathAlphabet::Fraktur),
     ("eufb", MathAlphabet::Fraktur),
 ];

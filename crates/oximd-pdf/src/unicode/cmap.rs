@@ -1,5 +1,6 @@
 use super::*;
 
+#[derive(Default)]
 pub(super) struct CMap {
     pub(super) single: FxHashMap<u32, (usize, String)>,
     pub(super) ranges: Vec<CmapRange>,
@@ -18,6 +19,40 @@ pub(super) enum RangeDst {
 }
 
 impl CMap {
+    pub(super) fn from_texts(texts: FxHashMap<u32, String>) -> Self {
+        Self {
+            single: texts
+                .into_iter()
+                .map(|(code, text)| (code, (0, text)))
+                .collect(),
+            ranges: Vec::new(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.single.is_empty() && self.ranges.is_empty()
+    }
+
+    pub(super) fn texts(&self) -> FxHashMap<u32, String> {
+        let mut texts: FxHashMap<u32, (usize, String)> = self
+            .ranges
+            .iter()
+            .flat_map(|range| (range.lo..=range.hi).map(move |code| (code, range)))
+            .take(TWO_BYTE_CODES)
+            .filter_map(|(code, range)| Some((code, (range.order, range.text(code)?))))
+            .collect();
+        for (&code, (order, text)) in &self.single {
+            if texts.get(&code).is_none_or(|(other, _)| other < order) {
+                texts.insert(code, (*order, text.clone()));
+            }
+        }
+        texts
+            .into_iter()
+            .map(|(code, (_, text))| (code, text))
+            .filter(|(_, text)| !text.is_empty() && !text.contains('\u{FFFD}'))
+            .collect()
+    }
+
     pub(super) fn lookup(&self, code: u32) -> Option<String> {
         let single = self.single.get(&code);
         let range = self
@@ -52,6 +87,7 @@ impl CmapRange {
 }
 
 pub(super) const MAX_CMAP_BYTES: usize = 8 << 20;
+const TWO_BYTE_CODES: usize = 1 << 16;
 #[derive(Debug, PartialEq)]
 pub(super) enum Tok<'a> {
     Hex(Vec<u8>),

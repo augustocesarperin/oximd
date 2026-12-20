@@ -17,6 +17,12 @@ CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
 git diff --check
 ```
 
+After a change to what reads a file, or to the library that does it, feed it broken files for a while:
+
+```bash
+cargo +nightly fuzz run markup -- -max_total_time=300   # HTML; `convert` and `extract` do PDF
+```
+
 Libraries are taken in a week after their release (`.cargo/config.toml`, read by Cargo 1.100 or
 later). `deny.toml` holds the licences that are accepted; `cargo deny check` tests them and looks
 for known flaws.

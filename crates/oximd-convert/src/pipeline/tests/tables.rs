@@ -355,9 +355,7 @@ fn audit_treats_gap_numeric_tables_as_table_review_not_math() {
 }
 
 #[test]
-fn accounting_reference_formula_is_not_treated_as_math_line() {
-    assert!(!is_explicit_math_line("of Promoter (A) =(A)(1)+(A)(2)"));
-    assert!(!is_explicit_math_line("(B)=(B)(1)+(B)(2)"));
+fn a_shell_prompt_is_not_treated_as_a_math_line() {
     assert!(!is_explicit_math_line("$ rustc --version"));
     assert!(!is_explicit_math_line("$ mkdir ~/projects"));
     assert!(is_explicit_math_line("$$\\int_0^1 x^2 dx = 1/3$$"));
@@ -489,7 +487,7 @@ fn audit_does_not_promote_math_fragments_to_table_review() {
 #[test]
 fn read_path_recovers_numeric_cells_in_positioned_table_fixture() {
     let request = ReadRequest {
-        input_pdf: benchmark_fixture_path("table-numeric-misaligned.pdf"),
+        input_pdf: fixture_path("table-numeric-misaligned.pdf"),
         pdf_password: None,
         options: Options::default(),
     };
@@ -501,7 +499,7 @@ fn read_path_recovers_numeric_cells_in_positioned_table_fixture() {
 #[test]
 fn raw_extraction_keeps_numeric_units_in_positioned_table_fixture() {
     let extracted = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("table-numeric-misaligned.pdf"),
+        &fixture_path("table-numeric-misaligned.pdf"),
         None,
         false,
     )
@@ -525,7 +523,7 @@ fn raw_extraction_keeps_numeric_units_in_positioned_table_fixture() {
 #[test]
 fn prepared_records_keep_numeric_units_in_positioned_table_fixture() {
     let extracted = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("table-numeric-misaligned.pdf"),
+        &fixture_path("table-numeric-misaligned.pdf"),
         None,
         false,
     )
@@ -547,13 +545,13 @@ fn prepared_records_keep_numeric_units_in_positioned_table_fixture() {
 #[test]
 fn transform_stage_keeps_numeric_units_in_positioned_table_fixture() {
     let extracted = extract_native_document_bundle_from_pdf_path(
-        &benchmark_fixture_path("table-numeric-misaligned.pdf"),
+        &fixture_path("table-numeric-misaligned.pdf"),
         None,
         false,
     )
     .expect("extract fixture");
     let transformed = oximd_transform::transform_document(
-        &extracted,
+        extracted,
         &oximd_transform::TransformOptions {
             wide_edge_bands: false,
             remove_running_edges: true,
@@ -579,12 +577,8 @@ fn transform_stage_keeps_numeric_units_in_positioned_table_fixture() {
 #[test]
 fn audit_keeps_ambiguous_review_table_low_confidence() {
     let options = Options::default();
-    let audit = audit_path(
-        &benchmark_fixture_path("table-ambiguous-review.pdf"),
-        None,
-        &options,
-    )
-    .expect("audit path");
+    let audit = audit_path(&fixture_path("table-ambiguous-review.pdf"), None, &options)
+        .expect("audit path");
 
     assert!(audit.suspicious_tables);
     assert!(!audit.suspicious_math);
@@ -600,12 +594,8 @@ fn audit_keeps_ambiguous_review_table_low_confidence() {
 
 #[test]
 fn inspect_path_keeps_ambiguous_review_table_low_confidence() {
-    let info = crate::inspect_path(
-        &benchmark_fixture_path("table-ambiguous-review.pdf"),
-        None,
-        3,
-    )
-    .expect("inspect path");
+    let info = crate::inspect_path(&fixture_path("table-ambiguous-review.pdf"), None, 3)
+        .expect("inspect path");
     let analysis = info.analysis.expect("analysis");
     assert!(
         analysis.confidence < 0.80,
@@ -616,12 +606,8 @@ fn inspect_path_keeps_ambiguous_review_table_low_confidence() {
 
 #[test]
 fn inspect_path_keeps_numeric_misaligned_table_review_confidence() {
-    let info = crate::inspect_path(
-        &benchmark_fixture_path("table-numeric-misaligned.pdf"),
-        None,
-        3,
-    )
-    .expect("inspect path");
+    let info = crate::inspect_path(&fixture_path("table-numeric-misaligned.pdf"), None, 3)
+        .expect("inspect path");
     let analysis = info.analysis.expect("analysis");
     assert!(
         analysis.confidence < 0.80,

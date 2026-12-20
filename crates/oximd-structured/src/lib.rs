@@ -45,12 +45,6 @@ impl ChunkOptions {
     }
 }
 
-#[derive(Debug)]
-pub struct StructuredExport {
-    pub json: String,
-    pub chunks: String,
-}
-
 #[derive(Serialize)]
 struct StructuredJson<'a> {
     schema_version: &'static str,
@@ -58,16 +52,6 @@ struct StructuredJson<'a> {
     metadata: &'a StructuredMetadataOut,
     document_node: DocumentAstNode,
     pages: &'a [StructuredPageOut],
-}
-
-pub fn export_structured_document(
-    document: &StructuredDocumentOut,
-    options: &ChunkOptions,
-) -> serde_json::Result<StructuredExport> {
-    Ok(StructuredExport {
-        json: export_document_json(document)?,
-        chunks: export_chunks_json(document, options)?,
-    })
 }
 
 pub fn export_document_json(document: &StructuredDocumentOut) -> serde_json::Result<String> {

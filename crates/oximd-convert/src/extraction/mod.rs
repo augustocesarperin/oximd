@@ -35,11 +35,7 @@ impl MarkupDocument {
         ))
     }
 
-    pub(crate) fn markdown(&self) -> String {
-        self.markdown_with_spacing(false)
-    }
-
-    pub(crate) fn markdown_with_spacing(&self, compact: bool) -> String {
+    pub(crate) fn markdown(&self, compact: bool) -> String {
         let mut out = String::new();
         if let Some(notice) = self.incomplete_notice() {
             out.push_str("> [!WARNING]\n> ");

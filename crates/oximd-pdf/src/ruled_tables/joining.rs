@@ -176,7 +176,7 @@ pub(super) fn row_cells(row: &[&TextPiece], bbox: Bbox, gutters: &[f64]) -> Opti
         cells[gutters.partition_point(|&gutter| gutter < center(piece.bbox).0)].push(piece);
     }
     let cells: Vec<String> = cells.into_iter().map(cell_text).collect();
-    (cells.iter().filter(|cell| !cell.is_empty()).count() >= 2).then_some(cells)
+    (filled(&cells) >= 2).then_some(cells)
 }
 
 pub(super) fn rows_joining(

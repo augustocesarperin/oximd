@@ -202,26 +202,6 @@ fn is_probable_front_matter_page(
         && (front_heading || total_chars <= 240)
 }
 
-pub(in crate::pipeline) fn is_compact_toc_list_block(
-    block: &StructuredBlockRecord,
-    semantics: &BlockSemantics,
-) -> bool {
-    if semantics.kind != BlockKind::List || block.lines.len() < 3 {
-        return false;
-    }
-    let bullet_lines = block
-        .lines
-        .iter()
-        .filter(|line| line.text.trim_start().starts_with("- "))
-        .count();
-    let dotted_lines = block
-        .lines
-        .iter()
-        .filter(|line| line.text.contains(" ... "))
-        .count();
-    bullet_lines >= 3 && dotted_lines >= 2
-}
-
 fn numbered_run_in(block: &StructuredBlockRecord, body: f64) -> bool {
     if block.lines.len() < 2 || oximd_core::has_caption_label(&block.text) {
         return false;

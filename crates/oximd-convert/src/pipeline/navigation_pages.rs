@@ -30,7 +30,7 @@ pub(super) fn take_navigation_pages(
     let front = (count / FRONT_SHARE).max(MIN_FRONT_PAGES).min(count);
     let back = (count as f64 * BACK_STARTS_AT) as usize;
     let mut navigation = Vec::new();
-    let index = index_range(outline, count);
+    let index = pages_under_the_index_bookmark(outline, count);
     for (at, page) in pages.iter_mut().enumerate() {
         let check_index = count >= MIN_BOOK_PAGES && at >= back;
         if at >= front && !check_index {
@@ -62,7 +62,10 @@ pub(super) fn take_navigation_pages(
     navigation
 }
 
-fn index_range(outline: &[PdfOutlineEntry], count: usize) -> std::ops::Range<usize> {
+fn pages_under_the_index_bookmark(
+    outline: &[PdfOutlineEntry],
+    count: usize,
+) -> std::ops::Range<usize> {
     let mut entries = outline.iter();
     let Some(index) =
         entries.find(|entry| entry.page.is_some() && oximd_core::is_index_title(&entry.title))
@@ -123,7 +126,7 @@ fn linked_navigation(
             if !linked && !index {
                 if text.split_whitespace().all(|word| {
                     oximd_core::is_contents_title(word)
-                        || super::page_furniture::is_roman_numeral(word)
+                        || oximd_core::roman_numeral_value(word).is_some()
                 }) {
                     continue;
                 }
@@ -436,7 +439,7 @@ mod tests {
             level: 1,
             page: Some(page),
         });
-        assert_eq!(index_range(&outline, 80), 68..79);
+        assert_eq!(pages_under_the_index_bookmark(&outline, 80), 68..79);
         assert!(linked_navigation(&records, &links, 80, true));
         records.extend(prose(0));
         assert!(!linked_navigation(&records, &links, 80, true));

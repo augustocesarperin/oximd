@@ -1,6 +1,6 @@
 use oximd_core::{
     Bbox, LeftOutLine, LeftOutReason, StructuredBlockRecord, StructuredDocumentRecord,
-    StructuredLineRecord, StructuredPageRecord, is_bullet_glyph, median,
+    StructuredLineRecord, is_bullet_glyph, median,
 };
 use oximd_markdown::is_footer_noise;
 use std::collections::HashMap;
@@ -32,13 +32,6 @@ pub struct TransformedDocument {
 }
 
 pub fn transform_document(
-    pages: &[StructuredPageRecord],
-    options: &TransformOptions,
-) -> TransformedDocument {
-    transform_owned(pages.to_vec(), options)
-}
-
-pub fn transform_owned(
     mut pages: StructuredDocumentRecord,
     options: &TransformOptions,
 ) -> TransformedDocument {
@@ -416,7 +409,7 @@ mod tests {
                 ]
             })
             .collect();
-        let doc = transform_owned(
+        let doc = transform_document(
             pages,
             &TransformOptions {
                 remove_running_edges: true,
@@ -436,7 +429,7 @@ mod tests {
             vec![line(vec![span("•", 11.0)]), line(vec![span("Item", 11.0)])],
             None,
         )];
-        let document = transform_document(&[page], &PLAIN);
+        let document = transform_document(vec![page], &PLAIN);
         assert_eq!(document.pages[0][0].lines[0].text, "• Item");
         assert_eq!(document.pages[0][0].text, "• Item");
     }
@@ -451,7 +444,7 @@ mod tests {
             None,
         );
         source.text = "kept verbatim".to_string();
-        let document = transform_document(&[vec![source.clone()]], &PLAIN);
+        let document = transform_document(vec![vec![source.clone()]], &PLAIN);
         assert_eq!(document.pages[0][0], source);
     }
 
@@ -475,7 +468,7 @@ mod tests {
             ),
         ];
         let texts: Vec<String> = transform_document(
-            &[page],
+            vec![page],
             &TransformOptions {
                 remove_running_edges: true,
                 ..PLAIN
@@ -502,7 +495,7 @@ mod tests {
             None,
         )];
         assert_eq!(
-            transform_document(&[page], &PLAIN).pages[0][0].text,
+            transform_document(vec![page], &PLAIN).pages[0][0].text,
             "The story begins"
         );
     }
@@ -522,7 +515,7 @@ mod tests {
 
     #[test]
     fn running_headers_are_removed_from_body_pages() {
-        let pages: Vec<StructuredPageRecord> = (0..10)
+        let pages: StructuredDocumentRecord = (0..10)
             .map(|page| {
                 vec![
                     block(
@@ -540,7 +533,7 @@ mod tests {
             remove_running_edges: true,
             ..PLAIN
         };
-        let document = transform_document(&pages, &options);
+        let document = transform_document(pages, &options);
         assert_eq!(document.header.as_deref(), Some("Running Title 4"));
         assert!(document.pages.iter().all(|page| page.len() == 1));
         assert_eq!(document.pages[7][0].text, BODIES[7]);

@@ -90,3 +90,13 @@ fn cache_key_changes_with_tesseract_language_options() {
     variant.tesseract_data_dir = Some("D:\\tessdata".to_string());
     assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
 }
+
+#[test]
+fn the_whole_path_of_a_file_is_written_as_the_system_writes_it() {
+    let path = full_path(std::path::Path::new("Cargo.toml"));
+    assert!(std::path::Path::new(&path).is_absolute());
+    assert!(
+        path.ends_with("Cargo.toml") && !path.starts_with(r"\\?\"),
+        "{path}"
+    );
+}

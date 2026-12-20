@@ -170,11 +170,12 @@ pub(super) fn grids_of(
     let mut parent: Vec<usize> = (0..horizontal.len() + vertical.len()).collect();
     let mut crossed = vec![false; vertical.len()];
     for (h_index, h) in horizontal.iter().enumerate() {
-        if let Some(next) = horizontal.get(h_index + 1)
-            && (next.pos - h.pos).abs() <= TOUCH
-            && (h.start - next.start).abs() <= SNAP
-            && (h.end - next.end).abs() <= SNAP
-        {
+        let doubles_this_rule = |next: &Ruling| {
+            (next.pos - h.pos).abs() <= TOUCH
+                && (h.start - next.start).abs() <= SNAP
+                && (h.end - next.end).abs() <= SNAP
+        };
+        if horizontal.get(h_index + 1).is_some_and(doubles_this_rule) {
             let current = root(&mut parent, h_index);
             parent[current] = h_index + 1;
         }
@@ -481,16 +482,9 @@ fn parted_at_shared_blanks(rows: &Cells) -> Option<Vec<Vec<String>>> {
 fn holds_a_table(grid: &[Vec<String>], joined: &[Vec<String>], lists_short_lines: bool) -> bool {
     let columns = grid.first().map_or(0, Vec::len);
     let cells_total = grid.len() * columns;
-    let filled = grid
-        .iter()
-        .flatten()
-        .filter(|cell| !cell.is_empty())
-        .count();
-    let occupied = filled as f64 >= MIN_OCCUPANCY * cells_total as f64;
-    let multi_cell_rows = grid
-        .iter()
-        .filter(|row| row.iter().filter(|cell| !cell.is_empty()).count() >= 2)
-        .count();
+    let cells_filled: usize = grid.iter().map(|row| filled(row)).sum();
+    let occupied = cells_filled as f64 >= MIN_OCCUPANCY * cells_total as f64;
+    let multi_cell_rows = grid.iter().filter(|row| filled(row) >= 2).count();
     let fullest_column = (0..columns)
         .map(|col| grid.iter().filter(|row| !row[col].is_empty()).count())
         .max()

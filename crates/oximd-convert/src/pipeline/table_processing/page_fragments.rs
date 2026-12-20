@@ -59,10 +59,11 @@ pub(in crate::pipeline) fn assemble_document_page_fragments(
 }
 
 pub(in crate::pipeline) fn assemble_adjacent_page_fragments(
-    page: StructuredPageRecord,
+    mut page: StructuredPageRecord,
 ) -> StructuredPageRecord {
     if page.len() < 2 {
-        return reindex_page_blocks(page);
+        number_blocks(&mut page);
+        return page;
     }
 
     let index_page = is_index_page(&page);
@@ -83,7 +84,8 @@ pub(in crate::pipeline) fn assemble_adjacent_page_fragments(
         merged.push(current);
     }
 
-    reindex_page_blocks(merged)
+    number_blocks(&mut merged);
+    merged
 }
 
 pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
@@ -469,36 +471,6 @@ fn should_merge_code_fragments(context: &FragmentMergeContext<'_>) -> bool {
     !merged.is_empty() && !looks_numbered_heading_normalized(&merged) && !is_list_block(&[merged])
 }
 
-#[derive(Clone)]
-pub(in crate::pipeline) struct MergedPlainLineStyle {
-    size: f64,
-    bold: bool,
-    italic: bool,
-    is_monospace: bool,
-    math_kind: Option<String>,
-    math_tex: Option<String>,
-}
-
-pub(in crate::pipeline) fn synthetic_line_record(
-    text: String,
-    style: MergedPlainLineStyle,
-) -> StructuredLineRecord {
-    StructuredLineRecord {
-        text: text.clone(),
-        spans: vec![StructuredSpanRecord {
-            text,
-            size: style.size,
-            bold: style.bold,
-            italic: style.italic,
-            is_monospace: style.is_monospace,
-            is_math: false,
-            bbox: None,
-        }],
-        math_kind: style.math_kind,
-        math_tex: style.math_tex,
-    }
-}
-
 pub(in crate::pipeline) fn merged_bbox(left: Option<Bbox>, right: Option<Bbox>) -> Option<Bbox> {
     left.into_iter().chain(right).reduce(bbox_union)
 }
@@ -564,19 +536,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         let fallback_size = average_positive_line_size(line_sizes.as_slice(), 10.0);
         lines = raw_lines
             .iter()
-            .map(|line| {
-                synthetic_line_record(
-                    line.clone(),
-                    MergedPlainLineStyle {
-                        size: fallback_size,
-                        bold: false,
-                        italic: false,
-                        is_monospace: false,
-                        math_kind: None,
-                        math_tex: None,
-                    },
-                )
-            })
+            .map(|line| StructuredLineRecord::plain(line, fallback_size))
             .collect();
     }
 

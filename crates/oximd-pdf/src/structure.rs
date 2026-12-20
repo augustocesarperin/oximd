@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use lopdf::{Document, Object, ObjectId};
 
+use crate::objects::dict_at;
+
 const MAX_STRUCT_DEPTH: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,32 +66,17 @@ struct Walk<'a> {
 }
 
 pub(crate) fn document_tags(doc: &Document) -> Option<DocumentTags> {
-    let root = struct_tree_root(doc)?;
+    let root = dict_at(doc, doc.catalog().ok()?, b"StructTreeRoot")?;
     let start = root.get(b"K").ok()?;
-    let role_map = match root.get(b"RoleMap") {
-        Ok(Object::Reference(id)) => doc.get_object(*id).ok().and_then(|o| o.as_dict().ok()),
-        Ok(Object::Dictionary(dict)) => Some(dict),
-        _ => None,
-    };
-
     let mut walk = Walk {
         doc,
-        role_map,
+        role_map: dict_at(doc, root, b"RoleMap"),
         visited: HashSet::new(),
         tags: BTreeMap::new(),
         next_element: 0,
     };
     walk.collect(start, None, None, 0);
     (!walk.tags.is_empty()).then_some(walk.tags)
-}
-
-fn struct_tree_root(doc: &Document) -> Option<&lopdf::Dictionary> {
-    let catalog = doc.catalog().ok()?;
-    match catalog.get(b"StructTreeRoot").ok()? {
-        Object::Reference(id) => doc.get_object(*id).ok()?.as_dict().ok(),
-        Object::Dictionary(dict) => Some(dict),
-        _ => None,
-    }
 }
 
 impl Walk<'_> {

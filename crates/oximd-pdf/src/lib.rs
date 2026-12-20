@@ -2,8 +2,10 @@ use lopdf::LoadOptions;
 use oximd_core::Error;
 
 mod bidi;
+mod bytes;
 mod content_stream;
 mod extract;
+mod objects;
 mod outline;
 mod repair;
 mod ruled_tables;

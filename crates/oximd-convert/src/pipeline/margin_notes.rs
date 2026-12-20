@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use oximd_core::{
     Bbox, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
-    bbox_union,
+    bbox_union, number_blocks,
 };
 
 use super::text_frame::TextFrame;
@@ -252,9 +252,7 @@ fn move_out(page: &mut StructuredPageRecord, notes: Vec<Note>) {
     let mut rebuilt: StructuredPageRecord = blocks
         .flat_map(|((block, moved), notes)| (!moved).then_some(block).into_iter().chain(notes))
         .collect();
-    for (index, block) in rebuilt.iter_mut().enumerate() {
-        block.index = index;
-    }
+    number_blocks(&mut rebuilt);
     *page = rebuilt;
 }
 

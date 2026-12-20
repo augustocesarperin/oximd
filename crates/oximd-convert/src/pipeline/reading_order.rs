@@ -1,7 +1,11 @@
-use super::*;
+use oximd_core::{
+    Bbox, StructuredBlockRecord, StructuredDocumentRecord, StructuredPageRecord, number_blocks,
+};
+use oximd_layout::{LayoutSpan, XYCutStrategy};
+use rayon::prelude::*;
 
 #[derive(Clone)]
-struct LayoutBlock {
+pub(super) struct LayoutBlock {
     index: usize,
     x0: f64,
     y0: f64,
@@ -10,6 +14,24 @@ struct LayoutBlock {
 }
 
 impl LayoutBlock {
+    pub(super) fn new(index: usize, (x0, y0, x1, y1): Bbox) -> Self {
+        Self {
+            index,
+            x0,
+            y0,
+            x1,
+            y1,
+        }
+    }
+
+    fn width(&self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    fn height(&self) -> f64 {
+        self.y1 - self.y0
+    }
+
     fn x_center(&self) -> f64 {
         (self.x0 + self.x1) * 0.5
     }
@@ -19,10 +41,15 @@ impl LayoutBlock {
     }
 }
 
-#[derive(Clone)]
+pub(super) fn layout_of(page: &[StructuredBlockRecord]) -> Vec<LayoutBlock> {
+    page.iter()
+        .enumerate()
+        .filter_map(|(index, block)| Some(LayoutBlock::new(index, block.bbox?)))
+        .collect()
+}
+
 pub(super) struct TwoColumnPlan {
     pub(super) ordered_indices: Vec<usize>,
-    pub(super) has_columns: bool,
     pub(super) reordered: bool,
     pub(super) band_count: usize,
 }
@@ -45,21 +72,8 @@ const MIN_CENTER_GAP_SHARE: f64 = 0.12;
 const SIDE_TOLERANCE_SHARE: f64 = 0.03;
 const MIN_SIDE_OVERLAP: f64 = 0.25;
 
-pub(super) fn build_two_column_plan(
-    blocks: &[(usize, f64, f64, f64, f64)],
-) -> Option<TwoColumnPlan> {
-    let layout_blocks: Vec<LayoutBlock> = blocks
-        .iter()
-        .copied()
-        .map(|(index, x0, y0, x1, y1)| LayoutBlock {
-            index,
-            x0,
-            y0,
-            x1,
-            y1,
-        })
-        .collect();
-    plan_columns(layout_blocks, None)
+pub(super) fn build_two_column_plan(blocks: &[LayoutBlock]) -> Option<TwoColumnPlan> {
+    plan_columns(blocks.to_vec(), None)
 }
 
 fn plan_columns(
@@ -105,7 +119,6 @@ fn plan_columns(
     Some(TwoColumnPlan {
         reordered: ordered != current_order,
         ordered_indices: ordered,
-        has_columns: true,
         band_count,
     })
 }
@@ -121,7 +134,7 @@ fn column_split(blocks: &[LayoutBlock], page_x0: f64, page_x1: f64) -> Option<f6
     let page_width = page_x1 - page_x0;
     let mut x_centers: Vec<f64> = blocks
         .iter()
-        .filter(|block| block.x1 - block.x0 < page_width * FULL_WIDTH_SHARE)
+        .filter(|block| block.width() < page_width * FULL_WIDTH_SHARE)
         .map(LayoutBlock::x_center)
         .collect();
     x_centers.sort_by(|a, b| a.total_cmp(b));
@@ -168,9 +181,8 @@ fn sides_of(
     let mut right = Vec::new();
     let mut full_width = Vec::new();
     for block in blocks {
-        let block_width = block.x1 - block.x0;
         let is_wide_full_width =
-            block_width >= page_width * FULL_WIDTH_SHARE && block.x0 < split_x - tolerance;
+            block.width() >= page_width * FULL_WIDTH_SHARE && block.x0 < split_x - tolerance;
         if is_wide_full_width {
             full_width.push(block);
         } else if block.x1 <= split_x + tolerance {
@@ -273,16 +285,13 @@ fn order_column(mut blocks: Vec<LayoutBlock>, column_width: f64) -> Vec<usize> {
 }
 
 fn extent_width(blocks: &[LayoutBlock]) -> f64 {
-    let (left, right) = blocks.iter().fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(left, right), block| (left.min(block.x0), right.max(block.x1)),
-    );
+    let (left, right) = horizontal_extent(blocks);
     right - left
 }
 
 fn typical_width<'a>(blocks: impl Iterator<Item = &'a LayoutBlock>) -> f64 {
     let mut sized: Vec<(f64, f64)> = blocks
-        .map(|block| (block.x1 - block.x0, block.y1 - block.y0))
+        .map(|block| (block.width(), block.height()))
         .collect();
     sized.sort_by(|a, b| a.0.total_cmp(&b.0));
     let half = sized.iter().map(|&(_, height)| height).sum::<f64>() / 2.0;
@@ -296,113 +305,74 @@ fn typical_width<'a>(blocks: impl Iterator<Item = &'a LayoutBlock>) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn build_xycut_reading_order(blocks: &[(usize, f64, f64, f64, f64)]) -> Option<Vec<usize>> {
-    if blocks.len() < 4 {
-        return None;
-    }
-
+fn build_xycut_reading_order(blocks: &[LayoutBlock]) -> Vec<usize> {
     let spans: Vec<LayoutSpan> = blocks
         .iter()
-        .copied()
-        .map(|(index, x0, y0, x1, y1)| {
-            LayoutSpan::new(index, x0 as f32, y0 as f32, x1 as f32, y1 as f32)
+        .map(|block| {
+            LayoutSpan::new(
+                block.index,
+                block.x0 as f32,
+                block.y0 as f32,
+                block.x1 as f32,
+                block.y1 as f32,
+            )
         })
         .collect();
-    let groups = XYCutStrategy::new().partition_region(spans.as_slice());
-    if groups.is_empty() {
-        return None;
-    }
-
-    let mut ordered = Vec::with_capacity(blocks.len());
-    for group in groups {
-        ordered.extend(group.into_iter().map(|span| span.sequence));
-    }
-
-    if ordered.len() != blocks.len() {
-        return None;
-    }
-
-    let mut seen = vec![false; blocks.len()];
-    for &index in &ordered {
-        if index >= blocks.len() || seen[index] {
-            return None;
-        }
-        seen[index] = true;
-    }
-
-    Some(ordered)
+    XYCutStrategy::new()
+        .partition_region(&spans)
+        .into_iter()
+        .flatten()
+        .map(|span| span.sequence)
+        .collect()
 }
 
-pub(super) fn layout_supports_xycut_reorder(blocks: &[(usize, f64, f64, f64, f64)]) -> bool {
-    if blocks.len() < 6 {
+const MIN_BLOCKS_IN_COLUMNS: usize = 6;
+const MIN_COLUMNS: usize = 3;
+const MAX_BLOCKS_ON_A_ROW: usize = 3;
+const COLUMN_CENTER_TOLERANCE_SHARE: f64 = 0.08;
+const COLUMN_CENTER_MIN_TOLERANCE: f64 = 24.0;
+
+pub(super) fn stands_in_columns(blocks: &[LayoutBlock]) -> bool {
+    if blocks.len() < MIN_BLOCKS_IN_COLUMNS {
         return false;
     }
-
-    let mut layout_blocks: Vec<LayoutBlock> = blocks
-        .iter()
-        .copied()
-        .map(|(index, x0, y0, x1, y1)| LayoutBlock {
-            index,
-            x0,
-            y0,
-            x1,
-            y1,
-        })
-        .collect();
-    sort_by_reading_position(&mut layout_blocks);
-
-    let page_x0 = layout_blocks
-        .iter()
-        .map(|block| block.x0)
-        .fold(f64::INFINITY, f64::min);
-    let page_x1 = layout_blocks
-        .iter()
-        .map(|block| block.x1)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let page_width = page_x1 - page_x0;
-    if page_width <= 1e-6 {
+    let mut blocks = blocks.to_vec();
+    sort_by_reading_position(&mut blocks);
+    let page_width = extent_width(&blocks);
+    if page_width <= 1e-6 || most_blocks_on_a_row(&blocks) > MAX_BLOCKS_ON_A_ROW {
         return false;
     }
-
-    let row_fragment_limit = max_same_row_fragment_count(layout_blocks.as_slice());
-    if row_fragment_limit > 3 {
-        return false;
-    }
-
+    let tolerance = (page_width * COLUMN_CENTER_TOLERANCE_SHARE).max(COLUMN_CENTER_MIN_TOLERANCE);
     let mut column_centers: Vec<f64> = Vec::new();
-    let merge_distance = (page_width * 0.08).max(24.0);
-    for block in &layout_blocks {
-        let center = block.x_center();
-        if let Some(existing) = column_centers
+    for center in blocks.iter().map(LayoutBlock::x_center) {
+        match column_centers
             .iter_mut()
-            .find(|existing| (center - **existing).abs() <= merge_distance)
+            .find(|column| (center - **column).abs() <= tolerance)
         {
-            *existing = (*existing + center) * 0.5;
-        } else {
-            column_centers.push(center);
+            Some(column) => *column = (*column + center) * 0.5,
+            None => column_centers.push(center),
         }
     }
-
-    column_centers.len() >= 3
+    column_centers.len() >= MIN_COLUMNS
 }
 
-fn max_same_row_fragment_count(blocks: &[LayoutBlock]) -> usize {
-    let mut max_count = 0usize;
-    let mut index = 0usize;
-    while index < blocks.len() {
-        let row_center = blocks[index].y_center();
-        let row_height = (blocks[index].y1 - blocks[index].y0).abs().max(8.0);
-        let row_tolerance = (row_height * 0.75).max(6.0);
-        let mut count = 1usize;
-        let mut cursor = index + 1;
-        while cursor < blocks.len()
-            && (blocks[cursor].y_center() - row_center).abs() <= row_tolerance
-        {
-            count += 1;
-            cursor += 1;
-        }
+const MIN_ROW_HEIGHT: f64 = 8.0;
+
+fn on_one_row(block: &LayoutBlock, other: &LayoutBlock, share: f64, at_least: f64) -> bool {
+    let row_height = block.height().abs().max(MIN_ROW_HEIGHT);
+    (other.y_center() - block.y_center()).abs() <= (row_height * share).max(at_least)
+}
+
+fn most_blocks_on_a_row(blocks: &[LayoutBlock]) -> usize {
+    let mut max_count = 0;
+    let mut rest = blocks;
+    while let [first, others @ ..] = rest {
+        let count = 1 + others
+            .iter()
+            .take_while(|other| on_one_row(first, other, 0.75, 6.0))
+            .count();
         max_count = max_count.max(count);
-        index = cursor;
+        rest = &rest[count..];
     }
     max_count
 }
@@ -410,141 +380,94 @@ fn max_same_row_fragment_count(blocks: &[LayoutBlock]) -> usize {
 const SIDE_BY_SIDE_OVERLAP: f64 = 0.5;
 const COLUMN_MIN_LINES: usize = 3;
 
+const INDENT_SHARE: f64 = 0.28;
+const MIN_INDENT: f64 = 56.0;
+const MAX_INDENT: f64 = 160.0;
+const MAX_BLOCKS_PAST_THE_INDENT: usize = 2;
+
 fn build_single_column_visual_order(
     records: &[StructuredBlockRecord],
-    blocks: &[(usize, f64, f64, f64, f64)],
+    blocks: &[LayoutBlock],
 ) -> Option<Vec<usize>> {
-    if blocks.len() < 4 || records.len() != blocks.len() {
-        return None;
-    }
-    let mut layout_blocks: Vec<LayoutBlock> = blocks
-        .iter()
-        .copied()
-        .map(|(index, x0, y0, x1, y1)| LayoutBlock {
-            index,
-            x0,
-            y0,
-            x1,
-            y1,
-        })
-        .collect();
-    let page_x0 = layout_blocks
-        .iter()
-        .map(|block| block.x0)
-        .fold(f64::INFINITY, f64::min);
-    let page_x1 = layout_blocks
-        .iter()
-        .map(|block| block.x1)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let (page_x0, page_x1) = horizontal_extent(blocks);
     let page_width = page_x1 - page_x0;
     if page_width <= 1e-6 {
         return None;
     }
-
-    let indent_limit = (page_width * 0.28).clamp(56.0, 160.0);
-    let mut far_from_left_edge_count = 0usize;
-    for block in &layout_blocks {
-        if block.x0 <= page_x0 + indent_limit {
-            continue;
-        }
-        far_from_left_edge_count += 1;
-        if far_from_left_edge_count > 2 {
-            return None;
-        }
-
-        let row_height = (block.y1 - block.y0).abs().max(8.0);
-        let row_tolerance = (row_height * 0.85).max(7.0);
-        let has_left_row_anchor = layout_blocks.iter().any(|other| {
-            other.index != block.index
-                && other.x0 <= page_x0 + indent_limit
-                && (other.y_center() - block.y_center()).abs() <= row_tolerance
-        });
-        let lines = |index: usize| {
-            records
-                .get(index)
-                .map_or(0, |record| record.raw_lines.len())
-        };
-        let beside_a_column = layout_blocks.iter().any(|other| {
+    let indent = page_x0 + (page_width * INDENT_SHARE).clamp(MIN_INDENT, MAX_INDENT);
+    let is_past_the_indent = |block: &&LayoutBlock| block.x0 > indent;
+    if blocks.iter().filter(is_past_the_indent).count() > MAX_BLOCKS_PAST_THE_INDENT {
+        return None;
+    }
+    let is_a_column =
+        |block: &LayoutBlock| records[block.index].raw_lines.len() >= COLUMN_MIN_LINES;
+    for block in blocks.iter().filter(is_past_the_indent) {
+        let mut others = blocks.iter().filter(|other| other.index != block.index);
+        let has_a_row = others
+            .clone()
+            .any(|other| other.x0 <= indent && on_one_row(block, other, 0.85, 7.0));
+        let beside_a_column = others.any(|other| {
             let overlap = block.y1.min(other.y1) - block.y0.max(other.y0);
-            let shorter = (block.y1 - block.y0).min(other.y1 - other.y0);
-            other.index != block.index
-                && other.x1 <= block.x0
-                && overlap >= shorter * SIDE_BY_SIDE_OVERLAP
-                && lines(other.index) >= COLUMN_MIN_LINES
-                && lines(block.index) >= COLUMN_MIN_LINES
+            other.x1 <= block.x0
+                && overlap >= block.height().min(other.height()) * SIDE_BY_SIDE_OVERLAP
+                && is_a_column(other)
+                && is_a_column(block)
         });
-        if !has_left_row_anchor || beside_a_column {
+        if !has_a_row || beside_a_column {
             return None;
         }
     }
-    sort_by_reading_position(&mut layout_blocks);
-    let changed = layout_blocks
-        .iter()
-        .enumerate()
-        .any(|(i, block)| i != block.index);
-    changed.then(|| layout_blocks.into_iter().map(|block| block.index).collect())
+    let mut sorted = blocks.to_vec();
+    sort_by_reading_position(&mut sorted);
+    let order: Vec<usize> = sorted.into_iter().map(|block| block.index).collect();
+    (!order.is_sorted()).then_some(order)
+}
+
+const MIN_BLOCKS_TO_REORDER: usize = 4;
+
+fn reading_order(records: &[StructuredBlockRecord]) -> Option<Vec<usize>> {
+    let layout = layout_of(records);
+    let order = if let Some(plan) = build_two_column_plan(&layout) {
+        plan.ordered_indices
+    } else if let Some(order) = build_single_column_visual_order(records, &layout) {
+        order
+    } else if stands_in_columns(&layout) {
+        build_xycut_reading_order(&layout)
+    } else {
+        return None;
+    };
+    (is_a_permutation(&order, records.len()) && !order.is_sorted()).then_some(order)
+}
+
+fn is_a_permutation(order: &[usize], count: usize) -> bool {
+    let mut seen = vec![false; count];
+    order.len() == count
+        && order
+            .iter()
+            .all(|&index| index < count && !std::mem::replace(&mut seen[index], true))
 }
 
 pub(super) fn reorder_structured_page_for_reading(
     records: StructuredPageRecord,
 ) -> StructuredPageRecord {
-    if records.len() < 4 {
+    let has_a_place =
+        |block: &StructuredBlockRecord| block.bbox.is_some() && !block.text.trim().is_empty();
+    if records.len() < MIN_BLOCKS_TO_REORDER || !records.iter().all(has_a_place) {
         return records;
     }
-    if records
-        .iter()
-        .any(|block| block.bbox.is_none() || block.text.trim().is_empty())
-    {
-        return records;
-    }
-    let layout: Vec<(usize, f64, f64, f64, f64)> = records
-        .iter()
-        .enumerate()
-        .filter_map(|(index, block)| {
-            block
-                .bbox
-                .map(|bbox| (index, bbox.0, bbox.1, bbox.2, bbox.3))
-        })
-        .collect();
-    let ordered_indices = if let Some(plan) = build_two_column_plan(&layout) {
-        plan.reordered.then_some(plan.ordered_indices)
-    } else if let Some(visual_order) =
-        build_single_column_visual_order(records.as_slice(), layout.as_slice())
-    {
-        Some(visual_order)
-    } else if !layout_supports_xycut_reorder(layout.as_slice()) {
-        None
-    } else {
-        build_xycut_reading_order(layout.as_slice())
-            .filter(|order| order.iter().enumerate().any(|(idx, &value)| idx != value))
-    };
-    let Some(mut ordered_indices) = ordered_indices else {
+    let Some(mut order) = reading_order(&records) else {
         return records;
     };
-
-    if ordered_indices.len() != records.len() {
-        return records;
+    if let Some(title) = single_line_block_above_the_rest(&records) {
+        order.retain(|&index| index != title);
+        order.insert(0, title);
     }
-    if let Some(title) = single_line_block_above_the_rest(records.as_slice()) {
-        ordered_indices.retain(|&index| index != title);
-        ordered_indices.insert(0, title);
-    }
-    let mut seen = vec![false; records.len()];
-    for &index in &ordered_indices {
-        if index >= records.len() || seen[index] {
-            return records;
-        }
-        seen[index] = true;
-    }
-
     let mut slots: Vec<Option<StructuredBlockRecord>> = records.into_iter().map(Some).collect();
-    let mut ordered = Vec::with_capacity(slots.len());
-    for index in ordered_indices {
-        ordered.extend(slots[index].take());
-    }
-    for (index, block) in ordered.iter_mut().enumerate() {
-        block.index = index;
-    }
+    let mut ordered: StructuredPageRecord = order
+        .into_iter()
+        .filter_map(|index| slots[index].take())
+        .collect();
+    number_blocks(&mut ordered);
     ordered
 }
 
@@ -570,35 +493,4 @@ pub(super) fn reorder_structured_document_for_reading(
         .into_par_iter()
         .map(reorder_structured_page_for_reading)
         .collect()
-}
-
-pub(super) fn extract_native_document_from_pdf_path(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    options: &oximd_core::Options,
-) -> Result<NativeDocument, Error> {
-    let limit = if options.preview_only { 3 } else { usize::MAX };
-    let phase = std::time::Instant::now();
-    let mut document = oximd_document::extract_native_document(input_pdf, pdf_password, limit)?;
-    log_phase_timing("extract.native_pages", phase);
-    let pages = std::mem::take(&mut document.pages)
-        .into_iter()
-        .map(reorder_structured_page_for_reading)
-        .collect();
-    document.pages = if options.remove_headers_footers {
-        page_furniture::remove_repeated_page_furniture(pages)
-    } else {
-        pages
-    };
-    if options.remove_headers_footers && !is_fast_profile(options) {
-        let phase = std::time::Instant::now();
-        seen_edges::mark_edges_seen_on_pages(
-            input_pdf,
-            pdf_password,
-            &mut document.pages,
-            &document.page_signals,
-        );
-        log_phase_timing("extract.seen_edges", phase);
-    }
-    Ok(document)
 }

@@ -263,7 +263,7 @@ fn adjacent_fragment_assembly_merges_code_continuations_for_fenced_rendering() {
     );
 
     let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
-    let finalized = finalize_markdown_output(&markdown, false, 40);
+    let finalized = finalize(&markdown, false, 40);
     assert!(
         finalized.contains("```")
             && finalized.contains("os.OpenFile(path,")

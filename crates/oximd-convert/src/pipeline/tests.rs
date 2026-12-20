@@ -93,25 +93,32 @@ fn structured_plan_from_records(
     .0
 }
 
-fn finalize_options_for_routing_profile(
-    routing: &DocumentRoutingProfileOut,
-    content_mode: &str,
-) -> FinalizeMarkdownOptions {
-    let _ = routing;
-    finalize_options_for_routing_profile_scaled(content_mode, false)
+fn finalize(markdown: &str, defragment_short: bool, orphan_max_len: usize) -> String {
+    finalize_markdown_output(markdown, defragment_short, orphan_max_len, false)
+}
+
+fn compile_records(
+    extracted: Vec<Vec<StructuredBlockRecord>>,
+    options: &Options,
+    include_structured: bool,
+) -> Result<CompiledDocumentOutputs, Error> {
+    let prepared = prepare_document_records(extracted, options)?;
+    compile_prepared_document_outputs(prepared, options, include_structured, &[], false)
+}
+
+pub(super) fn compile_extracted_document_outputs(
+    extracted: Vec<Vec<StructuredBlockRecord>>,
+    options: &Options,
+) -> Result<(String, String, String), Error> {
+    let outputs = compile_records(extracted, options, true)?;
+    Ok((
+        outputs.markdown,
+        outputs.json_text.unwrap_or_default(),
+        outputs.chunks_text.unwrap_or_default(),
+    ))
 }
 
 fn fixture_path(name: &str) -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("fixtures")
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn benchmark_fixture_path(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")

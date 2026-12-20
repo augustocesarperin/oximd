@@ -1,32 +1,5 @@
 use super::*;
 
-pub fn finalize_markdown_output(
-    markdown: &str,
-    defragment_short: bool,
-    orphan_max_len: usize,
-) -> String {
-    finalize_markdown_output_with_options(
-        markdown,
-        defragment_short,
-        orphan_max_len,
-        FinalizeMarkdownOptions::default(),
-    )
-}
-
-pub fn repair_plain_text_for_structured_output(text: &str) -> String {
-    let mut repaired_lines = Vec::new();
-    for line in text.lines() {
-        repaired_lines.push(normalize_spaces(&tighten_punctuation_spacing(line)));
-    }
-    repaired_lines.join("\n")
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FinalizeMarkdownOptions {
-    pub compact_for_ai: bool,
-    pub large_document_scale: bool,
-}
-
 fn timed_finalize_pass<T>(name: &str, f: impl FnOnce() -> T) -> T {
     if !oximd_core::phase_timings_are_shown() {
         return f();
@@ -40,11 +13,11 @@ fn timed_finalize_pass<T>(name: &str, f: impl FnOnce() -> T) -> T {
     value
 }
 
-pub fn finalize_markdown_output_with_options(
+pub fn finalize_markdown_output(
     markdown: &str,
     defragment_short: bool,
     orphan_max_len: usize,
-    options: FinalizeMarkdownOptions,
+    compact_for_ai: bool,
 ) -> String {
     let mut text = markdown.to_string();
     if defragment_short && may_have_orphan_fragment(text.as_str(), orphan_max_len) {
@@ -56,16 +29,9 @@ pub fn finalize_markdown_output_with_options(
         text = timed_finalize_pass("bold_heading_leads", || promote_bold_heading_leads(&text));
     }
     let sanitized = timed_finalize_pass("sanitize_c1", || sanitize_c1_control_text(&text));
-    let prose_normalized = timed_finalize_pass("normalize_plain_1", || {
+    let prose_normalized = timed_finalize_pass("normalize_plain", || {
         normalize_plain_markdown_lines(&sanitized)
     });
-    let prose_normalized = if may_have_book_markdown_artifacts(prose_normalized.as_str()) {
-        timed_finalize_pass("book_artifacts", || {
-            clean_up_book_markdown_artifacts(&prose_normalized)
-        })
-    } else {
-        prose_normalized
-    };
     let collapsed = if may_have_space_before_punctuation(prose_normalized.as_str()) {
         code_fences::map_prose_lines(&prose_normalized, tighten_space_before_punctuation)
     } else {
@@ -89,37 +55,33 @@ pub fn finalize_markdown_output_with_options(
     } else {
         fenced
     };
-    let compacted = if options.compact_for_ai {
+    let compacted = if compact_for_ai {
         compact_markdown_for_ai(&fenced)
     } else {
         fenced
     };
-    let polished = if !options.large_document_scale
-        && may_have_polish_markdown_candidates(compacted.as_str())
-    {
-        timed_finalize_pass("polish_readability", || {
-            polish_markdown_for_ai_readability(&compacted)
-        })
-    } else {
-        compacted
-    };
-    let normalized = if !options.large_document_scale
-        && may_need_plain_markdown_normalization(polished.as_str())
-    {
-        timed_finalize_pass("normalize_plain_2", || {
-            normalize_plain_markdown_lines(&polished)
-        })
-    } else {
-        polished
-    };
-    let normalized = normalized.trim().to_string();
-    let headed = normalize_markdown_heading_lines(&normalized);
+    let headed = normalize_markdown_heading_lines(compacted.trim());
     let escaped = if headed.contains("~~~") {
         code_fences::map_prose_lines(&headed, escape_tilde_fence)
     } else {
         headed
     };
-    escaped.trim().to_string()
+    part_blocks_with_one_blank_line(escaped.trim())
+}
+
+fn part_blocks_with_one_blank_line(text: &str) -> String {
+    let mut fences = CodeFences::default();
+    let mut after_a_blank = false;
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let is_blank = !fences.classify(line).is_code() && line.trim().is_empty();
+            let is_another = is_blank && after_a_blank;
+            after_a_blank = is_blank;
+            !is_another
+        })
+        .collect();
+    lines.join("\n")
 }
 
 fn escape_tilde_fence(line: &str) -> std::borrow::Cow<'_, str> {
@@ -167,20 +129,6 @@ fn may_have_promotable_bold_heading_leads(text: &str) -> bool {
         })
 }
 
-fn may_have_book_markdown_artifacts(text: &str) -> bool {
-    text.lines().any(|line| {
-        let trimmed = line.trim();
-        FRONT_MATTER_HEADER_PAGE_LINE_RE.is_match(trimmed)
-            || FRONT_MATTER_PAGE_HEADER_PREFIX_RE.is_match(trimmed)
-            || FRONT_MATTER_PAGE_HEADER_SUFFIX_RE.is_match(trimmed)
-            || FOOTER_PAGE_LABEL_RE.is_match(trimmed)
-            || is_isolated_front_matter_page_marker_line(trimmed)
-            || is_front_matter_running_header_line(trimmed)
-            || DECORATIVE_RULE_RE.is_match(trimmed)
-            || is_short_running_heading_fragment(trimmed)
-    })
-}
-
 fn may_have_space_before_punctuation(text: &str) -> bool {
     let mut previous_space = false;
     for ch in text.chars() {
@@ -215,80 +163,4 @@ fn may_have_plain_hard_break_run(text: &str) -> bool {
         }
     }
     false
-}
-
-fn may_have_polish_markdown_candidates(text: &str) -> bool {
-    text.contains("```")
-        || text
-            .lines()
-            .take(3)
-            .any(|line| line.trim_start().starts_with("**"))
-        || may_need_plain_markdown_normalization(text)
-}
-
-fn may_need_plain_markdown_normalization(text: &str) -> bool {
-    text.lines().any(|line| {
-        let trimmed = line.trim();
-        !(trimmed.is_empty()
-            || trimmed.starts_with('|')
-            || trimmed.starts_with('#')
-            || trimmed.starts_with('>')
-            || is_markdown_bullet_list_item(trimmed))
-            && may_have_common_prose_spacing_issue(trimmed)
-    })
-}
-
-fn may_have_common_prose_spacing_issue(text: &str) -> bool {
-    text.contains("  ")
-        || text.contains("**")
-        || text.contains(" -")
-        || text.contains("- ")
-        || text.contains('\'')
-        || text.contains('"')
-        || text.contains('(')
-        || text.chars().any(is_special_spacing_character)
-        || has_leader_dot_run(text)
-        || has_sentence_punctuation_without_space(text)
-        || has_alpha_token_repair_candidate(text)
-}
-
-fn has_leader_dot_run(text: &str) -> bool {
-    let mut run = 0usize;
-    for ch in text.chars() {
-        if is_leader_dot(ch) {
-            run += 1;
-            if run >= 4 {
-                return true;
-            }
-        } else {
-            run = 0;
-        }
-    }
-    false
-}
-
-fn has_sentence_punctuation_without_space(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(mut previous) = chars.next() else {
-        return false;
-    };
-    for current in chars {
-        if matches!(previous, '.' | '!' | '?') && current.is_ascii_alphabetic() {
-            return true;
-        }
-        previous = current;
-    }
-    false
-}
-
-fn has_alpha_token_repair_candidate(text: &str) -> bool {
-    text.split_whitespace().any(|token| {
-        let (_, core, suffix) = split_token_affixes(token);
-        if core.len() < 4 || !core.chars().all(|ch| ch.is_ascii_alphabetic()) {
-            return false;
-        }
-        core.starts_with('I')
-            || core.to_ascii_lowercase().starts_with("the")
-            || suffix.starts_with('-')
-    })
 }

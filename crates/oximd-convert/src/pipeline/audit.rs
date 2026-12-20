@@ -1,15 +1,14 @@
 use super::TABLE_SPLIT_RE;
 use super::block_semantics::looks_like_sentence;
 use super::math::is_explicit_math_line;
-use super::reading_order::{TwoColumnPlan, build_two_column_plan};
+use super::reading_order::{build_two_column_plan, layout_of};
 use super::table_processing::{block_lines, looks_sticky_numeric_cell};
 use super::text_normalization::squeeze_spaces;
 use super::text_spacing_audit::build_page_text_spacing_audit;
 use oximd_core::{
-    AuditSeverity, AuditWarning, DocumentAudit, Error, PageAudit, PageClassifierSignals,
-    StructuredBlockRecord, StructuredPageRecord, audit_average_page_confidence,
-    audit_confidence_adjustment_reason, audit_low_confidence_pages, audit_reliable_page_confidence,
-    body_size_at, classify_pages_from_audits, compute_readiness_score,
+    AuditSeverity, AuditSummary, AuditWarning, DocumentAudit, Error, PageAudit,
+    PageClassifierSignals, StructuredBlockRecord, StructuredPageRecord, body_size_at,
+    classify_pages_from_audits, compute_readiness_score,
 };
 use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
@@ -603,11 +602,9 @@ fn classifier_signals(
     signals: Option<&oximd_core::PageSignals>,
 ) -> PageClassifierSignals {
     PageClassifierSignals {
-        text_op_density: if needs_ocr { 0.12 } else { 0.82 },
         image_op_count: signals.map_or(usize::from(needs_ocr && text_chars <= 80), |image| {
             image.image_count
         }),
-        invisible_text_ratio: 0.0,
         replacement_char_ratio,
         image_coverage: signals.map(|image| image.image_coverage),
     }
@@ -627,12 +624,11 @@ impl ColumnFindings {
         suspicious_tables: bool,
         high_risk_table: bool,
     ) -> Self {
-        let layout_plan = column_plan(page);
-        let multiple_bands = layout_plan.as_ref().is_some_and(|plan| plan.band_count > 1);
-        let order_disagrees = layout_plan.as_ref().is_some_and(|plan| plan.reordered);
-        let has_columns = layout_plan.as_ref().is_some_and(|plan| plan.has_columns);
-        let suspicious_reading_order =
-            has_columns && !suspicious_tables && order_disagrees && text_chars >= 900;
+        let plan = build_two_column_plan(&layout_of(page));
+        let has_columns = plan.is_some();
+        let multiple_bands = plan.as_ref().is_some_and(|plan| plan.band_count > 1);
+        let order_disagrees = plan.is_some_and(|plan| plan.reordered);
+        let suspicious_reading_order = !suspicious_tables && order_disagrees && text_chars >= 900;
         ColumnFindings {
             has_columns,
             multiple_bands,
@@ -677,15 +673,6 @@ impl TextShares {
             replacement,
         }
     }
-}
-
-fn column_plan(page: &StructuredPageRecord) -> Option<TwoColumnPlan> {
-    let block_layout = page
-        .iter()
-        .enumerate()
-        .filter_map(|(index, block)| block.bbox.map(|(x0, y0, x1, y1)| (index, x0, y0, x1, y1)))
-        .collect::<Vec<_>>();
-    build_two_column_plan(block_layout.as_slice())
 }
 
 fn page_needs_ocr(
@@ -1013,52 +1000,22 @@ pub(crate) fn normalize_document_audit_confidence(audit: &mut DocumentAudit) {
     }
 }
 
+const ROUNDED_METRICS: [&str; 3] = [
+    "confidence",
+    "average_page_confidence",
+    "reliable_page_confidence",
+];
+
 pub(super) fn serialize_document_audit_json(audit: &DocumentAudit) -> Result<String, Error> {
-    let mut value = serde_json::to_value(audit).map_err(|err| err.to_string())?;
-    if let serde_json::Value::Object(ref mut object) = value {
-        object.insert(
-            "confidence".to_string(),
-            audit_metric_json_value(audit.confidence),
-        );
-        if let Some(average) = audit_average_page_confidence(audit) {
-            object.insert(
-                "average_page_confidence".to_string(),
-                audit_metric_json_value(average),
-            );
-        }
-        if let Some(reliable) = audit_reliable_page_confidence(audit) {
-            object.insert(
-                "reliable_page_confidence".to_string(),
-                audit_metric_json_value(reliable),
-            );
-        }
-        object.insert(
-            "low_confidence_pages".to_string(),
-            serde_json::json!(audit_low_confidence_pages(audit)),
-        );
-        let adjustment_reason = audit_confidence_adjustment_reason(audit);
-        object.insert(
-            "confidence_is_adjusted".to_string(),
-            serde_json::json!(adjustment_reason.is_some()),
-        );
-        object.insert("confidence_is_capped".to_string(), serde_json::json!(false));
-        if let Some(reason) = adjustment_reason {
-            object.insert(
-                "confidence_adjustment_reason".to_string(),
-                serde_json::json!(reason),
-            );
+    let summary = AuditSummary::of(audit);
+    let mut summary = serde_json::to_value(summary).map_err(|err| err.to_string())?;
+    for name in ROUNDED_METRICS {
+        if let Some(metric) = summary.get_mut(name) {
+            let exact = metric.as_f64().unwrap_or(0.0);
+            *metric = serde_json::json!((exact * 1_000_000.0).round() / 1_000_000.0);
         }
     }
-    serde_json::to_string_pretty(&value).map_err(|err| Error::Conversion(err.to_string()))
-}
-
-fn audit_metric_json_value(value: f64) -> serde_json::Value {
-    let rounded = if value.is_finite() {
-        (value * 1_000_000.0).round() / 1_000_000.0
-    } else {
-        0.0
-    };
-    serde_json::json!(rounded)
+    Ok(serde_json::to_string_pretty(&summary).map_err(|err| err.to_string())?)
 }
 
 pub(super) fn has_damaged_text(page: &PageAudit) -> bool {

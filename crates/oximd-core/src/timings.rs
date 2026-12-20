@@ -1,6 +1,14 @@
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+pub struct PhaseTiming {
+    pub name: &'static str,
+    pub millis: u128,
+}
+
 static ASKED_FOR: AtomicBool = AtomicBool::new(false);
 
 pub fn show_phase_timings() {

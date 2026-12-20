@@ -478,87 +478,6 @@ fn fraction_scripts(mut raw: &str, out: &mut String) -> Option<()> {
     Some(())
 }
 
-#[test]
-fn the_norm_and_the_inner_product_stay_in_one_expression() {
-    let spans = ["∥", "v", "∥", " = ", "⟨", "v", "|", "v", "⟩"].map(|s| StructuredSpanRecord {
-        text: s.into(),
-        is_math: !matches!(s, "v" | " = "),
-        ..Default::default()
-    });
-    let line = StructuredLineRecord {
-        spans: spans.into(),
-        ..Default::default()
-    };
-    assert_eq!(
-        with_inline_math(&line).unwrap().text,
-        r"$\|v\|=\langle v|v\rangle$"
-    );
-}
-
-#[test]
-fn an_inner_product_in_prose_keeps_its_unmarked_variables() {
-    let line = |variable: &str| StructuredLineRecord {
-        spans: [
-            ("evaluate ", false),
-            ("⟨", true),
-            ("1 ", false),
-            ("| ", true),
-            (variable, false),
-            ("⟩ ", true),
-            ("first", false),
-        ]
-        .into_iter()
-        .map(|(text, is_math)| StructuredSpanRecord {
-            text: text.into(),
-            is_math,
-            ..Default::default()
-        })
-        .collect(),
-        ..Default::default()
-    };
-    assert_eq!(
-        with_inline_math(&line("q")).unwrap().text,
-        r"evaluate $\langle1|q\rangle$ first"
-    );
-    assert!(with_inline_math(&line("another phrase")).is_none());
-}
-
-#[test]
-fn a_decimal_fraction_retains_the_point() {
-    let span = StructuredSpanRecord {
-        text: "3.5⁄K".into(),
-        is_math: true,
-        ..Default::default()
-    };
-    assert_eq!(fraction_tex(&span).unwrap(), r"\frac{3.5}{K}");
-}
-
-#[test]
-fn a_fraction_preserves_scripts_inside_its_operands() {
-    let span = StructuredSpanRecord {
-        text: "(4^{2.5})⁄(⟨x|y_{ij}⟩)".into(),
-        is_math: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        compact_tex(&fraction_tex(&span).unwrap()),
-        r"\frac{4^{2.5}}{\langle x|y_{ij}\rangle}"
-    );
-}
-
-#[test]
-fn nested_fraction_keeps_divisors_and_powers() {
-    let span = StructuredSpanRecord {
-        text: "(𝑢(𝑑⁄𝑑𝑡)𝑣−𝑣(𝑑⁄𝑑𝑡)𝑢)⁄(𝑢²)".into(),
-        is_math: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        fraction_tex(&span).unwrap(),
-        r"\frac{u\frac{d}{dt}v-v\frac{d}{dt}u}{u^{2}}"
-    );
-}
-
 /// A superscript and a subscript can overlap in x. Read each independently,
 /// measuring any smaller index from its parent's baseline, not the page's.
 fn write_script<'a>(
@@ -809,6 +728,7 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
         '⇐' => "\\Leftarrow",
         '⇔' => "\\Leftrightarrow",
         '↦' => "\\mapsto",
+        '↪' => "\\hookrightarrow",
         '×' => "\\times",
         '·' | '⋅' => "\\cdot",
         '±' => "\\pm",
@@ -837,7 +757,7 @@ fn latex_symbol(ch: char) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::latex;
+    use super::*;
 
     #[test]
     fn a_stacked_operator_stays_with_its_operand() {
@@ -897,15 +817,96 @@ mod tests {
             "\\oint \\bigcup \\bigcap \\coprod \\bigwedge \\bigvee \\bigoplus \\bigotimes \\bigodot \\biguplus \\bigsqcup \\lfloor \\rfloor \\lceil \\rceil "
         );
     }
-}
 
-#[test]
-fn raised_unicode_digits_get_only_one_script() {
-    let spans = [StructuredSpanRecord {
-        text: "⁻¹²".into(),
-        ..Default::default()
-    }];
-    let mut tex = String::from("10");
-    write_script(&mut tex, Role::Raised, spans.iter());
-    assert_eq!(tex, "10^{-12}");
+    #[test]
+    fn the_norm_and_the_inner_product_stay_in_one_expression() {
+        let spans = ["∥", "v", "∥", " = ", "⟨", "v", "|", "v", "⟩"].map(|s| StructuredSpanRecord {
+            text: s.into(),
+            is_math: !matches!(s, "v" | " = "),
+            ..Default::default()
+        });
+        let line = StructuredLineRecord {
+            spans: spans.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            with_inline_math(&line).unwrap().text,
+            r"$\|v\|=\langle v|v\rangle$"
+        );
+    }
+
+    #[test]
+    fn an_inner_product_in_prose_keeps_its_unmarked_variables() {
+        let line = |variable: &str| StructuredLineRecord {
+            spans: [
+                ("evaluate ", false),
+                ("⟨", true),
+                ("1 ", false),
+                ("| ", true),
+                (variable, false),
+                ("⟩ ", true),
+                ("first", false),
+            ]
+            .into_iter()
+            .map(|(text, is_math)| StructuredSpanRecord {
+                text: text.into(),
+                is_math,
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            with_inline_math(&line("q")).unwrap().text,
+            r"evaluate $\langle1|q\rangle$ first"
+        );
+        assert!(with_inline_math(&line("another phrase")).is_none());
+    }
+
+    #[test]
+    fn a_decimal_fraction_retains_the_point() {
+        let span = StructuredSpanRecord {
+            text: "3.5⁄K".into(),
+            is_math: true,
+            ..Default::default()
+        };
+        assert_eq!(fraction_tex(&span).unwrap(), r"\frac{3.5}{K}");
+    }
+
+    #[test]
+    fn a_fraction_preserves_scripts_inside_its_operands() {
+        let span = StructuredSpanRecord {
+            text: "(4^{2.5})⁄(⟨x|y_{ij}⟩)".into(),
+            is_math: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            compact_tex(&fraction_tex(&span).unwrap()),
+            r"\frac{4^{2.5}}{\langle x|y_{ij}\rangle}"
+        );
+    }
+
+    #[test]
+    fn nested_fraction_keeps_divisors_and_powers() {
+        let span = StructuredSpanRecord {
+            text: "(𝑢(𝑑⁄𝑑𝑡)𝑣−𝑣(𝑑⁄𝑑𝑡)𝑢)⁄(𝑢²)".into(),
+            is_math: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            fraction_tex(&span).unwrap(),
+            r"\frac{u\frac{d}{dt}v-v\frac{d}{dt}u}{u^{2}}"
+        );
+    }
+
+    #[test]
+    fn raised_unicode_digits_get_only_one_script() {
+        let spans = [StructuredSpanRecord {
+            text: "⁻¹²".into(),
+            ..Default::default()
+        }];
+        let mut tex = String::from("10");
+        write_script(&mut tex, Role::Raised, spans.iter());
+        assert_eq!(tex, "10^{-12}");
+    }
 }

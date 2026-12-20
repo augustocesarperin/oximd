@@ -20,7 +20,7 @@ pub use publication::write_cached_markdown;
 #[cfg(test)]
 mod test_pdf;
 
-pub use pipeline::{audit_path, compile_extracted_document_outputs, inspect_layout_path};
+pub use pipeline::{audit_path, inspect_layout_path, time_conversion_phases};
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 pub const DEFAULT_MAX_CACHE_SIZE_MB: u64 = 500;
@@ -323,49 +323,6 @@ fn parse_tesseract_language_list(output: &str) -> Vec<String> {
     languages.sort();
     languages.dedup();
     languages
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BenchmarkPhaseTiming {
-    pub name: &'static str,
-    pub millis: u128,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BenchmarkDocumentPhaseProfile {
-    pub page_count: usize,
-    pub block_count: usize,
-    pub markdown_bytes: usize,
-    pub attention_pages: usize,
-    pub warning_count: usize,
-    pub phases: Vec<BenchmarkPhaseTiming>,
-}
-
-#[doc(hidden)]
-pub fn benchmark_classify_block_for_perf(
-    text: &str,
-    raw_lines: &[String],
-    line_sizes: &[f64],
-) -> (String, Option<usize>, usize) {
-    let (kind, heading_level, heading_line_count) =
-        pipeline::benchmark_classify_block(text, raw_lines, line_sizes);
-    (kind.to_string(), heading_level, heading_line_count)
-}
-
-#[doc(hidden)]
-pub fn benchmark_apply_basic_table_heuristics_for_perf(
-    page: &[oximd_core::StructuredBlockRecord],
-) -> (usize, usize) {
-    pipeline::benchmark_apply_basic_table_heuristics(page)
-}
-
-#[doc(hidden)]
-pub fn benchmark_profile_document_phases_for_perf(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    options: &Options,
-) -> Result<BenchmarkDocumentPhaseProfile, Error> {
-    pipeline::benchmark_profile_document_phases(input_pdf, pdf_password, options)
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -742,16 +699,6 @@ mod tests {
         );
     }
 
-    fn benchmark_fixture_path(name: &str) -> String {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("fixtures")
-            .join(name)
-            .to_string_lossy()
-            .into_owned()
-    }
-
     #[test]
     fn the_quick_audit_gives_the_figures_of_a_conversion() {
         for name in [
@@ -762,7 +709,7 @@ mod tests {
             "table-borderless-whitespace.pdf",
             "table-numeric-misaligned.pdf",
         ] {
-            let input = benchmark_fixture_path(name);
+            let input = fixture_path(name);
             let folder = tempfile::tempdir().expect("folder");
             let output = folder.path().join("out.md").to_string_lossy().into_owned();
             let options = Options {

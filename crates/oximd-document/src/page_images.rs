@@ -33,26 +33,6 @@ impl PageImage {
     }
 }
 
-#[test]
-fn crop_uses_the_pdf_origin_and_clips_to_the_sheet() {
-    let page = PageImage {
-        pixels: RgbImage::new(50, 60),
-        points_per_pixel: 0.5,
-    };
-    let sheet = (110., 0., 135., 30.);
-    assert_eq!(
-        page.crop(sheet, (115., 1., 120., 4.)).unwrap().dimensions(),
-        (10, 6)
-    );
-    assert_eq!(
-        page.crop(sheet, (105., 28., 115., 40.))
-            .unwrap()
-            .dimensions(),
-        (10, 4)
-    );
-    assert!(page.crop(sheet, (50., 0., 55., 10.)).is_none());
-}
-
 impl PageImages {
     pub fn open(input_pdf: &str, pdf_password: Option<&str>, dpi: f32) -> Result<Self, Error> {
         let bytes = std::fs::read(input_pdf)?;
@@ -172,5 +152,25 @@ mod tests {
 
         assert!((side - MAX_SIDE).abs() < 1.0);
         assert_eq!(fitting_scale((612.0, 792.0), 144.0), 2.0);
+    }
+
+    #[test]
+    fn crop_uses_the_pdf_origin_and_clips_to_the_sheet() {
+        let page = PageImage {
+            pixels: RgbImage::new(50, 60),
+            points_per_pixel: 0.5,
+        };
+        let sheet = (110., 0., 135., 30.);
+        assert_eq!(
+            page.crop(sheet, (115., 1., 120., 4.)).unwrap().dimensions(),
+            (10, 6)
+        );
+        assert_eq!(
+            page.crop(sheet, (105., 28., 115., 40.))
+                .unwrap()
+                .dimensions(),
+            (10, 4)
+        );
+        assert!(page.crop(sheet, (50., 0., 55., 10.)).is_none());
     }
 }

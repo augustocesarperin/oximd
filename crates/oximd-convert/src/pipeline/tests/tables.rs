@@ -83,6 +83,17 @@ fn loose_token_table_detector_rejects_plain_prose_blocks() {
 }
 
 #[test]
+fn a_paragraph_with_a_number_in_each_line_is_not_a_loose_table() {
+    let lines = vec![
+        "Several researchers have given better methods for the shortest".to_string(),
+        "paths via matrix products. Smith [111] shows how to solve the".to_string(),
+        "whole problem with 25 comparisons between the sums of edges".to_string(),
+    ];
+
+    assert!(detect_table_grid_from_lines(lines.as_slice()).is_none());
+}
+
+#[test]
 fn a_margin_note_split_on_spaces_is_not_a_loose_table() {
     let lines = vec![
         "Cross-Reference For details".to_string(),

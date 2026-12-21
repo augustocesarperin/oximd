@@ -5,10 +5,12 @@ pub(super) const MAX_FORM_OPERATIONS: usize = 2_000_000;
 pub(super) const INVISIBLE_RENDER_MODE: i32 = 3;
 pub(super) const MIN_COLUMN_JUMP_EM: f64 = 2.0;
 pub(super) const MAX_PLACED_IMAGES: usize = 256;
+const MAX_MARKS: usize = 4_096;
 const TURNED_MIN_SLOPE: f64 = 0.99;
 pub(super) const SLANT_MIN_COSINE: f64 = 0.15;
 pub(super) const ACCENT_MAX_RISE_EM: f64 = 0.5;
 pub(super) const OVERLAY_MAX_SHIFT_EM: f64 = 0.3;
+const BULLET_TOLERANCE_EM: f64 = 0.1;
 pub(super) const NEGATION_SLASH: char = '\u{338}';
 pub(super) const MAPS_TO: char = '\u{21A6}';
 pub(super) const HOOKED_ARROW: char = '\u{21AA}';
@@ -67,6 +69,16 @@ pub(super) struct GlyphLayout {
     pub(super) last_glyph_end: f64,
 }
 
+impl GlyphLayout {
+    fn repeats_its_bullet(&self, glyph: &str, width: f64, tolerance: f64) -> bool {
+        let last = (self.last_glyph_start, self.last_glyph_end);
+        let next = (self.advance, self.advance + width);
+        glyph.starts_with(is_list_marker_glyph)
+            && self.text.ends_with(glyph)
+            && print_one_bullet(last, next, tolerance)
+    }
+}
+
 pub(super) struct DrawnGlyph {
     pub(super) ch: char,
     pub(super) start_x: f64,
@@ -122,6 +134,17 @@ impl DrawnGlyph {
         overlaid(self.ch, sign.ch)
     }
 
+    fn as_rest_of_bullet(&self, bullet: &DrawnGlyph) -> Option<String> {
+        let place = |glyph: &DrawnGlyph| (glyph.start_x, glyph.end_x);
+        let tolerance = self.size * BULLET_TOLERANCE_EM;
+        (is_list_marker_glyph(self.ch)
+            && self.ch == bullet.ch
+            && self.start_x >= bullet.start_x
+            && (self.y - bullet.y).abs() <= tolerance
+            && print_one_bullet(place(bullet), place(self), tolerance))
+        .then(|| bullet.ch.to_string())
+    }
+
     pub(super) fn as_accent_of(&self, letter: &DrawnGlyph) -> Option<String> {
         let mark = combining_mark(self.ch)?;
         let center = (self.start_x + self.end_x) / 2.0;
@@ -139,6 +162,14 @@ impl DrawnGlyph {
         }
         Some(accented(letter.ch, mark))
     }
+}
+
+/// Some files print a bullet twice, the second over the end of the first, and some call the
+/// narrower blank after it a bullet too.
+fn print_one_bullet(first: (f64, f64), second: (f64, f64), tolerance: f64) -> bool {
+    let width = |(start, end): (f64, f64)| end - start;
+    let gap = second.0 - first.1;
+    gap < -tolerance || gap <= tolerance && width(second) < width(first) - tolerance
 }
 
 pub(super) fn overlaid(mark: char, sign: char) -> Option<String> {
@@ -220,6 +251,9 @@ pub(super) struct Interpreter<'a> {
     pub(super) curves: usize,
     pub(super) placed_images: Vec<PlacedImage>,
     pub(super) vector_forms: Vec<Bbox>,
+    pub(super) marks: Vec<Mark>,
+    clip: Option<Bbox>,
+    path_clips: bool,
 }
 
 pub(super) struct GraphicsState {
@@ -227,6 +261,7 @@ pub(super) struct GraphicsState {
     stroke_start: usize,
     plots: usize,
     ctm: [f64; 6],
+    clip: Option<Bbox>,
     text: TextState,
 }
 
@@ -286,6 +321,9 @@ impl<'a> Interpreter<'a> {
             curves: 0,
             placed_images: Vec::new(),
             vector_forms: Vec::new(),
+            marks: Vec::new(),
+            clip: None,
+            path_clips: false,
         }
     }
 
@@ -295,12 +333,14 @@ impl<'a> Interpreter<'a> {
             stroke_start: self.paths.stroke_count(),
             plots: self.plots.len(),
             ctm: self.ctm,
+            clip: self.clip,
             text: self.text.clone(),
         }
     }
 
     pub(super) fn restore_graphics_state(&mut self, state: GraphicsState) {
         self.ctm = state.ctm;
+        self.clip = state.clip;
         self.text = state.text;
     }
 
@@ -315,6 +355,16 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(super) fn handle(&mut self, op: &Operation) {
+        match op.operator.as_str() {
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => self.end_path(true),
+            "n" => self.end_path(false),
+            "W" | "W*" => self.path_clips = true,
+            "sh" => self
+                .clip
+                .into_iter()
+                .for_each(|clip| self.mark(clip, MarkKind::Straight)),
+            _ => {}
+        }
         match op.operator.as_str() {
             "q" => self.graphics_stack.push(self.save_graphics_state()),
             "Q" => {
@@ -730,6 +780,7 @@ impl<'a> Interpreter<'a> {
         if let Some(letter) = previous
             .as_drawn_over(&first)
             .or_else(|| previous.as_accent_of(&first))
+            .or_else(|| previous.as_rest_of_bullet(&first))
         {
             before.text.pop();
             before.end_x = previous.start_x;
@@ -740,7 +791,10 @@ impl<'a> Interpreter<'a> {
             text.replace_range(..first.ch.len_utf8(), &letter);
             return false;
         }
-        let Some(letter) = first.as_accent_of(&previous) else {
+        let Some(letter) = first
+            .as_accent_of(&previous)
+            .or_else(|| first.as_rest_of_bullet(&previous))
+        else {
             return false;
         };
         before.text.pop();
@@ -781,6 +835,8 @@ impl<'a> Interpreter<'a> {
                     layout.text.push(' ');
                 }
                 gap_after_previous = false;
+            } else if layout.repeats_its_bullet(glyph, width * scale, em * BULLET_TOLERANCE_EM) {
+                written = false;
             } else {
                 if gap_after_previous && !layout.text.is_empty() && !layout.text.ends_with(' ') {
                     layout.text.push(' ');
@@ -802,7 +858,45 @@ impl<'a> Interpreter<'a> {
         layout
     }
 
+    fn end_path(&mut self, paints: bool) {
+        let path = self.paths.extent();
+        let kind = if self.paths.take_oblique() {
+            MarkKind::Oblique
+        } else {
+            MarkKind::Straight
+        };
+        if paints && let Some(path) = path {
+            self.mark(path, kind);
+        }
+        if std::mem::take(&mut self.path_clips)
+            && let Some(path) = path
+        {
+            self.clip = Some(self.shown(path).unwrap_or_default());
+        }
+    }
+
+    fn shown(&self, bbox: Bbox) -> Option<Bbox> {
+        match self.clip {
+            Some(clip) => bbox_intersection(bbox, clip),
+            None => Some(bbox),
+        }
+    }
+
+    fn mark(&mut self, bbox: Bbox, kind: MarkKind) {
+        let Some(bbox) = self.shown(bbox) else {
+            return;
+        };
+        let is_full = self.marks.len() == MAX_MARKS;
+        match self.marks.last_mut() {
+            Some(last) if is_full => last.bbox = bbox_union(last.bbox, bbox),
+            _ => self.marks.push(Mark { bbox, kind }),
+        }
+    }
+
     pub(super) fn record_image(&mut self) {
+        if let Some(bbox) = self.transformed_box([0., 0., 1., 1.]) {
+            self.mark(bbox, MarkKind::Picture);
+        }
         self.images_drawn += 1;
         self.image_area += (self.ctm[0] * self.ctm[3] - self.ctm[1] * self.ctm[2]).abs();
     }
@@ -812,7 +906,12 @@ impl<'a> Interpreter<'a> {
             return;
         }
         if let Some(bbox) = self.transformed_box([0., 0., 1., 1.]) {
-            self.placed_images.push(PlacedImage { object, bbox });
+            let [along, along_up, up_along, up, ..] = self.ctm;
+            self.placed_images.push(PlacedImage {
+                object,
+                bbox,
+                upright: along > along_up.abs() && up > up_along.abs(),
+            });
         }
     }
 

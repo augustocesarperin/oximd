@@ -1,5 +1,8 @@
 use super::*;
 
+const MAX_WORD_STEP_EM: f64 = 0.5;
+const MIN_SLOPE: f64 = 0.005;
+
 pub(super) fn spans_to_blocks(
     spans: &mut [TextSpanOut],
     tags: Option<&PageTags>,
@@ -8,6 +11,8 @@ pub(super) fn spans_to_blocks(
     link_targets: &[&str],
 ) -> Vec<oximd_core::StructuredBlockRecord> {
     let stacks = position_math(spans);
+    level_scanned_words(spans);
+    level_sloping_lines(spans);
     let (turned, level): (Vec<_>, Vec<_>) = spans.iter().partition(|span| span.sideways.is_some());
     let band = text_band(&level, &turned);
     let (mut left_out, beside): (Vec<_>, Vec<_>) = turned_blocks(&turned, tags, page_top)
@@ -83,6 +88,52 @@ fn push_region(builder: &mut BlockBuilder, region: &Region) {
     }
     builder.flush();
     builder.index_entries = false;
+}
+
+/// Some scanners set each word on the foot of its box, so a `g` or a `p` takes it lower than its
+/// neighbours, and a quotation mark stands higher. The words of a line share the height of the
+/// highest that has letters.
+fn level_scanned_words(spans: &mut [TextSpanOut]) {
+    let is_scanned = |span: &TextSpanOut| span.invisible && span.sideways.is_none();
+    let has_letters = |span: &TextSpanOut| span.text.contains(char::is_alphabetic);
+    let continues_the_line = |word: &TextSpanOut, next: &TextSpanOut| {
+        let size = word.size.min(next.size);
+        is_scanned(word)
+            && is_scanned(next)
+            && next.x >= span_end(word) - ROW_OVERLAP_SLACK_EM * size
+            && (next.y - word.y).abs() <= MAX_WORD_STEP_EM * size
+    };
+    let lines = spans.chunk_by_mut(continues_the_line);
+    for line in lines.filter(|line| line.len() > 1) {
+        let highest = line
+            .iter()
+            .max_by(|a, b| {
+                let by_letters = has_letters(a).cmp(&has_letters(b));
+                by_letters.then(a.y.total_cmp(&b.y))
+            })
+            .map(|word| word.y);
+        for word in line {
+            word.level = highest.unwrap_or(word.level);
+        }
+    }
+}
+
+fn level_sloping_lines(spans: &mut [TextSpanOut]) {
+    let slopes = |span: &TextSpanOut| span.sideways.is_none() && span.slope().abs() > MIN_SLOPE;
+    let continues_the_line = |word: &TextSpanOut, next: &TextSpanOut| {
+        let run = next.x - word.x;
+        let off_the_line = next.y - word.y - word.slope() * run;
+        slopes(word)
+            && slopes(next)
+            && run > 0.0
+            && off_the_line.abs() <= SAME_BASELINE_EM * word.size.min(next.size)
+    };
+    for line in spans.chunk_by_mut(continues_the_line) {
+        let start = line[0].level;
+        for word in line {
+            word.level = start;
+        }
+    }
 }
 
 /// Most glyph origins are baselines. Math extension fonts instead place tall

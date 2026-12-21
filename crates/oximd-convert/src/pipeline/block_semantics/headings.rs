@@ -925,7 +925,10 @@ fn standalone_bold_title_text(
         Some(group) => group.joined_text,
         None => numbered_title_line(block)?,
     };
-    let words = title.split_whitespace().count();
+    let words = title
+        .split_whitespace()
+        .filter(|word| word.contains(char::is_alphanumeric))
+        .count();
     let letters = title.chars().filter(|ch| ch.is_alphabetic()).count();
     let labels_a_list = introduces_a_list && words <= BOLD_LABEL_MAX_WORDS;
     let left_open = title.ends_with(['.', ',', ';']) || (title.ends_with(':') && !labels_a_list);

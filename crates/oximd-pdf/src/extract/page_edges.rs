@@ -1,4 +1,6 @@
-use oximd_core::{StructuredBlockRecord, StructuredSpanRecord, weighted_median};
+use oximd_core::{
+    StructuredBlockRecord, StructuredSpanRecord, trim_closing_marks, weighted_median,
+};
 
 use crate::ruled_tables::Bbox;
 
@@ -101,7 +103,7 @@ fn may_stand_at_the_edge(block: &StructuredBlockRecord, size: f64, max_bold_rati
 }
 
 pub fn reads_as_a_sentence(text: &str) -> bool {
-    let text = text.trim_end();
+    let text = trim_closing_marks(text);
     text.ends_with(':') || text.ends_with('.') && text.split_whitespace().count() >= PROSE_WORDS
 }
 
@@ -174,8 +176,13 @@ mod tests {
             ),
         ];
 
+        let aside = vec![
+            body(),
+            line("(An aside may stand there in its brackets.)", 760.0, 8.0),
+        ];
         let caption = vec![body(), line("Figure 1.4 Access networks", 760.0, 10.0)];
 
+        assert_eq!(marked(aside), [false, false]);
         assert_eq!(marked(caption), [false, false]);
         assert_eq!(marked(close_to_the_text), [false, false]);
         assert_eq!(marked(large_title), [false, false]);

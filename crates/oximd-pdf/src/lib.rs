@@ -56,6 +56,13 @@ fn load_document(input_pdf: &str, password: Option<&str>) -> Result<lopdf::Docum
         None => lopdf::Document::load_mem(bytes),
     };
     let (mut doc, parsed) = match parse(&data) {
+        Ok(doc) if !doc.is_encrypted() && repair::has_misplaced_objects(&doc, &data) => {
+            let repaired = repair::rebuild_cross_reference(&data);
+            repaired
+                .and_then(|data| Some((parse(&data).ok()?, data)))
+                .filter(|(repaired, _)| repaired.get_pages().len() >= doc.get_pages().len())
+                .unwrap_or((doc, data))
+        }
         Ok(doc) => (doc, data),
         Err(err @ (lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_))) => {
             return Err(decryption_error(err, password.is_none_or(str::is_empty)));

@@ -6,8 +6,8 @@ use rayon::prelude::*;
 use unicode_normalization::char::compose;
 
 use oximd_core::{
-    PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, number_blocks,
-    trim_closing_marks, weighted_median,
+    Mark, MarkKind, PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, bbox_intersection, bbox_union,
+    is_bullet_glyph, is_list_marker_glyph, number_blocks, trim_closing_marks, weighted_median,
 };
 
 use crate::bidi::{in_reading_order, reads_right_to_left};
@@ -232,11 +232,11 @@ fn extract_page(
 ) -> Result<ExtractedPage, String> {
     let (mut interpreter, _) = interpret_page(doc, page_id, IDENTITY, font_cache)?;
     let mut page_rect = page_box(doc, page_id);
-    if let Some((turn, turned_rect)) = page_rect
-        .zip(sideways_direction(&interpreter.spans))
-        .map(|(rect, direction)| level_page(rect, direction))
-    {
-        (interpreter, _) = interpret_page(doc, page_id, turn, font_cache)?;
+    let turn = page_rect.map_or(0, |_| {
+        turn_that_levels_the_text(&interpreter.spans).unwrap_or_else(|| shown_turn(doc, page_id))
+    });
+    if let Some((matrix, turned_rect)) = page_rect.and_then(|rect| turned(rect, turn)) {
+        (interpreter, _) = interpret_page(doc, page_id, matrix, font_cache)?;
         page_rect = Some(turned_rect);
     }
     if let Some([x0, y0, x1, y1]) = page_rect {
@@ -276,6 +276,14 @@ fn extract_page(
                 .collect()
         },
         node_diagrams,
+        marks: interpreter
+            .marks
+            .iter()
+            .map(|mark| Mark {
+                bbox: screen_down(mark.bbox),
+                ..*mark
+            })
+            .collect(),
         images: interpreter
             .placed_images
             .iter()
@@ -317,6 +325,7 @@ fn extract_page(
             table_error,
             internal_links,
             sheet: page_area,
+            turn,
             unmapped_runs: interpreter
                 .spans
                 .iter()
@@ -397,7 +406,7 @@ pub(crate) enum SidewaysText {
     RunsDown,
 }
 
-fn sideways_direction(spans: &[TextSpanOut]) -> Option<SidewaysText> {
+fn turn_that_levels_the_text(spans: &[TextSpanOut]) -> Option<u32> {
     let chars = |direction: Option<SidewaysText>| -> usize {
         spans
             .iter()
@@ -405,24 +414,39 @@ fn sideways_direction(spans: &[TextSpanOut]) -> Option<SidewaysText> {
             .map(visible_chars)
             .sum()
     };
+    let level = chars(None);
     let up = chars(Some(SidewaysText::RunsUp));
     let down = chars(Some(SidewaysText::RunsDown));
-    let direction = if up >= down {
-        SidewaysText::RunsUp
+    if up + down > level {
+        Some(if up >= down { 90 } else { 270 })
     } else {
-        SidewaysText::RunsDown
-    };
-    (up + down > chars(None)).then_some(direction)
+        (level >= MIN_NATIVE_TEXT_CHARS).then_some(0)
+    }
 }
 
-fn level_page([x0, y0, x1, y1]: [f64; 4], text: SidewaysText) -> ([f64; 6], [f64; 4]) {
+fn shown_turn(doc: &Document, page_id: ObjectId) -> u32 {
+    inherited(doc, page_id, |node| {
+        resolve(doc, node.get(b"Rotate").ok()?).as_i64().ok()
+    })
+    .map_or(0, |degrees| degrees.rem_euclid(360) as u32)
+}
+
+fn turned([x0, y0, x1, y1]: [f64; 4], turn: u32) -> Option<([f64; 6], [f64; 4])> {
     let (left, right) = (x0.min(x1), x0.max(x1));
     let (bottom, top) = (y0.min(y1), y0.max(y1));
-    let turn = match text {
-        SidewaysText::RunsUp => [0.0, -1.0, 1.0, 0.0, -bottom, right],
-        SidewaysText::RunsDown => [0.0, 1.0, -1.0, 0.0, top, -left],
-    };
-    (turn, [0.0, 0.0, top - bottom, right - left])
+    let (width, height) = (right - left, top - bottom);
+    match turn {
+        90 => Some((
+            [0.0, -1.0, 1.0, 0.0, -bottom, right],
+            [0.0, 0.0, height, width],
+        )),
+        180 => Some((
+            [-1.0, 0.0, 0.0, -1.0, right, top],
+            [0.0, 0.0, width, height],
+        )),
+        270 => Some(([0.0, 1.0, -1.0, 0.0, top, -left], [0.0, 0.0, height, width])),
+        _ => None,
+    }
 }
 
 fn rect_from_object(value: &Object) -> Option<[f64; 4]> {
@@ -524,6 +548,17 @@ struct TextSpanOut {
     invisible: bool,
     mcid: Option<u32>,
     seq: usize,
+}
+
+impl TextSpanOut {
+    fn slope(&self) -> f64 {
+        (self.end_y - self.y) / (self.end_x - self.x)
+    }
+
+    fn move_to(&mut self, y: f64) {
+        self.end_y += y - self.y;
+        self.y = y;
+    }
 }
 
 fn body_size<'a>(spans: impl IntoIterator<Item = &'a TextSpanOut>) -> Option<f64> {

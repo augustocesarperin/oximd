@@ -1,5 +1,6 @@
 use oximd_core::{
-    StructuredLineRecord, StructuredSpanRecord, split_list_marker, writes_without_spaces,
+    StructuredLineRecord, StructuredSpanRecord, is_item_sign, split_list_marker,
+    writes_without_spaces,
 };
 use oximd_layout::{Mark, TextLine, Word};
 
@@ -186,14 +187,6 @@ fn opens_with_an_item_sign(text: &str) -> bool {
     };
     let is_private = matches!(first, '\u{e000}'..='\u{f8ff}');
     is_item_sign(first) && !(is_private && next.is_some_and(|ch| !ch.is_whitespace()))
-}
-
-fn is_item_sign(ch: char) -> bool {
-    oximd_core::is_list_marker_glyph(ch)
-        || matches!(
-            u32::from(ch),
-            0x203A | 0xBB | 0x2190..=0x21FF | 0x2219 | 0x22A0 | 0x25A0..=0x2775 | 0x2794..=0x27BF | 0x2B00..=0x2BFF
-        )
 }
 
 fn is_an_item_label(word: &str) -> bool {

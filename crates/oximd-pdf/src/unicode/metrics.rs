@@ -78,9 +78,10 @@ pub(super) fn composite_widths(
     let mut widths = FxHashMap::default();
     let default = cid.get(b"DW").ok().and_then(as_f64).unwrap_or(1000.0);
     if let Some(w) = array_at(doc, cid, b"W") {
+        let w: Vec<&Object> = w.iter().map(|entry| resolve(doc, entry)).collect();
         let mut i = 0;
         while i < w.len() {
-            let start = match as_i64(&w[i]) {
+            let start = match as_i64(w[i]) {
                 Some(v) => v.max(0) as u32,
                 None => {
                     i += 1;
@@ -90,7 +91,7 @@ pub(super) fn composite_widths(
             if i + 1 >= w.len() {
                 break;
             }
-            match &w[i + 1] {
+            match w[i + 1] {
                 Object::Array(list) => {
                     for (j, item) in list.iter().enumerate() {
                         let Some(code) = u32::try_from(j).ok().and_then(|j| start.checked_add(j))
@@ -107,8 +108,8 @@ pub(super) fn composite_widths(
                     if i + 2 >= w.len() {
                         break;
                     }
-                    let end = as_i64(&w[i + 1]).unwrap_or(start as i64).max(0) as u32;
-                    let val = as_f64(&w[i + 2]).unwrap_or(default);
+                    let end = as_i64(w[i + 1]).unwrap_or(start as i64).max(0) as u32;
+                    let val = as_f64(w[i + 2]).unwrap_or(default);
                     if end >= start && end - start <= 65_535 {
                         for c in start..=end {
                             widths.insert(c, val);
@@ -202,7 +203,7 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
             style.monospace = true;
         }
         style.math = is_math_font_name(&bare);
-        style.picture = matches!(bare.as_str(), "lcircle10" | "lcirclew10");
+        style.picture = is_picture_font_name(&bare);
         style.family = family_of(&bare);
     }
 
@@ -226,6 +227,15 @@ fn family_of(bare: &str) -> u64 {
     let mut hasher = FxHasher::default();
     family.hash(&mut hasher);
     hasher.finish()
+}
+
+fn is_picture_font_name(name: &str) -> bool {
+    [
+        "line10", "linew10", "lcircle", "xyatip", "xybtip", "xydash", "xybsql", "xycirc", "xycmat",
+        "xycmbt", "xyeuat", "xyeubt",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
 }
 
 pub(super) fn is_math_font_name(bare: &str) -> bool {

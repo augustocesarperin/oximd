@@ -30,13 +30,16 @@ pub(in crate::pipeline) fn recover_unmapped_runs(
     let mut seen = HashMap::new();
     for (idx, (page, signal)) in pages.iter_mut().zip(signals).enumerate() {
         let Some(sheet) = signal.sheet else { continue };
+        let turn = signal.turn;
         let image = OnceLock::new();
         if signal.image_coverage >= 0.9
             && super::scan_symbols::repair(page, sheet, || {
                 let pdf = source
                     .get_or_init(|| PageImages::open(input, password, 360.).ok())
                     .as_ref()?;
-                image.get_or_init(|| pdf.image(idx).ok()).as_ref()
+                image
+                    .get_or_init(|| pdf.image_turned(idx, turn).ok())
+                    .as_ref()
             })
         {
             signal.ocr_listing = true;
@@ -78,7 +81,9 @@ pub(in crate::pipeline) fn recover_unmapped_runs(
                         let pdf = source
                             .get_or_init(|| PageImages::open(input, password, 360.).ok())
                             .as_ref()?;
-                        let drawn = image.get_or_init(|| pdf.image(idx).ok()).as_ref()?;
+                        let drawn = image
+                            .get_or_init(|| pdf.image_turned(idx, turn).ok())
+                            .as_ref()?;
                         recognize(drawn, sheet, bbox, word.len())
                     });
                     if let Some(value) = result {

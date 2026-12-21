@@ -49,10 +49,12 @@ lines hold the rows of its grid.
 ## 1. Extraction (`oximd-pdf`)
 
 The interpreter runs each page's content stream and decodes glyphs through ToUnicode maps, the
-Adobe Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of Type 1 programs, the standard 14 metrics and the tables
-of the Symbol, Wingdings and Webdings fonts. Glyphs become spans, spans become lines by baseline,
-lines become blocks by leading and indentation. Print turned by a quarter never enters those
-lines: it is read apart, as blocks of figure text or as print of the margin (`extract/turned.rs`).
+Adobe Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of Type 1 programs,
+the standard 14 metrics and the tables of the Symbol, Wingdings, Webdings, Zapf Dingbats and
+MathTime fonts. A composite font that lost its map is read by the other fonts of its name in the
+file (`unicode/relatives.rs`). Glyphs become spans, spans become lines by baseline, lines become
+blocks by leading and indentation. Print turned by a quarter never enters those lines: it is read
+apart, as blocks of figure text or as print of the margin (`extract/turned.rs`).
 
 The lines are built inside the columns of the page (`extract/gutters.rs`). A gutter is a clear
 stretch between words, followed from row to row (`gutters/follow.rs`) until a line of text or a
@@ -103,8 +105,8 @@ In order:
    one paragraph, one entry or one item (`paragraphs.rs`). Where the lines of the whole document
    break tells whether the next one goes on with the text; only where that leaves it open do the
    words of the sentence have a say (`sentence_breaks.rs`). An entry of an index ends with the
-   number of its page. What opens with a number, a dash or a star is an item where the text beside
-   it opens the same way (`list_items.rs`).
+   number of its page. What opens with a number, a dash, a star or another sign that is no bullet is
+   an item where the text beside it opens the same way (`list_items.rs`).
 8. Text repairs on the whole document: line-end hyphens (with the document's own vocabulary),
    identifiers split across lines, words whose letters are spaced apart. The body text size of each
    page is estimated.
@@ -122,6 +124,18 @@ In order:
    and gives the document a confidence and a readiness score.
 6. With `--export-json`, `--export-chunks` or `--ai-rag`, `oximd-structured` builds the JSON
    tree and the chunks, each chunk carrying its section path.
+
+## Figures
+
+With `--export-images`, `pipeline/drawn_figures.rs` finds the drawing each figure caption names,
+above it, below it or at its side: the lines, boxes, pictures and labels up to the next text. A
+drawing without a caption shows itself by its arrows and curves, or by small pictures among its
+labels (`drawn_figures/without_caption.rs`). `oximd-document/src/page_cutter.rs` cuts these figures out
+of the drawn page, and so the pictures that the page shows otherwise than the file holds them: turned,
+with clear parts or in the inks of a printer. The others come from the file: a JPEG as it is, the rest
+no larger than a screen shows them (`saved_picture.rs`). Two kinds are left out: a small picture on
+three pages or more, which decorates them, and one with less ink than a letter, which is the dust of a
+scanner or an empty box.
 
 ## EPUB and HTML
 
@@ -146,7 +160,7 @@ place of `oximd-ocr` for languages its models have no letters for.
 
 | Symptom | Look in |
 |---|---|
-| Wrong or missing characters | `oximd-pdf/src/unicode/` (`cmap.rs`, `encodings.rs`, `metrics.rs`), `symbol_fonts.rs`, `standard_fonts.rs` |
+| Wrong or missing characters | `oximd-pdf/src/unicode/` (`cmap.rs`, `encodings.rs`, `metrics.rs`, `relatives.rs`), `symbol_fonts.rs`, `standard_fonts.rs` |
 | Words run together or split | `oximd-pdf/src/extract/interpreter.rs` (glyph spacing), `extract/blocks.rs` (gaps between words) |
 | Lines, columns and blocks of a page | `oximd-pdf/src/extract/` (`rows.rs`, `gutters.rs`, `blocks.rs`, `flow.rs`, `turned.rs`) |
 | Lines or columns in the wrong order | `oximd-pdf/src/extract/gutters/`, `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
@@ -156,5 +170,6 @@ place of `oximd-ocr` for languages its models have no letters for.
 | Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |
 | Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `code_in_sentences.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
+| Figures missing, cut short or cut too wide | `oximd-convert/src/pipeline/drawn_figures.rs`, `drawn_figures/without_caption.rs`, `oximd-document/src/page_cutter.rs` |
 | Chunks | `oximd-structured/src/chunks.rs` |
 | Audit figures | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

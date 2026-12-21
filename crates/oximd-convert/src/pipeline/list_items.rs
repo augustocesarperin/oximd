@@ -4,7 +4,7 @@
 //! the same left edge opens the same way and no other text stands there in between, both are items,
 //! and so is what opens further in under an item with a sign or a number of its own.
 
-use oximd_core::{StructuredBlockRecord, is_list_marker_glyph};
+use oximd_core::{StructuredBlockRecord, is_item_sign, is_list_marker_glyph};
 
 use super::line_shapes::{item_number, text_line, without_an_icon};
 use super::paragraphs::is_open_to_change;
@@ -31,7 +31,7 @@ impl Opening {
         let mut chars = text.chars();
         let first = chars.next()?;
         let stands_apart = chars.next().is_none_or(char::is_whitespace);
-        if stands_apart && (is_list_marker_glyph(first) || UNSURE_SIGNS.contains(&first)) {
+        if stands_apart && (is_item_sign(first) || UNSURE_SIGNS.contains(&first)) {
             return Some(Self::Sign(first));
         }
         let (number, closing) = item_number(text)?;

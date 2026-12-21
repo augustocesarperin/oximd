@@ -20,7 +20,7 @@ pub use code_fences::{
     CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing, is_numbered_algorithm,
 };
 pub use error::Error;
-pub use geometry::{Bbox, bbox_union};
+pub use geometry::{Bbox, bbox_intersection, bbox_union};
 pub use left_out::{LeftOutLine, LeftOutReason};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
 pub use process::{full_path, path_operand, run_bounded};
@@ -29,13 +29,14 @@ pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
     Division, has_caption_label, has_table_caption_label, is_back_matter_title, is_contents_title,
     is_front_matter_title, is_index_title, opening_division, opens_a_caption,
+    opens_a_figure_caption, opens_a_numbered_caption,
 };
 pub use timings::{PhaseTiming, phase_timings_are_shown, show_phase_timings};
 pub use typography::{
     BULLET_GLYPHS, SCRIPT_MAX_SIZE_RATIO, control_char_text, ends_with_page_reference,
-    is_bullet_glyph, is_full_stop, is_list_marker_glyph, is_page_reference, is_page_reference_list,
-    needs_space_between, split_list_marker, starts_with_list_marker, trim_closing_marks,
-    writes_without_spaces,
+    is_bullet_glyph, is_full_stop, is_item_sign, is_list_marker_glyph, is_page_reference,
+    is_page_reference_list, needs_space_between, split_list_marker, starts_with_list_marker,
+    trim_closing_marks, writes_without_spaces,
 };
 
 mod page_router;
@@ -152,6 +153,7 @@ pub struct PageClassifierSignals {
 pub struct PlacedImage {
     pub object: (u32, u16),
     pub bbox: Bbox,
+    pub upright: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -166,6 +168,8 @@ pub struct PageSignals {
     pub table_error: Option<String>,
     #[serde(skip)]
     pub sheet: Option<Bbox>,
+    #[serde(skip)]
+    pub turn: u32,
     #[serde(skip)]
     pub internal_links: Vec<Bbox>,
     #[serde(skip)]
@@ -182,6 +186,21 @@ pub struct PageSignals {
     pub node_frames: Vec<Bbox>,
     #[serde(skip)]
     pub composite_figures: Vec<Bbox>,
+    #[serde(skip)]
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub bbox: Bbox,
+    pub kind: MarkKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    Straight,
+    Oblique,
+    Picture,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

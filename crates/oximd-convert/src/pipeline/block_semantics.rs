@@ -646,6 +646,17 @@ mod tests {
     }
 
     #[test]
+    fn a_dash_is_no_word_in_the_length_of_a_bold_title() {
+        let title = "Rule 4 - Keep every stored key safe even if the wall falls";
+        let page = vec![
+            block(&[title], true, 2.0),
+            block(&[BODY], false, 2.0),
+            block(&[BODY], false, 2.0),
+        ];
+        assert_eq!(promote(vec![page])[0][0].kind, BlockKind::Heading);
+    }
+
+    #[test]
     fn a_short_bold_label_ending_in_a_colon_titles_the_list_below() {
         let pages = vec![vec![
             block(&["Before you start:"], true, 2.0),

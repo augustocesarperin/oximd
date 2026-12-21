@@ -249,6 +249,9 @@ impl Font {
     }
 
     fn decoded_glyph(&self, code: u32, encoded: Option<char>) -> String {
+        if self.style.picture {
+            return String::new();
+        }
         if let Some(text) = self.to_unicode.as_ref().and_then(|map| map.lookup(code)) {
             return match self
                 .symbols
@@ -272,7 +275,6 @@ impl Font {
         }
         match encoded {
             Some(ch) => plain_text(ch.to_string()),
-            None if self.style.picture => String::new(),
             None if code < FIRST_PRINTABLE_CODE
                 && matches!(
                     self.kind,
@@ -1000,6 +1002,25 @@ mod tests {
     }
 
     #[test]
+    fn the_widths_of_the_letters_may_stand_in_another_object() {
+        use lopdf::dictionary;
+
+        let mut doc = Document::new();
+        let widths = doc.add_object(vec![Object::Integer(250), Object::Integer(610)]);
+        let descendant = dictionary! {
+            "Subtype" => "CIDFontType0",
+            "W" => vec![Object::Integer(3), widths.into()],
+        };
+        let font = dictionary! {
+            "Subtype" => "Type0",
+            "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![descendant.into()],
+        };
+        let font = build_font(&doc, &font);
+        assert_eq!([font.width(3), font.width(4)], [250.0, 610.0]);
+    }
+
+    #[test]
     fn a_whole_symbol_font_is_read_by_the_place_of_its_glyphs() {
         use lopdf::{Stream, dictionary};
 
@@ -1322,16 +1343,20 @@ mod tests {
     }
 
     #[test]
-    fn only_unmapped_arcs_in_a_picture_font_are_decorative() {
+    fn the_arcs_and_arrows_of_a_picture_font_are_no_letters() {
         let doc = Document::with_version("1.5");
-        let mut dict = lopdf::Dictionary::new();
-        dict.set("Subtype", Object::Name(b"Type1".to_vec()));
-        dict.set("BaseFont", Object::Name(b"ABCDEF+LCIRCLE10".to_vec()));
-        let font = build_font(&doc, &dict);
-        assert_eq!(font.decoded_glyph(4, None), "");
-        assert_eq!(font.decoded_glyph(4, Some('K')), "K");
-        dict.set("BaseFont", Object::Name(b"ABCDEF+CMR10".to_vec()));
-        assert_eq!(build_font(&doc, &dict).decoded_glyph(4, None), "�");
+        let text = |base_font: &[u8]| -> String {
+            let mut dict = lopdf::Dictionary::new();
+            dict.set("Subtype", Object::Name(b"Type1".to_vec()));
+            dict.set("BaseFont", Object::Name(base_font.to_vec()));
+            let glyphs = build_font(&doc, &dict).glyphs(b"\x04t?");
+            glyphs.into_iter().map(|(_, glyph)| glyph).collect()
+        };
+
+        assert_eq!(text(b"ABCDEF+LCIRCLE10"), "");
+        assert_eq!(text(b"ABCDEF+LINE10"), "");
+        assert_eq!(text(b"ABCDEF+XYATIP-Medium"), "");
+        assert_eq!(text(b"ABCDEF+CMR10"), "\u{FFFD}t?");
     }
 
     #[test]

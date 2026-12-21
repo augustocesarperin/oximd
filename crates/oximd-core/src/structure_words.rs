@@ -139,8 +139,12 @@ pub fn has_caption_label(text: &str) -> bool {
     let Some(number) = words.next() else {
         return false;
     };
-    let separated = number.ends_with(['.', ':', '-', '–', '—'])
-        || matches!(words.next(), Some(":" | "-" | "–" | "—"));
+    let is_a_sign = |word: &str| {
+        matches!(word, ":" | "-" | "|")
+            || !word.contains(|ch: char| ch.is_ascii() || ch.is_alphanumeric())
+    };
+    let separated =
+        number.ends_with(['.', ':', '-', '–', '—']) || words.next().is_some_and(is_a_sign);
     if !separated {
         return false;
     }
@@ -169,6 +173,35 @@ pub fn opens_a_caption(text: &str) -> bool {
             || (NUMBERED_CAPTIONS.contains(&name.as_str())
                 && (is_number(label) || has_caption_label(text)))
     })
+}
+
+pub fn opens_a_numbered_caption(text: &str) -> bool {
+    name_before_a_number(text).is_some_and(|name| {
+        ENGLISH_CAPTIONS.contains(&name.as_str()) || NUMBERED_CAPTIONS.contains(&name.as_str())
+    })
+}
+
+pub fn opens_a_figure_caption(text: &str) -> bool {
+    name_before_a_number(text).is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            "figure" | "fig" | "figura" | "abbildung" | "diagram"
+        )
+    })
+}
+
+fn name_before_a_number(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    let end_of_name = text.find(|ch: char| !ch.is_alphabetic())?;
+    let (name, rest) = text.split_at(end_of_name);
+    let mut words = rest.trim_start_matches('.').split_whitespace();
+    let label = words.next()?;
+    let goes_on_as_a_sentence = label.ends_with(',')
+        || label.ends_with(char::is_alphanumeric)
+            && words
+                .next()
+                .is_some_and(|word| word.starts_with(char::is_lowercase));
+    (label.contains(|ch: char| ch.is_ascii_digit()) && !goes_on_as_a_sentence).then(|| folded(name))
 }
 
 pub fn is_contents_title(text: &str) -> bool {
@@ -229,6 +262,46 @@ fn without_accent(ch: char) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_figure_caption_opens_with_the_name_and_a_number() {
+        for caption in [
+            "Figure 4-1: Code levels",
+            "FIGURE 3.2 Pipeline",
+            "Fig. 1. Tool invocation",
+            "Fig.7 Layers",
+            "Figure 3.3",
+            "Figura A.2 – Camadas",
+        ] {
+            assert!(opens_a_figure_caption(caption), "{caption}");
+        }
+        for text in [
+            "Figure out 3 ways",
+            "Figure 2 shows the costs",
+            "Figure 2, which shows the costs",
+            "Table 2. Costs",
+            "(Figure 2)",
+            "Figures",
+        ] {
+            assert!(!opens_a_figure_caption(text), "{text}");
+        }
+        assert!(opens_a_numbered_caption("Table 2-1. Costs"));
+        assert!(!opens_a_numbered_caption("table employer"));
+    }
+
+    #[test]
+    fn a_sign_of_its_own_may_end_the_label_of_a_caption() {
+        for caption in [
+            "Figure 2.6 ♦ Two clocks",
+            "Fig. 1 | Two clocks",
+            "Table 3 – Costs",
+        ] {
+            assert!(has_caption_label(caption), "{caption}");
+        }
+        for text in ["Figure 3 & 4 agree", "Figure 2 shows two clocks"] {
+            assert!(!has_caption_label(text), "{text}");
+        }
+    }
 
     #[test]
     fn numbered_divisions_are_known_in_several_languages() {

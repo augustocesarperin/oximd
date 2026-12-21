@@ -244,7 +244,7 @@ fn forced_ocr_keeps_requested_page_images() {
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>".into(),
-        format!("<< /Type /XObject /Subtype /Image /Width 24 /Height 24 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 576 >>\nstream\n{}\nendstream", "a".repeat(576)),
+        format!("<< /Type /XObject /Subtype /Image /Width 24 /Height 24 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 576 >>\nstream\n{}\nendstream", "ab".repeat(288)),
         format!("<< /Length {} >>\nstream\n{draw}endstream", draw.len()),
     ]);
     fs::write(&input, pdf).unwrap();

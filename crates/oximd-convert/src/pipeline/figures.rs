@@ -516,6 +516,7 @@ mod tests {
             signal.images.push(oximd_core::PlacedImage {
                 bbox: (x, y, x + 80., y + 50.),
                 object: (1, 0),
+                upright: true,
             });
         }
         let mut page = vec![StructuredBlockRecord {
@@ -559,6 +560,7 @@ mod tests {
             signal.images.push(oximd_core::PlacedImage {
                 bbox: (x, y, x + 35., y + 35.),
                 object: (i as u32 + 1, 0),
+                upright: true,
             });
         }
         let page = Vec::new();

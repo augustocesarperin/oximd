@@ -8,6 +8,8 @@ pub(super) const MAX_DOT_SIZE: f64 = 8.0;
 pub(super) const MAX_DOT_ASPECT: f64 = 1.3;
 pub(super) const MAX_DOTS: usize = 512;
 pub(super) const CROSSING_SLACK: f64 = 0.5;
+const MIN_SLANT: f64 = 3.0;
+const MIN_ROUND: f64 = 10.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Segment {
@@ -28,6 +30,13 @@ pub(super) struct Subpath {
 }
 
 #[derive(Default)]
+pub(super) struct Directions {
+    straight: bool,
+    slanted: bool,
+    round: bool,
+}
+
+#[derive(Default)]
 pub(crate) struct PathCollector {
     pub(super) subpaths: Vec<Subpath>,
     pub(super) segments: Vec<Segment>,
@@ -35,6 +44,7 @@ pub(crate) struct PathCollector {
     pub(super) fills: Vec<(Bbox, Vec<Segment>)>,
     pub(super) fill_edges: usize,
     pub(super) curved: bool,
+    pub(super) directions: Directions,
     pub(super) node_boxes: Vec<Bbox>,
     pub(super) dots: Vec<Bbox>,
     pub(super) dots_overflowed: bool,
@@ -90,6 +100,11 @@ impl PathCollector {
     }
 
     pub(crate) fn line_to(&mut self, point: Point) {
+        if self.runs_askew_to(point, MIN_SLANT) {
+            self.directions.slanted = true;
+        } else {
+            self.directions.straight = true;
+        }
         match self.subpaths.last_mut() {
             Some(subpath) if !subpath.closed => subpath.points.push(point),
             Some(subpath) => {
@@ -105,7 +120,22 @@ impl PathCollector {
 
     pub(crate) fn curve_to(&mut self, end: Point) {
         self.curved = true;
+        self.directions.round |= self.runs_askew_to(end, MIN_ROUND);
         self.move_to(end);
+    }
+
+    fn runs_askew_to(&self, (x, y): Point, min: f64) -> bool {
+        let last = self.subpaths.last().and_then(|path| path.points.last());
+        last.is_some_and(|&(u, v)| (x - u).abs() > min && (y - v).abs() > min)
+    }
+
+    pub(crate) fn take_oblique(&mut self) -> bool {
+        let Directions {
+            straight,
+            slanted,
+            round,
+        } = std::mem::take(&mut self.directions);
+        slanted || round && !straight
     }
 
     pub(crate) fn bullet_candidates(&self) -> &[Bbox] {
@@ -145,17 +175,19 @@ impl PathCollector {
         })
     }
 
-    pub(crate) fn take_dot(&mut self) {
-        if !std::mem::take(&mut self.curved) || self.dots_overflowed {
-            return;
-        }
-        let Some((x0, y0, x1, y1)) = self
-            .subpaths
+    pub(crate) fn extent(&self) -> Option<Bbox> {
+        self.subpaths
             .iter()
             .flat_map(|subpath| &subpath.points)
             .map(|&(x, y)| (x, y, x, y))
             .reduce(bbox_union)
-        else {
+    }
+
+    pub(crate) fn take_dot(&mut self) {
+        if !std::mem::take(&mut self.curved) || self.dots_overflowed {
+            return;
+        }
+        let Some((x0, y0, x1, y1)) = self.extent() else {
             return;
         };
         let (width, height) = (x1 - x0, y1 - y0);

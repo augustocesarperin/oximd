@@ -37,9 +37,11 @@ pub(super) fn encode(
     let (width, height) = (image.width as u32, image.height as u32);
     let bits = bits as usize;
     let stride = (u64::from(width) * bits as u64).div_ceil(8);
-    if stride == 0 || height == 0 || stride * u64::from(height) != raw.len() as u64 {
-        return Err("invalid packed image size".into());
-    }
+    let raw = usize::try_from(stride * u64::from(height))
+        .ok()
+        .filter(|&size| size > 0)
+        .and_then(|size| raw.get(..size))
+        .ok_or("invalid packed image size")?;
 
     let max = (1usize << bits) - 1;
     let [start, end] = image.index_range.unwrap_or([0.0, max as f64]);

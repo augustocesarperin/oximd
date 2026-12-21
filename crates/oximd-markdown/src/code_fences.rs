@@ -497,6 +497,31 @@ fn short_fenced_body_looks_like_subtitle_label(lines: &[&str]) -> bool {
         || lower.starts_with("to ")
 }
 
+const PROSE_MIN_WORDS: usize = 5;
+
+fn passes_an_option(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    words
+        .iter()
+        .skip(1)
+        .position(|word| is_option(word))
+        .is_some_and(|last_before| {
+            let said = &words[..=last_before];
+            said.iter().filter(|word| is_plain_word(word)).count() < PROSE_MIN_WORDS
+        })
+}
+
+fn is_option(word: &str) -> bool {
+    word.strip_prefix("--")
+        .or_else(|| word.strip_prefix('-'))
+        .is_some_and(|name| name.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+}
+
+fn is_plain_word(word: &str) -> bool {
+    let letters = word.trim_end_matches([',', '.', ':', ';']);
+    !letters.is_empty() && letters.chars().all(char::is_alphabetic)
+}
+
 fn short_line_has_strong_code_signal(line: &str) -> bool {
     let stripped = line.trim();
     if line_looks_like_wrapped_prose(stripped) {
@@ -507,6 +532,7 @@ fn short_line_has_strong_code_signal(line: &str) -> bool {
     let commented_code = code.len() < stripped.len() && comment.starts_with(['/', '*']);
 
     commented_code
+        || passes_an_option(code)
         || CODE_OPERATOR_RE.is_match(stripped)
         || CODE_PROMPT_RE.is_match(stripped)
         || stripped.starts_with("//")
@@ -800,8 +826,11 @@ fn line_looks_like_wrapped_prose(line: &str) -> bool {
     if line.contains('{') || line.contains('}') || line.ends_with(';') || line.contains("=>") {
         return false;
     }
+    if passes_an_option(line) {
+        return false;
+    }
     let token_count = line.split_whitespace().count();
-    if token_count < 5 {
+    if token_count < PROSE_MIN_WORDS {
         return false;
     }
     let alpha_count = line.chars().filter(|ch| ch.is_ascii_alphabetic()).count();

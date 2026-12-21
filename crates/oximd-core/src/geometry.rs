@@ -4,3 +4,8 @@ pub type Bbox = (f64, f64, f64, f64);
 pub fn bbox_union(a: Bbox, b: Bbox) -> Bbox {
     (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
+
+pub fn bbox_intersection(a: Bbox, b: Bbox) -> Option<Bbox> {
+    let shared = (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
+    (shared.0 <= shared.2 && shared.1 <= shared.3).then_some(shared)
+}

@@ -344,10 +344,9 @@ fn bullet_item(text: &str) -> Option<&str> {
     let mut chars = text.chars();
     let glyph = chars.next()?;
     let rest = chars.as_str();
-    ((is_bullet_glyph(glyph) || matches!(glyph, '❍' | '❏' | '❑' | '▸' | '◘'))
-        && rest.starts_with(char::is_whitespace))
-    .then(|| rest.trim_start())
-    .filter(|body| !body.is_empty())
+    (is_bullet_glyph(glyph) && rest.starts_with(char::is_whitespace))
+        .then(|| rest.trim_start())
+        .filter(|body| !body.is_empty())
 }
 
 pub(crate) fn body(dom: &Dom) -> NodeId {

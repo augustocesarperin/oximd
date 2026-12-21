@@ -73,6 +73,9 @@ pub(crate) fn read_pages(
     pages.sort_unstable();
     pages.truncate(limit);
     on_threads(&pages, |&page| {
+        if !images.holds(page) {
+            return Ok((page, Vec::new()));
+        }
         let image = images.image(page)?;
         let scratch = tmpdir.join(format!("read_{page}.png"));
         let read = read_image(&image.pixels, image.points_per_pixel, &scratch, options)?;

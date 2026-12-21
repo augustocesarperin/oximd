@@ -92,7 +92,7 @@ struct Args {
     /// Mark where each page starts
     #[arg(long)]
     insert_page_breaks: bool,
-    /// Save embedded images next to the Markdown and link them
+    /// Save the figures and pictures next to the Markdown and link them
     #[arg(long)]
     export_images: bool,
     /// Also write the structured document as JSON

@@ -916,6 +916,7 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
         images: vec![oximd_core::PlacedImage {
             object: (2, 0),
             bbox: (60.0, 125.0, 230.0, 215.0),
+            upright: true,
         }],
         ..Default::default()
     }];

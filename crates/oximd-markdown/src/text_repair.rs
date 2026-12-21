@@ -8,8 +8,8 @@ use super::{
     STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::{
-    StructuredLineRecord, StructuredSpanRecord, is_list_marker_glyph, needs_space_between,
-    starts_with_list_marker,
+    StructuredLineRecord, StructuredSpanRecord, is_item_sign, is_list_marker_glyph,
+    needs_space_between, starts_with_list_marker,
 };
 
 use crate::code_fences::escape_block_start;
@@ -241,6 +241,21 @@ fn bullet_item_body(line: &str) -> Option<Cow<'_, str>> {
     } else {
         format!("{style}{body}").into()
     })
+}
+
+/// A sign that is no bullet, as a tick or a box to tick, says something and stays.
+pub(crate) fn first_list_line_text(line: &str) -> String {
+    let line = normalize_list_line_text(line);
+    let opens_with_a_sign = line
+        .trim_start_matches('*')
+        .strip_prefix(is_item_sign)
+        .map(|text| text.trim_start_matches('*'))
+        .is_some_and(|text| text.starts_with(char::is_whitespace) && !text.trim().is_empty());
+    if opens_with_a_sign {
+        format!("- {line}")
+    } else {
+        line
+    }
 }
 
 pub(crate) fn normalize_list_line_text(line: &str) -> String {
@@ -493,7 +508,11 @@ pub(crate) fn normalize_rendered_lines_text(rendered_lines: &[String], kind: Blo
             continue;
         }
         if kind == BlockKind::List {
-            lines.push(normalize_list_line_text(line));
+            lines.push(if lines.is_empty() {
+                first_list_line_text(line)
+            } else {
+                normalize_list_line_text(line)
+            });
         } else {
             lines.push(normalize_spaces(&tighten_punctuation_spacing(line.trim())));
         }
@@ -614,6 +633,10 @@ fn finish_heading(text: &str) -> String {
 }
 
 pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> String {
+    render_line(line, false)
+}
+
+pub(crate) fn render_line(line: &StructuredLineRecord, among_prose: bool) -> String {
     if let Some(math) = math_line(line) {
         return math;
     }
@@ -627,10 +650,11 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
         == line.text.trim();
     let with_math = crate::inline_math::with_inline_math(line);
     let line = with_math.as_ref().unwrap_or(line);
-    let has_prose_text = line
-        .spans
-        .iter()
-        .any(|span| !span.is_monospace && span.text.chars().any(char::is_alphabetic));
+    let has_prose_text = among_prose
+        || line
+            .spans
+            .iter()
+            .any(|span| !span.is_monospace && span.text.chars().any(char::is_alphabetic));
     let mut parts: Vec<StyledText> = Vec::new();
     let mut run = StyleRun {
         texts: Vec::new(),
@@ -675,6 +699,12 @@ pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> Stri
     } else {
         let parts: Vec<String> = parts.chunks(1).map(nested_emphasis).collect();
         safe_join_texts(&parts)
+    })
+}
+
+pub(crate) fn open_with_a_bullet_of_the_text_font(lines: &[StructuredLineRecord]) -> bool {
+    lines.first().is_some_and(|line| {
+        opening_mark(&line.spans).is_some_and(|(at, ..)| !line.spans[at].is_monospace)
     })
 }
 
@@ -869,7 +899,7 @@ pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -
         return String::new();
     }
     let para = if kind == BlockKind::List {
-        normalize_list_line_text(trimmed)
+        first_list_line_text(trimmed)
     } else {
         let para = normalize_spaces(&tighten_punctuation_spacing(trimmed));
         escape_heading_start(linkify_urls_text(&normalize_punctuation_text(&para)))

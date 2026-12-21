@@ -84,9 +84,10 @@ fn render_payload_lines(
         return render_single_plain_line(kind, heading_level, line.text.as_str());
     }
 
+    let among_prose = kind == BlockKind::List && open_with_a_bullet_of_the_text_font(lines);
     let rendered_lines: Vec<String> = lines
         .iter()
-        .map(render_structured_line_record_or_text)
+        .map(|line| render_line_or_text(line, among_prose))
         .filter(|line| !line.trim().is_empty())
         .collect();
     if rendered_lines.is_empty() {
@@ -268,7 +269,11 @@ fn render_footnote_block(lines: &[StructuredLineRecord]) -> Vec<String> {
 }
 
 fn render_structured_line_record_or_text(line: &StructuredLineRecord) -> String {
-    let rendered = render_structured_line_record(line);
+    render_line_or_text(line, false)
+}
+
+fn render_line_or_text(line: &StructuredLineRecord, among_prose: bool) -> String {
+    let rendered = render_line(line, among_prose);
     if rendered.trim().is_empty() {
         line.text.trim().to_string()
     } else {

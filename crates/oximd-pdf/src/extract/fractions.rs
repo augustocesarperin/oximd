@@ -57,7 +57,7 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
                 upper.ink_end_x = upper.ink_end_x.max(part.ink_end_x);
             }
             upper.math = !numeric;
-            upper.y = baseline;
+            upper.move_to(baseline);
             count = end;
         } else if operand_token(&rest[0])
             && let Some((n, baseline, right, text)) =
@@ -69,7 +69,7 @@ pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
             span.ink_x = left;
             span.text = text;
             span.math = true;
-            span.y = baseline;
+            span.move_to(baseline);
             span.end_x = right;
             span.ink_end_x = right;
             count = n;
@@ -105,11 +105,11 @@ fn join_bar_segments(spans: &mut Vec<TextSpanOut>) {
         }
         run = Some((first, next.y));
         let reaches_past_the_limits = prev.text == "‖" && (first - next.y).abs() > prev.size;
-        prev.y = if reaches_past_the_limits {
+        prev.move_to(if reaches_past_the_limits {
             (first + next.y) * 0.5
         } else {
             prev.y.min(next.y)
-        };
+        });
         true
     });
 }
@@ -167,8 +167,8 @@ fn align_fences(spans: &mut [TextSpanOut]) {
             })
         {
             let baseline = next.y;
-            spans[i].y = baseline;
-            spans[j].y = baseline;
+            spans[i].move_to(baseline);
+            spans[j].move_to(baseline);
         }
     }
 }

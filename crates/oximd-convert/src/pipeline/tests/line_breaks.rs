@@ -448,6 +448,9 @@ fn a_dash_or_a_number_opens_an_item_beside_another_at_its_edge() {
     for texts in [
         ["\u{2013} Usage", "\u{2013} Licence"],
         ["* Usage", "* Licence"],
+        ["\u{2726} Usage", "\u{2726} Licence"],
+        ["\u{25fb} Usage", "\u{25fb} Licence"],
+        ["\u{1f5f2} Usage", "\u{1f5f2} Licence"],
         ["9. Usage", "10. Licence"],
         ["1) Usage", "2) Licence"],
     ] {

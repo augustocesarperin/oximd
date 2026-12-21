@@ -6,6 +6,26 @@ use lopdf::{Object, ObjectStream};
 
 use crate::bytes::{find, is_whitespace, rfind};
 
+pub(crate) fn has_misplaced_objects(doc: &lopdf::Document, data: &[u8]) -> bool {
+    let is_lost = |number: u32| {
+        let mut found = doc.objects.range((number, 0)..=(number, u16::MAX));
+        found.next().is_none()
+    };
+    let mut lost = doc
+        .reference_table
+        .entries
+        .iter()
+        .filter(|(_, entry)| matches!(entry, XrefEntry::Normal { .. }))
+        .map(|(&number, _)| number)
+        .filter(|&number| is_lost(number))
+        .peekable();
+    if lost.peek().is_none() {
+        return false;
+    }
+    let objects = scan_objects(data);
+    lost.any(|number| objects.contains_key(&number))
+}
+
 pub(crate) fn rebuild_cross_reference(data: &[u8]) -> Option<Vec<u8>> {
     let objects = scan_objects(data);
     let size = objects.keys().next_back()? + 1;
@@ -328,6 +348,28 @@ mod tests {
         let broken = break_startxref(sample_pdf());
         let repaired = Document::load_mem(&rebuild_cross_reference(&broken).unwrap()).unwrap();
         assert_eq!(repaired.get_pages().len(), 1);
+        assert!(page_text(&repaired).contains("(endobj stream obj)"));
+    }
+
+    #[test]
+    fn objects_away_from_their_place_in_the_table_are_found() {
+        let sound = sample_pdf();
+        let end = rfind(&sound, b"startxref").unwrap();
+        let table = std::str::from_utf8(&sound[end..]).unwrap();
+        let table: usize = table.lines().nth(1).unwrap().parse().unwrap();
+        let page = find(&sound, b"/MediaBox").unwrap();
+        let page = rfind(&sound[..page], b" 0 obj").unwrap() - 1
+            ..page + find(&sound[page..], b"endobj").unwrap() + b"endobj\n".len();
+        let mut moved = sound[..table].to_vec();
+        moved[page.clone()].fill(b' ');
+        moved.extend([&sound[page.clone()], &sound[table..end]].concat());
+        write!(moved, "startxref\n{}\n%%EOF\n", table + page.len()).unwrap();
+        let doc = |data: &[u8]| Document::load_mem(data).unwrap();
+
+        assert!(!has_misplaced_objects(&doc(&sound), &sound));
+        assert!(has_misplaced_objects(&doc(&moved), &moved));
+
+        let repaired = doc(&rebuild_cross_reference(&moved).unwrap());
         assert!(page_text(&repaired).contains("(endobj stream obj)"));
     }
 

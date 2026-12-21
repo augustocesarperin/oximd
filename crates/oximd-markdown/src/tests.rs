@@ -604,6 +604,29 @@ fn code_font_blocks_keep_their_fence_even_with_wordy_comments() {
 }
 
 #[test]
+fn a_command_with_options_stays_in_its_code_block() {
+    let lines = code_lines(&["samplectl serve -d -p 8000:8000 example/advisor"], true);
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(rendered.starts_with("```"), "{rendered}");
+}
+
+#[test]
+fn a_sentence_that_mentions_an_option_is_no_command() {
+    let lines = code_lines(
+        &[
+            "The same profile can be used for every process of a machine",
+            "through a single flag of the agent, --profile-default. Then the name given in",
+            "the settings is needed only by the others.",
+        ],
+        true,
+    );
+    let rendered =
+        render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
+    assert!(!rendered.contains("```"), "{rendered}");
+}
+
+#[test]
 fn prose_guessed_as_code_without_a_code_font_renders_as_a_paragraph() {
     let lines = code_lines(
         &[
@@ -2944,6 +2967,32 @@ fn every_bullet_glyph_becomes_a_markdown_item() {
         normalize_list_line_text("\u{25a0}tombstone"),
         "\u{25a0}tombstone"
     );
+}
+
+#[test]
+fn an_item_keeps_a_sign_that_is_no_bullet() {
+    for (line, written) in [
+        ("\u{2726} Learn it", "- \u{2726} Learn it"),
+        ("**\u{2610}** Learn it", "- **\u{2610}** Learn it"),
+        ("\u{2022} Learn it", "- Learn it"),
+        ("\u{2192}", "\u{2192}"),
+    ] {
+        assert_eq!(first_list_line_text(line), written);
+    }
+    assert_eq!(
+        normalize_list_line_text("\u{2192} Save it"),
+        "\u{2192} Save it"
+    );
+}
+
+#[test]
+fn the_open_shapes_of_a_checklist_are_bullets() {
+    for sign in ['\u{274d}', '\u{274f}', '\u{2751}', '\u{25b8}', '\u{25d8}'] {
+        assert_eq!(
+            first_list_line_text(&format!("{sign} Is it tested?")),
+            "- Is it tested?"
+        );
+    }
 }
 
 #[test]

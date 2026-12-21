@@ -107,6 +107,18 @@ fn extract_stream_with_page_boxes(
         "FirstChar" => 0, "LastChar" => 255,
         "Widths" => vec![Object::Integer(500); 256],
     });
+    let bullet_map = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+          1 begincodespacerange <00> <FF> endcodespacerange \
+          2 beginbfchar <1E> <25CF> <1F> <25CF> endbfchar endcmap end end"
+            .to_vec(),
+    ));
+    let bullet_font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "HCJAJJ+ZapfDingbatsStd",
+        "FirstChar" => 30, "LastChar" => 31, "Widths" => vec![791.into(), 278.into()],
+        "ToUnicode" => bullet_map,
+    });
     let callout = doc.add_object(dictionary! {
         "Type" => "Font", "Subtype" => "Type3",
         "FontDescriptor" => dictionary! { "FontName" => "ABCDEF+NSAnnotations500-Mono" },
@@ -121,7 +133,7 @@ fn extract_stream_with_page_boxes(
                 "F4" => no_widths_font, "F5" => no_widths_times_bold,
                 "F6" => bold_code_font, "F7" => math_font, "F8" => hebrew_font,
                 "F9" => cjk_text_font, "F10" => wingdings_font, "F11" => symbol_font,
-                "F12" => italic_font, "F13" => callout,
+                "F12" => italic_font, "F13" => callout, "F14" => bullet_font,
             }
         },
         "Contents" => contents,
@@ -205,7 +217,81 @@ fn an_image_is_recorded_where_it_is_painted() {
         [oximd_core::PlacedImage {
             object: image,
             bbox: (50.0, 92.0, 250.0, 192.0),
+            upright: true,
         }]
+    );
+}
+
+fn signals_of_a_page_shown_turned(rotate: i64, content: &str) -> oximd_core::PageSignals {
+    let (mut doc, page) = single_page_document(image_resources, content.as_bytes());
+    doc.get_dictionary_mut(page).unwrap().set("Rotate", rotate);
+    let mut document = with_saved(doc, |path| {
+        crate::extract::extract_document(path, None, 1).unwrap()
+    });
+    document.pages.remove(0).signals
+}
+
+#[test]
+fn an_image_painted_mirrored_or_on_its_side_is_not_upright() {
+    let is_upright = |matrix: &str| {
+        signals_of_a_page_shown_turned(0, &format!("q {matrix} cm /Im1 Do Q")).images[0].upright
+    };
+
+    assert!(is_upright("200 0 0 100 50 600"));
+    assert!(is_upright("200 4 -2 100 50 600"));
+    assert!(!is_upright("200 0 0 -100 50 700"));
+    assert!(!is_upright("-200 0 0 100 250 600"));
+    assert!(!is_upright("0 200 -100 0 150 600"));
+}
+
+#[test]
+fn a_page_with_little_text_is_read_as_it_is_shown() {
+    let image = "q 200 0 0 100 50 600 cm /Im1 Do Q";
+    let placed = |rotate, content: &str| {
+        let signals = signals_of_a_page_shown_turned(rotate, content);
+        (signals.turn, signals.sheet, signals.images[0].bbox)
+    };
+    let as_stored = (
+        0,
+        Some((0.0, 0.0, 612.0, 792.0)),
+        (50.0, 92.0, 250.0, 192.0),
+    );
+
+    assert_eq!(placed(0, image), as_stored);
+    assert_eq!(
+        placed(90, image),
+        (
+            90,
+            Some((0.0, 0.0, 792.0, 612.0)),
+            (600.0, 50.0, 700.0, 250.0)
+        )
+    );
+    assert_eq!(
+        placed(180, image),
+        (
+            180,
+            Some((0.0, 0.0, 612.0, 792.0)),
+            (362.0, 600.0, 562.0, 700.0)
+        )
+    );
+    assert_eq!(
+        placed(-90, image),
+        (
+            270,
+            Some((0.0, 0.0, 792.0, 612.0)),
+            (92.0, 362.0, 192.0, 562.0)
+        )
+    );
+    let with_text = |text: &str| {
+        placed(
+            90,
+            &format!("BT /F1 10 Tf 50 500 Td ({text}) Tj ET {image}"),
+        )
+    };
+    assert_eq!(with_text("l."), placed(90, image));
+    assert_eq!(
+        with_text("These words run level on the sheet that the file holds."),
+        as_stored
     );
 }
 
@@ -918,6 +1004,136 @@ fn text_after_a_small_raised_bullet_stays_on_its_line() {
 }
 
 #[test]
+fn a_gap_before_a_dash_is_a_space_and_a_hyphen_has_none() {
+    for (drawn, text) in [
+        ("/F3 10 Tf (ls) Tj 18 0 Td (-l) Tj", "ls -l"),
+        (
+            "/F3 10 Tf (id\\(\\)) Tj 30 0 Td (->) Tj 18 0 Td (T) Tj",
+            "id() -> T",
+        ),
+        ("/F1 10 Tf (self) Tj 20.5 0 Td (-made) Tj", "self-made"),
+        ("/F1 10 Tf (self-) Tj 25.5 0 Td (made) Tj", "self-made"),
+    ] {
+        let stream = format!("BT 40 700 Td {drawn} ET");
+        assert_eq!(block_texts(&extract_stream(stream.as_bytes())), [text]);
+    }
+}
+
+#[test]
+fn a_bullet_printed_twice_or_with_its_blank_is_one_bullet() {
+    for (drawn, bullet) in [
+        ("/F1 10 Tf -2 Tc (\\225\\225) Tj 0 Tc", "\u{2022}"),
+        ("/F1 10 Tf (\\225) Tj 3 0 Td (\\225) Tj", "\u{2022}"),
+        ("/F14 10 Tf (\\036\\037) Tj", "\u{25cf}"),
+        (
+            "/F14 10 Tf 7.91 0 Td (\\037) Tj -7.91 0 Td (\\036) Tj",
+            "\u{25cf}",
+        ),
+        ("/F1 10 Tf (\\225\\225) Tj", "\u{2022}\u{2022}"),
+    ] {
+        let stream = format!("BT 40 700 Td {drawn} ET BT /F1 10 Tf 60 700 Td (A point) Tj ET");
+        assert_eq!(
+            block_texts(&extract_stream(stream.as_bytes())),
+            [format!("{bullet} A point")]
+        );
+    }
+}
+
+#[test]
+fn text_with_a_lowered_index_stays_beside_its_raised_bullet() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 111 502 Td (\x95) Tj ET BT /F1 10 Tf 120 500 Td (The set L) Tj /F1 7 Tf -1.5 Ts (1) Tj /F1 10 Tf 0 Ts ( holds the rest.) Tj ET",
+    );
+    assert_eq!(block_texts(&pages), ["\u{2022} The set L1 holds the rest."]);
+}
+
+#[test]
+fn the_words_of_a_scan_stay_in_order_where_their_heights_differ() {
+    let pages = extract_stream(
+        b"BT 3 Tr /F1 12 Tf 50 497 Td (The) Tj /F1 10 Tf 30 3 Td (dead) Tj /F1 8 Tf 35 -3.1 Td (came) Tj ET",
+    );
+    assert_eq!(block_texts(&pages).join(" "), "The dead came");
+}
+
+#[test]
+fn the_words_of_a_scan_stay_in_order_where_each_stands_on_the_foot_of_its_box() {
+    let line = |words: &str, height: f64| {
+        let mut left = 60.0;
+        let mut stream = String::new();
+        for (at, word) in words.split(' ').enumerate() {
+            let foot = match word {
+                "\"" => 4.6,
+                _ if word.contains(['g', 'p', 'y', 'q', ',']) => -3.0,
+                _ => 0.0,
+            };
+            let y = height - 0.3 * at as f64 + foot;
+            stream += &format!("BT 1 0 0 1 {left} {y} Tm ({word}) Tj ET ");
+            left += 5.0 * word.len() as f64 + 6.0;
+        }
+        stream
+    };
+    let first = "Some grey \" horses stood by the gate of a";
+    let second = "quiet farm, and nobody came to open it.";
+    let stream = format!(
+        "3 Tr /F1 10 Tf {}{}",
+        line(first, 700.0),
+        line(second, 688.0)
+    );
+
+    let pages = extract_stream(stream.as_bytes());
+
+    assert_eq!(block_texts(&pages), [format!("{first}\n{second}")]);
+}
+
+#[test]
+fn a_note_set_on_a_slope_is_read_line_by_line() {
+    let line = |words: &str, height: f64| {
+        let mut along = 0.0;
+        let mut stream = String::new();
+        for word in words.split(' ') {
+            let (x, y) = (60.0 + along, height - 0.1 * along);
+            stream += &format!("BT 1 -0.1 0.1 1 {x} {y} Tm ({word}) Tj ET ");
+            along += 5.0 * word.len() as f64 + 6.0;
+        }
+        stream
+    };
+    let first = "Hang the wet coat on the hook by the door";
+    let second = "and leave your boots on the mat, please.";
+    let stream = format!("/F1 10 Tf {}{}", line(first, 700.0), line(second, 688.0));
+
+    let pages = extract_stream(stream.as_bytes());
+
+    assert_eq!(block_texts(&pages), [format!("{first}\n{second}")]);
+}
+
+#[test]
+fn a_note_with_small_capitals_in_its_first_line_keeps_its_number() {
+    let pages = extract_stream(
+        b"BT /F1 6 Tf 102 634 Td (1) Tj /F1 9 Tf ( ) Tj 11 -3 Td (The plan came from the S) Tj /F1 7 Tf (TRIPS) Tj /F1 9 Tf ( language of that year.) Tj ET",
+    );
+    let note = &block_texts(&pages)[0];
+    assert!(
+        note.starts_with('1') && note.contains("The plan came"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_large_bullet_stays_on_the_line_of_an_item_with_a_raised_sign() {
+    let pages = extract_stream(
+        b"BT /F1 14 Tf 45 700 Td (\x95) Tj /F1 9 Tf 17 0 Td (Acme) Tj /F1 7 Tf 3.6 Ts (\xae) Tj /F1 9 Tf 0 Ts ( readers of any size) Tj ET \
+          BT /F1 14 Tf 45 685 Td (\x95) Tj /F1 9 Tf 17 0 Td (Acme) Tj /F1 7 Tf 3.6 Ts (\xae) Tj /F1 9 Tf 0 Ts ( writers of any size) Tj ET",
+    );
+    assert_eq!(
+        block_texts(&pages),
+        [
+            "\u{2022} Acme\u{ae} readers of any size",
+            "\u{2022} Acme\u{ae} writers of any size"
+        ]
+    );
+}
+
+#[test]
 fn ai_structure_blank_pdf_lines_separate_paragraphs() {
     let pages = extract_stream(
         b"BT /F1 12 Tf 14 TL 40 700 Td (First paragraph.) Tj T* ( ) Tj T* (Second paragraph.) Tj ET",
@@ -1536,16 +1752,21 @@ fn math_bars_do_not_migrate_to_the_neighbouring_column() {
 
 #[test]
 fn raised_scripts_beside_bars_do_not_detach_the_delimiters() {
-    let pages = extract_stream(
-        b"BT /F7 10 Tf 310 700 Td (A=) Tj 12 8 Td (|) Tj 0 -6 Td (|) Tj \
-          5 -2 Td (x) Tj /F7 7 Tf 5 5 Td (2) Tj /F7 10 Tf 4 3 Td (|) Tj \
-          0 -6 Td (|) Tj 5 -2 Td (,) Tj ET",
-    );
-    let lines: Vec<_> = pages[0].iter().flat_map(|block| &block.raw_lines).collect();
-    assert!(
-        lines.iter().any(|l| l.replace(' ', "").contains("A=|x2|,")),
-        "{lines:?}"
-    );
+    for foot in [2, 3] {
+        let bar = format!("(|) Tj 0 -6 Td (|) Tj 5 -{foot} Td");
+        let stream = format!(
+            "BT /F7 10 Tf 310 700 Td (A=) Tj 12 {} Td {bar} (x) Tj \
+             /F7 7 Tf 5 5 Td (2) Tj /F7 10 Tf 4 {} Td {bar} (,) Tj ET",
+            foot + 6,
+            foot + 1,
+        );
+        let pages = extract_stream(stream.as_bytes());
+        let lines: Vec<_> = pages[0].iter().flat_map(|block| &block.raw_lines).collect();
+        assert!(
+            lines.iter().any(|l| l.replace(' ', "").contains("A=|x2|,")),
+            "{foot}: {lines:?}"
+        );
+    }
 }
 
 #[test]
@@ -3302,6 +3523,43 @@ fn vector_form_uses_page_and_form_transformations() {
     let signal = &doc.pages[0].signals;
     assert_eq!(signal.vector_forms, [(70., 132., 530., 492.)]);
     assert!(signal.images.is_empty());
+}
+
+#[test]
+fn a_mark_reaches_only_as_far_as_the_clip_lets_it_show() {
+    let (doc, _) = single_page_document(
+        |_| dictionary! {},
+        b"q 100 600 50 40 re W n 0 620 m 500 620 l S 300 300 9 9 re f Q 10 10 20 20 re f",
+    );
+    let doc = with_saved(doc, |path| {
+        crate::extract::extract_document(path, None, 1).unwrap()
+    });
+    let marks = doc.pages[0].signals.marks.iter().map(|mark| mark.bbox);
+    assert_eq!(
+        marks.collect::<Vec<_>>(),
+        [(100., 172., 150., 172.), (10., 762., 30., 782.)]
+    );
+}
+
+#[test]
+fn an_arrow_and_a_circle_are_oblique_and_a_box_with_round_corners_is_not() {
+    use oximd_core::MarkKind::{Oblique, Straight};
+
+    let (doc, _) = single_page_document(
+        |_| dictionary! {},
+        b"100 600 m 105 604 l S \
+          100 500 m 180 500 l 186 500 192 506 192 512 c 192 540 l 100 540 l h f \
+          200 300 m 200 320 220 340 240 340 c S \
+          10 10 20 20 re f",
+    );
+    let doc = with_saved(doc, |path| {
+        crate::extract::extract_document(path, None, 1).unwrap()
+    });
+    let marks = doc.pages[0].signals.marks.iter().map(|mark| mark.kind);
+    assert_eq!(
+        marks.collect::<Vec<_>>(),
+        [Oblique, Straight, Oblique, Straight]
+    );
 }
 
 #[test]

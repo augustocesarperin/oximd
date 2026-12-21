@@ -657,14 +657,18 @@ pub(super) fn looks_like_loose_table_header_token(token: &str) -> bool {
             .any(|ch| matches!(ch, '.' | ',' | ';' | '(' | ')'))
 }
 
+const MAX_FIGURE_WORDS: usize = 3;
+
+fn holds_a_figure(cell: &str) -> bool {
+    cell.chars().any(|ch| ch.is_ascii_digit())
+        && cell.split_whitespace().count() <= MAX_FIGURE_WORDS
+}
+
 fn has_a_column_of_figures(data_rows: &[Vec<String>], column_count: usize) -> bool {
     (0..column_count).any(|column| {
         let figures = data_rows
             .iter()
-            .filter(|row| {
-                row.get(column)
-                    .is_some_and(|cell| cell.chars().any(|ch| ch.is_ascii_digit()))
-            })
+            .filter(|row| row.get(column).is_some_and(|cell| holds_a_figure(cell)))
             .count();
         figures * 4 >= data_rows.len() * 3
     })

@@ -63,6 +63,7 @@ mod chapter_lists;
 mod code_in_sentences;
 mod dehyphenation;
 mod document_routing;
+mod drawn_figures;
 mod figures;
 mod footnote_links;
 mod image_ocr;
@@ -536,6 +537,9 @@ fn extract_native_document_with_text_fallback(
             }
             for (page, signal) in document.pages.iter_mut().zip(&mut document.page_signals) {
                 figures::identify(page, signal);
+            }
+            if options.export_images {
+                drawn_figures::find(&document.pages, &mut document.page_signals);
             }
             Ok(document)
         }

@@ -1,0 +1,215 @@
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
+use super::*;
+use oximd_core::{Mark, MarkKind};
+
+const REACH: f64 = 14.0;
+const MIN_WIDTH: f64 = 100.0;
+const MIN_HEIGHT: f64 = 50.0;
+const MIN_PARTS: usize = 3;
+const MIN_PICTURE: f64 = 12.0;
+const MIN_LABELS: usize = 2;
+const PAGES_WITH_FURNITURE: usize = 3;
+
+type Place = [i64; 4];
+
+fn place((left, top, right, bottom): Bbox) -> Place {
+    [left, top, right, bottom].map(|side| side.round() as i64)
+}
+
+pub(super) fn furniture(signals: &[PageSignals]) -> HashSet<Place> {
+    let marks = signals
+        .iter()
+        .map(|signal| signal.marks.iter().map(|mark| place(mark.bbox)).collect());
+    let objects = signals
+        .iter()
+        .map(|signal| signal.images.iter().map(|image| image.object).collect());
+    let objects = on_several_pages(objects);
+    let pictures = signals
+        .iter()
+        .flat_map(|signal| &signal.images)
+        .filter(|image| objects.contains(&image.object))
+        .map(|image| place(image.bbox));
+    on_several_pages(marks)
+        .into_iter()
+        .chain(pictures)
+        .collect()
+}
+
+fn on_several_pages<T: Eq + Hash>(pages: impl Iterator<Item = HashSet<T>>) -> HashSet<T> {
+    let mut count: HashMap<T, usize> = HashMap::new();
+    for item in pages.flatten() {
+        *count.entry(item).or_default() += 1;
+    }
+    count.retain(|_, pages| *pages >= PAGES_WITH_FURNITURE);
+    count.into_keys().collect()
+}
+
+pub(super) fn find(around: &Surroundings, marks: &[Mark], furniture: &HashSet<Place>) -> Vec<Bbox> {
+    let (small_print, labels): (Vec<&Label>, Vec<&Label>) =
+        around.labels.iter().partition(|label| label.is_prose);
+    let small_print = small_print.into_iter().map(|label| label.bbox);
+    let text: Vec<Bbox> = around.text.iter().copied().chain(small_print).collect();
+    let holds_text = |bbox: Bbox| text.iter().any(|&text| bbox_contains(bbox, text));
+    let marks: Vec<Mark> = marks
+        .iter()
+        .copied()
+        .filter(|mark| !furniture.contains(&place(mark.bbox)) && !holds_text(mark.bbox))
+        .collect();
+    if marks.iter().all(|mark| mark.kind == MarkKind::Straight) {
+        return Vec::new();
+    }
+    let labels = labels.into_iter().map(|label| label.bbox);
+    let boxes: Vec<Bbox> = marks.iter().map(|mark| mark.bbox).chain(labels).collect();
+    let mut group_of: Vec<usize> = (0..boxes.len()).collect();
+    for mark in 0..marks.len() {
+        for other in mark + 1..boxes.len() {
+            if are_close(boxes[mark], boxes[other]) {
+                let (a, b) = (root(&mut group_of, mark), root(&mut group_of, other));
+                group_of[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for part in 0..boxes.len() {
+        groups
+            .entry(root(&mut group_of, part))
+            .or_default()
+            .push(part);
+    }
+    let mut figures: Vec<Bbox> = groups
+        .into_values()
+        .filter_map(|parts| {
+            let figure = parts.iter().map(|&part| boxes[part]).reduce(bbox_union)?;
+            let (width, height) = (figure.2 - figure.0, figure.3 - figure.1);
+            let spans_the_width = |b: Bbox| 2.0 * (b.2 - b.0) >= width;
+            let spans_the_height = |b: Bbox| 2.0 * (b.3 - b.1) >= height;
+            let (drawn, labels): (Vec<usize>, Vec<usize>) =
+                parts.into_iter().partition(|&part| part < marks.len());
+            let holds_words = |b: Bbox| labels.iter().any(|&label| overlap(boxes[label], b));
+            let drawn: Vec<Bbox> = drawn
+                .into_iter()
+                .map(|part| marks[part])
+                .filter(|mark| match mark.kind {
+                    MarkKind::Straight => false,
+                    MarkKind::Oblique => true,
+                    MarkKind::Picture => {
+                        let (left, top, right, bottom) = mark.bbox;
+                        (right - left).min(bottom - top) >= MIN_PICTURE
+                            && !spans_the_width(mark.bbox)
+                            && !spans_the_height(mark.bbox)
+                            && !holds_words(mark.bbox)
+                    }
+                })
+                .map(|mark| mark.bbox)
+                .collect();
+            let whole = drawn.iter().copied().reduce(bbox_union)?;
+            let is_a_drawing = if drawn.len() < MIN_PARTS {
+                spans_the_width(whole) && spans_the_height(whole)
+            } else {
+                spans_the_width(whole) || spans_the_height(whole)
+            };
+            let is_clear_of_text = !text.iter().any(|&text| overlap(text, figure));
+            (width >= MIN_WIDTH
+                && height >= MIN_HEIGHT
+                && labels.len() >= MIN_LABELS
+                && is_a_drawing
+                && is_clear_of_text)
+                .then_some(with_margin(figure))
+        })
+        .collect();
+    figures.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    figures
+}
+
+fn root(group_of: &mut [usize], mut part: usize) -> usize {
+    while group_of[part] != part {
+        group_of[part] = group_of[group_of[part]];
+        part = group_of[part];
+    }
+    part
+}
+
+fn are_close(a: Bbox, b: Bbox) -> bool {
+    a.0 - b.2 < REACH && b.0 - a.2 < REACH && a.1 - b.3 < REACH && b.1 - a.3 < REACH
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROSE: &str = "The figure shows how the parts of the program talk to each other";
+
+    fn block(bbox: Bbox, text: &str) -> StructuredBlockRecord {
+        super::super::tests::block(bbox, text)
+    }
+
+    fn page(boxes: &[Bbox], arrows: &[Bbox]) -> PageSignals {
+        let mark = |kind| move |&bbox: &Bbox| Mark { bbox, kind };
+        PageSignals {
+            sheet: Some((0.0, 0.0, 600.0, 800.0)),
+            marks: boxes
+                .iter()
+                .map(mark(MarkKind::Straight))
+                .chain(arrows.iter().map(mark(MarkKind::Oblique)))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn figures(text: Vec<StructuredBlockRecord>, signal: PageSignals) -> Vec<Bbox> {
+        let mut signals = [signal];
+        super::super::find(&[text], &mut signals);
+        let [signal] = signals;
+        signal.composite_figures
+    }
+
+    #[test]
+    fn boxes_joined_by_arrows_are_a_drawing_also_without_a_caption() {
+        let text = vec![
+            block((100.0, 60.0, 500.0, 100.0), PROSE),
+            block((110.0, 150.0, 150.0, 160.0), "Client"),
+            block((310.0, 150.0, 350.0, 160.0), "Server"),
+            block((100.0, 260.0, 500.0, 300.0), PROSE),
+        ];
+        let boxes = [(100.0, 140.0, 200.0, 200.0), (300.0, 140.0, 400.0, 200.0)];
+        let arrow = |top: f64| (200.0, top, 300.0, top + 6.0);
+
+        assert_eq!(
+            figures(text, page(&boxes, &[150.0, 165.0, 180.0].map(arrow))),
+            [(97.0, 137.0, 403.0, 203.0)]
+        );
+    }
+
+    #[test]
+    fn a_box_of_code_with_an_icon_is_no_drawing() {
+        let code = (0..5)
+            .map(|line| 110.0 + 12.0 * f64::from(line))
+            .map(|top| block((110.0, top, 220.0, top + 10.0), "let x = 1;"))
+            .collect();
+        let icon = [0.0, 4.0, 8.0].map(|left| (480.0 + left, 105.0, 484.0 + left, 109.0));
+
+        assert!(figures(code, page(&[(100.0, 100.0, 500.0, 180.0)], &icon)).is_empty());
+    }
+
+    #[test]
+    fn what_every_page_repeats_is_no_drawing() {
+        let banner = (0.0, 0.0, 600.0, 60.0);
+        let text = || {
+            vec![
+                block((20.0, 20.0, 80.0, 30.0), "Chapter 3"),
+                block((500.0, 20.0, 540.0, 30.0), "Threads"),
+            ]
+        };
+        let mut signals = [(); 3].map(|()| page(&[], &[banner]));
+
+        super::super::find(&[text(), text(), text()], &mut signals);
+
+        assert!(
+            signals
+                .iter()
+                .all(|signal| signal.composite_figures.is_empty())
+        );
+    }
+}

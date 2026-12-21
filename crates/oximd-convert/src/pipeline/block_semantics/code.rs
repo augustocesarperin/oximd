@@ -33,6 +33,7 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
                 || set_in_prose_font(block, code_font_known)
                 || is_set_as_a_paragraph(block, code_font_known, &layout)
                 || holds_code_only_in_sentences(block, code_font_known, &layout)
+                || is_an_item_in_code(block, &layout)
         })
         .collect();
     let stats: Vec<OnceCell<Option<CodeFragmentStats>>> =
@@ -113,6 +114,40 @@ fn is_set_as_a_paragraph(
     block.table_grid.is_none()
         && block.lines.first().is_some_and(opens_with_text)
         && prose.runs_on_over(&block.lines)
+}
+
+fn is_an_item_in_code(block: &StructuredBlockRecord, prose: &ProseLayout) -> bool {
+    block.table_grid.is_none()
+        && block.lines.first().is_some_and(opens_an_item_in_code)
+        && (block.lines.len() == 1 || prose.runs_on_over(&block.lines))
+}
+
+fn opens_an_item_in_code(line: &StructuredLineRecord) -> bool {
+    let Some((sign, rest)) = line.spans.split_first() else {
+        return false;
+    };
+    let is_a_bullet = sign
+        .text
+        .strip_prefix(oximd_core::is_list_marker_glyph)
+        .is_some_and(|after| after.trim().is_empty());
+    let mut code = rest
+        .iter()
+        .filter(|span| !span.text.trim().is_empty())
+        .peekable();
+    !sign.is_monospace
+        && is_a_bullet
+        && code.peek().is_some_and(|code| !share_a_grid(sign, code))
+        && code.all(|span| span.is_monospace)
+}
+
+fn share_a_grid(span: &StructuredSpanRecord, other: &StructuredSpanRecord) -> bool {
+    let advance = |span: &StructuredSpanRecord| {
+        let (left, _, right, _) = span.bbox?;
+        Some((right - left) / span.text.chars().count() as f64)
+    };
+    advance(span)
+        .zip(advance(other))
+        .is_some_and(|(one, other)| (one - other).abs() <= other * GRID_TOLERANCE)
 }
 
 fn holds_code_only_in_sentences(
@@ -267,6 +302,7 @@ pub(in crate::pipeline) fn document_sets_code_in_monospace(pages: &[StructuredPa
 }
 
 const CODE_FONT_MIN_RATIO: f64 = 0.9;
+const GRID_TOLERANCE: f64 = 0.02;
 const REMARK_MAX_GAP_EM: f64 = 1.6;
 
 fn set_in_code_font(block: &StructuredBlockRecord, code_font_known: bool) -> bool {
@@ -345,6 +381,7 @@ pub(super) fn split_mixed_code_prose_block(
 ) -> Vec<StructuredBlockRecord> {
     if block_has_structural_table(&block)
         || block_has_math_semantic_role(&block)
+        || is_an_item_in_code(&block, prose)
         || (block.lines.len() <= 1 && block.raw_lines.len() <= 1 && !block.text.contains('\n'))
         || matches!(
             block.semantic_role.as_deref(),

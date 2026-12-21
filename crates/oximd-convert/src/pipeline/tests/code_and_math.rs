@@ -781,6 +781,52 @@ fn code_that_a_sentence_runs_onto_stays_in_its_paragraph() {
 }
 
 #[test]
+fn items_set_in_the_code_font_are_a_list_and_no_listing() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let item = |name| [(Helvetica, 72.0, "\u{2022}"), (Courier, 84.0, name)];
+    let pdf = page_that_ends_with(&[
+        &[(
+            Helvetica,
+            72.0,
+            "These calls read the record without a lock:",
+        )],
+        &item("settings::current"),
+        &item("settings::previous(name, value, prepend, append, workers,"),
+        &[(Courier, 84.0, "last)")],
+        &item("settings::next"),
+        &[],
+        &[(Helvetica, 72.0, "None of them waits.")],
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    let list = "- `settings::current`\n- `settings::previous(name, value, prepend, append, workers,` \
+                `last)`\n- `settings::next`\n";
+    assert!(markdown.contains(list), "{markdown}");
+}
+
+#[test]
+fn a_bullet_on_the_grid_of_a_listing_stays_in_it() {
+    use crate::test_pdf::Font::{Courier, Helvetica};
+    let detail = |words| {
+        [
+            (Courier, 72.0, "    "),
+            (Helvetica, 96.0, "\u{2022}"),
+            (Courier, 99.5, words),
+        ]
+    };
+    let pdf = page_that_ends_with(&[
+        &[(Courier, 72.0, "[x] Tools of the shared settings")],
+        &detail(" Tools version 2.1"),
+        &detail(" All licenses accepted."),
+        &[(Courier, 72.0, "[x] Devices of the shared settings")],
+        &detail(" Two devices"),
+    ]);
+    let markdown = markdown_of_pdf(&pdf, Options::default());
+    let listing = "[x] Tools of the shared settings\n    \u{2022} Tools version 2.1\n    \u{2022} All \
+                   licenses accepted.\n[x] Devices of the shared settings\n    \u{2022} Two devices\n```";
+    assert!(markdown.contains(listing), "{markdown}");
+}
+
+#[test]
 fn a_listing_under_a_line_with_room_left_stays_a_listing() {
     use crate::test_pdf::Font::{Courier, Helvetica};
     let pdf = page_that_ends_with(&[

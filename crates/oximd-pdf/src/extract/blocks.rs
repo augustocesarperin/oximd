@@ -733,11 +733,14 @@ impl WordGaps {
     }
 
     pub(crate) fn separates(&self, gap: f64, left: &str, right: &str) -> bool {
-        if left.ends_with([' ', '-']) || right.starts_with([' ', '-']) {
+        if left.ends_with(' ') || right.starts_with(' ') {
             return false;
         }
-        gap > self.size * MIN_WORD_GAP_EM
-            && (gap >= self.size * WORD_GAP_EM || gap - self.letter_gap >= self.threshold)
+        let beside_a_hyphen = left.ends_with('-') || right.starts_with('-');
+        gap >= self.size * WORD_GAP_EM
+            || !beside_a_hyphen
+                && gap > self.size * MIN_WORD_GAP_EM
+                && gap - self.letter_gap >= self.threshold
     }
 }
 

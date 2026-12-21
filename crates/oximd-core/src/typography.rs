@@ -1,5 +1,23 @@
-pub const BULLET_GLYPHS: [char; 8] = [
-    '\u{2022}', '\u{25e6}', '\u{25cb}', '\u{25cf}', '\u{25aa}', '\u{25a0}', '\u{2023}', '\u{2043}',
+pub const BULLET_GLYPHS: [char; 19] = [
+    '\u{2022}',
+    '\u{25e6}',
+    '\u{25cb}',
+    '\u{25cf}',
+    '\u{25aa}',
+    '\u{25a0}',
+    '\u{2023}',
+    '\u{2043}',
+    '\u{26aa}',
+    '\u{26ab}',
+    '\u{25fc}',
+    '\u{25fe}',
+    '\u{25b8}',
+    '\u{25d8}',
+    '\u{274d}',
+    '\u{274f}',
+    '\u{2751}',
+    '\u{1f784}',
+    '\u{1f78d}',
 ];
 
 pub const SCRIPT_MAX_SIZE_RATIO: f64 = 0.85;
@@ -13,6 +31,15 @@ pub fn is_bullet_glyph(ch: char) -> bool {
 
 pub fn is_list_marker_glyph(ch: char) -> bool {
     is_bullet_glyph(ch) || ('\u{E000}'..='\u{F8FF}').contains(&ch)
+}
+
+pub fn is_item_sign(ch: char) -> bool {
+    is_list_marker_glyph(ch)
+        || matches!(
+            u32::from(ch),
+            0x203A | 0xBB | 0x2190..=0x21FF | 0x2219 | 0x22A0 | 0x25A0..=0x2775 | 0x2794..=0x27BF | 0x2B00..=0x2BFF
+                | 0x1F5F0..=0x1F5F9 | 0x1F650..=0x1F67F | 0x1F780..=0x1F7D8 | 0x1F800..=0x1F8FF
+        )
 }
 
 pub fn starts_with_list_marker(line: &str) -> bool {
@@ -262,7 +289,16 @@ mod tests {
 
     #[test]
     fn only_unambiguous_glyphs_are_bullets() {
-        assert!(BULLET_GLYPHS.iter().all(|&ch| is_bullet_glyph(ch)));
+        for ch in [
+            '\u{2022}',
+            '\u{25cf}',
+            '\u{26ab}',
+            '\u{25a0}',
+            '\u{25fe}',
+            '\u{1f78d}',
+        ] {
+            assert!(is_bullet_glyph(ch), "{ch:?}");
+        }
         for ch in ['-', '*', '\u{b7}', '\u{2013}', 'o', '.'] {
             assert!(!is_bullet_glyph(ch), "{ch:?}");
         }

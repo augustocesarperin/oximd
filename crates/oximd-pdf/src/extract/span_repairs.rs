@@ -157,7 +157,7 @@ pub(super) const CAP_HEIGHT_EM: f64 = 0.7;
 
 pub(super) const OVERPRINT_TOLERANCE_EM: f64 = 0.2;
 pub(super) const OVERPRINT_SIZE_TOLERANCE: f64 = 0.05;
-const SAME_LINE_EM: f64 = 0.05;
+pub(super) const SAME_LINE_EM: f64 = 0.05;
 
 pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec<TextSpanOut> {
     let dots = paths.bullet_candidates();

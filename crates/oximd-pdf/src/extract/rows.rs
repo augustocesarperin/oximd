@@ -16,6 +16,7 @@ pub(super) fn strict_rows<'s>(
     });
     let mut rows: Vec<Row> = Vec::new();
     for span in spans {
+        let mut beside = vec![span];
         if let Some((y, row)) = rows.last_mut() {
             let row_size = row.iter().map(|other| other.size).fold(0.0, f64::max);
             let display_glyph = is_display_glyph(span, row_size.max(body));
@@ -34,8 +35,12 @@ pub(super) fn strict_rows<'s>(
                 row.push(span);
                 continue;
             }
+            let same_line = span.level + span.size * SAME_LINE_EM;
+            beside.extend(row.extract_if(.., |other| {
+                other.level <= same_line && other.text.trim().chars().all(is_bullet_glyph)
+            }));
         }
-        rows.push((span.level, vec![span]));
+        rows.push((span.level, beside));
     }
     attach_script_marks(&mut rows);
     for (_, row) in &mut rows {

@@ -4,9 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "MCP server for OxiMD"
-
-publish = false
+readme = "../../README.md"
+keywords = ["pdf", "markdown", "epub", "rag", "mcp"]
+categories = ["command-line-utilities", "text-processing"]
 
 [lints]
 workspace = true

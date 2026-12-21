@@ -16,16 +16,16 @@ flate2 = "1.1"
 image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"] }
 lopdf = "0.48"
 mimalloc = "0.1"
-oximd-cache = { path = "crates/oximd-cache" }
-oximd-convert = { path = "crates/oximd-convert" }
-oximd-core = { path = "crates/oximd-core" }
-oximd-document = { path = "crates/oximd-document" }
-oximd-layout = { path = "crates/oximd-layout" }
-oximd-markdown = { path = "crates/oximd-markdown" }
-oximd-ocr = { path = "crates/oximd-ocr" }
-oximd-pdf = { path = "crates/oximd-pdf" }
-oximd-structured = { path = "crates/oximd-structured" }
-oximd-transform = { path = "crates/oximd-transform" }
+oximd-cache = { version = "=2.0.0", path = "crates/oximd-cache" }
+oximd-convert = { version = "=2.0.0", path = "crates/oximd-convert" }
+oximd-core = { version = "=2.0.0", path = "crates/oximd-core" }
+oximd-document = { version = "=2.0.0", path = "crates/oximd-document" }
+oximd-layout = { version = "=2.0.0", path = "crates/oximd-layout" }
+oximd-markdown = { version = "=2.0.0", path = "crates/oximd-markdown" }
+oximd-ocr = { version = "=2.0.0", path = "crates/oximd-ocr" }
+oximd-pdf = { version = "=2.0.0", path = "crates/oximd-pdf" }
+oximd-structured = { version = "=2.0.0", path = "crates/oximd-structured" }
+oximd-transform = { version = "=2.0.0", path = "crates/oximd-transform" }
 rayon = "1.11"
 regex = "1.12"
 serde = { version = "1.0", features = ["derive"] }

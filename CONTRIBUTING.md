@@ -53,7 +53,17 @@ for known flaws.
 - No `//` comments in code, except a citation of the PDF specification (ISO 32000) or a label in
   a data table; a short `///` line may say what an item is for. If code needs a comment, rename
   or split it.
-- No Python or other scripting files in the tree.
+- No Python or other scripting files in the tree, apart from the few lines that pip and npm need to
+  start the programs (`packaging/`).
+
+## Release
+
+1. Set the version in `Cargo.toml`, in `[workspace.package]` and in the `=` versions of the crates,
+   and the date in `CHANGELOG.md`.
+2. Push the tag `v<version>`. The Release workflow tests everything, builds the programs for each
+   system and publishes them on GitHub.
+3. Try the published programs, then start the Packages workflow with that tag. It sends the same
+   programs to pip and npm, and the crates to crates.io. A version sent there cannot be replaced.
 
 ## License
 

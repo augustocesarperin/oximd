@@ -10,8 +10,6 @@ readme = "../../README.md"
 keywords = ["pdf", "markdown", "epub", "rag", "converter"]
 categories = ["command-line-utilities", "text-processing"]
 
-publish = false
-
 [lints]
 workspace = true
 

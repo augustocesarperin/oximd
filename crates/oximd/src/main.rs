@@ -2,15 +2,14 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
 use oximd_convert::{
-    DEFAULT_MAX_CACHE_SIZE_MB, Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all,
-    cache_get_markdown, cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
+    Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
+    cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
     inspect_ocr_environment, inspect_path, markdown_output_paths,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, build_options};
@@ -209,6 +208,12 @@ fn run() -> Result<ExitCode, String> {
             .as_deref()
             .ok_or("input file or folder is required")?,
     );
+    if input.is_dir() && !args.batch {
+        let folder = input.display();
+        return Err(format!(
+            "{folder} is a folder: add --batch to convert every document in it"
+        ));
+    }
     let options = build_cli_options(&args)?;
     let password = args.password.as_deref();
     if args.layout_inspect {
@@ -223,7 +228,7 @@ fn run() -> Result<ExitCode, String> {
         run_batch(&input, args.output.as_deref(), &options, &args)
     } else {
         let output = output_for_single(&input, args.output.as_deref());
-        convert_guarded(&input, &output, &options, &args)
+        convert_one(&input, &output, &options, &args, &default_cache_dir())
             .map_err(|err| format_typed_runtime_error(&input, &err))?;
         Ok(ExitCode::SUCCESS)
     }
@@ -279,6 +284,10 @@ fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, Stri
         })
         .collect();
     documents.sort();
+    if documents.is_empty() {
+        let (folder, wanted) = (folder.display(), extensions.join(", "));
+        eprintln!("[WARNING] no {wanted} file in {folder}");
+    }
     Ok(documents)
 }
 
@@ -381,18 +390,6 @@ fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, Error)]) -> 
     ))
 }
 
-fn convert_guarded(
-    input_path: &Path,
-    output_path: &Path,
-    options: &Options,
-    args: &Args,
-) -> Result<(), Error> {
-    panic::catch_unwind(AssertUnwindSafe(|| {
-        convert_one(input_path, output_path, options, args, &default_cache_dir())
-    }))
-    .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())))
-}
-
 fn cache_allowed(input: &Path, args: &Args, options: &Options) -> bool {
     let needs_side_outputs = options.export_images
         || options.export_json
@@ -425,15 +422,13 @@ fn convert_one(
         fs::create_dir_all(parent)?;
     }
 
-    let options_hash = if cache_allowed(input_path, args, options) {
-        options_cache_hash(options, build_fingerprint())
-    } else {
-        None
-    };
-
-    if let Some(hash) = options_hash.as_deref() {
-        let started = Instant::now();
-        let cached = cache_get_markdown(cache_dir, input_path, Some(hash))?;
+    let started = Instant::now();
+    let cache_key = cache_allowed(input_path, args, options)
+        .then(|| options_cache_hash(options, build_fingerprint()))
+        .flatten()
+        .and_then(|hash| cache_key(input_path, &hash).ok());
+    if let Some(key) = &cache_key {
+        let cached = cache_get_markdown(cache_dir, key);
         timer.log(
             if cached.is_some() {
                 "cache_lookup_hit"
@@ -459,15 +454,9 @@ fn convert_one(
     )?;
     timer.log("convert_path", started);
 
-    if let Some(hash) = options_hash.as_deref() {
+    if let Some(key) = &cache_key {
         let started = Instant::now();
-        if let Err(err) = cache_store_markdown(
-            cache_dir,
-            input_path,
-            &markdown,
-            Some(hash),
-            DEFAULT_MAX_CACHE_SIZE_MB,
-        ) {
+        if let Err(err) = cache_store_markdown(cache_dir, key, &markdown) {
             eprintln!(
                 "[WARN] cache store failed for {}: {err}",
                 input_path.display()
@@ -526,7 +515,7 @@ fn run_batch(
         .collect();
 
     let convert = |(input, output): &(&PathBuf, PathBuf)| {
-        convert_guarded(input, output, options, args)
+        convert_one(input, output, options, args, &default_cache_dir())
             .err()
             .map(|err| (input.to_path_buf(), err))
     };

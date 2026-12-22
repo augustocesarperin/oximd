@@ -80,7 +80,8 @@ fn publication_does_not_truncate_markdown_if_a_sidecar_cannot_be_written() {
 
 #[test]
 fn conversion_never_writes_through_a_link_to_the_source() {
-    let dir = create_temp_dir("tp_original").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("book.html");
     let output = dir.join("alias.md");
     let source = "<p>Original text.</p>";
@@ -97,7 +98,6 @@ fn conversion_never_writes_through_a_link_to_the_source() {
         assert!(error.to_string().contains("overwrite"));
         assert_eq!(fs::read_to_string(&input).unwrap(), source);
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -236,7 +236,8 @@ fn exported_code_keeps_the_same_indentation_as_markdown() {
 
 #[test]
 fn forced_ocr_keeps_requested_page_images() {
-    let dir = create_temp_dir("tp_force_images").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("page.pdf");
     let output = dir.join("page.md");
     let draw = "q 48 0 0 48 16 16 cm /Im Do Q\n";
@@ -262,12 +263,12 @@ fn forced_ocr_keeps_requested_page_images() {
     let image = "page_assets/img_001_01.png";
     assert!(dir.join(image).is_file());
     assert!(md.contains(image), "{md}");
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn markup_can_show_quality_warnings_without_writing_sidecars() {
-    let dir = create_temp_dir("tp_markup_quality").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("empty.html");
     let output = dir.join("empty.md");
     fs::write(&input, "<p>Not loaded.</p>").unwrap();
@@ -282,15 +283,15 @@ fn markup_can_show_quality_warnings_without_writing_sidecars() {
     )
     .unwrap();
     assert_eq!(md, fs::read_to_string(&output).unwrap());
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
-    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     assert!(md.starts_with("> [!WARNING]\n"), "{md}");
     assert!(md.ends_with("Not loaded."), "{md}");
 }
 
 #[test]
 fn html_scope_keeps_peer_sections_and_honors_preserve() {
-    let dir = create_temp_dir("tp_html_scope").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("full.html");
     let output = dir.join("full.md");
     let render = |html: &str, mode: &str| {
@@ -311,12 +312,12 @@ fn html_scope_keeps_peer_sections_and_honors_preserve() {
     assert_eq!(render(main, "preserve"), "Before\n\nMiddle\n\nAfter");
     let paper = "<section>Intro</section><article>Study</article><section>Data</section>";
     assert_eq!(render(paper, "llm"), "Intro\n\nStudy\n\nData");
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn compact_spacing_uses_markup_blocks_without_flattening_paragraphs() {
-    let dir = create_temp_dir("tp_spacing").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("guide.html");
     let output = dir.join("guide.md");
     fs::write(
@@ -343,12 +344,12 @@ fn compact_spacing_uses_markup_blocks_without_flattening_paragraphs() {
         render("preserve"),
         "## Setup\n\nFirst.\n\nSecond.\n\n```\na\n\n  b\n```\n\nDone.\n\n## Next\n\nEnd."
     );
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn markup_cleans_prose_without_rewriting_examples_or_link_targets() {
-    let dir = create_temp_dir("tp_prose").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("page.html");
     let output = dir.join("page.md");
     fs::write(
@@ -377,7 +378,6 @@ fn markup_cleans_prose_without_rewriting_examples_or_link_targets() {
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(output.with_extension("structured.json")).unwrap())
             .unwrap();
-    let _ = fs::remove_dir_all(&dir);
     for result in [md.as_str(), doc["pages"][0]["text"].as_str().unwrap()] {
         assert!(
             result.contains("Use `__init__` and `arg\\_name` with zero."),
@@ -400,7 +400,8 @@ fn markup_cleans_prose_without_rewriting_examples_or_link_targets() {
 
 #[test]
 fn markup_exports_keep_the_structure_of_the_source_not_the_syntax_of_its_examples() {
-    let dir = create_temp_dir("tp_markup").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("article.html");
     let output = dir.join("article.md");
     fs::write(
@@ -434,7 +435,6 @@ alert(1);
     };
     let document = read("structured.json");
     let chunks = read("chunks.json");
-    let _ = fs::remove_dir_all(&dir);
     assert!(md.contains("| A\\|B | 3 |"), "{md}");
     let blocks = document["pages"][0]["blocks"].as_array().unwrap();
     let kinds: Vec<_> = blocks
@@ -519,7 +519,8 @@ fn page_breaks_keep_each_half_of_a_sentence_on_its_own_page() {
 #[test]
 fn coverage_measures_the_markdown_that_is_actually_saved() {
     use crate::test_pdf::{Font, pdf_of_pages, text};
-    let dir = create_temp_dir("tp_coverage").unwrap();
+    let dir = create_temp_dir().unwrap();
+    let dir = dir.path();
     let input = dir.join("example.pdf");
     let output = dir.join("example.md");
     let words = [
@@ -545,7 +546,6 @@ fn coverage_measures_the_markdown_that_is_actually_saved() {
     .unwrap();
     let audit: DocumentAudit =
         serde_json::from_slice(&fs::read(output.with_extension("audit.json")).unwrap()).unwrap();
-    let _ = fs::remove_dir_all(&dir);
     let source = [words.map(str::to_string).to_vec()];
     let expected = text_coverage::measure_text_coverage(&source, &[], Vec::new(), &md);
     assert_eq!(audit.text_coverage, expected);
@@ -665,9 +665,7 @@ fn strict_quality_blocks_untrustworthy_markdown() {
     assert!(error.contains("strict quality gate failed"));
     assert!(error.contains("ocr_recommended"));
     assert!(error.contains("pages requiring attention: 1, 2, 3"));
-    assert!(error.contains("--ocr-backend auto"));
-    assert!(error.contains("--ocr-lang por+eng"));
-    assert!(error.contains("--ocr-doctor"));
+    assert!(error.contains("Rerun with `--ocr auto`"));
 }
 
 #[test]
@@ -922,7 +920,8 @@ fn read_path_runs_through_pure_service_pipeline() {
 
 #[test]
 fn convert_path_supports_encrypted_pdf_via_service_pipeline() {
-    let temp_dir = create_temp_dir("oximd_service_test").expect("temp dir");
+    let temp_dir = create_temp_dir().unwrap();
+    let temp_dir = temp_dir.path();
     let output_md = temp_dir.join("out.md");
     let request = ConvertRequest {
         input_pdf: fixture_path("dummy-encrypted.pdf"),
@@ -940,7 +939,6 @@ fn convert_path_supports_encrypted_pdf_via_service_pipeline() {
     let written = fs::read_to_string(&output_md).expect("written markdown");
     assert!(written.contains("Dummy PDF file"));
     assert_eq!(text, written);
-    let _ = fs::remove_dir_all(temp_dir);
 }
 
 #[test]

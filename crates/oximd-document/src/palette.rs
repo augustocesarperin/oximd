@@ -1,24 +1,7 @@
 //! Indexed PDF and PNG rows have the same packing, including padding to whole bytes.
 //! Translate the small color table, not millions of individual pixels.
-use super::{ImageObject, MAX_IMAGE_PIXELS, resolve};
-use lopdf::{Dictionary, Document, Object};
+use super::{ImageObject, MAX_IMAGE_PIXELS};
 use png::{BitDepth, ColorType, Encoder};
-
-pub(super) fn decode_range(doc: &Document, dict: &Dictionary) -> Option<[f64; 2]> {
-    let [low, high] = resolve(doc, dict.get(b"Decode").ok()?)?
-        .as_array()
-        .ok()?
-        .as_slice()
-    else {
-        return None;
-    };
-    let number = |obj| match resolve(doc, obj)? {
-        Object::Integer(i) => Some(*i as f64),
-        Object::Real(r) if r.is_finite() => Some(*r),
-        _ => None,
-    };
-    Some([number(low)?, number(high)?])
-}
 
 pub(super) fn encode(
     image: &ImageObject,
@@ -95,7 +78,7 @@ pub(super) fn encode(
 mod tests {
     use super::*;
     use crate::encode_image;
-    use lopdf::{Stream, StringFormat, dictionary};
+    use lopdf::{Document, Object, Stream, StringFormat, dictionary};
 
     #[test]
     fn packed_rows_preserve_colors_padding_and_decode_direction() {

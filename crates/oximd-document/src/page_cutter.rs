@@ -1,53 +1,41 @@
 use std::cell::OnceCell;
 
-use image::{Rgb, RgbImage, imageops};
-use lopdf::ObjectId;
+use image::{Rgb, RgbImage};
 use oximd_core::{Bbox, PageSignals};
 
+use crate::page_images::piece_of;
 use crate::saved_picture::{self, SavedPicture};
 use crate::{PageImage, PageImages};
 
-const DPI: f32 = 216.0;
+pub(crate) const DPI: f32 = 216.0;
 const PAPER: Rgb<u8> = Rgb([255; 3]);
 
 pub(crate) struct PageCutter<'a> {
-    input_pdf: &'a str,
-    pdf_password: Option<&'a str>,
-    pages: OnceCell<Option<PageImages>>,
-    last_drawn: Option<(usize, PageImage)>,
+    pages: Option<&'a PageImages>,
+    page: usize,
+    signals: &'a PageSignals,
+    drawn: OnceCell<Option<PageImage>>,
 }
 
 impl<'a> PageCutter<'a> {
-    pub(crate) fn new(input_pdf: &'a str, pdf_password: Option<&'a str>) -> Self {
-        Self {
-            input_pdf,
-            pdf_password,
-            pages: OnceCell::new(),
-            last_drawn: None,
-        }
-    }
-
-    fn pages(&self) -> Option<&PageImages> {
-        let open = || PageImages::open(self.input_pdf, self.pdf_password, DPI).ok();
-        self.pages.get_or_init(open).as_ref()
-    }
-
-    pub(crate) fn grays_of(&self, picture: ObjectId, size: (u32, u32)) -> Option<Vec<u8>> {
-        self.pages()?.grays_of(picture, size)
-    }
-
-    pub(crate) fn cut(
-        &mut self,
+    pub(crate) fn new(
+        pages: Option<&'a PageImages>,
         page: usize,
-        signals: &PageSignals,
-        bbox: Bbox,
-    ) -> Option<SavedPicture> {
-        if self.last_drawn.as_ref().is_none_or(|(at, _)| *at != page) {
-            let drawn = self.pages()?.image_turned(page, signals.turn).ok()?;
-            self.last_drawn = Some((page, drawn));
+        signals: &'a PageSignals,
+    ) -> Self {
+        Self {
+            pages,
+            page,
+            signals,
+            drawn: OnceCell::new(),
         }
-        let (_, drawn) = self.last_drawn.as_ref()?;
-        saved_picture::for_a_screen(without_blank_margins(&drawn.crop(signals.sheet?, bbox)?)?)
+    }
+
+    pub(crate) fn cut(&self, bbox: Bbox) -> Option<SavedPicture> {
+        let draw = || self.pages?.image_turned(self.page, self.signals.turn).ok();
+        let drawn = self.drawn.get_or_init(draw).as_ref()?;
+        let piece = drawn.crop(self.signals.sheet?, bbox)?;
+        saved_picture::for_a_screen(without_blank_margins(&piece)?)
     }
 }
 
@@ -59,8 +47,8 @@ fn without_blank_margins(image: &RgbImage) -> Option<RgbImage> {
         let (l, t, r, b) = box_.unwrap_or((x, y, x, y));
         Some((x.min(l), y.min(t), x.max(r), y.max(b)))
     })?;
-    let (width, height) = (right - left + 1, bottom - top + 1);
-    Some(imageops::crop_imm(image, left, top, width, height).to_image())
+    let size = (right - left + 1, bottom - top + 1);
+    Some(piece_of(image, (left, top), size))
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@ use oximd_core::{
 };
 
 const CRITICAL_TEXT_RECALL: f64 = 0.85;
+const READER_LANGUAGES: &str = "The built-in reader knows the Latin script and Chinese; for any \
+    other language install Tesseract and name it, as in `--ocr-lang rus`.";
 
 pub(super) fn strict_quality_error(
     audit: Option<&DocumentAudit>,
@@ -25,7 +27,7 @@ pub(super) fn strict_quality_error(
     let pages = summarize_attention_pages(audit.pages_requiring_attention.as_slice())
         .unwrap_or_else(|| "none".to_string());
     let action = if has_blocking_ocr_need(audit) && options.ocr_mode.eq_ignore_ascii_case("off") {
-        recommended_ocr_action(options)
+        rerun_with_ocr()
     } else if has_blocking_ocr_need(audit) {
         "review the OCR output and the flagged pages before publishing or indexing this Markdown"
             .to_string()
@@ -158,12 +160,10 @@ pub(super) fn prepend_extraction_quality_notice(
         "This Markdown may contain layout, spacing, table, or reading-order errors."
     };
     let recommended_action = if needs_ocr && options.ocr_mode.eq_ignore_ascii_case("off") {
-        recommended_ocr_action(options)
+        rerun_with_ocr()
     } else if needs_ocr {
         format!(
-            "Review the OCR output and flagged pages before using this Markdown for final reading or AI/RAG indexing. Current OCR backend: `{}`. If text language looks wrong, rerun with {}; use `oximd --ocr-doctor` to verify backend and language data.",
-            ocr_backend_cli_arg(options),
-            ocr_language_guidance(options)
+            "Review the OCR output and the flagged pages before using this Markdown for final reading or AI/RAG indexing. {READER_LANGUAGES}"
         )
     } else if audit.suspicious_encoding {
         "Compare the flagged pages against the source PDF; consider OCR only if the embedded text layer is corrupted.".to_string()
@@ -207,41 +207,8 @@ fn loses_text(audit: &DocumentAudit) -> bool {
         .is_some_and(|coverage| coverage.recall < CRITICAL_TEXT_RECALL)
 }
 
-fn recommended_ocr_action(options: &oximd_core::Options) -> String {
-    format!(
-        "Rerun with `--ocr auto {}` and {}; run `oximd --ocr-doctor` first if the backend or language data is missing.",
-        ocr_backend_cli_arg(options),
-        ocr_language_guidance(options)
-    )
-}
-
-fn ocr_backend_cli_arg(options: &oximd_core::Options) -> String {
-    format!(
-        "--ocr-backend {}",
-        normalized_cli_value(options.ocr_backend.as_str(), "auto")
-    )
-}
-
-fn ocr_language_guidance(options: &oximd_core::Options) -> String {
-    options
-        .ocr_language
-        .as_deref()
-        .map(str::trim)
-        .filter(|language| !language.is_empty())
-        .map(|language| format!("`--ocr-lang {language}`"))
-        .unwrap_or_else(|| {
-            "set `--ocr-lang <lang>` (for Portuguese/English books, use `--ocr-lang por+eng`)"
-                .to_string()
-        })
-}
-
-fn normalized_cli_value<'a>(value: &'a str, default_value: &'a str) -> &'a str {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        default_value
-    } else {
-        trimmed
-    }
+fn rerun_with_ocr() -> String {
+    format!("Rerun with `--ocr auto`. {READER_LANGUAGES}")
 }
 
 fn confidence_notice(audit: &DocumentAudit) -> String {

@@ -1,7 +1,9 @@
-use lopdf::Dictionary;
+use lopdf::{Dictionary, Document};
 
-pub(super) fn is_zapf(dict: &Dictionary) -> bool {
-    let Some(name) = dict.get(b"BaseFont").ok().and_then(|n| n.as_name().ok()) else {
+use crate::objects::name_at;
+
+pub(super) fn is_zapf(doc: &Document, dict: &Dictionary) -> bool {
+    let Some(name) = name_at(doc, dict, b"BaseFont") else {
         return false;
     };
     let bare = name.rsplit(|&ch| ch == b'+').next().unwrap_or(name);

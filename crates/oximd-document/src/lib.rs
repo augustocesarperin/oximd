@@ -15,9 +15,11 @@ use oximd_core::{
     Bbox, DocumentInfo, Error, PageRoutingKindOut, PageRoutingProfileOut, PageSignals, PdfAnalysis,
     PlacedImage, StructuredBlockRecord, bbox_intersection, bbox_union, full_path,
 };
-use oximd_pdf::PageExtractSignals;
+use oximd_pdf::objects::{as_i64, dict_at, i64_at, numbers_at, resolve};
+use oximd_pdf::{DecodedStream, PageExtractSignals, decode_stream};
+use rayon::prelude::*;
 
-use page_cutter::PageCutter;
+use page_cutter::{DPI, PageCutter};
 pub use page_images::{PageImage, PageImages};
 use saved_picture::{SavedPicture, lighter};
 
@@ -30,6 +32,8 @@ pub const MAX_IMAGES_PER_PAGE: usize = 40;
 const MAX_IMAGES_PER_DOCUMENT: usize = 2000;
 const DECORATION_MIN_PAGES: usize = 3;
 const SAME_SIDE_POINTS: f64 = 1.0;
+const PAGES_AT_ONCE: usize = 8;
+const PAGES_FOR_EACH_THREAD: usize = 8;
 
 const NATIVE_CAPABILITIES: [&str; 11] = [
     "native_text",
@@ -162,27 +166,21 @@ fn fill_metadata(info: &mut DocumentInfo, doc: &Document) {
         }
         .to_string(),
     );
-    let Some(dict) = doc
-        .trailer
-        .get(b"Info")
-        .and_then(Object::as_reference)
-        .and_then(|id| doc.get_dictionary(id))
-        .ok()
-    else {
+    let Some(dict) = dict_at(doc, &doc.trailer, b"Info") else {
         return;
     };
-    info.title = info_value(dict, b"Title");
-    info.author = info_value(dict, b"Author");
-    info.subject = info_value(dict, b"Subject");
-    info.creator = info_value(dict, b"Creator");
-    info.producer = info_value(dict, b"Producer");
-    info.keywords = info_value(dict, b"Keywords");
-    info.creation_date = info_value(dict, b"CreationDate");
-    info.mod_date = info_value(dict, b"ModDate");
+    info.title = info_value(doc, dict, b"Title");
+    info.author = info_value(doc, dict, b"Author");
+    info.subject = info_value(doc, dict, b"Subject");
+    info.creator = info_value(doc, dict, b"Creator");
+    info.producer = info_value(doc, dict, b"Producer");
+    info.keywords = info_value(doc, dict, b"Keywords");
+    info.creation_date = info_value(doc, dict, b"CreationDate");
+    info.mod_date = info_value(doc, dict, b"ModDate");
 }
 
-fn info_value(dict: &Dictionary, key: &[u8]) -> Option<String> {
-    let object = dict.get(key).ok()?;
+fn info_value(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<String> {
+    let object = resolve(doc, dict.get(key).ok()?);
     let text = match object {
         Object::String(..) => decode_text_string(object).ok()?,
         Object::Name(bytes) => String::from_utf8_lossy(bytes).into_owned(),
@@ -381,7 +379,6 @@ struct ImageObject {
     width: i64,
     height: i64,
     color: Option<ColorModel>,
-    filters: Vec<String>,
     bits_per_component: Option<i64>,
     index_range: Option<[f64; 2]>,
     soft_mask: Option<ObjectId>,
@@ -438,27 +435,27 @@ impl Components {
 
 impl ColorModel {
     fn read(doc: &Document, space: &Object) -> Option<Self> {
-        let items = match resolve(doc, space)? {
+        let items = match resolve(doc, space) {
             Object::Name(name) => return Components::named(name).map(Self::Direct),
             Object::Array(items) => items,
             _ => return None,
         };
-        match items.first()?.as_name().ok()? {
+        match resolve(doc, items.first()?).as_name().ok()? {
             b"ICCBased" => {
-                let profile = resolve(doc, items.get(1)?)?.as_stream().ok()?;
-                Components::counted(profile.dict.get(b"N").ok()?.as_i64().ok()?).map(Self::Direct)
+                let profile = resolve(doc, items.get(1)?).as_stream().ok()?;
+                Components::counted(i64_at(doc, &profile.dict, b"N")?).map(Self::Direct)
             }
             b"Indexed" | b"I" => {
                 let Self::Direct(base) = Self::read(doc, items.get(1)?)? else {
                     return None;
                 };
-                let high = u8::try_from(resolve(doc, items.get(2)?)?.as_i64().ok()?).ok()?;
+                let high = u8::try_from(as_i64(resolve(doc, items.get(2)?))?).ok()?;
                 let length = (usize::from(high) + 1) * base.count();
                 let bytes;
-                let palette = match resolve(doc, items.get(3)?)? {
+                let palette = match resolve(doc, items.get(3)?) {
                     Object::String(data, _) => data.as_slice(),
                     Object::Stream(stream) => {
-                        bytes = oximd_pdf::decoded_stream_bytes(stream);
+                        bytes = decode_stream(doc, stream).bytes;
                         bytes.as_slice()
                     }
                     _ => return None,
@@ -475,38 +472,19 @@ impl ColorModel {
     }
 }
 
-fn resolve<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Object> {
-    match object {
-        Object::Reference(id) => doc.get_object(*id).ok(),
-        other => Some(other),
-    }
-}
-
 impl ImageObject {
     fn read(doc: &Document, id: ObjectId) -> Option<Self> {
         let dict = &doc.get_object(id).ok()?.as_stream().ok()?.dict;
-        let name = |object: &Object| {
-            object
-                .as_name()
-                .ok()
-                .map(|name| String::from_utf8_lossy(name).into_owned())
-        };
-        let filters = match dict.get(b"Filter") {
-            Ok(Object::Array(items)) => items.iter().filter_map(name).collect(),
-            Ok(other) => name(other).into_iter().collect(),
-            Err(_) => Vec::new(),
-        };
         Some(Self {
             id,
-            width: dict.get(b"Width").ok()?.as_i64().ok()?,
-            height: dict.get(b"Height").ok()?.as_i64().ok()?,
+            width: i64_at(doc, dict, b"Width")?,
+            height: i64_at(doc, dict, b"Height")?,
             color: dict
                 .get(b"ColorSpace")
                 .ok()
                 .and_then(|space| ColorModel::read(doc, space)),
-            filters,
-            bits_per_component: dict.get(b"BitsPerComponent").and_then(Object::as_i64).ok(),
-            index_range: palette::decode_range(doc, dict),
+            bits_per_component: i64_at(doc, dict, b"BitsPerComponent"),
+            index_range: numbers_at(doc, dict, b"Decode"),
             soft_mask: dict.get(b"SMask").and_then(Object::as_reference).ok(),
             has_cutout: dict.has(b"Mask"),
         })
@@ -517,10 +495,7 @@ impl ImageObject {
         let fits = mask.width == self.width
             && mask.height == self.height
             && mask.bits_per_component.unwrap_or(8) == 8;
-        let alpha = decode_stream_before(doc, mask.id, None)
-            .ok()
-            .filter(|_| fits)?;
-        rows(alpha, pixel_count(self))
+        rows(samples(doc, mask.id).filter(|_| fits)?, pixel_count(self))
     }
 
     fn is_content(&self) -> bool {
@@ -529,8 +504,8 @@ impl ImageObject {
 
     fn is_seen_as_stored(&self, doc: &Document) -> bool {
         let is_opaque = |mask| {
-            decode_stream_before(doc, mask, None)
-                .is_ok_and(|samples| samples.iter().all(|&sample| sample == u8::MAX))
+            samples(doc, mask)
+                .is_some_and(|samples| samples.iter().all(|&sample| sample == u8::MAX))
         };
         self.color.is_some() && !self.has_cutout && self.soft_mask.is_none_or(is_opaque)
     }
@@ -538,7 +513,7 @@ impl ImageObject {
     fn has_less_ink_than_a_letter(
         &self,
         doc: &Document,
-        cutter: &PageCutter<'_>,
+        pages: Option<&PageImages>,
         shown: Bbox,
     ) -> bool {
         if self.width * self.height > MAX_PIXELS_TO_LOOK_AT {
@@ -551,8 +526,8 @@ impl ImageObject {
             Some(picture) => {
                 share_not_of_the_main_color(picture.into_rgba8().pixels().map(|pixel| pixel.0))
             }
-            None => cutter
-                .grays_of(self.id, (self.width as u32, self.height as u32))
+            None => pages
+                .and_then(|pages| pages.grays_of(self.id, (self.width as u32, self.height as u32)))
                 .and_then(|grays| share_not_of_the_main_color(grays.into_iter())),
         };
         inked.is_some_and(|share| share * area(shown) < LETTER_INK_SQUARE_POINTS)
@@ -588,72 +563,133 @@ pub fn export_pdf_images(
         }
         Err(err) => return Err(err),
     };
-    let decoration = repeated_images(&doc, pages);
+    let has_pictures =
+        |page: &PageSignals| !page.images.is_empty() || !page.composite_figures.is_empty();
+    let book = Book {
+        decoration: repeated_images(&doc, pages),
+        pages: if pages.iter().any(has_pictures) {
+            PageImages::of(Some(&doc), input_pdf, pdf_password, DPI).ok()
+        } else {
+            None
+        },
+        doc: &doc,
+    };
     let mut copies: HashMap<ObjectId, String> = HashMap::new();
-    let mut cutter = PageCutter::new(input_pdf, pdf_password);
     let mut exported = Vec::with_capacity(pages.len());
-    for (page_index, signals) in pages.iter().enumerate() {
-        let mut drawn = HashSet::new();
-        let mut page_images: Vec<ExportedImage> = Vec::new();
+    for some_pages in pages.chunks(PAGES_AT_ONCE * PAGES_FOR_EACH_THREAD) {
+        if assets.is_full() {
+            break;
+        }
+        let first = exported.len();
+        let pictures: Vec<_> = some_pages
+            .par_iter()
+            .enumerate()
+            .with_min_len(PAGES_FOR_EACH_THREAD)
+            .map(|(at, signals)| book.pictures_of(first + at, signals, &copies))
+            .collect();
+        for pictures in pictures {
+            let page = exported.len() + 1;
+            let mut page_images: Vec<ExportedImage> = Vec::with_capacity(pictures.len());
+            for picture in pictures {
+                let known = picture.copied.and_then(|object| copies.get(&object));
+                let path = match (known, picture.saved) {
+                    (Some(path), _) => path.clone(),
+                    (None, Some((extension, bytes))) if !assets.is_full() => {
+                        let (kind, at) = (picture.kind, page_images.len() + 1);
+                        let name = format!("{kind}_{page:03}_{at:02}.{extension}");
+                        let path = assets.write(&name, &bytes)?;
+                        copies.extend(picture.copied.map(|object| (object, path.clone())));
+                        path
+                    }
+                    _ => continue,
+                };
+                page_images.push(ExportedImage {
+                    bbox: picture.bbox,
+                    path,
+                });
+            }
+            exported.push(page_images);
+        }
+    }
+    exported.resize_with(pages.len(), Vec::new);
+    Ok(exported)
+}
+
+struct Book<'a> {
+    doc: &'a Document,
+    pages: Option<PageImages>,
+    decoration: HashSet<ObjectId>,
+}
+
+struct Picture {
+    bbox: Bbox,
+    kind: &'static str,
+    copied: Option<ObjectId>,
+    saved: Option<SavedPicture>,
+}
+
+impl Book<'_> {
+    fn pictures_of(
+        &self,
+        page: usize,
+        signals: &PageSignals,
+        copies: &HashMap<ObjectId, String>,
+    ) -> Vec<Picture> {
+        let mut seen = HashSet::new();
         let mut content: Vec<_> = signals
             .images
             .iter()
             .filter(|placed| {
-                (!decoration.contains(&placed.object)
+                (!self.decoration.contains(&placed.object)
                     || large_placement(signals.sheet, placed.bbox))
-                    && drawn.insert(placed.object)
+                    && seen.insert(placed.object)
             })
             .filter(|placed| {
-                ImageObject::read(&doc, placed.object).is_some_and(|image| {
+                ImageObject::read(self.doc, placed.object).is_some_and(|image| {
                     image.is_content()
-                        && !image.has_less_ink_than_a_letter(&doc, &cutter, placed.bbox)
+                        && !image.has_less_ink_than_a_letter(
+                            self.doc,
+                            self.pages.as_ref(),
+                            placed.bbox,
+                        )
                 })
             })
             .collect();
         let mut cuts = signals.composite_figures.clone();
         content.retain(|placed| !is_shown_in(&cuts, placed.bbox));
         cuts.extend(made_of_pictures(content.iter().map(|placed| placed.bbox)));
-        for bbox in cuts.into_iter().take(MAX_IMAGES_PER_PAGE) {
-            if assets.is_full() {
-                break;
-            }
-            let Some((extension, bytes)) = cutter.cut(page_index, signals, bbox) else {
-                continue;
-            };
-            let (page, at) = (page_index + 1, page_images.len() + 1);
-            let path = assets.write(&format!("figure_{page:03}_{at:02}.{extension}"), &bytes)?;
-            page_images.push(ExportedImage { bbox, path });
-        }
-        let shown: Vec<Bbox> = page_images.iter().map(|image| image.bbox).collect();
+        let cutter = PageCutter::new(self.pages.as_ref(), page, signals);
+        let cut = |kind, bbox| {
+            let saved = cutter.cut(bbox)?;
+            Some(Picture {
+                bbox,
+                kind,
+                copied: None,
+                saved: Some(saved),
+            })
+        };
+        let cuts = cuts.into_iter().take(MAX_IMAGES_PER_PAGE);
+        let mut pictures: Vec<_> = cuts.filter_map(|bbox| cut("figure", bbox)).collect();
+        let shown: Vec<Bbox> = pictures.iter().map(|picture| picture.bbox).collect();
         content.retain(|placed| !is_shown_in(&shown, placed.bbox));
-        if content.len() + page_images.len() <= MAX_IMAGES_PER_PAGE {
-            for placed in content {
-                let bbox = placed.bbox;
-                if let Some(path) = copies.get(&placed.object).cloned() {
-                    page_images.push(ExportedImage { bbox, path });
-                    continue;
-                }
-                if assets.is_full() {
-                    break;
-                }
-                let copy = copy_of(&doc, placed);
-                let is_copy = copy.is_some();
-                let Some((extension, bytes)) =
-                    copy.or_else(|| cutter.cut(page_index, signals, bbox))
-                else {
-                    continue;
-                };
-                let (page, at) = (page_index + 1, page_images.len() + 1);
-                let path = assets.write(&format!("img_{page:03}_{at:02}.{extension}"), &bytes)?;
-                if is_copy {
-                    copies.insert(placed.object, path.clone());
-                }
-                page_images.push(ExportedImage { bbox, path });
-            }
+        if content.len() + pictures.len() > MAX_IMAGES_PER_PAGE {
+            return pictures;
         }
-        exported.push(page_images);
+        pictures.extend(content.into_iter().filter_map(|placed| {
+            let is_known = placed.upright && copies.contains_key(&placed.object);
+            let saved = (!is_known).then(|| copy_of(self.doc, placed)).flatten();
+            if !is_known && saved.is_none() {
+                return cut("img", placed.bbox);
+            }
+            Some(Picture {
+                bbox: placed.bbox,
+                kind: "img",
+                copied: Some(placed.object),
+                saved,
+            })
+        }));
+        pictures
     }
-    Ok(exported)
 }
 
 struct Assets {
@@ -768,90 +804,32 @@ fn copy_of(doc: &Document, placed: &PlacedImage) -> Option<SavedPicture> {
 }
 
 fn encode_image(doc: &Document, image: &ImageObject) -> Result<SavedPicture, String> {
-    if image.filters.last().is_some_and(|last| last == "DCTDecode") {
-        if matches!(image.color, Some(ColorModel::Direct(Components::Cmyk))) {
-            return Err("a JPEG of printing inks".to_string());
+    let is_in_printing_inks = matches!(image.color, Some(ColorModel::Direct(Components::Cmyk)));
+    let picture = stored_picture(doc, image.id).ok_or("no stream")?;
+    match picture.filters_left.as_slice() {
+        [] => {
+            let alpha = image.alpha(doc);
+            let png = encode_raw_image_to_png(image, &picture.bytes, alpha.as_deref())?;
+            Ok(("png", png))
         }
-        return Ok((
-            "jpg",
-            decode_stream_before(doc, image.id, Some("DCTDecode"))?,
-        ));
+        [b"DCTDecode"] if !is_in_printing_inks => Ok(("jpg", picture.bytes)),
+        [filter, ..] => Err(format!(
+            "unsupported image filter {}",
+            String::from_utf8_lossy(filter)
+        )),
     }
-    let raw = decode_stream_before(doc, image.id, None)?;
-    let alpha = image.alpha(doc);
-    Ok((
-        "png",
-        encode_raw_image_to_png(image, &raw, alpha.as_deref())?,
+}
+
+fn stored_picture(doc: &Document, id: ObjectId) -> Option<DecodedStream<'_>> {
+    Some(decode_stream(
+        doc,
+        doc.get_object(id).ok()?.as_stream().ok()?,
     ))
 }
 
-fn decode_stream_before(
-    doc: &Document,
-    image_id: ObjectId,
-    terminal_filter: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let mut stream = doc
-        .get_object(image_id)
-        .and_then(Object::as_stream)
-        .map_err(|err| err.to_string())?
-        .clone();
-    stream.dict.remove(b"Subtype");
-    if let Some(filter) = terminal_filter {
-        drop_last_filter(&mut stream.dict, filter);
-    }
-    if !stream.dict.has(b"Filter") {
-        return Ok(stream.content);
-    }
-    let filters = stream.filters().map_err(|err| err.to_string())?;
-    if let Some(filter) = filters
-        .iter()
-        .find(|filter| !DECODABLE_FILTERS.contains(filter))
-    {
-        return Err(format!(
-            "unsupported image filter {}",
-            String::from_utf8_lossy(filter)
-        ));
-    }
-    Ok(oximd_pdf::decoded_stream_bytes(&stream))
-}
-
-const DECODABLE_FILTERS: [&[u8]; 10] = [
-    b"FlateDecode",
-    b"Fl",
-    b"LZWDecode",
-    b"LZW",
-    b"ASCII85Decode",
-    b"A85",
-    b"ASCIIHexDecode",
-    b"AHx",
-    b"RunLengthDecode",
-    b"RL",
-];
-
-fn drop_last_filter(dict: &mut Dictionary, filter: &str) {
-    let removed = match dict.get_mut(b"Filter") {
-        Ok(Object::Name(name)) if name.as_slice() == filter.as_bytes() => true,
-        Ok(Object::Array(items)) if matches!(items.last(), Some(Object::Name(name)) if name.as_slice() == filter.as_bytes()) =>
-        {
-            items.pop();
-            items.is_empty()
-        }
-        _ => return,
-    };
-    if removed {
-        dict.remove(b"Filter");
-    }
-    let params_emptied = match dict.get_mut(b"DecodeParms") {
-        Ok(Object::Array(items)) => {
-            items.pop();
-            items.is_empty()
-        }
-        Ok(_) => true,
-        Err(_) => false,
-    };
-    if params_emptied {
-        dict.remove(b"DecodeParms");
-    }
+fn samples(doc: &Document, id: ObjectId) -> Option<Vec<u8>> {
+    let picture = stored_picture(doc, id)?;
+    picture.filters_left.is_empty().then_some(picture.bytes)
 }
 
 fn pixel_count(image: &ImageObject) -> usize {
@@ -1193,6 +1171,46 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_shown_both_ways_up_is_saved_both_ways() {
+        let dark_above_light = [vec![0; 12 * 24], vec![200; 12 * 24]].concat();
+        let mut doc = Document::with_version("1.7");
+        let picture = picture(&mut doc, "DeviceGray".into(), dark_above_light, None);
+
+        let saved = saved(
+            doc,
+            &[
+                (picture, UPRIGHT),
+                (picture, "q 100 0 0 -50 20 80 cm /P Do Q"),
+            ],
+        );
+
+        let top_is_dark = |page: usize| {
+            let image = &saved[page][0];
+            image.get_pixel(image.width() / 2, image.height() / 4).0[0] < 10
+        };
+        assert_eq!([top_is_dark(0), top_is_dark(1)], [true, false]);
+    }
+
+    #[test]
+    fn each_page_of_a_long_book_keeps_its_own_picture() {
+        let shades: Vec<u8> = (0..150).collect();
+        let mut doc = Document::with_version("1.7");
+        let pages: Vec<_> = shades
+            .iter()
+            .map(|&shade| {
+                let samples = [vec![shade; 12 * 24], vec![255; 12 * 24]].concat();
+                let picture = picture(&mut doc, "DeviceGray".into(), samples, None);
+                (picture, UPRIGHT)
+            })
+            .collect();
+
+        let saved = saved(doc, &pages);
+
+        let shade_of = |page: &Vec<image::GrayImage>| page[0].get_pixel(9, 3).0[0];
+        assert_eq!(saved.iter().map(shade_of).collect::<Vec<_>>(), shades);
+    }
+
+    #[test]
     fn pictures_laid_over_each_other_are_one_figure() {
         let paper = (0.0, 0.0, 400.0, 600.0);
         let ink = (20.0, 20.0, 380.0, 580.0);
@@ -1371,35 +1389,58 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_image_filter_is_stripped_with_its_parameters() {
-        let mut dict = Dictionary::new();
-        dict.set(
-            "Filter",
-            Object::Array(vec![
-                Object::Name(b"FlateDecode".to_vec()),
-                Object::Name(b"DCTDecode".to_vec()),
-            ]),
+    fn a_jpeg_inside_another_filter_is_saved_as_the_jpeg_it_is() {
+        let jpeg = [&[0xFF, 0xD8][..], &[7; 200]].concat();
+        let mut stored = lopdf::Stream::new(
+            dictionary! { "Width" => 24, "Height" => 24, "ColorSpace" => "DeviceGray" },
+            jpeg.clone(),
         );
-        dict.set(
-            "DecodeParms",
-            Object::Array(vec![Object::Null, Object::Null]),
-        );
-        drop_last_filter(&mut dict, "DCTDecode");
-        assert_eq!(dict.get(b"Filter").unwrap().as_array().unwrap().len(), 1);
-        assert_eq!(
-            dict.get(b"DecodeParms").unwrap().as_array().unwrap().len(),
-            1
-        );
+        stored.compress().unwrap();
+        let filters = vec!["FlateDecode".into(), "DCTDecode".into()];
+        stored.dict.set("Filter", filters);
+        let mut doc = Document::new();
+        let id = doc.add_object(stored);
 
-        let mut single = Dictionary::new();
-        single.set("Filter", Object::Name(b"DCTDecode".to_vec()));
-        single.set("DecodeParms", Object::Dictionary(Dictionary::new()));
-        drop_last_filter(&mut single, "DCTDecode");
-        assert!(!single.has(b"Filter") && !single.has(b"DecodeParms"));
+        let picture = encode_image(&doc, &ImageObject::read(&doc, id).unwrap());
 
-        let mut other = Dictionary::new();
-        other.set("Filter", Object::Name(b"FlateDecode".to_vec()));
-        drop_last_filter(&mut other, "DCTDecode");
-        assert!(other.has(b"Filter"));
+        assert_eq!(picture, Ok(("jpg", jpeg)));
+    }
+
+    #[test]
+    fn a_picture_whose_values_are_objects_of_their_own_is_read_through_them() {
+        let each_row_adds_to_the_one_above = [[vec![2], vec![100; 24]], [vec![2], vec![1; 24]]]
+            .map(|row| row.concat())
+            .concat();
+        let mut stored = lopdf::Stream::new(
+            dictionary! {
+                "Width" => 24, "Height" => 2, "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+                "DecodeParms" => dictionary! { "Predictor" => 15, "Columns" => 24 },
+            },
+            each_row_adds_to_the_one_above,
+        );
+        stored.compress().unwrap();
+        assert!(stored.dict.has(b"Filter"));
+        let mut doc = Document::new();
+        for (_, value) in stored.dict.iter_mut() {
+            *value = doc.add_object(value.clone()).into();
+        }
+        let id = doc.add_object(stored);
+
+        let (_, png) = encode_image(&doc, &ImageObject::read(&doc, id).unwrap()).unwrap();
+
+        let pixels = image::load_from_memory(&png).unwrap().into_luma8();
+        assert_eq!(pixels.into_raw(), [[100; 24], [101; 24]].concat());
+    }
+
+    #[test]
+    fn the_title_of_a_document_may_be_an_object_of_its_own() {
+        let mut doc = Document::new();
+        let title = doc.add_object(Object::string_literal("Sample Title"));
+        let info = dictionary! { "Title" => title };
+
+        let title = info_value(&doc, &info, b"Title");
+
+        assert_eq!(title.as_deref(), Some("Sample Title"));
     }
 }

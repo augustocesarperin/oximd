@@ -14,6 +14,7 @@ const LINE_PROBABILITY: f32 = 0.6;
 const MIN_LINE_SIDE: f32 = 3.0;
 const UNSHRINK: f32 = 1.5;
 const SIDEWAYS_ASPECT: f32 = 1.5;
+const NARROW_SIGN_ASPECT: f32 = 4.0;
 
 type Point = (f32, f32);
 
@@ -39,15 +40,14 @@ impl LineBox {
             return vec![self];
         }
         let (x, y) = self.along;
-        [(-y, x), (y, -x)]
-            .into_iter()
-            .map(|along| LineBox {
-                along,
-                length: self.height,
-                height: self.length,
-                ..self
-            })
-            .collect()
+        let sideways = [(-y, x), (y, -x)].map(|along| LineBox {
+            along,
+            length: self.height,
+            height: self.length,
+            ..self
+        });
+        let upright = (self.height < self.length * NARROW_SIGN_ASPECT).then_some(self);
+        upright.into_iter().chain(sideways).collect()
     }
 }
 
@@ -294,5 +294,20 @@ mod tests {
         assert_eq!((ways[0].length, ways[0].height), (80.0, 10.0));
         assert_eq!(ways[0].at(0.0, 5.0), (10.0, 10.0));
         assert_eq!(ways[1].at(0.0, 5.0), (10.0, 90.0));
+    }
+
+    #[test]
+    fn a_narrow_sign_that_stands_alone_is_also_read_upright() {
+        let brace = LineBox {
+            center: (10.0, 50.0),
+            along: (1.0, 0.0),
+            length: 10.0,
+            height: 25.0,
+        };
+
+        let ways = brace.ways_to_read();
+
+        assert_eq!(ways.len(), 3);
+        assert_eq!(ways[0], brace);
     }
 }

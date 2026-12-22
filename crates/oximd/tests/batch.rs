@@ -5,6 +5,23 @@ use std::process::Command;
 use std::time::Duration;
 
 #[test]
+fn a_folder_asks_for_the_batch_option_and_an_empty_one_is_named() {
+    let dir = std::env::temp_dir().join(format!("oximd-empty-batch-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let run = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oximd"));
+        let output = command.arg(&dir).args(options).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), said)
+    };
+    let (alone, batch) = (run(&[]), run(&["--batch"]));
+    fs::remove_dir_all(&dir).unwrap();
+
+    assert!(!alone.0 && alone.1.contains("add --batch"), "{alone:?}");
+    assert!(batch.0 && batch.1.contains("no pdf, epub"), "{batch:?}");
+}
+
+#[test]
 fn parallel_pdfs_can_share_a_cold_layout_model() {
     let dir = std::env::temp_dir().join(format!("oximd-cold-batch-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

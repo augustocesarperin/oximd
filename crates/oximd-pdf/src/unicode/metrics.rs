@@ -9,56 +9,46 @@ pub(super) fn simple_widths(
     dict: &lopdf::Dictionary,
 ) -> (FxHashMap<u32, f64>, f64) {
     let mut widths = FxHashMap::default();
-    let first = dict
-        .get(b"FirstChar")
-        .ok()
-        .and_then(as_i64)
-        .unwrap_or(0)
-        .max(0) as u32;
+    let first = i64_at(doc, dict, b"FirstChar").unwrap_or(0).max(0) as u32;
     if let Some(arr) = array_at(doc, dict, b"Widths") {
         for (i, w) in arr.iter().enumerate() {
             let Some(code) = u32::try_from(i).ok().and_then(|i| first.checked_add(i)) else {
                 break;
             };
-            if let Some(v) = as_f64(w) {
+            if let Some(v) = as_f64(resolve(doc, w)) {
                 widths.insert(code, v);
             }
         }
     }
     let default = font_descriptor(doc, dict)
-        .and_then(|fd| fd.get(b"MissingWidth").ok().and_then(as_f64))
+        .and_then(|fd| f64_at(doc, fd, b"MissingWidth"))
         .unwrap_or(0.0);
     (widths, default)
 }
 
 pub(super) fn type3_width_scale(doc: &Document, dict: &lopdf::Dictionary) -> Option<f64> {
-    let is_type3 = dict
-        .get(b"Subtype")
-        .ok()
-        .and_then(|o| o.as_name().ok())
-        .is_some_and(|name| name == b"Type3");
-    if !is_type3 {
+    if name_at(doc, dict, b"Subtype") != Some(b"Type3") {
         return None;
     }
-    let matrix = array_at(doc, dict, b"FontMatrix")?;
-    let scale = matrix.first().and_then(as_f64)?.abs() * 1000.0;
-    (scale.is_finite() && scale > 0.0).then_some(scale)
+    let [scale, ..] = numbers_at::<6>(doc, dict, b"FontMatrix")?;
+    (scale != 0.0).then_some(scale.abs() * 1000.0)
 }
 
-pub(super) fn standard_font_metrics(dict: &lopdf::Dictionary) -> Option<&'static StandardMetrics> {
-    dict.get(b"BaseFont")
-        .ok()
-        .and_then(|o| o.as_name().ok())
-        .and_then(|name| standard_metrics(&String::from_utf8_lossy(name)))
+pub(super) fn standard_font_metrics(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+) -> Option<&'static StandardMetrics> {
+    standard_metrics(&String::from_utf8_lossy(name_at(doc, dict, b"BaseFont")?))
 }
 
 pub(super) fn fill_missing_simple_widths(
+    doc: &Document,
     dict: &lopdf::Dictionary,
     encoding: &[Option<char>; 256],
     widths: &mut FxHashMap<u32, f64>,
     default_width: &mut f64,
 ) {
-    let metrics = standard_font_metrics(dict);
+    let metrics = standard_font_metrics(doc, dict);
     if let Some(metrics) = metrics {
         for (code, ch) in encoding.iter().enumerate() {
             if let Some(width) = ch.and_then(|ch| metrics.width(ch)) {
@@ -76,52 +66,39 @@ pub(super) fn composite_widths(
     cid: &lopdf::Dictionary,
 ) -> (FxHashMap<u32, f64>, f64) {
     let mut widths = FxHashMap::default();
-    let default = cid.get(b"DW").ok().and_then(as_f64).unwrap_or(1000.0);
-    if let Some(w) = array_at(doc, cid, b"W") {
-        let w: Vec<&Object> = w.iter().map(|entry| resolve(doc, entry)).collect();
-        let mut i = 0;
-        while i < w.len() {
-            let start = match as_i64(w[i]) {
-                Some(v) => v.max(0) as u32,
-                None => {
-                    i += 1;
-                    continue;
-                }
-            };
-            if i + 1 >= w.len() {
-                break;
+    let default = f64_at(doc, cid, b"DW").unwrap_or(1000.0);
+    let entries = array_at(doc, cid, b"W").map_or(&[][..], Vec::as_slice);
+    let mut entries = entries.iter().map(|entry| resolve(doc, entry));
+    let mut ranged = 0;
+    while let Some(entry) = entries.next() {
+        let Some(first) = as_i64(entry) else {
+            continue;
+        };
+        let first = first.clamp(0, MAX_CID.into()) as u32;
+        match entries.next() {
+            Some(Object::Array(list)) => {
+                let list = list.iter().map(|width| as_f64(resolve(doc, width)));
+                let codes = (first..=MAX_CID).zip(list);
+                widths.extend(codes.filter_map(|(code, width)| Some((code, width?))));
             }
-            match w[i + 1] {
-                Object::Array(list) => {
-                    for (j, item) in list.iter().enumerate() {
-                        let Some(code) = u32::try_from(j).ok().and_then(|j| start.checked_add(j))
-                        else {
-                            break;
-                        };
-                        if let Some(v) = as_f64(item) {
-                            widths.insert(code, v);
-                        }
-                    }
-                    i += 2;
+            Some(last) => {
+                let last = as_i64(last).unwrap_or(first.into());
+                let last = last.clamp(0, MAX_CID.into()) as u32;
+                let width = entries.next().and_then(as_f64).unwrap_or(default);
+                ranged += last.saturating_sub(first);
+                if ranged > MAX_RANGED_WIDTHS {
+                    break;
                 }
-                _ => {
-                    if i + 2 >= w.len() {
-                        break;
-                    }
-                    let end = as_i64(w[i + 1]).unwrap_or(start as i64).max(0) as u32;
-                    let val = as_f64(w[i + 2]).unwrap_or(default);
-                    if end >= start && end - start <= 65_535 {
-                        for c in start..=end {
-                            widths.insert(c, val);
-                        }
-                    }
-                    i += 3;
-                }
+                widths.extend((first..=last).map(|code| (code, width)));
             }
+            None => break,
         }
     }
     (widths, default)
 }
+
+const MAX_CID: u32 = 0xFFFF;
+const MAX_RANGED_WIDTHS: u32 = 1 << 20;
 
 // FontDescriptor /Flags bits, ISO 32000-1 table 121
 pub(super) const FLAG_FIXED_PITCH: u32 = 1 << 0;
@@ -162,8 +139,7 @@ pub(super) fn declares_wider_glyphs(
         return false;
     };
     font_descriptor(doc, dict)
-        .and_then(|descriptor| descriptor.get(b"MaxWidth").ok())
-        .and_then(as_f64)
+        .and_then(|descriptor| f64_at(doc, descriptor, b"MaxWidth"))
         .is_some_and(|max| max >= pitch * WIDE_GLYPH_RATIO)
 }
 
@@ -186,7 +162,7 @@ pub(super) fn has_uniform_widths(widths: &FxHashMap<u32, f64>) -> bool {
 pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
     let mut style = FontStyle::default();
 
-    if let Some(name) = dict.get(b"BaseFont").ok().and_then(|o| o.as_name().ok()) {
+    if let Some(name) = name_at(doc, dict, b"BaseFont") {
         let name = String::from_utf8_lossy(name);
         let bare = name
             .rsplit('+')
@@ -208,13 +184,13 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
     }
 
     if let Some(fd) = font_descriptor(doc, dict) {
-        if let Some(flags) = fd.get(b"Flags").ok().and_then(as_i64) {
+        if let Some(flags) = i64_at(doc, fd, b"Flags") {
             let flags = flags as u32;
             style.monospace |= !style.math && flags & FLAG_FIXED_PITCH != 0;
             style.italic |= flags & FLAG_ITALIC != 0;
             style.bold |= flags & FLAG_FORCE_BOLD != 0;
         }
-        if let Some(weight) = fd.get(b"FontWeight").ok().and_then(as_i64) {
+        if let Some(weight) = i64_at(doc, fd, b"FontWeight") {
             style.bold |= weight >= BOLD_FONT_WEIGHT;
         }
     }

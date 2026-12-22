@@ -663,7 +663,10 @@ pub fn looks_like_code_continuation_line(line: &str) -> bool {
         return false;
     }
 
-    let word_count = stripped.split_whitespace().count();
+    let word_count = stripped
+        .split_whitespace()
+        .filter(|word| !word.trim_matches([')', ']', '}', ',', ';']).is_empty())
+        .count();
     let sentence_like = matches!(stripped.chars().last(), Some('.' | '!' | '?'))
         && word_count >= 3
         && !has_structural_code_signal(stripped);

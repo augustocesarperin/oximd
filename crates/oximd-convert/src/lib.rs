@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use oximd_cache as cache;
+pub use oximd_cache::{cache_clear_all, cache_get_markdown, cache_key, cache_store_markdown};
 pub use oximd_core::Error;
 use oximd_core::{
     ConvertPaths, ConvertRequest, DocumentAudit, DocumentInfo, Options, PdfAnalysis, ReadRequest,
@@ -23,7 +24,6 @@ mod test_pdf;
 pub use pipeline::{audit_path, inspect_layout_path, time_conversion_phases};
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
-pub const DEFAULT_MAX_CACHE_SIZE_MB: u64 = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrBackendStatus {
@@ -105,7 +105,13 @@ pub fn conversion_request(
 }
 
 pub fn convert_request(request: &ConvertRequest) -> Result<String, Error> {
-    publication::convert(request)
+    guarded(|| publication::convert(request))
+}
+
+/// A crash on a file is an error of that file, not the end of the program that asked for it.
+fn guarded<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(Error::Conversion("conversion crashed on this file".into())))
 }
 
 pub fn read_path(
@@ -122,7 +128,7 @@ pub fn read_path(
 }
 
 pub fn read_request(request: &ReadRequest) -> Result<String, Error> {
-    pipeline::read_path(request)
+    guarded(|| pipeline::read_path(request))
 }
 
 pub fn inspect_path(
@@ -134,34 +140,6 @@ pub fn inspect_path(
     let audit = pipeline::audit_path(input_pdf, pdf_password, &Options::default())?;
     attach_audit(&mut info, audit);
     Ok(info)
-}
-
-pub fn cache_get_markdown(
-    cache_dir: &Path,
-    input_pdf: &Path,
-    options_hash: Option<&str>,
-) -> Result<Option<String>, Error> {
-    Ok(cache::cache_get_markdown(
-        cache_dir,
-        input_pdf,
-        options_hash,
-    )?)
-}
-
-pub fn cache_store_markdown(
-    cache_dir: &Path,
-    input_pdf: &Path,
-    markdown: &str,
-    options_hash: Option<&str>,
-    max_cache_size_mb: u64,
-) -> Result<(), Error> {
-    Ok(cache::cache_store_markdown(
-        cache_dir,
-        input_pdf,
-        markdown,
-        options_hash,
-        max_cache_size_mb,
-    )?)
 }
 
 pub fn markdown_output_paths(inputs: &[PathBuf], output_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -213,16 +191,12 @@ pub fn markdown_output_paths(inputs: &[PathBuf], output_dir: Option<&Path>) -> V
         .collect()
 }
 
-pub fn cache_clear_all(cache_dir: &Path) -> Result<(), Error> {
-    Ok(cache::cache_clear_all(cache_dir)?)
-}
-
 pub fn build_fingerprint() -> Option<&'static str> {
     static FINGERPRINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     FINGERPRINT
         .get_or_init(|| {
             let program = std::env::current_exe().ok()?;
-            cache::hash_file_full(&program).ok()
+            oximd_cache::hash_file_full(&program).ok()
         })
         .as_deref()
 }
@@ -423,12 +397,23 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn a_crash_on_a_file_is_an_error_of_that_file() {
+        let crashed = guarded(|| -> Result<String, Error> { panic!("broken file") });
+
+        assert_eq!(
+            crashed.unwrap_err().to_string(),
+            "conversion crashed on this file"
+        );
+        assert_eq!(guarded(|| Ok(1)).unwrap(), 1);
+    }
+
+    #[test]
     fn the_build_fingerprint_is_the_hash_of_the_running_program() {
         let program = std::env::current_exe().expect("test program");
 
         assert_eq!(
             build_fingerprint().expect("fingerprint"),
-            cache::hash_file_full(&program).expect("hash")
+            oximd_cache::hash_file_full(&program).expect("hash")
         );
         assert_eq!(build_fingerprint(), build_fingerprint());
     }

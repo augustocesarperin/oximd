@@ -779,6 +779,19 @@ fn page_band_geometries(pages: &[StructuredPageRecord]) -> Vec<Option<PageBandGe
         .collect()
 }
 
+pub(super) fn is_a_running_line(
+    page: &[StructuredBlockRecord],
+    line: &StructuredBlockRecord,
+) -> bool {
+    let is_repeated = line.left_out.is_some_and(|reason| {
+        !matches!(
+            reason,
+            LeftOutReason::Margin | LeftOutReason::DetachedScript
+        )
+    });
+    is_repeated && page_band_geometry(page).is_some_and(|geometry| geometry.is_at_an_edge(line))
+}
+
 fn page_band_geometry(page: &[StructuredBlockRecord]) -> Option<PageBandGeometry> {
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;

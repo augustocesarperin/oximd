@@ -1,5 +1,7 @@
 use super::*;
 
+const SPACER_PIXELS: u32 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageUse {
     Asset,
@@ -70,7 +72,7 @@ impl Assets {
         if let Some(link) = self.written.get(key) {
             return Some(link.clone());
         }
-        let bytes = load().filter(|bytes| !bytes.is_empty())?;
+        let bytes = load().filter(|bytes| !bytes.is_empty() && !is_a_spacer(bytes))?;
         let base = key.rsplit('/').next().unwrap_or(key);
         let name = format!(
             "{:03}_{}",
@@ -87,6 +89,19 @@ impl Assets {
         self.written.insert(key.to_string(), link.clone());
         Some(link)
     }
+}
+
+fn is_a_spacer(bytes: &[u8]) -> bool {
+    pixel_size(bytes).is_some_and(|(width, height)| width.min(height) <= SPACER_PIXELS)
+}
+
+fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if let [b'G', b'I', b'F', _, _, _, w0, w1, h0, h1, ..] = *bytes {
+        let side = |low, high| u32::from(u16::from_le_bytes([low, high]));
+        return Some((side(w0, w1), side(h0, h1)));
+    }
+    let picture = image::ImageReader::new(std::io::Cursor::new(bytes));
+    picture.with_guessed_format().ok()?.into_dimensions().ok()
 }
 
 pub(super) fn sanitize_asset_name(name: &str) -> String {

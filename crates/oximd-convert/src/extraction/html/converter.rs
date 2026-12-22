@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) const MAX_DEPTH: usize = 256;
-pub(super) const MAX_SPAN: usize = 256;
+const MAX_SPAN: usize = 256;
 
 pub(super) const LEADING_ID_NODES: usize = 6;
 
@@ -664,10 +664,7 @@ impl<'d> Converter<'d, '_> {
         if text == url || url.strip_prefix("mailto:") == Some(text.as_str()) {
             self.inline.push_atom(&text);
         } else {
-            let target = url
-                .replace(' ', "%20")
-                .replace('(', "%28")
-                .replace(')', "%29");
+            let target = link_destination(url);
             self.inline.push_atom(&format!("[{text}]({target})"));
         }
         if trailing {
@@ -913,15 +910,15 @@ impl<'d> Converter<'d, '_> {
             });
             return;
         }
-        let grid = tidy_grid(self.grid(&rows));
-        if grid.len() >= 2 && grid[0].len() >= 2 {
+        let rows = self.cells(&rows);
+        if let Some(grid) = grid_of(&rows).filter(|grid| grid.len() >= 2 && grid[0].len() >= 2) {
             self.blocks.push(Block::Table(grid));
             return;
         }
-        for row in grid {
-            let line = row
-                .into_iter()
-                .filter(|cell| !cell.is_empty())
+        for row in rows {
+            let texts = row.into_iter().map(|cell| cell.text);
+            let line = texts
+                .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ");
             if !line.is_empty() {
@@ -965,47 +962,30 @@ impl<'d> Converter<'d, '_> {
         Some(tidy_code(&lines.join("\n")))
     }
 
-    pub(super) fn grid(&mut self, rows: &[NodeId]) -> Vec<Vec<String>> {
+    fn cells(&mut self, rows: &[NodeId]) -> Vec<Vec<Cell>> {
         let dom = self.dom;
-        let mut grid = Vec::with_capacity(rows.len());
-        let mut covered: Vec<usize> = Vec::new();
-        for &row in rows {
-            let mut cells: Vec<String> = Vec::new();
-            for cell in row_cells(dom, row) {
-                while covered.get(cells.len()).is_some_and(|&rows| rows > 0) {
-                    let column = cells.len();
-                    covered[column] -= 1;
-                    cells.push(String::new());
-                }
-                let span = |name: &str| {
-                    dom.element(cell)
-                        .and_then(|el| el.attr(name))
-                        .and_then(|value| value.trim().parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, MAX_SPAN)
-                };
-                let (across, down) = (span("colspan"), span("rowspan"));
-                let mut text = match dom.element(cell) {
-                    Some(_) if is_ignored(dom, cell) => Inline::default(),
-                    Some(el) => self.sized_as(el, |this| this.inline_of(cell)),
-                    None => self.inline_of(cell),
-                }
-                .take();
-                for _ in 0..across {
-                    let column = cells.len();
-                    if covered.len() <= column {
-                        covered.resize(column + 1, 0);
-                    }
-                    covered[column] = down - 1;
-                    cells.push(std::mem::take(&mut text));
-                }
+        let cell = |this: &mut Self, id: NodeId| {
+            let span = |name: &str| {
+                dom.element(id)
+                    .and_then(|el| el.attr(name))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .clamp(1, MAX_SPAN)
+            };
+            let mut text = match dom.element(id) {
+                Some(_) if is_ignored(dom, id) => Inline::default(),
+                Some(el) => this.sized_as(el, |this| this.inline_of(id)),
+                None => this.inline_of(id),
+            };
+            Cell {
+                text: text.take(),
+                across: span("colspan"),
+                down: span("rowspan"),
             }
-            for rest in covered.iter_mut().skip(cells.len()) {
-                *rest = rest.saturating_sub(1);
-            }
-            grid.push(cells);
-        }
-        grid
+        };
+        rows.iter()
+            .map(|&row| row_cells(dom, row).map(|id| cell(self, id)).collect())
+            .collect()
     }
 
     pub(super) fn quote(&mut self, id: NodeId) {

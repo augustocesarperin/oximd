@@ -170,10 +170,8 @@ fn goes_on(
 
 fn join(above: &mut StructuredBlockRecord, below: &StructuredBlockRecord) {
     let role = above.semantic_role.take();
-    let is_part_of_a_text = above.is_part_of_a_text || below.is_part_of_a_text;
     *above = merge_adjacent_plain_blocks(above, below, AdjacentFragmentMergeKind::Continuation);
     above.semantic_role = role.filter(|role| below.semantic_role.as_ref() == Some(role));
-    above.is_part_of_a_text = is_part_of_a_text;
 }
 
 /// A block parted before each line that opens something and after each entry of an index. Other
@@ -214,11 +212,11 @@ fn parted(
         part.semantic_role.clone_from(&role);
     }
     parts.reverse();
-    let is_part_of_a_text = parts_of_a_text(&parts);
+    let mut is_part_of_a_text = parts_of_a_text(&parts);
+    is_part_of_a_text[0] &= !is_led_by_a_title;
     for (part, is_part_of_a_text) in parts.iter_mut().zip(is_part_of_a_text) {
-        part.is_part_of_a_text = is_part_of_a_text;
+        part.is_no_title |= is_part_of_a_text;
     }
-    parts[0].is_part_of_a_text &= !is_led_by_a_title;
     parts
 }
 

@@ -10,8 +10,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use lopdf::{Document, Object, ObjectId};
 use rustc_hash::FxHashMap;
 
-use crate::objects::{array_at, as_dict, as_f64, as_i64, dict_at, inherited, resolve};
+use crate::objects::{
+    array_at, as_dict, as_f64, as_i64, dict_at, f64_at, i64_at, inherited, name_at, numbers_at,
+    resolve,
+};
 use crate::standard_fonts::{StandardMetrics, standard_metrics};
+use crate::stream::{decode_stream, decode_stream_up_to};
 use crate::symbol_fonts::SymbolFont;
 use cmap::*;
 use encodings::*;
@@ -51,7 +55,7 @@ impl FontCache {
             font.to_unicode = self
                 .glyph_numbers
                 .get_or_init(|| GlyphNumbers::of(doc))
-                .map_for(dict);
+                .map_for(doc, dict);
         }
         font
     }
@@ -75,10 +79,7 @@ impl FontCache {
                     ..
                 }
             )
-            && dict
-                .get(b"BaseFont")
-                .and_then(Object::as_name)
-                .is_ok_and(|name| name.get(6) == Some(&b'+'))
+            && name_at(doc, dict, b"BaseFont").is_some_and(|name| name.get(6) == Some(&b'+'))
             && !font.dingbats
             && font.symbols.is_none()
             && !font.style.math
@@ -302,18 +303,17 @@ impl Font {
     }
 }
 
-fn font_name(dict: &lopdf::Dictionary) -> Option<String> {
-    let name = dict.get(b"BaseFont").ok()?.as_name().ok()?;
-    let name = String::from_utf8_lossy(name).to_ascii_lowercase();
+fn font_name(doc: &Document, dict: &lopdf::Dictionary) -> Option<String> {
+    let name = String::from_utf8_lossy(name_at(doc, dict, b"BaseFont")?).to_ascii_lowercase();
     Some(name.rsplit('+').next()?.to_string())
 }
 
-fn math_alphabet_of(dict: &lopdf::Dictionary) -> Option<oximd_core::MathAlphabet> {
-    oximd_core::MathAlphabet::of_font(&font_name(dict)?)
+fn math_alphabet_of(doc: &Document, dict: &lopdf::Dictionary) -> Option<oximd_core::MathAlphabet> {
+    oximd_core::MathAlphabet::of_font(&font_name(doc, dict)?)
 }
 
-fn is_dingbat_font(dict: &lopdf::Dictionary) -> bool {
-    font_name(dict).is_some_and(|name| {
+fn is_dingbat_font(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    font_name(doc, dict).is_some_and(|name| {
         ["wingding", "webding", "dingbat"]
             .iter()
             .any(|family| name.contains(family))
@@ -362,27 +362,18 @@ fn fallback_glyphs(raw: &[u8]) -> Vec<(u32, String)> {
 }
 
 fn build_font(doc: &Document, dict: &lopdf::Dictionary) -> Font {
-    let subtype = dict
-        .get(b"Subtype")
-        .ok()
-        .and_then(|o| o.as_name().ok())
-        .map(|n| n.to_vec())
-        .unwrap_or_default();
-
+    let is_composite = name_at(doc, dict, b"Subtype") == Some(b"Type0");
     let to_unicode = to_unicode_map(doc, dict);
-    let zapf = subtype != b"Type0" && zapf::is_zapf(dict);
-    let mut font = if subtype == b"Type0" {
+    let zapf = !is_composite && zapf::is_zapf(doc, dict);
+    let mut font = if is_composite {
         build_composite(doc, dict, to_unicode)
     } else {
         build_simple(doc, dict, to_unicode, zapf)
     };
-    font.dingbats = !zapf && is_dingbat_font(dict);
-    font.alphabet = math_alphabet_of(dict);
-    font.symbols = dict
-        .get(b"BaseFont")
-        .ok()
-        .or_else(|| font_descriptor(doc, dict)?.get(b"FontName").ok())
-        .and_then(|name| name.as_name().ok())
+    font.dingbats = !zapf && is_dingbat_font(doc, dict);
+    font.alphabet = math_alphabet_of(doc, dict);
+    font.symbols = name_at(doc, dict, b"BaseFont")
+        .or_else(|| name_at(doc, font_descriptor(doc, dict)?, b"FontName"))
         .and_then(|name| SymbolFont::of_base_font(&String::from_utf8_lossy(name)));
     if let Some(symbols) = font.symbols
         && let Some(glyph_count) = glyphs_shown_by_number(doc, dict)
@@ -406,7 +397,7 @@ fn to_unicode_map(doc: &Document, dict: &lopdf::Dictionary) -> Option<CMap> {
 }
 
 fn glyphs_shown_by_number(doc: &Document, dict: &lopdf::Dictionary) -> Option<u16> {
-    let encoding = dict.get(b"Encoding").ok()?.as_name().ok()?;
+    let encoding = name_at(doc, dict, b"Encoding")?;
     let descendant = as_dict(doc, array_at(doc, dict, b"DescendantFonts")?.first()?)?;
     let renumbered = descendant
         .get(b"CIDToGIDMap")
@@ -439,10 +430,10 @@ fn build_simple(
     } else {
         winansi_base()
     });
-    let math_time = math_time::glyph_names(dict);
+    let math_time = math_time::glyph_names(doc, dict);
     let by_name: GlyphLookup = if zapf {
         zapf::by_name
-    } else if font_name(dict).is_some_and(|name| name.starts_with("lasy")) {
+    } else if font_name(doc, dict).is_some_and(|name| name.starts_with("lasy")) {
         latex_symbol
     } else {
         math_time.unwrap_or(glyph_name_to_char)
@@ -480,7 +471,7 @@ fn build_simple(
     if let Some(codes) = &own_names {
         set_tex_ligatures(&mut encoding, codes);
     }
-    if is_tex_symbol_font(dict) {
+    if is_tex_symbol_font(doc, dict) {
         for (slot, symbol) in encoding.iter_mut().zip(TEX_SYMBOL_LOW_CODES) {
             if slot.is_none_or(char::is_whitespace) {
                 *slot = Some(symbol);
@@ -499,7 +490,7 @@ fn build_simple(
         .and_then(|_| em_of_letters(&encoding, &widths))
         .unwrap_or(1.0);
     if widths.is_empty() {
-        fill_missing_simple_widths(dict, &encoding, &mut widths, &mut default_width);
+        fill_missing_simple_widths(doc, dict, &encoding, &mut widths, &mut default_width);
     }
     let mut style = detect_style(doc, dict);
     let letter_widths: FxHashMap<u32, f64> = widths
@@ -517,7 +508,7 @@ fn build_simple(
         .collect();
     style.monospace |= !style.math
         && (has_uniform_widths(&widths) || has_uniform_widths(&letter_widths))
-        && standard_font_metrics(dict).is_none_or(|metrics| metrics.is_fixed_pitch())
+        && standard_font_metrics(doc, dict).is_none_or(|metrics| metrics.is_fixed_pitch())
         && !declares_wider_glyphs(doc, dict, &widths);
 
     Font {
@@ -634,13 +625,10 @@ fn page_font_dict(doc: &Document, page_id: ObjectId) -> Option<&lopdf::Dictionar
 }
 
 fn stream_bytes(doc: &Document, obj: &Object) -> Option<Vec<u8>> {
-    let obj = match obj {
-        Object::Reference(id) => doc.get_object(*id).ok()?,
-        other => other,
-    };
-    obj.as_stream()
+    resolve(doc, obj)
+        .as_stream()
         .ok()
-        .map(|stream| crate::stream::decoded_stream_bytes_up_to(stream, MAX_CMAP_BYTES))
+        .map(|stream| decode_stream_up_to(doc, stream, MAX_CMAP_BYTES).bytes)
 }
 
 #[cfg(test)]
@@ -761,7 +749,13 @@ mod tests {
                 lopdf::Object::Name(b".notdef".to_vec()),
             ],
         );
-        apply_differences(&differences, &mut encoding, false, glyph_name_to_char);
+        apply_differences(
+            &Document::new(),
+            &differences,
+            &mut encoding,
+            false,
+            glyph_name_to_char,
+        );
         assert_eq!(encoding[32], Some(' '));
         assert_eq!(encoding[65], None);
     }
@@ -1002,6 +996,25 @@ mod tests {
     }
 
     #[test]
+    fn a_font_has_no_width_beyond_its_last_character() {
+        let last = i64::from(u16::MAX);
+        let widths_of = |entries: Vec<Object>| {
+            let font = lopdf::dictionary! { "W" => entries };
+            composite_widths(&Document::new(), &font).0
+        };
+        let list = vec![
+            Object::Integer(400),
+            Object::Integer(500),
+            Object::Integer(600),
+        ];
+
+        let widths = widths_of(vec![(last - 1).into(), list.into()]);
+        assert_eq!((widths.len(), widths[&u32::from(u16::MAX)]), (2, 500.0));
+        let widths = widths_of(vec![last.into(), i64::from(u32::MAX).into(), 700.into()]);
+        assert_eq!((widths.len(), widths[&u32::from(u16::MAX)]), (1, 700.0));
+    }
+
+    #[test]
     fn the_widths_of_the_letters_may_stand_in_another_object() {
         use lopdf::dictionary;
 
@@ -1173,9 +1186,9 @@ mod tests {
             "BaseFont",
             Object::Name(b"MMKCFM+Wingdings-Regular".to_vec()),
         );
-        assert!(is_dingbat_font(&dict));
+        assert!(is_dingbat_font(&Document::new(), &dict));
         dict.set("BaseFont", Object::Name(b"ABCDEF+Times-Roman".to_vec()));
-        assert!(!is_dingbat_font(&dict));
+        assert!(!is_dingbat_font(&Document::new(), &dict));
     }
 
     #[test]
@@ -1411,11 +1424,11 @@ mod tests {
         let mut dict = lopdf::Dictionary::new();
         dict.set("BaseFont", Object::Name(b"ABCDEF+MSBM10".to_vec()));
         assert_eq!(
-            math_alphabet_of(&dict),
+            math_alphabet_of(&Document::new(), &dict),
             Some(oximd_core::MathAlphabet::DoubleStruck)
         );
         dict.set("BaseFont", Object::Name(b"ABCDEF+CMMI10".to_vec()));
-        assert_eq!(math_alphabet_of(&dict), None);
+        assert_eq!(math_alphabet_of(&Document::new(), &dict), None);
     }
 
     #[test]

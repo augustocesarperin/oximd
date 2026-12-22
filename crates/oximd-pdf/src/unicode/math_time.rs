@@ -5,8 +5,8 @@ use rustc_hash::FxHashMap;
 use super::GlyphLookup;
 use super::encodings::glyph_name_to_char;
 
-pub(super) fn glyph_names(dict: &lopdf::Dictionary) -> Option<GlyphLookup> {
-    let name = super::font_name(dict)?;
+pub(super) fn glyph_names(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> Option<GlyphLookup> {
+    let name = super::font_name(doc, dict)?;
     let family = name.strip_prefix("mt2")?;
     let family = family.strip_prefix('b').unwrap_or(family);
     let lookups: [(&str, GlyphLookup); 7] = [

@@ -482,14 +482,8 @@ fn a_cached_conversion_is_served_until_the_options_change() {
     let args = base_args();
     let options = build_cli_options(&args).expect("options");
     let hash = options_cache_hash(&options, build_fingerprint()).expect("hash");
-    cache_store_markdown(
-        &cache,
-        &input,
-        "from the cache\n",
-        Some(&hash),
-        DEFAULT_MAX_CACHE_SIZE_MB,
-    )
-    .expect("store");
+    let key = cache_key(&input, &hash).expect("key");
+    cache_store_markdown(&cache, &key, "from the cache\n").expect("store");
 
     convert_one(&input, &output, &options, &args, &cache).expect("cached");
     let served = fs::read_to_string(&output).expect("served");

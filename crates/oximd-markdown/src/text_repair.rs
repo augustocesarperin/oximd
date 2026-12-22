@@ -149,7 +149,8 @@ const BOLD_MARK: &str = "**";
 const ITALIC_MARK: &str = "*";
 
 fn wrap_inline_code(code: &str) -> String {
-    let fence = if code.contains('`') { "``" } else { "`" };
+    let runs: Vec<usize> = code.split(|ch| ch != '`').map(str::len).collect();
+    let fence = "`".repeat((1..).find(|run| !runs.contains(run)).unwrap_or(1));
     let pad = if code.starts_with('`') || code.ends_with('`') {
         " "
     } else {

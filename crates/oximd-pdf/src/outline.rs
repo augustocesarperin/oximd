@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use crate::objects::{array_at, as_dict, dict_at, resolve};
+use crate::objects::{array_at, as_dict, dict_at, name_at, resolve};
 use crate::unicode::decode_pdf_text_string;
 
 const MAX_OUTLINE_DEPTH: usize = 32;
@@ -92,7 +92,7 @@ impl<'a> Destinations<'a> {
             .and_then(|dest| self.page_at(dest, 0))
             .or_else(|| {
                 let action = dict_at(self.doc, item, b"A")?;
-                if !matches!(action.get(b"S"), Ok(Object::Name(kind)) if kind == b"GoTo") {
+                if name_at(self.doc, action, b"S") != Some(b"GoTo") {
                     return None;
                 }
                 self.page_at(action.get(b"D").ok()?, 0)

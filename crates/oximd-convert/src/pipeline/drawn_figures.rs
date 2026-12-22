@@ -7,6 +7,8 @@ use oximd_core::{
 };
 use oximd_pdf::{PAGE_EDGE_ROLE, page_body_size};
 
+use super::page_furniture::is_a_running_line;
+
 const MAX_GAP_TO_CAPTION: f64 = 64.0;
 const MAX_GAP_INSIDE: f64 = 36.0;
 const MIN_WIDTH: f64 = 36.0;
@@ -30,55 +32,87 @@ struct Neighbours {
     beside: Option<Bbox>,
 }
 
-pub(super) fn find(pages: &[StructuredPageRecord], signals: &mut [PageSignals]) {
-    let body_size = median(pages.iter().filter_map(|page| page_body_size(page)));
-    let min_prose_size = MIN_PROSE_SIZE * body_size.unwrap_or_default();
-    let pages: Vec<Surroundings> = pages
-        .iter()
-        .zip(signals.iter())
-        .map(|(page, signal)| Surroundings::of(page, signal, min_prose_size))
-        .collect();
-    let furniture = without_caption::furniture(signals);
-    let found: Vec<Vec<Neighbours>> = pages.iter().map(Surroundings::neighbours).collect();
-    let only_above = |n: &&Neighbours| n.above.is_some() && n.below.is_none();
-    let only_below = |n: &&Neighbours| n.above.is_none() && n.below.is_some();
-    let captions_stand_below = found.iter().flatten().filter(only_above).count()
-        >= found.iter().flatten().filter(only_below).count();
-    for ((page, signal), captions) in pages.iter().zip(signals).zip(found) {
-        let (usual, other): (Vec<_>, Vec<_>) = captions
+pub(super) struct Drawings {
+    pages: Vec<Surroundings>,
+    with_caption: Vec<Vec<Bbox>>,
+}
+
+impl Drawings {
+    pub(super) fn find(pages: &[StructuredPageRecord], signals: &[PageSignals]) -> Self {
+        let body_size = median(pages.iter().filter_map(|page| page_body_size(page)));
+        let min_prose_size = MIN_PROSE_SIZE * body_size.unwrap_or_default();
+        let pages: Vec<Surroundings> = pages
+            .iter()
+            .zip(signals)
+            .map(|(page, signal)| Surroundings::of(page, signal, min_prose_size))
+            .collect();
+        let found: Vec<Vec<Neighbours>> = pages.iter().map(Surroundings::neighbours).collect();
+        let only_above = |n: &&Neighbours| n.above.is_some() && n.below.is_none();
+        let only_below = |n: &&Neighbours| n.above.is_none() && n.below.is_some();
+        let captions_stand_below = found.iter().flatten().filter(only_above).count()
+            >= found.iter().flatten().filter(only_below).count();
+        let with_caption = found
             .into_iter()
-            .map(|near| {
-                let (usual, other) = if captions_stand_below {
-                    (near.above, near.below)
-                } else {
-                    (near.below, near.above)
-                };
-                (usual, other.or(near.beside).filter(|_| usual.is_none()))
-            })
-            .unzip();
-        let mut figures: Vec<Bbox> = Vec::new();
-        for figure in usual.into_iter().chain(other).flatten() {
-            if !figures.iter().any(|&taken| overlap(figure, taken)) {
-                figures.push(figure);
-            }
+            .map(|captions| drawings_named_by(captions, captions_stand_below))
+            .collect();
+        Self {
+            pages,
+            with_caption,
         }
-        for figure in figures {
-            let pieces: Vec<Bbox> = signal
-                .composite_figures
-                .extract_if(.., |piece| overlap(figure, *piece))
-                .collect();
-            if !pieces.is_empty() || !page.is_one_picture(signal, figure) {
-                let whole = pieces.into_iter().fold(figure, bbox_union);
-                signal.composite_figures.push(whole);
-            }
-        }
-        for figure in without_caption::find(page, &signal.marks, &furniture) {
-            let figures = &mut signal.composite_figures;
-            if !figures.iter().any(|&taken| overlap(figure, taken)) {
-                figures.push(figure);
+    }
+
+    pub(super) fn keep_labels_out_of_titles(&self, pages: &mut [StructuredPageRecord]) {
+        for (page, drawings) in pages.iter_mut().zip(&self.with_caption) {
+            for block in page {
+                block.is_no_title |= block.bbox.is_some_and(|bbox| {
+                    drawings.iter().any(|&drawing| bbox_contains(drawing, bbox))
+                });
             }
         }
     }
+
+    pub(super) fn cut_from_pages(self, signals: &mut [PageSignals]) {
+        let furniture = without_caption::furniture(signals);
+        for ((page, signal), drawings) in self.pages.iter().zip(signals).zip(self.with_caption) {
+            for drawing in drawings {
+                let pieces: Vec<Bbox> = signal
+                    .composite_figures
+                    .extract_if(.., |piece| overlap(drawing, *piece))
+                    .collect();
+                if !pieces.is_empty() || !page.is_one_picture(signal, drawing) {
+                    let whole = pieces.into_iter().fold(drawing, bbox_union);
+                    signal.composite_figures.push(whole);
+                }
+            }
+            for drawing in without_caption::find(page, &signal.marks, &furniture) {
+                let figures = &mut signal.composite_figures;
+                if !figures.iter().any(|&taken| overlap(drawing, taken)) {
+                    figures.push(drawing);
+                }
+            }
+        }
+    }
+}
+
+fn drawings_named_by(captions: Vec<Neighbours>, captions_stand_below: bool) -> Vec<Bbox> {
+    let (usual, other): (Vec<_>, Vec<_>) = captions
+        .into_iter()
+        .map(|near| {
+            let (usual, other) = if captions_stand_below {
+                (near.above, near.below)
+            } else {
+                (near.below, near.above)
+            };
+            (usual, other.or(near.beside).filter(|_| usual.is_none()))
+        })
+        .unzip();
+    let mut drawings: Vec<Bbox> = Vec::new();
+    for drawing in usual.into_iter().chain(other).flatten() {
+        if !drawings.iter().any(|&taken| overlap(drawing, taken)) {
+            drawings.push(drawing);
+        }
+    }
+    drawings
 }
 
 #[derive(Clone, Copy)]
@@ -190,9 +224,16 @@ impl Print {
 struct Surroundings {
     captions: Vec<Caption>,
     text: Vec<Bbox>,
+    running_lines: Vec<RunningLine>,
     labels: Vec<Label>,
     marks: Vec<Bbox>,
     sheet: Bbox,
+}
+
+#[derive(Clone, Copy)]
+struct RunningLine {
+    bbox: Bbox,
+    across_the_sheet: Bbox,
 }
 
 #[derive(Clone, Copy)]
@@ -231,12 +272,13 @@ impl Surroundings {
         let mut around = Self {
             captions: Vec::new(),
             text: Vec::new(),
+            running_lines: Vec::new(),
             labels: Vec::new(),
             marks: signal.marks.iter().map(|mark| mark.bbox).collect(),
             sheet: signal.sheet.unwrap_or(everywhere),
         };
         for block in page {
-            around.add(block, min_prose_size);
+            around.add(block, is_a_running_line(page, block), min_prose_size);
         }
         let openings: Vec<Print> = page
             .iter()
@@ -255,7 +297,7 @@ impl Surroundings {
         around
     }
 
-    fn add(&mut self, block: &StructuredBlockRecord, min_prose_size: f64) {
+    fn add(&mut self, block: &StructuredBlockRecord, is_running: bool, min_prose_size: f64) {
         let caption_at = block
             .lines
             .iter()
@@ -282,8 +324,14 @@ impl Surroundings {
             let ink = print.ink();
             let is_prose =
                 !is_text_of_a_drawing && print.size >= min_prose_size && print.is_prose();
-            if role == Some(PAGE_EDGE_ROLE) && !print.labels_a_mark(&self.marks, self.sheet) {
-                let across_the_sheet = (self.sheet.0, ink.1, self.sheet.2, ink.3);
+            let across_the_sheet = (self.sheet.0, ink.1, self.sheet.2, ink.3);
+            if is_running {
+                self.running_lines.push(RunningLine {
+                    bbox: ink,
+                    across_the_sheet,
+                });
+            } else if role == Some(PAGE_EDGE_ROLE) && !print.labels_a_mark(&self.marks, self.sheet)
+            {
                 self.text.push(across_the_sheet);
             } else if is_a_caption || is_prose {
                 self.text.push(ink);
@@ -302,6 +350,10 @@ impl Surroundings {
             bbox: turn(caption.bbox),
             opening: turn(caption.opening),
         });
+        let running_lines = self.running_lines.iter().map(|line| RunningLine {
+            bbox: turn(line.bbox),
+            across_the_sheet: turn(line.across_the_sheet),
+        });
         let labels = self.labels.iter().map(|label| Label {
             bbox: turn(label.bbox),
             ..*label
@@ -309,6 +361,7 @@ impl Surroundings {
         Self {
             captions: captions.collect(),
             text: turned(&self.text),
+            running_lines: running_lines.collect(),
             labels: labels.collect(),
             marks: turned(&self.marks),
             sheet: turn(self.sheet),
@@ -413,11 +466,18 @@ impl Surroundings {
 
     fn room_above(&self, caption: Bbox) -> Bbox {
         let is_beside = |b: Bbox| b.2 <= caption.0 || b.0 >= caption.2;
+        let is_apart = |text: Bbox| !self.is_framed_with_the_figure(text, caption);
+        let running_lines = self
+            .running_lines
+            .iter()
+            .filter(|line| is_apart(line.bbox))
+            .map(|line| line.across_the_sheet);
         let text: Vec<Bbox> = self
             .text
             .iter()
             .copied()
-            .filter(|&text| !self.is_framed_with_the_figure(text, caption))
+            .filter(|&text| is_apart(text))
+            .chain(running_lines)
             .collect();
         let ceiling = text
             .iter()
@@ -524,7 +584,7 @@ fn overlap(a: Bbox, b: Bbox) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::{Mark, MarkKind, PlacedImage, StructuredSpanRecord};
+    use oximd_core::{LeftOutReason, Mark, MarkKind, PlacedImage, StructuredSpanRecord};
 
     const SHEET: Bbox = (0.0, 0.0, 600.0, 800.0);
     const PROSE: &str = "The figure shows how the parts of the program talk to each other";
@@ -568,7 +628,7 @@ mod tests {
 
     fn figures(page: Vec<StructuredBlockRecord>, signal: PageSignals) -> Vec<Bbox> {
         let mut signals = [signal];
-        find(&[page], &mut signals);
+        Drawings::find(&[page], &signals).cut_from_pages(&mut signals);
         let [signal] = signals;
         signal.composite_figures
     }
@@ -592,6 +652,26 @@ mod tests {
         ];
 
         assert_eq!(figures(page, drawn(&boxes)), [(147.0, 119.0, 383.0, 283.0)]);
+    }
+
+    #[test]
+    fn the_names_in_a_drawing_are_no_titles() {
+        let mut pages = [vec![
+            block((100.0, 60.0, 500.0, 70.0), "3.2 The layers of a system"),
+            block((150.0, 155.0, 220.0, 165.0), "Kernel"),
+            block((100.0, 200.0, 250.0, 210.0), "Figure 4-1: Layers"),
+        ]];
+
+        Drawings::find(&pages, &[drawn(&[(140.0, 134.0, 300.0, 180.0)])])
+            .keep_labels_out_of_titles(&mut pages);
+
+        assert_eq!(
+            pages[0]
+                .iter()
+                .map(|block| block.is_no_title)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 
     #[test]
@@ -654,7 +734,7 @@ mod tests {
         let below = (100.0, 330.0, 300.0, 380.0);
         let mut signals = [drawn(&[above]), drawn(&[above, below])];
 
-        find(&[first, second], &mut signals);
+        Drawings::find(&[first, second], &signals).cut_from_pages(&mut signals);
 
         let around = |b: Bbox| (b.0 - MARGIN, b.1 - MARGIN, b.2 + MARGIN, b.3 + MARGIN);
         assert_eq!(signals[1].composite_figures, [around(above)]);
@@ -710,6 +790,46 @@ mod tests {
         assert_eq!(
             figures(page, drawn(&[(100.0, 60.0, 500.0, 290.0)])),
             [(97.0, 57.0, 503.0, 293.0)]
+        );
+    }
+
+    #[test]
+    fn a_running_head_beside_an_ornament_stays_out_of_the_figure() {
+        let mut head = block((95.0, 30.0, 240.0, 40.0), "Chapter 3");
+        head.leave_out(LeftOutReason::RepeatedLine);
+        let caption = block((250.0, 300.0, 400.0, 310.0), "Figure 1-1. Order");
+        let ornament = (60.0, 30.0, 90.0, 52.0);
+        let drawing = (100.0, 60.0, 500.0, 290.0);
+
+        assert_eq!(
+            figures(vec![head, caption], drawn(&[ornament, drawing])),
+            [(97.0, 57.0, 503.0, 293.0)]
+        );
+    }
+
+    #[test]
+    fn numbers_in_the_frame_of_a_figure_do_not_cut_it() {
+        let mut bits = block((110.0, 60.0, 490.0, 70.0), "63 3 2 1 0");
+        bits.leave_out(LeftOutReason::PageNumber);
+        let caption = block((100.0, 300.0, 250.0, 310.0), "Figure 17-2. Flags");
+        let frame = (100.0, 50.0, 500.0, 290.0);
+
+        assert_eq!(
+            figures(vec![bits, caption], drawn(&[frame])),
+            [(97.0, 47.0, 503.0, 293.0)]
+        );
+    }
+
+    #[test]
+    fn a_name_at_the_side_of_a_drawing_belongs_to_it() {
+        let mut name = block((60.0, 60.0, 90.0, 70.0), "Tree");
+        name.leave_out(LeftOutReason::Margin);
+        let caption = block((100.0, 300.0, 250.0, 310.0), "Figure 3: Steps");
+        let drawing = (100.0, 50.0, 500.0, 290.0);
+
+        assert_eq!(
+            figures(vec![name, caption], drawn(&[drawing])),
+            [(57.0, 47.0, 503.0, 293.0)]
         );
     }
 

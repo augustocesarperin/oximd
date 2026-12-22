@@ -435,6 +435,40 @@ fn heading_levels_of(titles: &[(&str, f64)], on_its_own_page: bool) -> Vec<(Stri
 }
 
 #[test]
+fn titles_set_alike_rank_alike_where_no_larger_one_comes_before_them() {
+    let titles = [
+        ("Engines at Work", 24.0),
+        ("Cold Starts", 13.0),
+        ("Warm Starts", 13.0),
+        ("Fuel", 17.0),
+        ("Coal", 13.0),
+        ("Oil", 13.0),
+    ];
+    let levels = heading_levels_of(&titles, false).into_iter();
+    let levels: Vec<usize> = levels.map(|(_, level)| level).collect();
+    assert_eq!(levels, [1, 2, 2, 2, 3, 3]);
+}
+
+#[test]
+fn titles_set_alike_rank_alike_with_numbered_ones_between_them() {
+    let titles = [
+        ("Engines", 2),
+        ("1.1 Cold Starts", 2),
+        ("Fuel", 2),
+        ("2.1 Coal", 2),
+        ("Appendices", 1),
+    ];
+    let titles =
+        titles.map(|(text, level)| BlockSemantics::heading(level, text.to_string(), 1, "style"));
+    let mut pages = [titles.to_vec()];
+
+    normalize_document_heading_levels(&mut pages, &[PageDocumentContext::default()]);
+
+    let levels = pages[0].iter().filter_map(|title| title.heading_level);
+    assert_eq!(levels.collect::<Vec<_>>(), [1, 2, 1, 2, 1]);
+}
+
+#[test]
 fn sections_rank_under_the_title_that_opens_the_text() {
     let sections = [("1. Introduction", 12.0), ("1.1 Earlier engines", 11.0)];
     let levels_under = |title, size, on_its_own_page| {
@@ -808,6 +842,35 @@ fn a_small_label_in_the_margin_does_not_title_the_text_beside_it() {
 }
 
 #[test]
+fn a_label_in_the_margin_of_page_after_page_is_left_out_beside_a_drawing_too() {
+    let page = |label: &str, is_no_title: bool| {
+        let mut label = set_lines(2, &[label], 5.5, true, (133.0, 140.0, 163.0));
+        label.is_no_title = is_no_title;
+        vec![
+            set_lines(0, &["Points"], 16.0, true, (178.0, 60.0, 420.0)),
+            set_lines(1, &RUNNING_TEXT, 10.0, false, (178.0, 90.0, 536.0)),
+            label,
+            set_lines(3, &RUNNING_TEXT, 10.0, false, (178.0, 142.0, 536.0)),
+            set_lines(4, &RUNNING_TEXT, 10.0, false, (178.0, 190.0, 536.0)),
+        ]
+    };
+    let pages = [
+        page("Key Points", false),
+        page("Key Points", false),
+        page("Key Points", true),
+        page("Key Points", false),
+        page("Old Server", true),
+    ];
+
+    let plan = structured_plan_from_records(&pages, &[10.0; 5], 4, 1.15, true, &[]);
+
+    let kinds: Vec<BlockKind> = plan.iter().map(|page| page[2].kind).collect();
+    let (name, running) = kinds.split_last().unwrap();
+    assert_eq!(running, [BlockKind::Furniture; 4]);
+    assert_eq!(*name, BlockKind::Paragraph);
+}
+
+#[test]
 fn a_title_hung_in_the_margin_at_full_size_stays_a_title() {
     let page = vec![
         set_lines(0, &["Overview"], 16.0, true, (40.0, 60.0, 150.0)),
@@ -821,6 +884,85 @@ fn a_title_hung_in_the_margin_at_full_size_stays_a_title() {
 
     assert_eq!(plan[0][2].kind, BlockKind::Heading);
     assert_eq!(plan[0][3].section_path, ["Overview", "Details"]);
+}
+
+type PrintedTitle = (&'static str, f64, bool, Option<usize>);
+
+fn titles_over_text(
+    titles: &[PrintedTitle],
+) -> (StructuredPageRecord, Vec<oximd_pdf::PdfOutlineEntry>) {
+    let page = titles
+        .iter()
+        .zip(0..)
+        .flat_map(|(&(title, size, bold, _), at)| {
+            let (index, y) = (2 * at, 40.0 + 60.0 * at as f64);
+            let text_box = (72.0, y + 20.0, 432.0);
+            [
+                set_lines(index, &[title], size, bold, (72.0, y, 300.0)),
+                set_lines(index + 1, &RUNNING_TEXT, 10.0, false, text_box),
+            ]
+        });
+    let bookmarks = titles.iter().filter_map(|&(title, .., level)| {
+        Some(oximd_pdf::PdfOutlineEntry {
+            title: title.to_string(),
+            level: level?,
+            page: Some(1),
+        })
+    });
+    (page.collect(), bookmarks.collect())
+}
+
+fn levels_on(page: StructuredPageRecord, bookmarks: &[oximd_pdf::PdfOutlineEntry]) -> Vec<usize> {
+    let plan = structured_plan_from_records(&[page], &[10.0], 4, 1.15, true, bookmarks);
+    let levels = plan[0].iter().filter_map(|block| block.heading_level);
+    levels.collect()
+}
+
+#[test]
+fn a_title_without_a_bookmark_ranks_by_its_print_in_the_section_it_stands_in() {
+    let titles = [
+        (("Foundations", 24.0, true, Some(1)), 1),
+        (("The Problem of Delivery", 24.0, true, Some(2)), 2),
+        (("Common Patterns", 16.0, true, Some(3)), 3),
+        (("Deploying by Hand", 13.0, true, None), 4),
+        (("Working from a List", 11.5, true, None), 5),
+        (("Deploying Late", 13.0, true, None), 4),
+        (("Common Remedies", 16.0, true, None), 3),
+        (("Deploying by Script", 13.0, true, None), 4),
+        (("A Second Look", 24.0, true, Some(2)), 2),
+        (("What Remains to Be Done", 16.0, true, None), 3),
+        (
+            ("1. Write a script for your own project", 11.5, true, None),
+            4,
+        ),
+        (("3 Results", 24.0, true, Some(2)), 2),
+        (("3.1 Speed", 16.0, true, Some(3)), 3),
+        (("3.2 Memory", 16.0, true, None), 3),
+        (("Costs", 24.0, true, Some(2)), 2),
+        (("4.1 The Price of an Hour", 16.0, false, None), 3),
+        (("Further Reading", 16.0, true, None), 3),
+        (("The Price of a Day", 16.0, true, Some(3)), 3),
+        (("What Nobody Counts", 24.0, true, None), 2),
+        (("Lost Hours", 16.0, true, None), 3),
+    ];
+    let (page, bookmarks) = titles_over_text(&titles.map(|(title, _)| title));
+    assert_eq!(levels_on(page, &bookmarks), titles.map(|(_, level)| level));
+}
+
+#[test]
+fn a_title_in_small_capitals_is_as_large_as_its_capitals() {
+    let (mut page, bookmarks) = titles_over_text(&[
+        ("Foundations", 24.0, true, Some(1)),
+        ("THE ROAD AHEAD", 11.5, false, Some(2)),
+        ("First Steps", 12.0, true, None),
+    ]);
+    let small = &mut page[2].lines[0].spans;
+    let mut capital = small[0].clone();
+    capital.text = small[0].text.drain(..1).collect();
+    capital.size = 14.5;
+    small.insert(0, capital);
+
+    assert_eq!(levels_on(page, &bookmarks), [1, 2, 3]);
 }
 
 #[test]

@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use oximd_core::{
     BlockKind, ConvertPaths, ConvertRequest, DocumentAudit, LayoutInspectBlock,
@@ -22,6 +22,7 @@ use oximd_structured::{ChunkOptions, build_chunks, export_document_json};
 use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
 use rayon::prelude::*;
 use regex::Regex;
+use tempfile::TempDir;
 
 use self::audit::has_blocking_ocr_need;
 use self::audit::{
@@ -30,6 +31,7 @@ use self::audit::{
 };
 use self::block_semantics::*;
 use self::document_routing::{block_looks_like_code_for_routing, classify_page_routing_records};
+use self::drawn_figures::Drawings;
 use self::markdown_finalization::*;
 use self::math::{annotate_math_document_records, contains_explicit_latex, math_density};
 use self::ocr_routing::compile_pdf_document_outputs_with_ocr_backend_from_path_to_files;
@@ -408,20 +410,20 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
 }
 
 pub fn read_path(request: &ReadRequest) -> Result<String, Error> {
-    let temp_dir = create_temp_dir("oximd_read")?;
-    let output_md = temp_dir.join("read.md");
+    let temp_dir = create_temp_dir()?;
+    let output_md = temp_dir.path().join("read.md");
     let output_json = if request.options.export_json {
-        Some(temp_dir.join("read.structured.json"))
+        Some(temp_dir.path().join("read.structured.json"))
     } else {
         None
     };
     let output_chunks = if request.options.export_chunks {
-        Some(temp_dir.join("read.chunks.json"))
+        Some(temp_dir.path().join("read.chunks.json"))
     } else {
         None
     };
     let output_audit = if request.options.export_audit {
-        Some(temp_dir.join("read.audit.json"))
+        Some(temp_dir.path().join("read.audit.json"))
     } else {
         None
     };
@@ -445,9 +447,7 @@ pub fn read_path(request: &ReadRequest) -> Result<String, Error> {
             ..request.options.clone()
         },
     };
-    let result = convert_path(&convert_request);
-    let _ = fs::remove_dir_all(&temp_dir);
-    result
+    convert_path(&convert_request)
 }
 
 fn is_fast_profile(options: &oximd_core::Options) -> bool {
@@ -468,22 +468,8 @@ fn default_probe_pages(options: &oximd_core::Options) -> usize {
     if is_fast_profile(options) { 1 } else { 3 }
 }
 
-fn create_temp_dir(prefix: &str) -> Result<PathBuf, Error> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    loop {
-        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("{prefix}_{}_{nonce}_{serial}", std::process::id());
-        let dir = std::env::temp_dir().join(name);
-        match fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err.into()),
-        }
-    }
+fn create_temp_dir() -> Result<TempDir, Error> {
+    Ok(tempfile::Builder::new().prefix("oximd_").tempdir()?)
 }
 
 fn extract_native_document_from_pdf_path(
@@ -538,8 +524,10 @@ fn extract_native_document_with_text_fallback(
             for (page, signal) in document.pages.iter_mut().zip(&mut document.page_signals) {
                 figures::identify(page, signal);
             }
+            let drawings = Drawings::find(&document.pages, &document.page_signals);
+            drawings.keep_labels_out_of_titles(&mut document.pages);
             if options.export_images {
-                drawn_figures::find(&document.pages, &mut document.page_signals);
+                drawings.cut_from_pages(&mut document.page_signals);
             }
             Ok(document)
         }

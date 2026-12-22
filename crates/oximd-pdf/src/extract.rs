@@ -12,9 +12,10 @@ use oximd_core::{
 
 use crate::bidi::{in_reading_order, reads_right_to_left};
 use crate::content_stream;
-use crate::objects::{as_f64, dict_at, inherited, resolve};
+use crate::objects::{as_f64, dict_at, i64_at, inherited, name_at, numbers_at, resolve};
 use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
 use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
+use crate::stream::decode_stream;
 use crate::structure::{PageTags, TagRole, TaggedElement, document_tags};
 use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources};
 
@@ -60,6 +61,8 @@ const MIN_OUTLINED_TEXT_CURVES: usize = 3000;
 const WORD_GAP_EM: f64 = 0.2;
 const MIN_WORD_GAP_EM: f64 = 0.08;
 const MIN_DRAWN_SPACE_SHARE: f64 = 0.3;
+
+#[derive(Debug, PartialEq)]
 pub struct ExtractedPage {
     pub blocks: Vec<oximd_core::StructuredBlockRecord>,
     pub signals: PageSignals,
@@ -107,6 +110,7 @@ pub(crate) fn extract_document_bundle(
         .collect())
 }
 
+#[derive(Debug, PartialEq)]
 pub struct ExtractedDocument {
     pub pages: Vec<ExtractedPage>,
     pub outline: Vec<PdfOutlineEntry>,
@@ -295,6 +299,7 @@ fn extract_page(
     drop_overprinted_spans(&mut interpreter.spans);
     join_drop_caps(&mut interpreter.spans);
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
+    settle_marks_between_digits(&mut interpreter.spans);
     fractions::join(&mut interpreter.spans, &interpreter.paths);
     let bullets = drawn_bullets(&interpreter.spans, &interpreter.paths);
     interpreter.spans.extend(bullets);
@@ -392,12 +397,8 @@ fn screen_down_image(image: &PlacedImage, page_top: f64) -> PlacedImage {
 }
 
 fn page_box(doc: &Document, page_id: ObjectId) -> Option<[f64; 4]> {
-    let rect_at = |key: &[u8]| {
-        inherited(doc, page_id, |node| {
-            rect_from_object(resolve(doc, node.get(key).ok()?))
-        })
-    };
-    rect_at(b"CropBox").or_else(|| rect_at(b"MediaBox"))
+    let inherited_box = |key: &[u8]| inherited(doc, page_id, |node| numbers_at(doc, node, key));
+    inherited_box(b"CropBox").or_else(|| inherited_box(b"MediaBox"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -425,10 +426,8 @@ fn turn_that_levels_the_text(spans: &[TextSpanOut]) -> Option<u32> {
 }
 
 fn shown_turn(doc: &Document, page_id: ObjectId) -> u32 {
-    inherited(doc, page_id, |node| {
-        resolve(doc, node.get(b"Rotate").ok()?).as_i64().ok()
-    })
-    .map_or(0, |degrees| degrees.rem_euclid(360) as u32)
+    inherited(doc, page_id, |node| i64_at(doc, node, b"Rotate"))
+        .map_or(0, |degrees| degrees.rem_euclid(360) as u32)
 }
 
 fn turned([x0, y0, x1, y1]: [f64; 4], turn: u32) -> Option<([f64; 6], [f64; 4])> {
@@ -447,18 +446,6 @@ fn turned([x0, y0, x1, y1]: [f64; 4], turn: u32) -> Option<([f64; 6], [f64; 4])>
         270 => Some(([0.0, 1.0, -1.0, 0.0, top, -left], [0.0, 0.0, height, width])),
         _ => None,
     }
-}
-
-fn rect_from_object(value: &Object) -> Option<[f64; 4]> {
-    let values = value.as_array().ok()?;
-    if values.len() != 4 {
-        return None;
-    }
-    let mut rect = [0.0; 4];
-    for (slot, value) in rect.iter_mut().zip(values) {
-        *slot = as_f64(value).filter(|number| number.is_finite())?;
-    }
-    Some(rect)
 }
 
 fn highest_span_top(spans: &[TextSpanOut]) -> f64 {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
     BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
@@ -6,7 +6,7 @@ use oximd_core::{
 };
 use oximd_pdf::PdfOutlineEntry;
 
-use super::block_semantics::{BlockSemantics, compact_heading_signal_text};
+use super::block_semantics::{BlockSemantics, compact_heading_signal_text, heading_signal_chars};
 
 const MIN_TITLE_KEY_CHARS: usize = 4;
 const MAX_TITLE_LINES: usize = 3;
@@ -14,6 +14,10 @@ const MAX_LABEL_WORDS: usize = 3;
 
 fn heading_key(text: &str) -> String {
     compact_heading_signal_text(text)
+}
+
+fn has_key(text: &str, key: &str) -> bool {
+    heading_signal_chars(text).eq(key.chars())
 }
 
 fn title_keys(title: &str) -> Vec<String> {
@@ -27,7 +31,7 @@ fn title_keys(title: &str) -> Vec<String> {
     }
     if let Some((number, rest)) = title.trim_start().split_once(' ') {
         let number = number.trim_end_matches(['.', ':']);
-        if number.starts_with(|ch: char| ch.is_ascii_digit()) && is_ordinal(number) {
+        if number.contains(|ch: char| ch.is_ascii_digit()) && is_ordinal(number) {
             keys.push(heading_key(rest));
         }
     }
@@ -45,11 +49,15 @@ fn title_keys(title: &str) -> Vec<String> {
 }
 
 fn is_ordinal(word: &str) -> bool {
-    let digits = word.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
-        && word.starts_with(|ch: char| ch.is_ascii_digit());
+    let is_number = |word: &str| {
+        word.starts_with(|ch: char| ch.is_ascii_digit())
+            && word.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+    };
     let roman = word.chars().all(|ch| "IVXLC".contains(ch));
-    let letter = word.len() == 1 && word.chars().all(|ch| ch.is_ascii_uppercase());
-    digits || roman || letter
+    let of_an_appendix = word
+        .strip_prefix(|ch: char| ch.is_ascii_uppercase())
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('.').is_some_and(is_number));
+    is_number(word) || roman || of_an_appendix
 }
 
 pub(super) fn join_labels_to_outline_titles(
@@ -80,8 +88,8 @@ pub(super) fn join_labels_to_outline_titles(
         };
         let Some(at) = page.windows(2).position(|pair| {
             pair.iter().all(may_be_part_of_a_title)
-                && heading_key(&pair[0].text) == label_key
-                && heading_key(&pair[1].text) == title_key
+                && has_key(&pair[0].text, &label_key)
+                && has_key(&pair[1].text, title_key)
         }) else {
             continue;
         };
@@ -107,8 +115,13 @@ fn join_wrapped_title(page: &mut StructuredPageRecord, title: &str) -> bool {
         if !may_be_part_of_a_title(first) || size <= 0. || first.bbox.is_none() {
             continue;
         }
+        let mut unread = key.chars();
+        let mut letters = first.text.chars().filter(|ch| !ch.is_whitespace());
+        if !letters.all(|ch| unread.next() == Some(ch)) {
+            continue;
+        }
         let mut printed = compact(&first.text);
-        if printed.is_empty() || printed.len() >= key.len() || !key.starts_with(&printed) {
+        if printed.is_empty() || printed.len() >= key.len() {
             continue;
         }
         let mut lines = first.raw_lines.len();
@@ -153,7 +166,7 @@ fn join_chapter_label(page: &mut StructuredPageRecord, title: &str) -> bool {
     let Some(at) = page.windows(2).position(|pair| {
         pair.iter().all(may_be_part_of_a_title)
             && is_chapter_label(&pair[0].text)
-            && heading_key(&pair[1].text) == title_key
+            && has_key(&pair[1].text, &title_key)
     }) else {
         return false;
     };
@@ -169,7 +182,8 @@ fn join_chapter_label(page: &mut StructuredPageRecord, title: &str) -> bool {
 }
 
 fn is_chapter_label(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let words = text.split_whitespace().take(MAX_LABEL_WORDS + 1);
+    let words: Vec<&str> = words.collect();
     (2..=MAX_LABEL_WORDS).contains(&words.len())
         && !text.contains(',')
         && words[0].starts_with(char::is_uppercase)
@@ -242,7 +256,7 @@ pub(super) fn split_blocks_at_outline_titles(
         if keys.is_empty()
             || page
                 .iter()
-                .any(|block| keys.contains(&heading_key(&block.text)))
+                .any(|block| keys.iter().any(|key| has_key(&block.text, key)))
         {
             continue;
         }
@@ -299,6 +313,7 @@ pub(super) fn apply_pdf_outline_heading_levels(
     outline: &[PdfOutlineEntry],
 ) -> usize {
     let mut applied = 0;
+    let mut keys_of_pages: HashMap<usize, Vec<Vec<String>>> = HashMap::new();
     for entry in outline {
         let Some(page_index) = entry.page.and_then(|page| page.checked_sub(1)) else {
             continue;
@@ -313,14 +328,14 @@ pub(super) fn apply_pdf_outline_heading_levels(
         if keys.is_empty() {
             continue;
         }
-        let block_keys: Vec<Vec<String>> = blocks.iter().map(block_title_keys).collect();
-        let is_furniture =
-            |block: &StructuredBlockRecord| block.semantic_role.as_deref() == Some("furniture");
+        let block_keys = keys_of_pages
+            .entry(page_index)
+            .or_insert_with(|| blocks.iter().map(block_title_keys).collect());
         let find = |furniture_ok: bool| {
             keys.iter().find_map(|key| {
                 blocks
                     .iter()
-                    .zip(&block_keys)
+                    .zip(block_keys.iter())
                     .enumerate()
                     .filter(|(_, (block, block_key))| {
                         block_key.contains(key) && (furniture_ok || !is_furniture(block))
@@ -340,6 +355,7 @@ pub(super) fn apply_pdf_outline_heading_levels(
         let (Some(block), Some(block_semantics)) = (blocks.get(at), semantics.get_mut(at)) else {
             continue;
         };
+        block_keys[at].clear();
         *block_semantics = BlockSemantics::heading(
             entry.level.clamp(1, 6),
             printed_title(&block.text, &entry.title),
@@ -383,18 +399,18 @@ fn printed_title(text: &str, bookmark: &str) -> String {
     }
 }
 
+fn is_furniture(block: &StructuredBlockRecord) -> bool {
+    block.semantic_role.as_deref() == Some("furniture")
+}
+
 fn block_title_keys(block: &StructuredBlockRecord) -> Vec<String> {
     if block.text.trim_start().starts_with(is_bullet_glyph) {
         return Vec::new();
     }
-    let mut keys = vec![heading_key(&block.text)];
-    if let [label, rest @ ..] = block.raw_lines.as_slice()
-        && !rest.is_empty()
-        && is_chapter_label(label)
-    {
-        keys.push(heading_key(&rest.join(" ")));
+    if is_furniture(block) {
+        return vec![heading_key(&block.text)];
     }
-    keys
+    title_keys(&block.raw_lines.join(" "))
 }
 
 pub(super) fn late_demote_unanchored_prose_headings(
@@ -762,6 +778,32 @@ rows() and cells()",
             1
         );
         assert_eq!(semantics[0][0].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_bookmark_without_a_number_names_the_title_printed_with_one() {
+        let pages = vec![vec![
+            block("Chapter 3 Moving Things"),
+            block("3.1 Moving Things"),
+            block("There are two ways to move a thing."),
+        ]];
+        let mut semantics = vec![vec![paragraph(), paragraph(), paragraph()]];
+        let outline = [entry("Moving Things", 1), entry("Moving Things", 2)];
+
+        assert_eq!(
+            apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline),
+            2
+        );
+        assert_eq!(semantics[0][0].heading_level, Some(1));
+        assert_eq!(semantics[0][1].heading_level, Some(2));
+
+        let mut running_head = block("935 Moving Things");
+        running_head.semantic_role = Some("furniture".to_string());
+        let pages = vec![vec![running_head, block("A.4 Moving Things")]];
+        let mut semantics = vec![vec![paragraph(), paragraph()]];
+        apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline);
+        assert!(semantics[0][0].kind == BlockKind::Paragraph);
+        assert_eq!(semantics[0][1].heading_level, Some(1));
     }
 
     #[test]

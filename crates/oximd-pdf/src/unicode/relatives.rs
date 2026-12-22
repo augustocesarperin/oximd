@@ -12,7 +12,7 @@ impl GlyphNumbers {
     pub(super) fn of(doc: &Document) -> Self {
         let mut by_name: BTreeMap<String, Option<Texts>> = BTreeMap::new();
         for font in doc.objects.values().filter_map(|font| font.as_dict().ok()) {
-            let (Some(name), Some(map)) = (name_of(font), to_unicode_map(doc, font)) else {
+            let (Some(name), Some(map)) = (name_of(doc, font), to_unicode_map(doc, font)) else {
                 continue;
             };
             let texts = map.texts();
@@ -32,8 +32,8 @@ impl GlyphNumbers {
         )
     }
 
-    pub(super) fn map_for(&self, font: &lopdf::Dictionary) -> Option<CMap> {
-        let name = name_of(font)?;
+    pub(super) fn map_for(&self, doc: &Document, font: &lopdf::Dictionary) -> Option<CMap> {
+        let name = name_of(doc, font)?;
         let mut texts = self.0.get(&name)?.clone();
         for (_, other) in self
             .0
@@ -48,9 +48,8 @@ impl GlyphNumbers {
     }
 }
 
-fn name_of(font: &lopdf::Dictionary) -> Option<String> {
-    let name_under =
-        |key: &[u8]| Some(String::from_utf8_lossy(font.get(key).ok()?.as_name().ok()?));
+fn name_of(doc: &Document, font: &lopdf::Dictionary) -> Option<String> {
+    let name_under = |key: &[u8]| Some(String::from_utf8_lossy(name_at(doc, font, key)?));
     let encoding = name_under(b"Encoding")?;
     if name_under(b"Subtype")? != "Type0" || !encoding.starts_with("Identity") {
         return None;

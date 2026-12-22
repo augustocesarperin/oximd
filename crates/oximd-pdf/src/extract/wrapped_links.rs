@@ -5,21 +5,21 @@ pub(super) fn targets(doc: &Document, page: ObjectId, page_top: f64) -> (Vec<&st
     let mut urls = Vec::new();
     let mut internal = Vec::new();
     for link in doc.get_page_annotations(page).unwrap_or_default() {
-        if link.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Link") {
+        if name_at(doc, link, b"Subtype") != Some(b"Link") {
             continue;
         }
         let action = dict_at(doc, link, b"A");
-        let kind = action.and_then(|a| a.get(b"S").ok()?.as_name().ok());
+        let kind = action.and_then(|a| name_at(doc, a, b"S"));
         if kind == Some(b"URI") {
             if let Some(url) = action
-                .and_then(|a| a.get(b"URI").ok()?.as_str().ok())
+                .and_then(|a| resolve(doc, a.get(b"URI").ok()?).as_str().ok())
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
             {
                 urls.push(url);
             }
         } else if (link.has(b"Dest")
             || (kind == Some(b"GoTo") && action.is_some_and(|a| a.has(b"D"))))
-            && let Some([x0, y0, x1, y1]) = link.get(b"Rect").ok().and_then(rect_from_object)
+            && let Some([x0, y0, x1, y1]) = numbers_at(doc, link, b"Rect")
         {
             internal.push((
                 x0.min(x1),

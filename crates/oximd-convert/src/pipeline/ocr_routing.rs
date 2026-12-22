@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use oximd_core::{BlockKind, DocumentAudit, Error, PageSignals, StructuredPageRecord};
@@ -51,43 +50,37 @@ fn compile_with_ocr(
         );
     }
 
-    let tmpdir = create_temp_dir("oximd_ocr")?;
-    let result = (|| -> Result<String, Error> {
-        let structured_pages: Vec<_> = read_pages(
-            input_pdf,
-            pdf_password,
-            None,
-            &tmpdir,
-            &OcrOptions::of(options),
-        )?
-        .into_iter()
-        .map(|(_, blocks)| super::listings::join_scanned_code(blocks))
-        .collect();
-        let mut signals = if options.export_images {
-            extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?
-                .page_signals
-        } else {
-            Vec::new()
-        };
-        signals.resize_with(structured_pages.len(), PageSignals::default);
-        for page in &mut signals {
-            page.text_from_ocr = true;
-        }
-        let images =
-            export_page_images(input_pdf, pdf_password, paths.output_md, options, &signals)?;
-        let outputs = compile_document_outputs(
-            structured_pages,
-            signals,
-            images,
-            options,
-            should_compile_sidecar_analysis(options),
-            &[],
-            false,
-        )?;
-        write_outputs(paths, options, outputs)
-    })();
-    let _ = fs::remove_dir_all(&tmpdir);
-    result
+    let tmpdir = create_temp_dir()?;
+    let structured_pages: Vec<_> = read_pages(
+        input_pdf,
+        pdf_password,
+        None,
+        tmpdir.path(),
+        &OcrOptions::of(options),
+    )?
+    .into_iter()
+    .map(|(_, blocks)| super::listings::join_scanned_code(blocks))
+    .collect();
+    let mut signals = if options.export_images {
+        extract_native_document_with_text_fallback(input_pdf, pdf_password, options)?.page_signals
+    } else {
+        Vec::new()
+    };
+    signals.resize_with(structured_pages.len(), PageSignals::default);
+    for page in &mut signals {
+        page.text_from_ocr = true;
+    }
+    let images = export_page_images(input_pdf, pdf_password, paths.output_md, options, &signals)?;
+    let outputs = compile_document_outputs(
+        structured_pages,
+        signals,
+        images,
+        options,
+        should_compile_sidecar_analysis(options),
+        &[],
+        false,
+    )?;
+    write_outputs(paths, options, outputs)
 }
 
 pub(super) fn mark_ocr_listings(
@@ -194,7 +187,7 @@ fn compile_with_ocr_where_text_is_missing(
         options,
     )?;
 
-    let tmpdir = create_temp_dir("oximd_ocr")?;
+    let tmpdir = create_temp_dir()?;
     let images_read = read_text_in_page_images(
         &mut native.pages,
         &mut native.page_signals,
@@ -202,17 +195,9 @@ fn compile_with_ocr_where_text_is_missing(
         input_pdf,
         pdf_password,
         options,
-        &tmpdir,
-    );
-    let images_read = match images_read {
-        Ok(count) => count,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&tmpdir);
-            return Err(err);
-        }
-    };
+        tmpdir.path(),
+    )?;
     if selected_page_indexes.is_empty() && images_read == 0 {
-        let _ = fs::remove_dir_all(&tmpdir);
         prepared.page_images = native.page_signals;
         prepared.exported_images = exported_images;
         let outputs = compile_prepared_document_outputs(
@@ -226,16 +211,14 @@ fn compile_with_ocr_where_text_is_missing(
     }
 
     drop(prepared);
-    let replaced = replace_pages_with_ocr(
+    replace_pages_with_ocr(
         &mut native,
         &selected_page_indexes,
         input_pdf,
         pdf_password,
-        &tmpdir,
+        tmpdir.path(),
         options,
-    );
-    let _ = fs::remove_dir_all(&tmpdir);
-    replaced?;
+    )?;
     let outputs = compile_document_outputs(
         native.pages,
         native.page_signals,

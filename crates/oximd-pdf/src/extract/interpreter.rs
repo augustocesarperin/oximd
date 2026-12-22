@@ -942,9 +942,9 @@ impl<'a> Interpreter<'a> {
         {
             return;
         }
-        match stream.dict.get(b"Subtype").and_then(Object::as_name) {
-            Ok(b"Form") => self.draw_form(id, stream),
-            Ok(b"Image") => {
+        match name_at(self.doc, &stream.dict, b"Subtype") {
+            Some(b"Form") => self.draw_form(id, stream),
+            Some(b"Image") => {
                 self.record_image();
                 if let Some(id) = id {
                     self.place_image(id);
@@ -955,7 +955,7 @@ impl<'a> Interpreter<'a> {
     }
 
     fn draw_form(&mut self, id: Option<ObjectId>, stream: &'a lopdf::Stream) {
-        let data = crate::stream::decoded_stream_bytes(stream);
+        let data = decode_stream(self.doc, stream).bytes;
         let Ok(form) = content_stream::decode(&data) else {
             return;
         };
@@ -975,24 +975,11 @@ impl<'a> Interpreter<'a> {
         let marked = self.marked_content.len();
         let depth = self.graphics_stack.len();
         self.graphics_stack.push(self.save_graphics_state());
-        if let Some(matrix) = stream
-            .dict
-            .get(b"Matrix")
-            .ok()
-            .and_then(|m| m.as_array().ok())
-            .and_then(|m| matrix_from_operands(m))
-        {
+        if let Some(matrix) = numbers_at(self.doc, &stream.dict, b"Matrix") {
             self.ctm = multiply_matrix(self.ctm, matrix);
         }
         let region = (self.form_depth == 1 && self.vector_forms.len() < MAX_PLACED_IMAGES)
-            .then(|| {
-                stream
-                    .dict
-                    .get(b"BBox")
-                    .ok()
-                    .and_then(rect_from_object)
-                    .and_then(|bounds| self.transformed_box(bounds))
-            })
+            .then(|| self.transformed_box(numbers_at(self.doc, &stream.dict, b"BBox")?))
             .flatten();
         let graphics = self.paths.edge_count() + self.curves;
         let images = self.images_drawn;

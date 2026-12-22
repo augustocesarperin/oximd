@@ -23,7 +23,7 @@ const PAGE_DPI: f32 = 300.0;
 const PREVIEW_DPI: f32 = 200.0;
 const PREVIEW_PAGES: usize = 3;
 const IMAGES_AT_ONCE: usize = 4;
-const FINDER_SIDE: u32 = 960;
+const FINDER_SIDE: u32 = 1280;
 const TESSERACT_MIN_CONFIDENCE: f64 = 30.0;
 const CAPITAL_HEIGHT_EM: f32 = 0.72;
 
@@ -73,10 +73,9 @@ pub(crate) fn read_pages(
     pages.sort_unstable();
     pages.truncate(limit);
     on_threads(&pages, |&page| {
-        if !images.holds(page) {
+        let Ok(image) = images.image(page) else {
             return Ok((page, Vec::new()));
-        }
-        let image = images.image(page)?;
+        };
         let scratch = tmpdir.join(format!("read_{page}.png"));
         let read = read_image(&image.pixels, image.points_per_pixel, &scratch, options)?;
         let mut blocks = oximd_pdf::lay_out_read_page(&read);
@@ -318,6 +317,23 @@ mod tests {
 
         assert_eq!(on_threads(&items, |item| item * 2)[49], 98);
         assert!(on_threads(&[] as &[usize], |item| *item).is_empty());
+    }
+
+    #[test]
+    fn digits_that_stand_alone_in_a_table_are_all_read() {
+        let page = image::load_from_memory(include_bytes!("../../../oximd-ocr/tests/digits.png"))
+            .expect("png")
+            .into_rgb8();
+
+        let lines = page_reader()
+            .expect("models")
+            .read(&page, FINDER_SIDE)
+            .expect("read");
+
+        let digits = lines
+            .iter()
+            .filter(|line| line.text().parse::<u8>().is_ok());
+        assert_eq!(digits.count(), 32);
     }
 
     #[test]

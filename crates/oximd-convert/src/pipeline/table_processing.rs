@@ -987,7 +987,7 @@ fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec
         bbox: block.bbox,
         semantic_role: Some("paragraph".to_string()),
         left_out: block.left_out,
-        is_part_of_a_text: block.is_part_of_a_text,
+        is_no_title: block.is_no_title,
         ..StructuredBlockRecord::of_plain_lines(lines, size)
     };
 }

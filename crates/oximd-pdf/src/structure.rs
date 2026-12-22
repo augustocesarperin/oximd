@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use lopdf::{Document, Object, ObjectId};
 
-use crate::objects::dict_at;
+use crate::objects::{dict_at, i64_at, name_at};
 
 const MAX_STRUCT_DEPTH: usize = 256;
 
@@ -121,14 +121,14 @@ impl Walk<'_> {
             Ok(_) => None,
             Err(_) => parent_page,
         };
-        if let Ok(Object::Integer(mcid)) = dict.get(b"MCID") {
+        if let Some(mcid) = i64_at(self.doc, dict, b"MCID") {
             if dict.get(b"Stm").is_err() {
-                self.record(page, *mcid, element);
+                self.record(page, mcid, element);
             }
             return;
         }
 
-        if matches!(dict.get(b"Type"), Ok(Object::Name(name)) if name == b"OBJR") {
+        if name_at(self.doc, dict, b"Type") == Some(b"OBJR") {
             return;
         }
 
@@ -148,17 +148,12 @@ impl Walk<'_> {
     }
 
     fn role_of(&self, dict: &lopdf::Dictionary) -> Option<TagRole> {
-        let Ok(Object::Name(mut name)) = dict.get(b"S").cloned() else {
-            return None;
-        };
+        let mut name = name_at(self.doc, dict, b"S")?;
         for _ in 0..8 {
-            if let Some(role) = TagRole::from_standard_name(&name) {
+            if let Some(role) = TagRole::from_standard_name(name) {
                 return Some(role);
             }
-            match self.role_map?.get(&name) {
-                Ok(Object::Name(mapped)) if *mapped != name => name = mapped.clone(),
-                _ => return None,
-            }
+            name = name_at(self.doc, self.role_map?, name).filter(|mapped| *mapped != name)?;
         }
         None
     }

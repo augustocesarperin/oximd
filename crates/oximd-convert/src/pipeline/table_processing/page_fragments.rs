@@ -496,6 +496,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
 ) -> StructuredBlockRecord {
     let left_lines = block_lines(left);
     let right_lines = block_lines(right);
+    let is_no_title = left.is_no_title || right.is_no_title;
     if matches!(kind, AdjacentFragmentMergeKind::Heading)
         && left_lines.len() <= 1
         && right_lines.len() <= 1
@@ -519,6 +520,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         );
         let mut block = rebuild_plain_block_text(left, fused);
         block.line_sizes = vec![size];
+        block.is_no_title = is_no_title;
         if let Some(bbox) = merged_bbox(left.bbox, right.bbox) {
             block.bbox = Some(bbox);
         }
@@ -548,6 +550,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         lines,
         bbox: merged_bbox(left.bbox, right.bbox),
         table_score: left.table_score.max(right.table_score),
+        is_no_title,
         ..Default::default()
     }
 }

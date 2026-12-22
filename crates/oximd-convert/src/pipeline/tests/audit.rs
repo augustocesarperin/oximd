@@ -47,11 +47,7 @@ fn low_confidence_markdown_gets_visible_quality_notice() {
     assert!(markdown.contains("ocr_recommended"));
     assert!(markdown.contains("encoding_suspect"));
     assert!(markdown.contains("Pages requiring attention: 1, 2"));
-    assert!(markdown.contains("--ocr auto"));
-    assert!(markdown.contains("--ocr-backend auto"));
-    assert!(markdown.contains("--ocr-lang <lang>"));
-    assert!(markdown.contains("--ocr-lang por+eng"));
-    assert!(markdown.contains("--ocr-doctor"));
+    assert!(markdown.contains("Rerun with `--ocr auto`. The built-in reader"));
 }
 
 #[test]
@@ -215,7 +211,7 @@ fn layout_review_signals_stay_in_the_audit_not_the_markdown() {
 }
 
 #[test]
-fn ocr_notice_preserves_configured_backend_and_language() {
+fn a_document_read_with_ocr_is_to_be_reviewed_not_read_again() {
     let audit = DocumentAudit {
         confidence: 0.52,
         readiness_score: 0.0,
@@ -254,18 +250,13 @@ fn ocr_notice_preserves_configured_backend_and_language() {
     };
     let options = Options {
         ocr_mode: "auto".to_string(),
-        ocr_backend: "tesseract".to_string(),
-        ocr_language: Some("por+eng".to_string()),
         ..Options::default()
     };
 
     let markdown = prepend_extraction_quality_notice("Body", &audit, &options);
 
-    assert!(markdown.contains("--ocr-backend tesseract"));
-    assert!(markdown.contains("--ocr-lang por+eng"));
-    assert!(markdown.contains("flagged pages"));
-    assert!(markdown.contains("--ocr-doctor"));
-    assert!(!markdown.contains("--ocr-lang <lang>"));
+    assert!(markdown.contains("Review the OCR output and the flagged pages"));
+    assert!(!markdown.contains("Rerun with"));
 }
 
 #[test]

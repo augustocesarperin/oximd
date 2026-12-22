@@ -163,7 +163,45 @@ fn extract_saved(doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredB
     })
 }
 
-fn with_saved<T>(mut doc: Document, read: impl FnOnce(&str) -> T) -> T {
+/// Any value of a PDF may be an object of its own (ISO 32000-1, 7.3.10): each document is read as it
+/// is and with every value apart, and must read the same.
+fn with_saved<T: PartialEq + std::fmt::Debug>(doc: Document, read: impl Fn(&str) -> T) -> T {
+    let result = read_saved(doc.clone(), &read);
+    assert_eq!(read_saved(with_every_value_apart(doc), &read), result);
+    result
+}
+
+fn with_every_value_apart(mut doc: Document) -> Document {
+    let ids: Vec<_> = doc.objects.keys().copied().collect();
+    for id in ids {
+        let mut object = doc.objects.remove(&id).unwrap();
+        move_values_apart(&mut doc, &mut object);
+        doc.objects.insert(id, object);
+    }
+    doc
+}
+
+fn move_values_apart(doc: &mut Document, object: &mut Object) {
+    let values: Vec<&mut Object> = match object {
+        Object::Array(items) => items.iter_mut().collect(),
+        Object::Dictionary(dict) | Object::Stream(Stream { dict, .. }) => dict
+            .iter_mut()
+            .filter(|(key, _)| key.as_slice() != b"Type")
+            .map(|(_, value)| value)
+            .collect(),
+        _ => return,
+    };
+    for value in values {
+        if !matches!(value, Object::Reference(_)) {
+            move_values_apart(doc, value);
+            *value = doc
+                .add_object(std::mem::replace(value, Object::Null))
+                .into();
+        }
+    }
+}
+
+fn read_saved<T>(mut doc: Document, read: impl Fn(&str) -> T) -> T {
     let path = std::env::temp_dir().join(format!(
         "oximd-contract-audit-{}-{}.pdf",
         std::process::id(),
@@ -1870,6 +1908,47 @@ fn a_span_set_in_a_math_font_is_marked_as_math() {
         spans.iter().filter(|(_, math)| *math).count() == 1,
         "{spans:?}"
     );
+}
+
+#[test]
+fn a_mark_set_in_a_math_font_between_two_digits_is_part_of_the_number_or_the_list() {
+    let pages = extract_stream(
+        b"BT /F7 10 Tf 64 700 Td (x) Tj /F1 10 Tf ( is 0) Tj /F7 10 Tf (.) Tj /F1 10 Tf (5 of 1) Tj \
+          /F7 10 Tf (,) Tj /F1 10 Tf (024) Tj /F7 10 Tf (,) Tj /F1 10 Tf (576 in [0) Tj \
+          /F7 10 Tf (,) Tj /F1 10 Tf [-170 (1])] TJ ET",
+    );
+    let spans: Vec<(&str, bool)> = pages[0][0].lines[0]
+        .spans
+        .iter()
+        .map(|span| (span.text.as_str(), span.is_math))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            ("x", true),
+            (" is 0.5 of 1,024,576 in [0", false),
+            (",", false),
+            ("1]", false)
+        ]
+    );
+}
+
+#[test]
+fn a_comma_in_an_index_marks_a_formula() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 64 700 Td (A) Tj -1.5 Ts /F1 7 Tf (1) Tj /F7 7 Tf (,) Tj /F1 7 Tf (1) Tj ET \
+          BT 4 Ts /F1 7 Tf 71 700 Td (0) Tj /F7 7 Tf (,) Tj /F1 7 Tf (2) Tj ET \
+          BT /F1 10 Tf 64 600 Td (B) Tj /F1 7 Tf 30 -5 Td (4) Tj /F7 7 Tf (,) Tj /F1 7 Tf (5) Tj ET",
+    );
+    let spans = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans);
+    let marks: Vec<(&str, bool)> = spans
+        .filter(|span| span.text.contains(','))
+        .map(|span| (span.text.as_str(), span.is_math))
+        .collect();
+    assert_eq!(marks, [(",", true); 3]);
 }
 
 #[test]

@@ -14,17 +14,11 @@ pub(super) fn apply_encoding(
             None
         }
         Object::Dictionary(ed) => {
-            if let Ok(base) = ed.get(b"BaseEncoding")
-                && let Object::Name(name) = resolve(doc, base)
-            {
+            if let Some(name) = name_at(doc, ed, b"BaseEncoding") {
                 *encoding = named_encoding(doc, name);
             }
-            let type3 = dict
-                .get(b"Subtype")
-                .ok()
-                .and_then(|subtype| subtype.as_name().ok())
-                .is_some_and(|subtype| subtype == b"Type3");
-            apply_differences(ed, encoding, type3, by_name)
+            let type3 = name_at(doc, dict, b"Subtype") == Some(b"Type3");
+            apply_differences(doc, ed, encoding, type3, by_name)
         }
         _ => None,
     }
@@ -52,15 +46,13 @@ pub(super) fn builtin_encoding(
     };
     if let Some(program) = program(b"FontFile") {
         return type1_builtin_encoding(
-            &crate::stream::decoded_stream_bytes_up_to(program, MAX_TYPE1_CLEARTEXT_BYTES),
+            &decode_stream_up_to(doc, program, MAX_TYPE1_CLEARTEXT_BYTES).bytes,
             by_name,
         );
     }
     let program = program(b"FontFile3")?;
-    let compact =
-        matches!(program.dict.get(b"Subtype"), Ok(Object::Name(kind)) if kind == b"Type1C");
-    compact
-        .then(|| compact_builtin_encoding(&crate::stream::decoded_stream_bytes(program), by_name))
+    (name_at(doc, &program.dict, b"Subtype") == Some(b"Type1C"))
+        .then(|| compact_builtin_encoding(&decode_stream(doc, program).bytes, by_name))
         .flatten()
 }
 
@@ -133,19 +125,17 @@ pub(crate) fn decode_pdf_text_string(doc: &Document, bytes: &[u8]) -> String {
 /// named `.notdef` draws no glyph and reads as none, but where the base encoding puts the space:
 /// there it spaces the words, as MuPDF reads it.
 pub(super) fn apply_differences(
+    doc: &Document,
     enc_dict: &lopdf::Dictionary,
     encoding: &mut [Option<char>; 256],
     may_name_its_own_glyphs: bool,
     by_name: GlyphLookup,
 ) -> Option<Vec<u32>> {
-    let diffs = enc_dict
-        .get(b"Differences")
-        .ok()
-        .and_then(|o| o.as_array().ok())?;
+    let diffs = array_at(doc, enc_dict, b"Differences")?;
     let mut named = Vec::new();
     let mut code = 0usize;
     for item in diffs {
-        match item {
+        match resolve(doc, item) {
             Object::Integer(n) => code = (*n).max(0) as usize,
             Object::Name(name) => {
                 if code < 256 {
@@ -192,8 +182,8 @@ pub(super) const TEX_SYMBOL_LOW_CODES: [char; 32] = [
     '\u{223C}', '\u{2248}', '\u{2282}', '\u{2283}', '\u{226A}', '\u{226B}', '\u{227A}', '\u{227B}',
 ];
 
-pub(super) fn is_tex_symbol_font(dict: &lopdf::Dictionary) -> bool {
-    font_name(dict).is_some_and(|name| {
+pub(super) fn is_tex_symbol_font(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    font_name(doc, dict).is_some_and(|name| {
         ["cmsy", "cmbsy", "txsy", "pxsy", "lmsy"]
             .iter()
             .any(|family| name.starts_with(family))

@@ -1198,8 +1198,6 @@ name = "oximd-cache"
 version = "2.0.0"
 dependencies = [
  "flate2",
- "serde",
- "serde_json",
  "sha2",
 ]
 
@@ -1249,7 +1247,9 @@ dependencies = [
  "oximd-cache",
  "oximd-core",
  "oximd-pdf",
+ "pic-scale",
  "png",
+ "rayon",
 ]
 
 [[package]]

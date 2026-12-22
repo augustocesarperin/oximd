@@ -3461,18 +3461,6 @@ fn safe_join_texts_skips_empty_prefix_without_leading_space() {
 }
 
 #[test]
-fn finalize_markdown_output_repairs_fused_toc_bullet_prefixes() {
-    let markdown = ["# Contents", "", "-PART 1: RUST LANGUAGE DISTINCTIVES"].join("\n");
-
-    let finalized = finalize_markdown_output(markdown.as_str(), false, 45, false);
-
-    assert!(
-        finalized.contains("- PART 1: RUST LANGUAGE DISTINCTIVES"),
-        "{finalized}"
-    );
-}
-
-#[test]
 fn finalize_markdown_output_does_not_merge_plain_non_connector_heading() {
     let markdown = ["# Architecture Patterns", "", "Harry Percival"].join("\n");
 
@@ -3655,12 +3643,15 @@ fn the_code_words_of_a_title_stay_marked_as_code() {
 }
 
 #[test]
-fn inline_code_containing_backticks_uses_a_longer_fence() {
-    let line = styled_line(&[("Write ", false), ("`x`", true), (" here.", false)]);
-    assert_eq!(
-        render_structured_line_record(&line),
-        "Write `` `x` `` here."
-    );
+fn the_fence_of_inline_code_is_no_run_of_backticks_in_the_code() {
+    let written = |code| {
+        let line = styled_line(&[("Write ", false), (code, true), (" here.", false)]);
+        render_structured_line_record(&line)
+    };
+    assert_eq!(written("x"), "Write `x` here.");
+    assert_eq!(written("`x`"), "Write `` `x` `` here.");
+    assert_eq!(written("``x''"), "Write ` ``x'' ` here.");
+    assert_eq!(written("a`b``c"), "Write ```a`b``c``` here.");
 }
 
 #[test]
@@ -3754,13 +3745,13 @@ fn the_space_before_an_ellipsis_is_kept() {
 }
 
 #[test]
-fn a_negative_number_does_not_become_an_item() {
-    let axis = "-0.5 Simulation Theory, accurate -0.8 Theory";
-    assert_eq!(finalize(axis, false, 45), axis);
-    assert_eq!(
-        finalize("-One line of a list", false, 45),
-        "- One line of a list"
-    );
+fn a_dash_set_against_a_word_or_a_number_opens_no_item() {
+    for line in [
+        "-verbose Print every step",
+        "-0.5 Simulation Theory, accurate -0.8 Theory",
+    ] {
+        assert_eq!(finalize(line, false, 45), line);
+    }
 }
 
 #[test]

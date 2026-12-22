@@ -1,13 +1,14 @@
-use std::collections::HashMap;
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{DynamicImage, Rgb, RgbImage, imageops};
+use image::{DynamicImage, Rgb, RgbImage};
+use pic_scale::{ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
 use png::{BitDepth, ColorType, Compression, Encoder, Filter};
 
 const LONGEST_SIDE: u32 = 1_600;
 const STEP_OF_INK: u8 = 17;
+const STEPS_OF_INK: usize = 16;
 const JPEG_QUALITY: u8 = 85;
 
 pub(crate) type SavedPicture = (&'static str, Vec<u8>);
@@ -23,22 +24,25 @@ pub(crate) fn lighter(png: Vec<u8>) -> SavedPicture {
 }
 
 pub(crate) fn for_a_screen(image: RgbImage) -> Option<SavedPicture> {
-    encode(&no_larger_than_a_screen(image))
+    encode(&no_larger_than_a_screen(image)?)
 }
 
-fn no_larger_than_a_screen(image: RgbImage) -> RgbImage {
+fn no_larger_than_a_screen(image: RgbImage) -> Option<RgbImage> {
     let (width, height) = image.dimensions();
     let longest = width.max(height);
     if longest <= LONGEST_SIDE {
-        return image;
+        return Some(image);
     }
     let shrunk = |side: u32| (side * LONGEST_SIDE / longest).max(1);
-    imageops::resize(
-        &image,
-        shrunk(width),
-        shrunk(height),
-        imageops::FilterType::Triangle,
-    )
+    let mut small = RgbImage::new(shrunk(width), shrunk(height));
+    let (small_width, small_height) = (shrunk(width) as usize, shrunk(height) as usize);
+    let from = ImageStore::<u8, 3>::borrow(&image, width as usize, height as usize).ok()?;
+    let mut to = ImageStoreMut::borrow(&mut small, small_width, small_height).ok()?;
+    let plan = Scaler::new(ResamplingFunction::Bilinear)
+        .plan_rgb_resampling(from.size(), to.size())
+        .ok()?;
+    plan.resample(&from, &mut to).ok()?;
+    Some(small)
 }
 
 fn encode(image: &RgbImage) -> Option<SavedPicture> {
@@ -74,21 +78,24 @@ fn encode(image: &RgbImage) -> Option<SavedPicture> {
 
 fn in_few_colors(image: &RgbImage) -> Option<Vec<u8>> {
     let (width, height) = image.dimensions();
-    let pixels: Vec<Rgb<u8>> = image.pixels().copied().collect();
-    let repeated = pixels.windows(2).filter(|pair| pair[0] == pair[1]).count();
-    if 2 * repeated < pixels.len() {
+    let neighbors = image.pixels().zip(image.pixels().skip(1));
+    let repeated = neighbors.filter(|(pixel, next)| pixel == next).count();
+    if 2 * repeated < image.pixels().len() {
         return None;
     }
-    let mut index_of: HashMap<[u8; 3], u8> = HashMap::new();
+    let mut index_of = [None; STEPS_OF_INK.pow(3)];
     let mut sums: Vec<([u32; 3], u32)> = Vec::new();
-    let mut indexes = Vec::with_capacity(pixels.len());
-    for Rgb(pixel) in pixels {
+    let mut indexes = Vec::with_capacity(image.pixels().len());
+    for Rgb(pixel) in image.pixels() {
         let steps = pixel.map(|ink| ink.saturating_add(STEP_OF_INK / 2) / STEP_OF_INK);
-        let index = match index_of.get(&steps) {
-            Some(&index) => index,
+        let color = steps
+            .iter()
+            .fold(0, |color, &step| color * STEPS_OF_INK + usize::from(step));
+        let index = match index_of[color] {
+            Some(index) => index,
             None => {
-                let index = u8::try_from(index_of.len()).ok()?;
-                index_of.insert(steps, index);
+                let index = u8::try_from(sums.len()).ok()?;
+                index_of[color] = Some(index);
                 sums.push(([0; 3], 0));
                 index
             }
@@ -98,11 +105,11 @@ fn in_few_colors(image: &RgbImage) -> Option<Vec<u8>> {
         *count += 1;
         indexes.push(index);
     }
+    let half_a_byte_is_enough = sums.len() <= 16;
     let mut palette: Vec<u8> = Vec::new();
     for (sum, count) in sums {
         palette.extend(sum.map(|ink| ((ink + count / 2) / count) as u8));
     }
-    let half_a_byte_is_enough = index_of.len() <= 16;
     let rows = if half_a_byte_is_enough {
         let packed = |pair: &[u8]| pair[0] << 4 | pair.get(1).unwrap_or(&0);
         let rows = indexes.chunks(width as usize);
@@ -130,7 +137,7 @@ fn in_few_colors(image: &RgbImage) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{GenericImageView, ImageFormat};
+    use image::{GenericImageView, ImageFormat, imageops};
 
     #[test]
     fn a_drawing_keeps_its_lines_and_colors_in_a_palette() {
@@ -198,6 +205,23 @@ mod tests {
     fn a_whole_page_is_shrunk_to_what_a_screen_shows() {
         let page = RgbImage::from_pixel(2_400, 3_200, Rgb([255; 3]));
 
-        assert_eq!(no_larger_than_a_screen(page).dimensions(), (1_200, 1_600));
+        let seen = no_larger_than_a_screen(page).unwrap();
+
+        assert_eq!(seen.dimensions(), (1_200, 1_600));
+    }
+
+    #[test]
+    fn a_shrunk_picture_keeps_its_shades() {
+        let picture = RgbImage::from_fn(2_000, 500, |x, y| {
+            let square = (x / 7 + y / 5) % 2 * 255;
+            Rgb([x / 8, y / 2, square].map(|ink| ink as u8))
+        });
+
+        let small = no_larger_than_a_screen(picture.clone()).unwrap();
+
+        let slow = imageops::resize(&picture, 1_600, 400, imageops::FilterType::Triangle);
+        assert_eq!(small.dimensions(), slow.dimensions());
+        let apart = small.iter().zip(slow.iter()).map(|(a, b)| a.abs_diff(*b));
+        assert!(apart.max() <= Some(1));
     }
 }

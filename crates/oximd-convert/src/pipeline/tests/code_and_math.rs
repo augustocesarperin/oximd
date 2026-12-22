@@ -876,6 +876,20 @@ fn an_entry_of_an_index_does_not_run_onto_the_code_that_opens_the_next() {
 }
 
 #[test]
+fn a_numbered_listing_with_its_semicolons_set_apart_is_code() {
+    let listing = [
+        "2) public class Pair extends Node {",
+        "3) public void write(int start, int end) {",
+        "4) int middle = label( ) ;",
+        "5) place(middle) ;",
+        "6) second . write(middle , end) ;",
+    ];
+    let lines = listing.map(|line| styled_line(&[(line, true)])).to_vec();
+    let pages = annotate_pre_repair_semantic_roles(vec![vec![block_from_lines(0, lines)]]);
+    assert_eq!(pages[0][0].semantic_role.as_deref(), Some("code"));
+}
+
+#[test]
 fn lines_of_code_with_a_remark_each_are_no_paragraph() {
     use crate::test_pdf::{
         Font::{Courier, Helvetica},

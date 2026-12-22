@@ -5,7 +5,7 @@ mod bidi;
 mod bytes;
 mod content_stream;
 mod extract;
-mod objects;
+pub mod objects;
 mod outline;
 mod repair;
 mod ruled_tables;
@@ -27,7 +27,7 @@ pub use extract::{
     probe_page_signals, reads_as_a_sentence, sample_needs_ocr,
 };
 pub use outline::PdfOutlineEntry;
-pub use stream::decoded_stream_bytes;
+pub use stream::{DecodedStream, decode_stream};
 pub use tables::{
     NativeTable, apply_tables_to_page, detect_tables_on_page, extract_tables_from_pages,
 };

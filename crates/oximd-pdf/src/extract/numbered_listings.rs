@@ -263,7 +263,7 @@ fn column_width(rows: &[(Gutter, &[&TextSpanOut])]) -> Option<f64> {
         .flat_map(|(_, spans)| *spans)
         .filter_map(|span| {
             let count = span.text.trim().chars().count();
-            (count > 1).then(|| (span.end_x - span.x - span.leading_space) / count as f64)
+            (count > 1).then_some((span.end_x - span.x - span.leading_space) / count as f64)
         })
         .fold((f64::INFINITY, 0.0), |(low, high), width| {
             (f64::min(low, width), f64::max(high, width))

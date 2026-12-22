@@ -138,6 +138,7 @@ fn are_close(a: Bbox, b: Bbox) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oximd_core::LeftOutReason;
 
     const PROSE: &str = "The figure shows how the parts of the program talk to each other";
 
@@ -160,7 +161,7 @@ mod tests {
 
     fn figures(text: Vec<StructuredBlockRecord>, signal: PageSignals) -> Vec<Bbox> {
         let mut signals = [signal];
-        super::super::find(&[text], &mut signals);
+        Drawings::find(&[text], &signals).cut_from_pages(&mut signals);
         let [signal] = signals;
         signal.composite_figures
     }
@@ -172,6 +173,25 @@ mod tests {
             block((110.0, 150.0, 150.0, 160.0), "Client"),
             block((310.0, 150.0, 350.0, 160.0), "Server"),
             block((100.0, 260.0, 500.0, 300.0), PROSE),
+        ];
+        let boxes = [(100.0, 140.0, 200.0, 200.0), (300.0, 140.0, 400.0, 200.0)];
+        let arrow = |top: f64| (200.0, top, 300.0, top + 6.0);
+
+        assert_eq!(
+            figures(text, page(&boxes, &[150.0, 165.0, 180.0].map(arrow))),
+            [(97.0, 137.0, 403.0, 203.0)]
+        );
+    }
+
+    #[test]
+    fn an_address_printed_on_every_page_does_not_hide_the_drawing_under_it() {
+        let mut address = block((210.0, 186.0, 290.0, 196.0), "www.example.com");
+        address.leave_out(LeftOutReason::RepeatedLine);
+        let text = vec![
+            block((100.0, 60.0, 500.0, 100.0), PROSE),
+            block((110.0, 150.0, 150.0, 160.0), "Client"),
+            block((310.0, 150.0, 350.0, 160.0), "Server"),
+            address,
         ];
         let boxes = [(100.0, 140.0, 200.0, 200.0), (300.0, 140.0, 400.0, 200.0)];
         let arrow = |top: f64| (200.0, top, 300.0, top + 6.0);
@@ -204,7 +224,7 @@ mod tests {
         };
         let mut signals = [(); 3].map(|()| page(&[], &[banner]));
 
-        super::super::find(&[text(), text(), text()], &mut signals);
+        Drawings::find(&[text(), text(), text()], &signals).cut_from_pages(&mut signals);
 
         assert!(
             signals

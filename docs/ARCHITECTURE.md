@@ -116,8 +116,9 @@ In order:
 1. Document routing decides whether the file reads as a book, an article or another document.
 2. In `--content-mode llm` (and `--ai-rag`), contents and index pages are left out. Nothing else
    is dropped, and the audit does not count those pages as lost text.
-3. Bookmarks anchor headings: a label printed beside its title is joined to it, and a block that
-   opens with a bookmarked title is split there.
+3. Bookmarks anchor headings: a label printed beside its title is joined to it, a block that opens
+   with a bookmarked title is split there, and a title without a bookmark is ranked by its print
+   inside the section it stands in.
 4. Block semantics decide headings (from bookmarks, numbering and type style), code, lists,
    captions and furniture, then `oximd-markdown` writes the Markdown.
 5. The audit measures text coverage against the extraction, flags pages that need review or OCR,
@@ -127,15 +128,16 @@ In order:
 
 ## Figures
 
-With `--export-images`, `pipeline/drawn_figures.rs` finds the drawing each figure caption names,
-above it, below it or at its side: the lines, boxes, pictures and labels up to the next text. A
-drawing without a caption shows itself by its arrows and curves, or by small pictures among its
-labels (`drawn_figures/without_caption.rs`). `oximd-document/src/page_cutter.rs` cuts these figures out
-of the drawn page, and so the pictures that the page shows otherwise than the file holds them: turned,
-with clear parts or in the inks of a printer. The others come from the file: a JPEG as it is, the rest
-no larger than a screen shows them (`saved_picture.rs`). Two kinds are left out: a small picture on
-three pages or more, which decorates them, and one with less ink than a letter, which is the dust of a
-scanner or an empty box.
+`pipeline/drawn_figures.rs` finds the drawing each figure caption names, above it, below it or at its
+side: the lines, boxes, pictures and labels up to the next text. No label in it is taken for a title.
+
+With `--export-images`, the drawings without a caption are found too: they show themselves by their
+arrows and curves, or by small pictures among their labels (`drawn_figures/without_caption.rs`).
+`oximd-document/src/page_cutter.rs` cuts all these figures out of the drawn page, and so the pictures
+that the page shows otherwise than the file holds them: turned, with clear parts or in the inks of a
+printer. The others come from the file: a JPEG as it is, the rest no larger than a screen shows them
+(`saved_picture.rs`). Two kinds are left out: a small picture on three pages or more, which decorates
+them, and one with less ink than a letter, which is the dust of a scanner or an empty box.
 
 ## EPUB and HTML
 

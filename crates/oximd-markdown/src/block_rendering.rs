@@ -849,7 +849,7 @@ fn monospace_advance(lines: &[StructuredLineRecord]) -> Option<f64> {
         .filter_map(|span| {
             let (left, _, right, _) = span.bbox?;
             let chars = span.text.trim_end().chars().count();
-            (chars >= 2 && right > left).then(|| (right - left) / chars as f64)
+            (chars >= 2 && right > left).then_some((right - left) / chars as f64)
         })
         .collect();
     if advances.is_empty() {

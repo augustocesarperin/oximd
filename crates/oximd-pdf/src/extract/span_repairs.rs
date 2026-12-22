@@ -289,6 +289,64 @@ const PRINTED_PUNCTUATION: [char; 7] = [
     '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2013}', '\u{2014}', '\u{2026}',
 ];
 
+/// TeX takes the point and the comma between two digits from a math font. In an index they are the
+/// mark of a formula.
+pub(super) fn settle_marks_between_digits(spans: &mut Vec<TextSpanOut>) {
+    let mut settled: Vec<TextSpanOut> = Vec::with_capacity(spans.len());
+    let mut base = 0;
+    for span in spans.drain(..) {
+        if base + 1 == settled.len()
+            && let [.., before, mark] = &mut settled[..]
+            && stands_between_digits(before, mark, &span)
+        {
+            let is_in_a_number = span.x - span_end(mark) <= span.size * WORD_GAP_MAX_EM;
+            if is_in_a_number && before.mcid == span.mcid {
+                before.text.push_str(&mark.text);
+                before.text.push_str(&span.text);
+                before.end_x = span.end_x;
+                before.end_y = span.end_y;
+                before.ink_end_x = span.ink_end_x;
+                settled.pop();
+                base -= 1;
+                continue;
+            }
+            mark.math = false;
+        }
+        if !settled
+            .get(base)
+            .is_some_and(|base| is_script_of(base, &span))
+        {
+            base = settled.len();
+        }
+        settled.push(span);
+    }
+    *spans = settled;
+}
+
+fn is_script_of(base: &TextSpanOut, span: &TextSpanOut) -> bool {
+    span.size <= base.size * SCRIPT_MAX_SIZE_RATIO
+        && (span.y - base.y).abs() <= base.size
+        && span.x >= span_end(base) - base.size * SCRIPT_MAX_GAP_EM
+}
+
+fn stands_between_digits(before: &TextSpanOut, mark: &TextSpanOut, after: &TextSpanOut) -> bool {
+    let is_beside = |a: &TextSpanOut, b: &TextSpanOut, max_gap: f64| {
+        a.sideways == b.sideways
+            && (a.size - b.size).abs() <= a.size * OVERPRINT_SIZE_TOLERANCE
+            && (a.y - b.y).abs() <= a.size * SAME_LINE_EM
+            && (b.x - span_end(a)).abs() <= a.size * max_gap
+    };
+    mark.math
+        && matches!(mark.text.as_str(), "." | ",")
+        && before.family == after.family
+        && !before.math
+        && !after.math
+        && before.text.ends_with(|ch: char| ch.is_ascii_digit())
+        && after.text.starts_with(|ch: char| ch.is_ascii_digit())
+        && is_beside(before, mark, WORD_GAP_MAX_EM)
+        && is_beside(mark, after, SCRIPT_MAX_GAP_EM)
+}
+
 pub(super) struct MathRun {
     pub(super) spans: Vec<usize>,
     pub(super) words: Vec<String>,

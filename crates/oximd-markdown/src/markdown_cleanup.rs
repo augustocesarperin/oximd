@@ -107,13 +107,6 @@ pub(super) fn normalize_plain_markdown_lines(text: &str) -> String {
             continue;
         }
 
-        if !kind.is_code()
-            && let Some(normalized) = normalize_fused_markdown_bullet_line(line)
-        {
-            out.push(normalized);
-            continue;
-        }
-
         if kind.is_code()
             || trimmed.is_empty()
             || trimmed.starts_with('|')
@@ -138,35 +131,6 @@ pub(super) fn normalize_plain_markdown_lines(text: &str) -> String {
     }
 
     out.join("\n")
-}
-
-fn normalize_fused_markdown_bullet_line(line: &str) -> Option<String> {
-    let leading_len = line.len() - line.trim_start().len();
-    let (leading, trimmed) = line.split_at(leading_len);
-    let rest = trimmed.strip_prefix('-')?;
-    if rest.is_empty()
-        || rest.starts_with(char::is_whitespace)
-        || rest.starts_with('-')
-        || rest.starts_with('>')
-    {
-        return None;
-    }
-    let first_word = rest
-        .trim_start_matches(['\'', '"', '`'])
-        .split(|ch: char| !ch.is_alphabetic())
-        .next()
-        .unwrap_or_default();
-    if first_word.chars().count() < 2 {
-        return None;
-    }
-    if line_has_hard_code_signal_for_reflow(trimmed)
-        && !line_looks_like_sparse_prose_spacing(trimmed)
-    {
-        return None;
-    }
-
-    let body = normalize_spaces(&tighten_punctuation_spacing(rest));
-    (!body.is_empty()).then(|| format!("{leading}- {body}"))
 }
 
 pub fn join_paragraph_continuation(

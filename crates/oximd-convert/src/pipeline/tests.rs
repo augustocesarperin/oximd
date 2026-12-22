@@ -510,7 +510,8 @@ fn pdf_with_a_running_head_and_page_numbers(pages: usize) -> Vec<u8> {
 }
 
 fn markdown_of_pdf(pdf: &[u8], options: Options) -> String {
-    let temp_dir = create_temp_dir("oximd_running_head_test").expect("temp dir");
+    let temp_dir = create_temp_dir().unwrap();
+    let temp_dir = temp_dir.path();
     let input = temp_dir.join("running.pdf");
     fs::write(&input, pdf).expect("write pdf");
     let request = ConvertRequest {
@@ -524,16 +525,13 @@ fn markdown_of_pdf(pdf: &[u8], options: Options) -> String {
         },
         options,
     };
-    let markdown = convert_path(&request).expect("convert path");
-    let _ = fs::remove_dir_all(temp_dir);
-    markdown
+    convert_path(&request).expect("convert path")
 }
 
 fn audit_of_pdf(pdf: &[u8], options: &Options) -> DocumentAudit {
-    let temp_dir = create_temp_dir("oximd_audit_test").expect("temp dir");
+    let temp_dir = create_temp_dir().unwrap();
+    let temp_dir = temp_dir.path();
     let input = temp_dir.join("audited.pdf");
     fs::write(&input, pdf).expect("write pdf");
-    let audit = audit_path(&input.to_string_lossy(), None, options).expect("audit");
-    let _ = fs::remove_dir_all(temp_dir);
-    audit
+    audit_path(&input.to_string_lossy(), None, options).expect("audit")
 }

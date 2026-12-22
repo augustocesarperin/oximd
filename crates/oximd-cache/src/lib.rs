@@ -1,115 +1,53 @@
-use std::collections::HashMap;
-use std::fs;
+//! Keeps the Markdown of each conversion in a file named after everything the text depends on.
+//!
+//! No list of the entries is kept, so programs that run at once cannot lose one another's.
+
+use std::fs::{self, DirEntry};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CacheEntry {
-    file_hash: String,
-    file_path: String,
-    file_size: u64,
-    conversion_time: String,
-    options_hash: String,
-    markdown_path: String,
-}
-
-type CacheIndex = HashMap<String, CacheEntry>;
-
 const HASH_BUFFER_BYTES: usize = 64 << 10;
+const MAX_CACHE_BYTES: u64 = 500 << 20;
+const MIN_KEY_DIGITS: usize = 16;
+const OLD_INDEXES: [&str; 2] = ["cache_index.json", "index.json"];
 
-static INDEX_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn lock_index() -> MutexGuard<'static, ()> {
-    INDEX_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+/// The key of a file as it is now. Its name counts too: the ending may tell its format, and the
+/// links of a page to itself name it.
+pub fn cache_key(input: &Path, options_hash: &str) -> io::Result<String> {
+    let content = hash_file_full(input)?;
+    let name = input.file_name().unwrap_or_default().to_string_lossy();
+    Ok(hex(&Sha256::digest(format!(
+        "{content}:{options_hash}:{name}"
+    ))))
 }
 
-pub fn cache_get_markdown(
-    cache_dir: &Path,
-    pdf_path: &Path,
-    options_hash: Option<&str>,
-) -> io::Result<Option<String>> {
-    let cache_key = make_cache_key(pdf_path, options_hash);
-    let Some(entry) = load_index(cache_dir).remove(&cache_key) else {
-        return Ok(None);
-    };
-    if hash_file_full(pdf_path)? != entry.file_hash {
-        evict(cache_dir, &cache_key)?;
-        return Ok(None);
-    }
-    let markdown_path = markdown_path(cache_dir, &cache_key);
-    if !markdown_path.exists() {
-        return Ok(None);
-    }
-    match read_gzip_text(&markdown_path) {
-        Ok(text) => Ok(Some(text)),
-        Err(_) => {
-            evict(cache_dir, &cache_key)?;
-            Ok(None)
-        }
-    }
+pub fn cache_get_markdown(cache_dir: &Path, key: &str) -> Option<String> {
+    let mut text = String::new();
+    let entry = fs::File::open(entry_path(cache_dir, key)).ok()?;
+    GzDecoder::new(entry).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
-pub fn cache_store_markdown(
-    cache_dir: &Path,
-    pdf_path: &Path,
-    markdown: &str,
-    options_hash: Option<&str>,
-    max_cache_size_mb: u64,
-) -> io::Result<()> {
+pub fn cache_store_markdown(cache_dir: &Path, key: &str, markdown: &str) -> io::Result<()> {
     fs::create_dir_all(cache_dir)?;
-    let cache_key = make_cache_key(pdf_path, options_hash);
-    let markdown_path = markdown_path(cache_dir, &cache_key);
-    write_atomically(&markdown_path, &gzip(markdown)?)?;
-    let entry = CacheEntry {
-        file_hash: hash_file_full(pdf_path)?,
-        file_path: canonical_display(pdf_path),
-        file_size: fs::metadata(pdf_path)?.len(),
-        conversion_time: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string(),
-        options_hash: options_hash.unwrap_or_default().to_string(),
-        markdown_path: markdown_path.to_string_lossy().into_owned(),
-    };
-
-    let _guard = lock_index();
-    let mut index = load_index(cache_dir);
-    index.insert(cache_key, entry);
-    enforce_size_limit(cache_dir, &mut index, max_cache_size_mb);
-    save_index(cache_dir, &index)
+    write_atomically(&entry_path(cache_dir, key), &gzip(markdown)?)?;
+    drop_oldest(cache_dir, MAX_CACHE_BYTES)
 }
 
 pub fn cache_clear_all(cache_dir: &Path) -> io::Result<()> {
-    let _guard = lock_index();
-    let mut index = load_index(cache_dir);
-    for key in index.keys() {
-        let _ = fs::remove_file(markdown_path(cache_dir, key));
-    }
-    index.clear();
-    save_index(cache_dir, &index)
-}
-
-pub fn make_cache_key(pdf_path: &Path, options_hash: Option<&str>) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(canonical_display(pdf_path).as_bytes());
-    if let Some(value) = options_hash {
-        hasher.update(b":");
-        hasher.update(value.as_bytes());
-    }
-    hex(&hasher.finalize())
+    let entries = entries(cache_dir)?.into_iter().map(|entry| entry.path());
+    entries
+        .chain(OLD_INDEXES.map(|name| cache_dir.join(name)))
+        .map(|path| remove(&path))
+        .fold(Ok(()), Result::and)
 }
 
 pub fn hash_file_full(path: &Path) -> io::Result<String> {
@@ -136,42 +74,23 @@ pub fn file_hash_prefix_from_path(path: &str) -> io::Result<String> {
     Ok(hash)
 }
 
-fn canonical_display(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+fn entry_path(cache_dir: &Path, key: &str) -> PathBuf {
+    cache_dir.join(format!("{key}.md.gz"))
 }
 
-fn index_path(cache_dir: &Path) -> PathBuf {
-    cache_dir.join("index.json")
-}
-
-fn markdown_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
-    cache_dir.join(format!("{cache_key}.md.gz"))
-}
-
-fn load_index(cache_dir: &Path) -> CacheIndex {
-    fs::read_to_string(index_path(cache_dir))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
-}
-
-fn save_index(cache_dir: &Path, index: &CacheIndex) -> io::Result<()> {
-    write_atomically(&index_path(cache_dir), &serde_json::to_vec_pretty(index)?)
-}
-
-fn evict(cache_dir: &Path, cache_key: &str) -> io::Result<()> {
-    let _guard = lock_index();
-    let mut index = load_index(cache_dir);
-    remove_entry(cache_dir, &mut index, cache_key);
-    save_index(cache_dir, &index)
-}
-
-fn remove_entry(cache_dir: &Path, index: &mut CacheIndex, cache_key: &str) {
-    let _ = fs::remove_file(markdown_path(cache_dir, cache_key));
-    index.remove(cache_key);
+fn entries(cache_dir: &Path) -> io::Result<Vec<DirEntry>> {
+    let folder = match fs::read_dir(cache_dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        folder => folder?,
+    };
+    let is_an_entry = |file: &DirEntry| {
+        let name = file.file_name();
+        let key = name.to_str().and_then(|name| name.split_once(".md"));
+        key.is_some_and(|(key, _)| {
+            key.len() >= MIN_KEY_DIGITS && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    };
+    Ok(folder.flatten().filter(is_an_entry).collect())
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -189,33 +108,31 @@ fn gzip(text: &str) -> io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-fn read_gzip_text(path: &Path) -> io::Result<String> {
-    let mut text = String::new();
-    GzDecoder::new(fs::File::open(path)?).read_to_string(&mut text)?;
-    Ok(text)
-}
-
-fn enforce_size_limit(cache_dir: &Path, index: &mut CacheIndex, max_cache_size_mb: u64) {
-    let max_size_bytes = max_cache_size_mb.saturating_mul(1024 * 1024);
-    if max_size_bytes == 0 {
-        return;
-    }
-    let mut entries: Vec<(String, u64, u64)> = index
-        .iter()
-        .map(|(key, entry)| {
-            let size = fs::metadata(&entry.markdown_path).map_or(0, |meta| meta.len());
-            let age = entry.conversion_time.parse::<u64>().unwrap_or(0);
-            (key.clone(), size, age)
+fn drop_oldest(cache_dir: &Path, max_bytes: u64) -> io::Result<()> {
+    let mut files: Vec<_> = entries(cache_dir)?
+        .into_iter()
+        .filter_map(|entry| {
+            let about = entry.metadata().ok()?;
+            Some((about.modified().ok()?, about.len(), entry.path()))
         })
         .collect();
-    let mut current_size: u64 = entries.iter().map(|(_, size, _)| size).sum();
-    entries.sort_by_key(|(_, _, age)| *age);
-    for (key, size, _) in entries {
-        if current_size <= max_size_bytes {
+    files.sort();
+    let mut size: u64 = files.iter().map(|(_, bytes, _)| bytes).sum();
+    for (_, bytes, path) in files {
+        if size <= max_bytes {
             break;
         }
-        remove_entry(cache_dir, index, &key);
-        current_size = current_size.saturating_sub(size);
+        if remove(&path).is_ok() {
+            size -= bytes;
+        }
+    }
+    Ok(())
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -223,6 +140,7 @@ fn enforce_size_limit(cache_dir: &Path, index: &mut CacheIndex, max_cache_size_m
 mod tests {
     use super::*;
     use std::thread;
+    use std::time::{Duration, SystemTime};
 
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("oximd_cache_{name}_{}", std::process::id()));
@@ -231,13 +149,32 @@ mod tests {
         dir
     }
 
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn cache_key_changes_with_options() {
-        let path = PathBuf::from("example.pdf");
-        assert_ne!(
-            make_cache_key(&path, Some("a")),
-            make_cache_key(&path, Some("b"))
-        );
+    fn the_key_changes_with_the_content_the_options_and_the_name() {
+        let dir = scratch_dir("key");
+        let moved = dir.join("moved");
+        fs::create_dir(&moved).unwrap();
+        let [page, page_moved, other] =
+            ["page.html", "moved/page.html", "page.xhtml"].map(|name| {
+                fs::write(dir.join(name), "first").unwrap();
+                dir.join(name)
+            });
+        let key = cache_key(&page, "v1").unwrap();
+        assert_eq!(cache_key(&page_moved, "v1").unwrap(), key);
+        assert_ne!(cache_key(&page, "v2").unwrap(), key);
+        assert_ne!(cache_key(&other, "v1").unwrap(), key);
+        fs::write(&page, "second").unwrap();
+        assert_ne!(cache_key(&page, "v1").unwrap(), key);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -253,90 +190,85 @@ mod tests {
             file_hash_prefix_from_path(&file.to_string_lossy()).unwrap(),
             "2cf24dba5fb0a30e"
         );
-        let _ = fs::remove_dir_all(dir);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_changed_input_misses_the_cache_and_drops_its_entry() {
-        let dir = scratch_dir("stale");
-        let cache_dir = dir.join("cache");
-        let input = dir.join("doc.pdf");
-        fs::write(&input, "first").unwrap();
-        cache_store_markdown(&cache_dir, &input, "# One", Some("v1"), 1024).unwrap();
-        assert_eq!(
-            cache_get_markdown(&cache_dir, &input, Some("v1"))
-                .unwrap()
-                .as_deref(),
-            Some("# One")
-        );
+    fn a_damaged_entry_is_a_miss_until_it_is_stored_again() {
+        let dir = scratch_dir("damaged");
+        let key = "0".repeat(64);
+        assert_eq!(cache_get_markdown(&dir, &key), None);
+        cache_store_markdown(&dir, &key, "# One").unwrap();
+        assert_eq!(cache_get_markdown(&dir, &key).as_deref(), Some("# One"));
 
-        fs::write(&input, "second").unwrap();
-        assert_eq!(
-            cache_get_markdown(&cache_dir, &input, Some("v1")).unwrap(),
-            None
-        );
-        assert!(load_index(&cache_dir).is_empty());
-        let _ = fs::remove_dir_all(dir);
+        fs::write(entry_path(&dir, &key), "cut off").unwrap();
+        assert_eq!(cache_get_markdown(&dir, &key), None);
+        cache_store_markdown(&dir, &key, "# Two").unwrap();
+        assert_eq!(cache_get_markdown(&dir, &key).as_deref(), Some("# Two"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn clearing_removes_every_entry_and_file() {
+    fn clearing_removes_all_that_a_cache_ever_left_and_nothing_else() {
         let dir = scratch_dir("clear");
-        let cache_dir = dir.join("cache");
-        let input = dir.join("doc.pdf");
-        fs::write(&input, "content").unwrap();
-        cache_store_markdown(&cache_dir, &input, "# Doc", None, 1024).unwrap();
-        cache_clear_all(&cache_dir).unwrap();
-        assert!(load_index(&cache_dir).is_empty());
-        assert_eq!(cache_get_markdown(&cache_dir, &input, None).unwrap(), None);
-        let gz_files = fs::read_dir(&cache_dir)
-            .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "gz")
-            })
-            .count();
-        assert_eq!(gz_files, 0);
-        let _ = fs::remove_dir_all(dir);
+        cache_store_markdown(&dir, &"a".repeat(64), "# Doc").unwrap();
+        let half_written = format!("{}.md.tmp.41.0", "b".repeat(64));
+        let of_an_earlier_version = format!("{}.md", "c".repeat(16));
+        for name in [
+            &half_written,
+            &of_an_earlier_version,
+            "cache_index.json",
+            "index.json",
+            "decade.md",
+            "notes.md",
+        ] {
+            fs::write(dir.join(name), "text").unwrap();
+        }
+        cache_clear_all(&dir).unwrap();
+        assert_eq!(names_in(&dir), ["decade.md", "notes.md"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_cache_that_was_never_used_is_already_clear() {
+        let dir = scratch_dir("unused");
+        cache_clear_all(&dir.join("cache")).unwrap();
+        assert!(names_in(&dir).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_oldest_entries_make_room_whoever_stored_them() {
+        let dir = scratch_dir("limit");
+        let now = SystemTime::now();
+        for (key, age) in [("a", 1), ("b", 3), ("c", 2)] {
+            let path = entry_path(&dir, &key.repeat(64));
+            fs::write(&path, [0; 100]).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(now - Duration::from_secs(age)).unwrap();
+        }
+        drop_oldest(&dir, 300).unwrap();
+        assert_eq!(names_in(&dir).len(), 3);
+        drop_oldest(&dir, 250).unwrap();
+        assert_eq!(
+            names_in(&dir),
+            ["a", "c"].map(|key| format!("{}.md.gz", key.repeat(64)))
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn concurrent_stores_do_not_lose_entries() {
         let dir = scratch_dir("concurrent");
-        let cache_dir = dir.join("cache");
-        let files: Vec<PathBuf> = (0..16)
-            .map(|i| {
-                let path = dir.join(format!("doc_{i}.pdf"));
-                fs::write(&path, format!("pdf-content-{i}")).unwrap();
-                path
-            })
-            .collect();
-
+        let keys: Vec<String> = (0..16).map(|entry| format!("{entry:064x}")).collect();
         thread::scope(|scope| {
-            for (i, file) in files.iter().enumerate() {
-                let cache_dir = &cache_dir;
-                scope.spawn(move || {
-                    cache_store_markdown(
-                        cache_dir,
-                        file,
-                        &format!("# Markdown {i}"),
-                        Some("v1"),
-                        1024,
-                    )
-                    .unwrap();
-                });
+            for key in &keys {
+                scope.spawn(|| cache_store_markdown(&dir, key, key).unwrap());
             }
         });
-
-        assert_eq!(load_index(&cache_dir).len(), files.len());
-        for (i, file) in files.iter().enumerate() {
-            let got = cache_get_markdown(&cache_dir, file, Some("v1")).unwrap();
-            assert_eq!(got, Some(format!("# Markdown {i}")));
+        for key in &keys {
+            assert_eq!(cache_get_markdown(&dir, key).as_ref(), Some(key));
         }
-        let _ = fs::remove_dir_all(dir);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

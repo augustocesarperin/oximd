@@ -251,7 +251,7 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
     block: &StructuredBlockRecord,
     semantics: &mut BlockSemantics,
 ) {
-    if block.is_part_of_a_text && semantics.kind == BlockKind::Heading {
+    if block.is_no_title && semantics.kind == BlockKind::Heading {
         *semantics = BlockSemantics::default();
     }
     let kind = match block.semantic_role.as_deref() {

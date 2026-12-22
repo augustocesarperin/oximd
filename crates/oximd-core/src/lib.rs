@@ -572,7 +572,7 @@ pub struct StructuredBlockRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOutReason>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_part_of_a_text: bool,
+    pub is_no_title: bool,
 }
 
 impl StructuredBlockRecord {
@@ -618,7 +618,7 @@ impl StructuredBlockRecord {
             bbox: self.bbox,
             semantic_role: self.semantic_role.take(),
             left_out: self.left_out.take(),
-            is_part_of_a_text: self.is_part_of_a_text,
+            is_no_title: self.is_no_title,
             ..Default::default()
         };
         for part in [&mut *self, &mut tail] {

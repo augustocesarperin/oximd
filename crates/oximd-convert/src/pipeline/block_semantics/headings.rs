@@ -625,10 +625,7 @@ pub(super) fn normalize_leading_mixed_heading_block(
         caps_to_headings,
         page_index,
     } = scale;
-    if semantics.kind != BlockKind::Paragraph
-        || block.table_grid.is_some()
-        || block.is_part_of_a_text
-    {
+    if semantics.kind != BlockKind::Paragraph || block.table_grid.is_some() || block.is_no_title {
         return None;
     }
 
@@ -669,12 +666,15 @@ pub(super) fn normalize_leading_mixed_heading_block(
     ))
 }
 
-pub(in crate::pipeline) fn compact_heading_signal_text(text: &str) -> String {
+pub(in crate::pipeline) fn heading_signal_chars(text: &str) -> impl Iterator<Item = char> {
     text.chars()
         .map(oximd_core::unstyled_char)
         .filter(|ch| ch.is_alphanumeric())
         .flat_map(|ch| ch.to_lowercase())
-        .collect()
+}
+
+pub(in crate::pipeline) fn compact_heading_signal_text(text: &str) -> String {
+    heading_signal_chars(text).collect()
 }
 
 fn heading_style_signature(
@@ -739,10 +739,7 @@ pub(in crate::pipeline) fn promote_repeated_heading_style(
     profile_heading_sizes: &[f64],
     repeated_heading_styles: &HashMap<HeadingStyleSignature, usize>,
 ) -> Option<BlockSemantics> {
-    if semantics.kind != BlockKind::Paragraph
-        || block.table_grid.is_some()
-        || block.is_part_of_a_text
-    {
+    if semantics.kind != BlockKind::Paragraph || block.table_grid.is_some() || block.is_no_title {
         return None;
     }
 
@@ -815,7 +812,7 @@ pub(in crate::pipeline) fn promote_standalone_bold_titles(
             }
             if (block_semantics.kind != BlockKind::Paragraph && !lone_numbered_item)
                 || !all_bold
-                || block.is_part_of_a_text
+                || block.is_no_title
             {
                 continue;
             }
@@ -1015,7 +1012,7 @@ pub(in crate::pipeline) fn demote_callout_labels(
         .filter(|(_, semantics)| semantics.kind == BlockKind::Heading)
         .map(|(block, _)| block.largest_size())
         .fold(0.0, f64::max);
-    let mut labels: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let mut labels: Vec<Label> = Vec::new();
     for (page_index, (page, semantics)) in pages.iter().zip(all_page_semantics.iter()).enumerate() {
         let Some(column) = TextColumn::measure(page) else {
             continue;
@@ -1025,25 +1022,35 @@ pub(in crate::pipeline) fn demote_callout_labels(
                 .heading_text
                 .as_deref()
                 .unwrap_or(block.text.as_str());
-            if candidate.kind != BlockKind::Heading
+            let is_a_title = candidate.kind == BlockKind::Heading;
+            if !(is_a_title || block.is_no_title)
                 || candidate.heading_source == Some("outline")
                 || numbered_heading_depth(text).is_some()
             {
                 continue;
             }
-            if column.sets_beside(block) {
-                labels.push((page_index, index, Some(squeeze_spaces(text).to_lowercase())));
-            } else if block.largest_size() < largest_heading
-                && column.titles_a_box(page, semantics, index)
-            {
-                labels.push((page_index, index, None));
+            let beside_the_text = column
+                .sets_beside(block)
+                .then(|| squeeze_spaces(text).to_lowercase());
+            let titles_a_box = || {
+                is_a_title
+                    && block.largest_size() < largest_heading
+                    && column.titles_a_box(page, semantics, index)
+            };
+            if beside_the_text.is_some() || titles_a_box() {
+                labels.push(Label {
+                    page: page_index,
+                    index,
+                    is_a_title,
+                    beside_the_text,
+                });
             }
         }
     }
     let mut pages_of: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (page_index, _, side) in &labels {
-        if let Some(text) = side {
-            pages_of.entry(text).or_default().push(*page_index);
+    for label in labels.iter().filter(|label| label.is_a_title) {
+        if let Some(text) = &label.beside_the_text {
+            pages_of.entry(text).or_default().push(label.page);
         }
     }
     let running: std::collections::HashSet<&str> = pages_of
@@ -1051,17 +1058,24 @@ pub(in crate::pipeline) fn demote_callout_labels(
         .filter(|(_, pages)| runs_page_after_page(pages))
         .map(|(text, _)| text)
         .collect();
-    for (page_index, index, side) in &labels {
-        let furniture = side.as_deref().is_some_and(|text| running.contains(text));
-        all_page_semantics[*page_index][*index] = BlockSemantics {
-            kind: if furniture {
-                BlockKind::Furniture
-            } else {
-                BlockKind::Paragraph
-            },
-            ..BlockSemantics::default()
+    for label in &labels {
+        let text = label.beside_the_text.as_deref();
+        let kind = if text.is_some_and(|text| running.contains(text)) {
+            BlockKind::Furniture
+        } else if label.is_a_title {
+            BlockKind::Paragraph
+        } else {
+            continue;
         };
+        all_page_semantics[label.page][label.index] = BlockSemantics::of_kind(kind);
     }
+}
+
+struct Label {
+    page: usize,
+    index: usize,
+    is_a_title: bool,
+    beside_the_text: Option<String>,
 }
 
 const MIN_RUNNING_TITLE_PAGES: usize = 3;
@@ -1185,7 +1199,7 @@ pub(in crate::pipeline) fn title_a_document_without_headings(
             ) || block.raw_lines.len() > FALLBACK_MAX_LINES
                 || crate::pipeline::image_ocr::is_figure_text(block)
                 || crate::pipeline::list_items::is_an_item(block)
-                || block.is_part_of_a_text
+                || block.is_no_title
             {
                 continue;
             }
@@ -1588,6 +1602,32 @@ fn heading_lines_run_contiguously(block: &StructuredBlockRecord, heading_lines: 
     })
 }
 
+fn level_by_number(title: &BlockSemantics) -> Option<usize> {
+    let text = title.heading_text.as_deref()?;
+    explicit_heading_level_hint(text)
+}
+
+#[derive(Default)]
+struct OpenTitles(Vec<(usize, usize)>);
+
+impl OpenTitles {
+    fn place(&mut self, rank: usize) -> usize {
+        let mut room = self.0.last().map_or(1, |(_, level)| level + 1);
+        while let Some((_, level)) = self.0.pop_if(|(its_rank, _)| *its_rank >= rank) {
+            room = level;
+        }
+        self.0.push((rank, rank.min(room)));
+        rank.min(room)
+    }
+
+    fn place_at(&mut self, level: usize) -> usize {
+        while self.0.pop_if(|title| title.1 >= level).is_some() {}
+        let rank = self.0.last().map_or(level, |(above, _)| level.max(*above));
+        self.0.push((rank, level));
+        level
+    }
+}
+
 pub(in crate::pipeline) fn normalize_document_heading_levels(
     all_page_semantics: &mut [Vec<BlockSemantics>],
     page_contexts: &[PageDocumentContext],
@@ -1621,7 +1661,7 @@ pub(in crate::pipeline) fn normalize_document_heading_levels(
         .map(|(idx, raw)| (raw, idx + 1))
         .collect();
 
-    let mut previous_level = None;
+    let mut open = OpenTitles::default();
     for (page_index, page_semantics) in all_page_semantics.iter_mut().enumerate() {
         let context = page_contexts.get(page_index).copied().unwrap_or_default();
         if context.probable_toc || context.probable_front_matter {
@@ -1634,26 +1674,15 @@ pub(in crate::pipeline) fn normalize_document_heading_levels(
             let Some(raw_level) = semantics.heading_level else {
                 continue;
             };
-            let explicit_level = semantics
-                .heading_text
-                .as_deref()
-                .and_then(explicit_heading_level_hint);
-            let mut normalized_level = if let Some(explicit_level) = explicit_level {
-                explicit_level.max(1)
-            } else {
-                let implicit_level = level_map
-                    .get(&raw_level.max(1))
-                    .copied()
-                    .unwrap_or(raw_level.max(1));
-                match previous_level {
-                    None => 1,
-                    Some(previous) if implicit_level > previous + 1 => previous + 1,
-                    _ => implicit_level,
-                }
-            };
-            normalized_level = normalized_level.max(1);
-            semantics.heading_level = Some(normalized_level);
-            previous_level = Some(normalized_level);
+            semantics.heading_level = Some(match level_by_number(semantics) {
+                Some(level) => open.place_at(level.max(1)),
+                None => open.place(
+                    level_map
+                        .get(&raw_level.max(1))
+                        .copied()
+                        .unwrap_or(raw_level),
+                ),
+            });
         }
     }
 }
@@ -1682,12 +1711,8 @@ pub(in crate::pipeline) fn rank_sections_under_the_title(
     };
     let semantics_of = |(page, index): (usize, usize)| &all_page_semantics[page][index];
     let is_counted = |at| {
-        let semantics = semantics_of(at);
-        semantics.heading_source == Some("outline")
-            || semantics
-                .heading_text
-                .as_deref()
-                .is_some_and(|text| explicit_heading_level_hint(text).is_some())
+        let title = semantics_of(at);
+        title.heading_source == Some("outline") || level_by_number(title).is_some()
     };
     let weight = |(page, index): (usize, usize)| {
         let block = &pages[page][index];
@@ -1725,6 +1750,116 @@ pub(in crate::pipeline) fn rank_sections_under_the_title(
             .heading_level
             .map(|level| (level + usize::from(counted)).clamp(2, MAX_HEADING_LEVEL));
     }
+}
+
+type TitlePrint = (i32, bool);
+
+fn print_of_title(block: &StructuredBlockRecord, title: &BlockSemantics) -> TitlePrint {
+    let count = title.heading_line_count.max(1);
+    let lines = &block.lines[..count.min(block.lines.len())];
+    let spans = lines.iter().flat_map(|line| &line.spans);
+    let size = spans
+        .filter(|span| span.text.chars().any(char::is_alphabetic))
+        .map(|span| span.size)
+        .chain(block.line_sizes.iter().take(count).copied())
+        .filter(|size| size.is_finite())
+        .fold(0.0, f64::max);
+    ((size * 2.0).round() as i32, have_bold_letters(lines))
+}
+
+struct Section {
+    print: TitlePrint,
+    level: usize,
+    number: Option<usize>,
+}
+
+pub(in crate::pipeline) fn rank_titles_in_their_section(
+    pages: &[StructuredPageRecord],
+    all_page_semantics: &mut [Vec<BlockSemantics>],
+) {
+    let mut titles: Vec<(TitlePrint, &mut BlockSemantics)> = pages
+        .iter()
+        .zip(all_page_semantics)
+        .flat_map(|(page, semantics)| page.iter().zip(semantics))
+        .filter(|(_, semantics)| semantics.kind == BlockKind::Heading)
+        .map(|(block, title)| (print_of_title(block, title), title))
+        .collect();
+    let has_a_bookmark = |title: &BlockSemantics| title.heading_source == Some("outline");
+    let mut open: Vec<Section> = Vec::new();
+    for titles in
+        titles.chunk_by_mut(|(_, title), (_, next)| has_a_bookmark(title) == has_a_bookmark(next))
+    {
+        if has_a_bookmark(titles[0].1) {
+            for (print, title) in titles {
+                let level = title.heading_level.unwrap_or(1);
+                open.retain(|section| section.level < level);
+                open.push(Section {
+                    print: *print,
+                    level,
+                    number: level_by_number(title),
+                });
+            }
+            continue;
+        }
+        let mut rest = titles;
+        while let Some(section) = open.last() {
+            let end = rest.iter().position(|(print, _)| *print > section.print);
+            let (inside, after) = rest.split_at_mut(end.unwrap_or(rest.len()));
+            rank_titles_under(section, inside);
+            if after.is_empty() {
+                break;
+            }
+            rest = after;
+            open.pop();
+        }
+    }
+}
+
+fn rank_titles_under(section: &Section, titles: &mut [(TitlePrint, &mut BlockSemantics)]) {
+    let level = section.level;
+    let is_smaller = |print: &TitlePrint| *print < section.print;
+    let floors = levels_under(level, titles.iter().filter(|(print, _)| is_smaller(print)));
+    let mut open = OpenTitles::default();
+    open.place_at(level);
+    for (print, title) in titles {
+        let number = level_by_number(title);
+        let by_number = number
+            .zip(section.number)
+            .map(|(number, of_section)| (level + number).saturating_sub(of_section).max(1));
+        let rank = if is_smaller(print) {
+            let floor = floors.get(&print.0).copied();
+            by_number.or(title.heading_level).max(floor)
+        } else if number.is_some() {
+            by_number.or(title.heading_level)
+        } else {
+            Some(level)
+        };
+        title.heading_level = rank.map(|rank| open.place(rank).min(MAX_HEADING_LEVEL));
+    }
+}
+
+fn levels_under<'a>(
+    section: usize,
+    titles: impl Iterator<Item = &'a (TitlePrint, &'a mut BlockSemantics)>,
+) -> BTreeMap<i32, usize> {
+    let mut sizes: BTreeMap<i32, (usize, bool)> = BTreeMap::new();
+    for ((size, _), title) in titles {
+        let (highest, are_numbered) = sizes.entry(*size).or_insert((usize::MAX, true));
+        *highest = title
+            .heading_level
+            .map_or(*highest, |level| level.min(*highest));
+        *are_numbered &= title.heading_source == Some("numbering");
+    }
+    let (mut floor, mut above) = (section, 0);
+    let floors = sizes
+        .into_iter()
+        .rev()
+        .map(|(size, (level, are_numbered))| {
+            floor += usize::from(are_numbered || level > above);
+            above = above.max(level);
+            (size, floor)
+        });
+    floors.collect()
 }
 
 pub(in crate::pipeline) fn resolve_heading_level(

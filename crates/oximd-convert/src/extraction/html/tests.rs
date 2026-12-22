@@ -460,6 +460,20 @@ fn data_tables_become_pipe_tables_and_layout_tables_unwrap() {
 }
 
 #[test]
+fn a_table_that_a_few_cells_would_stretch_over_a_large_grid_is_written_row_by_row() {
+    let table = |rows: String| markdown(&format!("<table>{rows}</table>"));
+    let wide = |cells: usize| format!("<tr>{}</tr>", "<td>a</td>".repeat(cells));
+    let uneven = table(wide(300) + &"<tr><td>b</td></tr>".repeat(300));
+    assert_eq!(
+        uneven,
+        [vec!["a"; 300].join(" "), vec!["b"; 300].join("\n\n")].join("\n\n")
+    );
+    let spanned =
+        table(wide(299) + "<tr><td>c</td><td colspan=9>d</td></tr>" + &wide(299).repeat(300));
+    assert!(spanned.starts_with("| a |") && spanned.contains("| c | d | |"));
+}
+
+#[test]
 fn notes_are_numbered_and_lose_their_back_links() {
     let md = markdown(
         r##"<p>A claim<a data-type="noteref" id="r1" href="#n1">1</a> and another<sup><a href="#cite-2">[2]</a></sup>.</p>
@@ -682,6 +696,17 @@ fn canonical_url_resolves_card_and_prose_links_without_fetching() {
 }
 
 #[test]
+fn an_address_broken_over_two_lines_is_written_on_one() {
+    let md = markdown(
+        "<p>Read <a href=\"https://example.org/list?\nof=<all>&amp;by=(age)\">it</a>.</p>",
+    );
+    assert_eq!(
+        md,
+        "Read [it](https://example.org/list?of=%3Call%3E&by=%28age%29)."
+    );
+}
+
+#[test]
 fn fragments_resolve_to_headings_without_rewriting_code_or_missing_targets() {
     let md = markdown(
         r##"<p>See <a href="#s">next</a> or <a href="#gone">unknown</a>.</p><h2 id="s">How it works</h2><pre>&lt;a href="#s"&gt;</pre>"##,
@@ -877,6 +902,31 @@ fn images_are_saved_beside_the_markdown_when_asked() {
     assert_eq!(md, "Look: ![A chart](page_assets/001_fig_1.png)");
     assert_eq!(without, "Look: ![A chart](img/fig%201.png)");
     assert!(saved);
+}
+
+#[test]
+fn a_picture_that_only_makes_room_is_not_saved() {
+    let dir = std::env::temp_dir().join(format!("tp_html_spacers_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("dot.gif"), b"GIF89a\x01\0\x01\0\0\0\0").unwrap();
+    for (name, width, height) in [("rule.png", 300, 1), ("figure.png", 30, 20)] {
+        image::GrayImage::new(width, height)
+            .save(dir.join(name))
+            .unwrap();
+    }
+    let input = dir.join("page.html");
+    fs::write(
+        &input,
+        r#"<p>One<img src="dot.gif">two</p><img src="rule.png"><img src="figure.png">"#,
+    )
+    .unwrap();
+    let output = dir.join("page.md");
+    let md =
+        convert_html_to_markdown(input.to_str().unwrap(), output.to_str().unwrap(), true).unwrap();
+    let saved = fs::read_dir(dir.join("page_assets")).unwrap().count();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(md, "Onetwo\n\n![](page_assets/001_figure.png)");
+    assert_eq!(saved, 1);
 }
 
 #[test]

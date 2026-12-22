@@ -8,7 +8,7 @@ use hayro::hayro_syntax::object::{ObjectIdentifier, Stream};
 use hayro::hayro_syntax::page::{Page, Rotation};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
-use image::{RgbImage, imageops};
+use image::{Rgb, RgbImage, imageops};
 use lopdf::{Document, ObjectId};
 use oximd_core::{Bbox, Error};
 
@@ -32,30 +32,52 @@ impl PageImage {
         let x = |v: f64| (((v - sheet.0) / self.points_per_pixel).round() as u32).min(w);
         let y = |v: f64| (((v - sheet.1) / self.points_per_pixel).round() as u32).min(h);
         let (left, top, right, bottom) = (x(bbox.0), y(bbox.1), x(bbox.2), y(bbox.3));
-        (right > left && bottom > top).then(|| {
-            imageops::crop_imm(&self.pixels, left, top, right - left, bottom - top).to_image()
-        })
+        (right > left && bottom > top)
+            .then(|| piece_of(&self.pixels, (left, top), (right - left, bottom - top)))
     }
+}
+
+pub(crate) fn piece_of(
+    image: &RgbImage,
+    (left, top): (u32, u32),
+    (width, height): (u32, u32),
+) -> RgbImage {
+    let mut piece = RgbImage::new(width, height);
+    let bytes = |pixels: u32| 3 * pixels as usize;
+    let rows = image
+        .chunks_exact(bytes(image.width()))
+        .skip(top as usize)
+        .map(|row| &row[bytes(left)..bytes(left + width)]);
+    for (to, from) in piece.chunks_exact_mut(bytes(width)).zip(rows) {
+        to.copy_from_slice(from);
+    }
+    piece
 }
 
 impl PageImages {
     pub fn open(input_pdf: &str, pdf_password: Option<&str>, dpi: f32) -> Result<Self, Error> {
+        let doc = oximd_pdf::open_document(input_pdf, pdf_password).ok();
+        Self::of(doc.as_ref(), input_pdf, pdf_password, dpi)
+    }
+
+    pub(crate) fn of(
+        doc: Option<&Document>,
+        input_pdf: &str,
+        pdf_password: Option<&str>,
+        dpi: f32,
+    ) -> Result<Self, Error> {
         let bytes = std::fs::read(input_pdf)?;
         let pdf = Pdf::new_with_password(bytes, pdf_password.unwrap_or_default())
             .map_err(|err| Error::Ocr(format!("drawing {input_pdf}: {err:?}")))?;
-        let places = match oximd_pdf::open_document(input_pdf, pdf_password) {
-            Ok(doc) => places_of_pages(&doc, &pdf),
-            Err(_) => (0..pdf.pages().len()).map(Some).collect(),
+        let places = match doc {
+            Some(doc) => places_of_pages(doc, &pdf),
+            None => (0..pdf.pages().len()).map(Some).collect(),
         };
         Ok(Self { pdf, places, dpi })
     }
 
     pub fn page_count(&self) -> usize {
         self.places.len()
-    }
-
-    pub fn holds(&self, page: usize) -> bool {
-        self.page(page).is_some()
     }
 
     fn page(&self, page: usize) -> Option<&Page<'_>> {
@@ -131,13 +153,12 @@ impl PageImages {
                 bg_color: WHITE,
             },
         );
-        let pixels = drawn
-            .data()
-            .iter()
-            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
-            .collect();
+        let mut pixels = RgbImage::new(drawn.width().into(), drawn.height().into());
+        for (to, from) in pixels.pixels_mut().zip(drawn.data()) {
+            *to = Rgb([from.r, from.g, from.b]);
+        }
         Some(PageImage {
-            pixels: RgbImage::from_raw(drawn.width().into(), drawn.height().into(), pixels)?,
+            pixels,
             points_per_pixel: 1.0 / f64::from(scale),
         })
     }
@@ -195,6 +216,16 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_of_a_page_has_the_pixels_of_its_place() {
+        let page = RgbImage::from_fn(7, 5, |x, y| Rgb([x as u8, y as u8, 9]));
+
+        let piece = piece_of(&page, (2, 1), (4, 3));
+
+        let expected = RgbImage::from_fn(4, 3, |x, y| Rgb([x as u8 + 2, y as u8 + 1, 9]));
+        assert!(piece == expected);
+    }
+
+    #[test]
     fn a_page_the_file_has_lost_does_not_move_the_others() {
         let mut doc = Document::load_mem(&pdf_with_a_black_left_half(0)).expect("pdf");
         let lost = doc.new_object_id();
@@ -209,7 +240,7 @@ mod tests {
         let pages = pages_of(pdf, 72.0);
 
         assert_eq!(pages.page_count(), 2);
-        assert!(!pages.holds(0) && pages.image(0).is_err());
+        assert!(pages.image(0).is_err());
         let image = pages.image(1).expect("image");
         assert_eq!(image.pixels.get_pixel(50, 200).0, [0, 0, 0]);
     }

@@ -14,7 +14,9 @@ workspace = true
 hayro = "0.10"
 image.workspace = true
 lopdf.workspace = true
+pic-scale = { version = "0.7.12", default-features = false, features = ["avx", "neon", "sse"] }
 png = "0.18.1"
+rayon.workspace = true
 oximd-pdf.workspace = true
 oximd-cache.workspace = true
 oximd-core.workspace = true

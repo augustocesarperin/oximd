@@ -235,7 +235,7 @@ fn a_bold_name_beside_a_rule_stays_apart_from_what_stands_below_it() {
 
 fn kinds_of(blocks: &[Vec<Set>]) -> Vec<BlockKind> {
     let pages = settle_paragraphs(vec![page_of(&[&[column()], blocks].concat())]);
-    let plan = structured_plan_from_records(&pages, &[10.0], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(&pages, &[10.0], &[]);
     plan[0][1..].iter().map(|block| block.kind).collect()
 }
 
@@ -273,7 +273,7 @@ fn a_numbered_line_over_the_text_of_its_block_stays_the_title_it_was() {
         line("goes on and ends."),
     ];
     let page = page_of(&[column(), block.clone()]);
-    let whole = structured_plan_from_records(&[page], &[10.0], 4, 1.15, true, &[]);
+    let whole = structured_plan_from_records(&[page], &[10.0], &[]);
     assert_eq!(whole[0][1].kind, BlockKind::Heading);
 
     assert_eq!(

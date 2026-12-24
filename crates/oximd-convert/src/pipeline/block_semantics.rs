@@ -117,7 +117,7 @@ fn finishes_caption(caption: &StructuredBlockRecord, last: &StructuredBlockRecor
         && gap < size
         && (a.0 + a.2 - b.0 - b.2).abs() < size
         && b.2 - b.0 < a.2 - a.0
-        && (average_positive_line_size(&caption.line_sizes, 0.) - size).abs() < size * 0.15
+        && (median_line_size(&caption.line_sizes, 0.) - size).abs() < size * 0.15
 }
 
 fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
@@ -126,7 +126,7 @@ fn looks_caption_block(text: &str, raw_lines: &[String]) -> bool {
         return false;
     }
     if matches!(
-        compact_heading_signal_text(normalized.to_ascii_lowercase().as_str()).as_str(),
+        heading_key(normalized.to_ascii_lowercase().as_str()).as_str(),
         "tableofcontents" | "listoffigures" | "listoftables"
     ) {
         return false;
@@ -207,19 +207,7 @@ fn are_all_bold<'a>(spans: impl Iterator<Item = &'a StructuredSpanRecord>) -> bo
     (all_bold || bold_around_code()) && spans.iter().any(has_words)
 }
 
-pub(in crate::pipeline) fn block_is_mostly_numeric(block: &StructuredBlockRecord) -> bool {
-    let text = squeeze_spaces(block.text.as_str());
-    if text.is_empty() || text.chars().count() > 16 {
-        return false;
-    }
-    let stripped: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-    if stripped.is_empty() {
-        return false;
-    }
-    stripped.chars().all(|ch| {
-        ch.is_ascii_digit() || matches!(ch, 'i' | 'v' | 'x' | 'I' | 'V' | 'X' | '.' | ')' | '(')
-    })
-}
+const HEADING_SIZE_RATIO: f64 = 1.15;
 
 pub(in crate::pipeline) struct BlockClassificationInput<'a> {
     pub(in crate::pipeline) text: &'a str,
@@ -229,8 +217,6 @@ pub(in crate::pipeline) struct BlockClassificationInput<'a> {
     pub(in crate::pipeline) page_body_size: f64,
     pub(in crate::pipeline) profile_body_size: f64,
     pub(in crate::pipeline) profile_heading_sizes: &'a [f64],
-    pub(in crate::pipeline) heading_size_ratio: f64,
-    pub(in crate::pipeline) caps_to_headings: bool,
     pub(in crate::pipeline) page_index: usize,
 }
 
@@ -243,8 +229,6 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
         page_body_size,
         profile_body_size,
         profile_heading_sizes,
-        heading_size_ratio,
-        caps_to_headings,
         page_index,
     } = input;
     if is_structural_table {
@@ -256,17 +240,15 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
     if looks_caption_block(text, raw_lines) {
         return BlockSemantics::of_kind(BlockKind::Caption);
     }
-    let avg_line_size = average_positive_line_size(line_sizes, page_body_size);
+    let avg_line_size = median_line_size(line_sizes, page_body_size);
     let small_text = is_small_text(avg_line_size, page_body_size);
     if small_text && looks_footnote_block(text, raw_lines) {
         return BlockSemantics::of_kind(BlockKind::Footnote);
     }
     let caps_counts = OnceCell::new();
     let set_in_heading_capitals = || {
-        caps_to_headings && {
-            let &(letters, upper) = caps_counts.get_or_init(|| caps_counts_lines(raw_lines));
-            capitals_look_like_a_heading(letters, upper)
-        }
+        let &(letters, upper) = caps_counts.get_or_init(|| caps_counts_lines(raw_lines));
+        capitals_look_like_a_heading(letters, upper)
     };
     if small_text && opens_with_an_item_number(text) && !set_in_heading_capitals() {
         return BlockSemantics::of_kind(BlockKind::List);
@@ -280,8 +262,8 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
     if looks_page_edge_marker_block(text) {
         return BlockSemantics::default();
     }
-    let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
-        || avg_line_size >= profile_body_size * heading_size_ratio;
+    let heading_by_size = avg_line_size >= page_body_size * HEADING_SIZE_RATIO
+        || avg_line_size >= profile_body_size * HEADING_SIZE_RATIO;
     let heading_by_caps = set_in_heading_capitals();
     let heading_candidate = heading_line_group(raw_lines);
     let explicit_heading_level = heading_candidate
@@ -295,7 +277,6 @@ pub(in crate::pipeline) fn classify_block(input: BlockClassificationInput<'_>) -
                 avg_line_size,
                 page_body_size,
                 explicit_heading_level,
-                Some(page_index),
             )
         });
     if is_list_block(raw_lines) {
@@ -323,45 +304,18 @@ fn reads_as_a_body_sentence(
     let trimmed = text.trim();
     page_index > 0
         && raw_lines.len() == 1
-        && text.len() > 48
         && !is_list_block(raw_lines)
         && avg_line_size <= body_size * 1.08
         && trimmed.len() > 48
         && looks_like_sentence(trimmed)
 }
 
-pub(in crate::pipeline) fn average_positive_line_size(line_sizes: &[f64], fallback: f64) -> f64 {
-    let mut first = 0.0f64;
-    let mut second = 0.0f64;
-    let mut positive_count = 0usize;
-    let mut many_sizes: Option<Vec<f64>> = None;
-
-    for &size in line_sizes {
-        if !(size.is_finite() && size > 0.0) {
-            continue;
-        }
-        match positive_count {
-            0 => first = size,
-            1 => second = size,
-            2 => {
-                many_sizes = Some(vec![first, second, size]);
-            }
-            _ => {
-                if let Some(sizes) = many_sizes.as_mut() {
-                    sizes.push(size);
-                }
-            }
-        }
-        positive_count += 1;
-    }
-
-    match (positive_count, many_sizes) {
-        (0, _) => fallback,
-        (1, _) => first,
-        (2, _) => 0.5 * (first + second),
-        (_, Some(sizes)) => median_size(sizes),
-        _ => fallback,
-    }
+pub(in crate::pipeline) fn median_line_size(line_sizes: &[f64], fallback: f64) -> f64 {
+    let printed = line_sizes
+        .iter()
+        .copied()
+        .filter(|size| size.is_finite() && *size > 0.0);
+    oximd_core::median(printed).unwrap_or(fallback)
 }
 
 pub(in crate::pipeline) fn annotate_table_related_semantics(
@@ -384,8 +338,8 @@ pub(in crate::pipeline) fn annotate_table_related_semantics(
             let credit = &page[table_index];
             if is_table_footnote_candidate(&credit.text)
                 && blocks_are_near(caption, credit)
-                && average_positive_line_size(&credit.line_sizes, 0.0)
-                    <= average_positive_line_size(&caption.line_sizes, 0.0)
+                && median_line_size(&credit.line_sizes, 0.0)
+                    <= median_line_size(&caption.line_sizes, 0.0)
             {
                 settle_text_beside_a_table(&mut page_semantics[table_index], BlockKind::Footnote);
             }
@@ -1247,7 +1201,7 @@ mod tests {
     fn an_index_entry_ending_in_its_page_number_is_not_a_heading() {
         for entry in [".ASP.NET Core, 286", "WORM, 535", "IBM OS/360, 915-917"] {
             assert!(
-                should_suppress_heading_candidate(entry, 9.0, 9.0, None, None),
+                should_suppress_heading_candidate(entry, 9.0, 9.0, None),
                 "{entry}"
             );
         }
@@ -1255,7 +1209,6 @@ mod tests {
             "Designing Reusable Classes",
             12.0,
             9.0,
-            None,
             None
         ));
     }
@@ -1264,7 +1217,7 @@ mod tests {
     fn a_fragment_of_math_letters_is_not_a_heading_in_any_alphabet() {
         for fragment in ["E P", "E ℙ", "𝔼 ℙ", "𝒜 b", "-1 T T", "T −1 T"] {
             assert!(
-                should_suppress_heading_candidate(fragment, 12.0, 9.0, None, None),
+                should_suppress_heading_candidate(fragment, 12.0, 9.0, None),
                 "{fragment}"
             );
         }

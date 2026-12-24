@@ -1,23 +1,21 @@
-use oximd_core::BlockKind;
 use std::borrow::Cow;
 
 use super::vocabulary::{JOINING_WORDS, hyphen_hangs_before};
 use super::{
     ALPHA_PREFIX_RE, HYPHENATION_RE, INLINE_HYPHENATION_RE, LONE_DASH_RE, MARKDOWN_LIST_RE,
-    NUMBERED_PREFIX_RE, SENTENCE_END_RE, SPACED_BRACKETS_RE, STRAY_QUOTE_RE, STRUCT_ISBN_RE,
-    STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
+    NUMBERED_PREFIX_RE, SENTENCE_END_RE, SPACED_BRACKETS_RE, STRAY_QUOTE_RE, URL_RE,
+    holds_a_link_isbn_or_price, line_has_hard_code_signal_for_reflow, looks_like_heading_line,
 };
 use oximd_core::{
-    MathKind, StructuredLineRecord, StructuredSpanRecord, is_item_sign, is_list_marker_glyph,
-    needs_space_between, starts_with_list_marker,
+    BlockKind, MathKind, StructuredLineRecord, StructuredSpanRecord, is_item_sign,
+    is_list_marker_glyph, needs_space_between, starts_with_list_marker,
 };
 
 use crate::code_fences::escape_block_start;
 use crate::markdown_cleanup::{
-    ends_with_page_reference, is_page_reference_list, starts_display_formula,
+    ends_with_page_reference, is_page_reference_list, plain_markdown_code_fragment_boundary,
+    starts_display_formula,
 };
-
-use crate::markdown_cleanup::plain_markdown_code_fragment_boundary;
 
 pub(crate) fn escape_markdown_text(text: &str) -> String {
     let mut out = String::new();
@@ -351,23 +349,6 @@ pub(crate) fn strip_markdown_probe_chars(text: &str) -> String {
         .collect()
 }
 
-pub(crate) fn collapse_markdown_blank_runs(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut newline_run = 0usize;
-    for ch in text.chars() {
-        if ch == '\n' {
-            newline_run += 1;
-            if newline_run <= 2 {
-                out.push(ch);
-            }
-            continue;
-        }
-        newline_run = 0;
-        out.push(ch);
-    }
-    out.trim().to_string()
-}
-
 pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -405,12 +386,8 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
                         || starts_display_formula(prev)
                         || is_list_line_text(prev)
                         || prev.starts_with('|')
-                        || STRUCT_ISBN_RE.is_match(prev)
-                        || STRUCT_ISBN_RE.is_match(current)
-                        || STRUCT_URLISH_RE.is_match(prev)
-                        || STRUCT_URLISH_RE.is_match(current)
-                        || STRUCT_PRICE_RE.is_match(prev)
-                        || STRUCT_PRICE_RE.is_match(current)
+                        || holds_a_link_isbn_or_price(prev)
+                        || holds_a_link_isbn_or_price(current)
                         || line_has_hard_code_signal_for_reflow(prev)
                         || line_has_hard_code_signal_for_reflow(current)
                         || plain_markdown_code_fragment_boundary(prev)
@@ -610,7 +587,7 @@ fn finish_index_entry(text: &str) -> String {
 }
 
 fn finish_paragraph_text(text: &str) -> String {
-    linkify_urls_text(&normalize_punctuation_text(&normalize_spaces(text)))
+    linkify_urls_text(&normalize_spaces(text))
 }
 
 pub(crate) fn heading_markdown_from_text(text: &str) -> String {
@@ -623,14 +600,12 @@ pub(crate) fn normalize_heading_markdown(markdown: &str) -> String {
 
 fn prepare_heading(text: &str) -> String {
     normalize_spaces(&tighten_punctuation_spacing(text))
-        .trim()
-        .to_string()
 }
 
 fn finish_heading(text: &str) -> String {
-    let collapsed = normalize_spaces(text);
-    let trimmed = collapsed.trim_matches(|ch| matches!(ch, ' ' | '-' | ':' | '–' | '—'));
-    normalize_punctuation_text(trimmed)
+    normalize_spaces(text)
+        .trim_matches([' ', '-', ':', '–', '—'])
+        .to_string()
 }
 
 pub(crate) fn render_structured_line_record(line: &StructuredLineRecord) -> String {
@@ -902,7 +877,7 @@ pub(crate) fn normalize_simple_rendered_line_text(text: &str, kind: BlockKind) -
         first_list_line_text(trimmed)
     } else {
         let para = normalize_spaces(&tighten_punctuation_spacing(trimmed));
-        escape_heading_start(linkify_urls_text(&normalize_punctuation_text(&para)))
+        escape_heading_start(linkify_urls_text(&para))
     };
     escape_fence_marker(para)
 }
@@ -961,98 +936,6 @@ pub(crate) fn normalize_spaces(text: &str) -> String {
     let mut normalized = String::with_capacity(trimmed.len());
     push_normalized_fragment(&mut normalized, trimmed);
     crate::tidy_prose_spacing(normalize_punctuation_text(&normalized))
-}
-
-pub(crate) fn looks_numbered_heading(text: &str) -> bool {
-    let text = normalize_spaces(&tighten_punctuation_spacing(text))
-        .trim()
-        .to_string();
-    if !NUMBERED_PREFIX_RE.is_match(&text) {
-        return false;
-    }
-    if text.contains('|') || STRUCT_URLISH_RE.is_match(&text) || STRUCT_ISBN_RE.is_match(&text) {
-        return false;
-    }
-    if text.chars().count() > 90 || text.split_whitespace().count() > 10 {
-        return false;
-    }
-    if matches!(
-        text.chars().last(),
-        Some('.') | Some('!') | Some('?') | Some(';') | Some(':')
-    ) {
-        return false;
-    }
-    true
-}
-
-pub(crate) fn looks_like_heading_line(text: &str) -> bool {
-    let text = normalize_spaces(&tighten_punctuation_spacing(text))
-        .trim()
-        .to_string();
-    if text.is_empty() {
-        return false;
-    }
-    if looks_numbered_heading(&text) {
-        return true;
-    }
-    if matches!(
-        text.chars().next(),
-        Some('"') | Some('\'') | Some('“') | Some('‘')
-    ) {
-        return false;
-    }
-    if starts_with_list_marker(&text) || text.contains('|') {
-        return false;
-    }
-    if STRUCT_ISBN_RE.is_match(&text) || STRUCT_URLISH_RE.is_match(&text) {
-        return false;
-    }
-    if STRUCT_PRICE_RE.is_match(&text) {
-        return false;
-    }
-    if text.chars().count() > 120 {
-        return false;
-    }
-    if text.split_whitespace().count() > 14 {
-        return false;
-    }
-    !matches!(
-        text.chars().last(),
-        Some('.') | Some('!') | Some('?') | Some(';')
-    )
-}
-
-pub(crate) fn fused_alpha_boundary_stopword(text: &str) -> bool {
-    matches!(
-        text,
-        "a" | "an"
-            | "and"
-            | "as"
-            | "at"
-            | "by"
-            | "go"
-            | "for"
-            | "from"
-            | "if"
-            | "in"
-            | "into"
-            | "is"
-            | "it"
-            | "of"
-            | "on"
-            | "or"
-            | "so"
-            | "that"
-            | "the"
-            | "then"
-            | "they"
-            | "to"
-            | "used"
-            | "we"
-            | "what"
-            | "with"
-            | "you"
-    )
 }
 
 pub(crate) fn normalize_joined_parts(parts: &[String]) -> String {

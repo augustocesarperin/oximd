@@ -1,5 +1,4 @@
-use super::document_routing::block_looks_like_code_for_routing;
-use super::table_processing::looks_table_like_numeric_row;
+use super::table_processing::{block_reads_as_code, looks_table_like_numeric_row};
 use oximd_core::{
     BlockRole, MathKind, StructuredBlockRecord, StructuredDocumentRecord, number_blocks,
 };
@@ -191,7 +190,7 @@ pub(super) fn annotate_math_document_records(
                         line.math_tex = Some(tex);
                     }
                 }
-                let code_like = block_looks_like_code_for_routing(block);
+                let code_like = block_reads_as_code(block);
                 if !code_like {
                     write_exponents_in_plain_text(block);
                 }

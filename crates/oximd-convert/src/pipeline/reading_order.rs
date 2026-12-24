@@ -51,7 +51,6 @@ pub(super) fn layout_of(page: &[StructuredBlockRecord]) -> Vec<LayoutBlock> {
 pub(super) struct TwoColumnPlan {
     pub(super) ordered_indices: Vec<usize>,
     pub(super) reordered: bool,
-    pub(super) band_count: usize,
 }
 
 fn sort_by_reading_position(blocks: &mut [LayoutBlock]) {
@@ -112,14 +111,13 @@ fn plan_columns(
     if !sides_run_together(&left, &right) {
         return None;
     }
-    let (ordered, band_count) = order_bands(&left, &right, &full_width, column_width)?;
+    let ordered = order_bands(&left, &right, &full_width, column_width)?;
     if ordered.len() != block_count {
         return None;
     }
     Some(TwoColumnPlan {
         reordered: ordered != current_order,
         ordered_indices: ordered,
-        band_count,
     })
 }
 
@@ -212,25 +210,21 @@ fn order_bands(
     right: &[LayoutBlock],
     full_width: &[LayoutBlock],
     column_width: f64,
-) -> Option<(Vec<usize>, usize)> {
+) -> Option<Vec<usize>> {
     let mut ordered = Vec::with_capacity(left.len() + right.len() + full_width.len());
     let (mut left_next, mut right_next) = (0, 0);
     let mut band_top = f64::NEG_INFINITY;
-    let mut band_count = 0;
     for separator in full_width.iter().map(Some).chain(std::iter::once(None)) {
         let band_bottom = separator.map_or(f64::INFINITY, |separator| separator.y0);
         let left_band = take_band(left, &mut left_next, band_top, band_bottom)?;
         let right_band = take_band(right, &mut right_next, band_top, band_bottom)?;
-        if !left_band.is_empty() || !right_band.is_empty() {
-            band_count += 1;
-            ordered.extend(order_column_band(left_band, right_band, column_width));
-        }
+        ordered.extend(order_column_band(left_band, right_band, column_width));
         if let Some(separator) = separator {
             ordered.push(separator.index);
             band_top = separator.y1;
         }
     }
-    Some((ordered, band_count))
+    Some(ordered)
 }
 
 fn take_band(

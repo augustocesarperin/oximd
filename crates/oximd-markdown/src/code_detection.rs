@@ -371,17 +371,7 @@ impl CodeMarks {
     }
 
     fn structural(&self) -> bool {
-        self.keyword
-            || self.prompt
-            || self.operator
-            || self.preprocessor
-            || self.shebang
-            || self.c_family
-            || self.shell
-            || self.braces
-            || self.assignment
-            || self.call_shape
-            || self.comment
+        !self.notation_only() || self.braces || self.assignment || self.call_shape
     }
 }
 
@@ -492,8 +482,12 @@ pub fn looks_like_c_preprocessor_line(stripped: &str) -> bool {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
+    is_preprocessor_directive(&directive)
+}
+
+pub(crate) fn is_preprocessor_directive(directive: &str) -> bool {
     matches!(
-        directive.as_str(),
+        directive,
         "include"
             | "define"
             | "undef"

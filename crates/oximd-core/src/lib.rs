@@ -26,18 +26,16 @@ pub use error::Error;
 pub use geometry::{Bbox, bbox_intersection, bbox_union};
 pub use left_out::{LeftOutLine, LeftOutReason};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
-pub use options::{
-    ContentMode, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode,
-    Options, Profile, UnknownChoice,
-};
+pub use options::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 pub use page_marks::{marked_page, page_mark};
 pub use process::{full_path, run_bounded};
 pub use roman_numerals::roman_numeral_value;
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
-    Division, has_caption_label, has_table_caption_label, is_back_matter_title, is_contents_title,
-    is_front_matter_title, is_index_title, is_short_for_a_division, opening_division,
-    opens_a_caption, opens_a_figure_caption, opens_a_numbered_caption, plain_letters,
+    Division, goes_on_as_a_sentence, has_caption_label, has_table_caption_label,
+    is_back_matter_title, is_contents_title, is_front_matter_title, is_index_title,
+    is_short_for_a_division, opening_division, opens_a_caption, opens_a_figure_caption,
+    opens_a_numbered_caption, plain_letters,
 };
 pub use timings::{PhaseTiming, phase_timings_are_shown, show_phase_timings};
 pub use typography::{
@@ -46,59 +44,6 @@ pub use typography::{
     is_page_reference_list, needs_space_between, split_list_marker, starts_with_list_marker,
     trim_closing_marks, writes_without_spaces,
 };
-
-mod page_router;
-pub use page_router::{
-    OcrDecision, PageClass, PageRouteOut, PageRouteSignals, PageRouterAuditOut,
-    REASON_FORCE_PAGE_UNRESOLVED, classify_pages_from_audits,
-};
-
-mod table_honesty;
-pub use table_honesty::{
-    TABLE_HONESTY_SCHEMA_VERSION, TableHonestyAuditOut, count_markdown_pipe_rows,
-};
-
-pub const LARGE_DOCUMENT_PAGE_THRESHOLD: usize = 500;
-
-pub fn is_large_document(page_count: usize) -> bool {
-    page_count >= LARGE_DOCUMENT_PAGE_THRESHOLD
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PdfAnalysis {
-    pub page_count: usize,
-    pub has_images: bool,
-    pub is_scanned: bool,
-    pub has_tables: bool,
-    pub has_encoding_issues: bool,
-    pub avg_chars_per_page: usize,
-    pub recommended_processing: String,
-    pub risk_signals: Vec<String>,
-    pub confidence: f64,
-    pub audit: Option<DocumentAudit>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_routing: Vec<PageRoutingProfileOut>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PageRoutingKindOut {
-    NativeText,
-    ScannedPage,
-    HybridPage,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PageRoutingProfileOut {
-    pub page: usize,
-    pub kind: PageRoutingKindOut,
-    pub garbled_text: bool,
-    pub multi_column: bool,
-    pub table_heavy: bool,
-    pub code_heavy: bool,
-    pub likely_needs_ocr: bool,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -116,42 +61,23 @@ pub struct AuditWarning {
     pub page: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TextSpacingAudit {
-    pub line_count: usize,
     pub boundary_count: usize,
-    pub inserted_space_count: usize,
-    pub tight_join_count: usize,
     pub suspicious_split_count: usize,
     pub suspicious_fused_count: usize,
-    pub confidence: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub samples: Vec<String>,
 }
 
-impl Default for TextSpacingAudit {
-    fn default() -> Self {
-        Self {
-            line_count: 0,
-            boundary_count: 0,
-            inserted_space_count: 0,
-            tight_join_count: 0,
-            suspicious_split_count: 0,
-            suspicious_fused_count: 0,
-            confidence: 1.0,
-            samples: Vec::new(),
-        }
-    }
-}
+const TRUSTED_WORD_GAPS_FOR_EACH_SUSPICIOUS: usize = 15;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct PageClassifierSignals {
-    #[serde(default)]
-    pub image_op_count: usize,
-    #[serde(default)]
-    pub replacement_char_ratio: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_coverage: Option<f64>,
+impl TextSpacingAudit {
+    pub fn is_suspicious(&self) -> bool {
+        let suspicious = self.suspicious_split_count + self.suspicious_fused_count;
+        self.boundary_count > 0
+            && suspicious * TRUSTED_WORD_GAPS_FOR_EACH_SUSPICIOUS > self.boundary_count
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -211,23 +137,21 @@ pub enum MarkKind {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PageAudit {
     pub page: usize,
-    pub confidence: f64,
     pub text_chars: usize,
-    pub text_density: f64,
-    pub alpha_ratio: f64,
-    pub whitespace_ratio: f64,
+    pub needs_ocr: bool,
+    pub garbled_text: bool,
     pub suspicious_encoding: bool,
     pub suspicious_reading_order: bool,
     pub suspicious_tables: bool,
     pub suspicious_math: bool,
-    pub suspicious_columns: bool,
-    pub needs_ocr: bool,
-    #[serde(default)]
     pub spacing: TextSpacingAudit,
-    #[serde(default)]
-    pub classifier: PageClassifierSignals,
     pub warnings: Vec<AuditWarning>,
-    pub recommendations: Vec<String>,
+}
+
+impl PageAudit {
+    pub fn warns_of(&self, code: &str) -> bool {
+        self.warnings.iter().any(|warning| warning.code == code)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -241,30 +165,15 @@ pub struct TextCoverageAudit {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DocumentAudit {
-    pub confidence: f64,
-    #[serde(default)]
-    pub readiness_score: f64,
-    #[serde(default)]
-    pub furniture_blocks: usize,
-    pub pages_requiring_attention: Vec<usize>,
-    pub suspicious_encoding: bool,
-    pub suspicious_reading_order: bool,
-    pub suspicious_tables: bool,
-    pub suspicious_math: bool,
     pub ocr_recommended: bool,
+    pub pages_requiring_attention: Vec<usize>,
     pub warnings: Vec<AuditWarning>,
-    pub recommendations: Vec<String>,
-    pub pages: Vec<PageAudit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_router: Option<PageRouterAuditOut>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub table_honesty: Option<TableHonestyAuditOut>,
-    #[serde(default)]
     pub outline_applied: bool,
-    #[serde(default)]
     pub struct_tree_used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_coverage: Option<TextCoverageAudit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PageAudit>,
 }
 
 pub const IMAGE_TABLE_UNREAD: &str = "image_table_unread";
@@ -274,181 +183,49 @@ pub const PAGE_EXTRACTION_FAILED: &str = "page_extraction_failed";
 pub const NO_TEXT_EXTRACTED: &str = "no_text_extracted";
 
 impl DocumentAudit {
-    pub fn no_text_notice(&self) -> Option<&str> {
-        self.warnings
-            .iter()
-            .find(|w| w.code == NO_TEXT_EXTRACTED)
-            .map(|w| w.message.as_str())
-    }
-
-    pub fn has_missing_chapter(&self) -> bool {
-        self.warnings.iter().any(|w| w.code == EPUB_MISSING_CHAPTER)
-    }
-
-    pub fn has_unread_table(&self) -> bool {
-        self.warnings.iter().any(|w| w.code == IMAGE_TABLE_UNREAD)
-    }
-
-    pub fn has_ocr_code(&self) -> bool {
-        self.warnings.iter().any(|w| w.code == OCR_CODE_REVIEW)
+    pub fn warns_of(&self, code: &str) -> bool {
+        self.warnings.iter().any(|warning| warning.code == code)
     }
 }
 
-const RELIABLE_PAGE_CONFIDENCE: f64 = 0.75;
-
-pub fn compute_readiness_score(audit: &DocumentAudit) -> f64 {
-    if audit.has_missing_chapter() || audit.no_text_notice().is_some() {
-        return 0.0;
-    }
-    let mut score = audit.confidence;
-    if audit.ocr_recommended {
-        score -= 0.25;
-    }
-    if audit.suspicious_encoding {
-        score -= 0.12;
-    }
-    if audit.suspicious_reading_order {
-        score -= 0.08;
-    }
-    if audit.suspicious_tables {
-        score -= 0.06;
-    }
-    if !audit.pages_requiring_attention.is_empty() {
-        let ratio = audit.pages_requiring_attention.len() as f64 / audit.pages.len().max(1) as f64;
-        score -= ratio * 0.15;
-    }
-    let replacement = audit
-        .pages
-        .iter()
-        .map(|page| page.classifier.replacement_char_ratio)
-        .sum::<f64>()
-        / audit.pages.len().max(1) as f64;
-    score -= replacement * 0.20;
-    if let Some(router) = audit.page_router.as_ref() {
-        if router.force_page_count > 0 {
-            let ratio = router.force_page_count as f64 / router.pages.len().max(1) as f64;
-            score -= ratio * 0.20;
-        }
-        if router.pages.iter().any(|route| {
-            route
-                .reasons
-                .iter()
-                .any(|reason| reason == REASON_FORCE_PAGE_UNRESOLVED)
-        }) {
-            score -= 0.15;
-        }
-    }
-    score.clamp(0.0, 1.0)
-}
-
-pub fn audit_average_page_confidence(audit: &DocumentAudit) -> Option<f64> {
-    if audit.pages.is_empty() {
-        return None;
-    }
-    Some(audit.pages.iter().map(|page| page.confidence).sum::<f64>() / audit.pages.len() as f64)
-}
-
-pub fn audit_reliable_page_confidence(audit: &DocumentAudit) -> Option<f64> {
-    let mut sum = 0.0;
-    let mut count = 0usize;
-    for page in &audit.pages {
-        if page.confidence >= RELIABLE_PAGE_CONFIDENCE {
-            sum += page.confidence;
-            count += 1;
-        }
-    }
-    if count == 0 {
-        None
-    } else {
-        Some(sum / count as f64)
-    }
-}
-
-pub fn audit_low_confidence_pages(audit: &DocumentAudit) -> Vec<usize> {
-    audit
-        .pages
-        .iter()
-        .filter(|page| page.confidence < RELIABLE_PAGE_CONFIDENCE)
-        .map(|page| page.page)
-        .collect()
-}
-
-pub fn audit_confidence_adjustment_reason(audit: &DocumentAudit) -> Option<&'static str> {
-    if audit.no_text_notice().is_some() {
-        return Some(NO_TEXT_EXTRACTED);
-    }
-    let average = audit_average_page_confidence(audit)?;
-    if average <= audit.confidence + 0.01 {
-        return None;
-    }
-
-    if audit.ocr_recommended && audit.confidence <= 0.650_001 {
-        return Some("blocking_ocr_or_unusable_text");
-    }
-
-    if audit.suspicious_encoding
-        || audit.suspicious_math
-        || audit.suspicious_reading_order
-        || audit.suspicious_tables
-    {
-        return Some("document_risk_adjustment");
-    }
-
-    if !audit.pages_requiring_attention.is_empty()
-        && audit
-            .pages
-            .iter()
-            .any(|page| page.confidence < RELIABLE_PAGE_CONFIDENCE)
-    {
-        return Some("low_confidence_pages");
-    }
-
-    Some("risk_adjusted_document_confidence")
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DocumentInfo {
     pub filename: String,
     pub path: String,
     pub size_bytes: u64,
-    pub size_mb: f64,
-    pub extension: String,
-    pub file_hash: String,
-    pub native_capabilities: Vec<String>,
+    pub page_count: usize,
+    pub pdf_version: String,
+    pub encrypted: bool,
     pub title: Option<String>,
     pub author: Option<String>,
     pub subject: Option<String>,
+    pub keywords: Option<String>,
     pub creator: Option<String>,
     pub producer: Option<String>,
-    pub keywords: Option<String>,
-    pub format: Option<String>,
-    pub encryption: Option<String>,
     pub creation_date: Option<String>,
     pub mod_date: Option<String>,
-    pub analysis: Option<PdfAnalysis>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DocumentReport {
+    #[serde(flatten)]
+    pub info: DocumentInfo,
+    pub audit: DocumentAudit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvertPaths {
     pub output_md: String,
     pub output_json: Option<String>,
     pub output_chunks: Option<String>,
-    #[serde(default)]
     pub output_audit: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConvertRequest {
     pub input_pdf: String,
     pub pdf_password: Option<String>,
     pub paths: ConvertPaths,
-    pub options: Options,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ReadRequest {
-    pub input_pdf: String,
-    pub pdf_password: Option<String>,
     pub options: Options,
 }
 
@@ -716,8 +493,6 @@ pub struct StructuredBlockOut {
     pub semantic_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading_source: Option<HeadingSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -739,30 +514,6 @@ pub struct StructuredPageOut {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct DocumentAstNode {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub node_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_coords"
-    )]
-    pub bbox: Option<Vec<f64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub table: Option<StructuredTableOut>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub block_ref: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub children: Vec<DocumentAstNode>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredOutlineEntryOut {
     pub id: String,
     pub title: String,
@@ -776,26 +527,12 @@ pub struct StructuredOutlineEntryOut {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StructuredMetadataOut {
     pub page_count: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub footer: Option<String>,
-    pub profile: Profile,
+    pub mode: Mode,
     pub ocr_mode: OcrMode,
     pub ocr_backend: OcrBackend,
-    pub preview_only: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_audit_summary"
-    )]
-    pub audit: Option<DocumentAudit>,
+    pub audit: DocumentAudit,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_of_contents: Vec<StructuredOutlineEntryOut>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_routing: Vec<PageRoutingProfileOut>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_router: Option<PageRouterAuditOut>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -817,55 +554,8 @@ fn serialize_coords<S: serde::Serializer>(
     rounded.serialize(serializer)
 }
 
-#[derive(Serialize)]
-pub struct AuditSummary<'a> {
-    #[serde(flatten)]
-    audit: &'a DocumentAudit,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    average_page_confidence: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reliable_page_confidence: Option<f64>,
-    low_confidence_pages: Vec<usize>,
-    confidence_is_adjusted: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    confidence_adjustment_reason: Option<&'static str>,
-}
-
-impl<'a> AuditSummary<'a> {
-    pub fn of(audit: &'a DocumentAudit) -> Self {
-        let reason = audit_confidence_adjustment_reason(audit);
-        Self {
-            audit,
-            average_page_confidence: audit_average_page_confidence(audit),
-            reliable_page_confidence: audit_reliable_page_confidence(audit),
-            low_confidence_pages: audit_low_confidence_pages(audit),
-            confidence_is_adjusted: reason.is_some(),
-            confidence_adjustment_reason: reason,
-        }
-    }
-}
-
-fn serialize_audit_summary<S: serde::Serializer>(
-    audit: &Option<DocumentAudit>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    audit.as_ref().map(AuditSummary::of).serialize(serializer)
-}
-
 pub const STRUCTURED_DOCUMENT_SCHEMA_VERSION: &str = "oximd.structured.v2";
-pub const AI_CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v2";
-pub const AI_RAG_SCHEMA_VERSION: &str = "oximd.ai_rag.v2";
-pub const EMBED_READY_THRESHOLD: f64 = 0.70;
-pub const EMBED_REFUSE_THRESHOLD: f64 = 0.35;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct EmbedGateOut {
-    pub readiness_score: f64,
-    pub ready_to_embed: bool,
-    pub refuse_to_embed: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reason_codes: Vec<String>,
-}
+pub const CHUNKS_SCHEMA_VERSION: &str = "oximd.chunks.v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChunkPageBox {
@@ -874,186 +564,27 @@ pub struct ChunkPageBox {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AiChunkOut {
+pub struct ChunkOut {
     pub chunk_id: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub image_paths: Vec<String>,
+    pub kind: ChunkKind,
     pub heading_path: Vec<String>,
     pub page_start: usize,
     pub page_end: usize,
-    pub block_ids: Vec<String>,
-    pub kind: ChunkKind,
     pub text: String,
-    pub markdown: String,
-    pub full_text: String,
     pub token_estimate: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heading_source: Option<HeadingSource>,
-    #[serde(default = "default_chunk_region")]
-    pub region: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_coords"
-    )]
-    pub bbox: Option<Vec<f64>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_ids: Vec<String>,
     pub page_bboxes: Vec<ChunkPageBox>,
-    pub confidence: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_warnings: Vec<String>,
-    pub warnings: Vec<String>,
-}
-
-fn default_chunk_region() -> String {
-    "body".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ChunkQualityOut {
-    pub size_compliance: f64,
-    pub table_intact: bool,
-    pub chunk_count: usize,
-    pub in_budget_count: usize,
-    pub table_chunk_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AiChunkDocumentOut {
-    pub schema_version: String,
-    pub document_type: String,
-    pub metadata: StructuredMetadataOut,
-    pub chunk_count: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embed_gate: Option<EmbedGateOut>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chunk_quality: Option<ChunkQualityOut>,
-    pub chunks: Vec<AiChunkOut>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AiRagSourceOut {
-    pub page_count: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokenizer: Option<String>,
-    pub profile: Profile,
-    pub ocr_mode: OcrMode,
-    pub ocr_backend: OcrBackend,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub processing_state: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recommended_next_steps: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refuse_to_embed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embed_gate: Option<EmbedGateOut>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AiRagChunkOut {
-    pub chunk_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_paths: Vec<String>,
-    pub kind: ChunkKind,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub block_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub section_path: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    pub page_start: usize,
-    pub page_end: usize,
-    pub answer_text: String,
-    pub dense_text: String,
-    pub answer_token_estimate: usize,
-    pub dense_token_estimate: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heading_source: Option<HeadingSource>,
-    #[serde(default = "default_chunk_region")]
-    pub region: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_coords"
-    )]
-    pub bbox: Option<Vec<f64>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_bboxes: Vec<ChunkPageBox>,
-    pub confidence: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AiRagDocumentOut {
+pub struct ChunkDocumentOut {
     pub schema_version: String,
-    pub document_type: String,
-    pub source: AiRagSourceOut,
-    pub chunk_count: usize,
-    pub chunks: Vec<AiRagChunkOut>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LayoutInspectBlock {
-    pub id: String,
-    pub page: usize,
-    pub block: usize,
-    pub kind: BlockKind,
-    pub text: String,
-    pub text_chars: usize,
-    pub raw_lines: Vec<String>,
-    pub line_sizes: Vec<f64>,
-    pub lines: Vec<StructuredLineOut>,
-    pub heading_level: Option<usize>,
-    pub heading_line_count: usize,
-    #[serde(serialize_with = "serialize_coords")]
-    pub bbox: Option<Vec<f64>>,
-    pub table: Option<StructuredTableOut>,
-    pub section_path: Option<Vec<String>>,
-    pub section_title: Option<String>,
-    pub section_level: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LayoutInspectPage {
-    pub page: usize,
-    pub body_size: f64,
-    pub text_chars: usize,
-    pub block_count: usize,
-    pub audit: PageAudit,
-    pub blocks: Vec<LayoutInspectBlock>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LayoutInspectMetadata {
     pub page_count: usize,
-    pub header: Option<String>,
-    pub footer: Option<String>,
-    pub profile: Profile,
-    pub ocr_mode: OcrMode,
-    pub ocr_backend: OcrBackend,
-    pub content_mode: ContentMode,
-    pub preview_only: bool,
-    pub caps_to_headings: bool,
-    pub remove_headers_footers: bool,
-    pub mark_pages: bool,
-    pub audit: DocumentAudit,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub page_routing: Vec<PageRoutingProfileOut>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LayoutInspectDocument {
-    pub path: String,
-    pub filename: String,
-    pub metadata: LayoutInspectMetadata,
-    pub pages: Vec<LayoutInspectPage>,
+    pub chunks: Vec<ChunkOut>,
 }
 
 #[cfg(test)]

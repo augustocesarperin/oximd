@@ -1,18 +1,16 @@
 use oximd_core::{
-    AuditSeverity, AuditWarning, BlockKind, DocumentAudit, HeadingSource, PageAudit,
-    PageClassifierSignals, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut,
-    StructuredMetadataOut, StructuredPageOut, StructuredTableOut, TableType,
-    compute_readiness_score,
+    AuditSeverity, BlockKind, DocumentAudit, EPUB_MISSING_CHAPTER, HeadingSource, PageAudit,
+    StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredMetadataOut,
+    StructuredPageOut, StructuredTableOut, TableType,
 };
 
 use oximd_document::detect_encoding_issues;
 use oximd_markdown::{Block, render_blocks};
 
-use super::audit::{audit_warning, calculate_page_confidence};
+use super::audit::{audit_warning, warnings_of};
 use super::structured_output::build_document_outline_from_structured_pages;
 
 const LITTLE_TEXT_CHARS: usize = 200;
-const LITTLE_TEXT_CONFIDENCE: f64 = 0.60;
 
 pub(super) fn structured_document_from_blocks(
     source: impl IntoIterator<Item = Block>,
@@ -38,100 +36,58 @@ pub(super) fn structured_document_from_blocks(
     StructuredDocumentOut {
         metadata: StructuredMetadataOut {
             page_count: 1,
-            header: None,
-            footer: None,
-            profile: options.profile,
+            mode: options.mode,
             ocr_mode: options.ocr_mode,
             ocr_backend: options.ocr_backend,
-            preview_only: false,
-            audit: Some(audit),
+            audit,
             table_of_contents: build_document_outline_from_structured_pages(&pages),
-            page_routing: Vec::new(),
-            page_router: None,
         },
         pages,
     }
 }
 
 fn audit_markup_text(text: &str, missing: Option<String>) -> DocumentAudit {
-    let chars = text.chars().count();
-    let share = |matches: fn(char) -> bool| {
-        text.chars().filter(|&ch| matches(ch)).count() as f64 / chars.max(1) as f64
-    };
-    let whitespace_ratio = share(char::is_whitespace);
+    let text_chars = text.chars().count();
     let suspicious_encoding = detect_encoding_issues(text);
-    let little_text = chars < LITTLE_TEXT_CHARS;
-    let mut confidence =
-        calculate_page_confidence(false, suspicious_encoding, false, 0.0, false, false, false);
-    if little_text {
-        confidence = confidence.min(LITTLE_TEXT_CONFIDENCE);
-    }
-    let mut warnings: Vec<AuditWarning> = Vec::new();
-    let mut recommendations = Vec::new();
-    if let Some(message) = missing {
-        warnings.push(audit_warning(
-            oximd_core::EPUB_MISSING_CHAPTER,
-            AuditSeverity::Critical,
-            message,
-            None,
-        ));
-        recommendations.push("Obtain a complete EPUB before indexing this book.".to_string());
-    }
-    let unread_code_image = text.contains("⟦image:");
-    if unread_code_image {
-        warnings.push(audit_warning(
-            "code_image_unread",
-            AuditSeverity::Warning,
-            "Code contains images with no usable text; their positions are marked in the output.",
-            None,
-        ));
-        recommendations.push("Check the marked code against the original images.".to_string());
-    }
-    if suspicious_encoding {
-        warnings.push(audit_warning(
-            "document_encoding",
-            AuditSeverity::Warning,
-            "Letters were lost: the text holds replacement or control characters.",
-            None,
-        ));
-        recommendations
-            .push("Save the source again as UTF-8 and convert it once more.".to_string());
-    }
-    if little_text {
-        warnings.push(audit_warning(
-            "document_little_text",
-            AuditSeverity::Warning,
-            "Almost no text was found; a page built by scripts saves without its content.",
-            None,
-        ));
-        recommendations
-            .push("Check that the saved file holds the text you see in the browser.".to_string());
-    }
-    let mut audit = DocumentAudit {
-        confidence,
+    let has_unread_code = text.contains("⟦image:");
+    let missing = missing
+        .map(|message| audit_warning(EPUB_MISSING_CHAPTER, AuditSeverity::Critical, message, None));
+    let doubts = warnings_of(
+        [
+            (
+                has_unread_code,
+                "code_image_unread",
+                AuditSeverity::Warning,
+                "Code contains images with no usable text; their positions are marked in the output.",
+            ),
+            (
+                suspicious_encoding,
+                "document_encoding",
+                AuditSeverity::Warning,
+                "Letters were lost: the text holds replacement or control characters.",
+            ),
+            (
+                text_chars < LITTLE_TEXT_CHARS,
+                "document_little_text",
+                AuditSeverity::Warning,
+                "Almost no text was found; a page built by scripts saves without its content.",
+            ),
+        ],
+        None,
+    );
+    let warnings: Vec<_> = missing.into_iter().chain(doubts).collect();
+    DocumentAudit {
+        ocr_recommended: has_unread_code,
         pages_requiring_attention: if warnings.is_empty() { vec![] } else { vec![1] },
-        suspicious_encoding,
-        ocr_recommended: unread_code_image,
         warnings,
-        recommendations,
         pages: vec![PageAudit {
             page: 1,
-            confidence,
-            text_chars: chars,
-            text_density: 0.0,
-            alpha_ratio: share(char::is_alphabetic) / (1.0 - whitespace_ratio).max(f64::EPSILON),
-            whitespace_ratio,
+            text_chars,
             suspicious_encoding,
-            classifier: PageClassifierSignals {
-                replacement_char_ratio: share(|ch| ch == '\u{fffd}'),
-                ..PageClassifierSignals::default()
-            },
             ..PageAudit::default()
         }],
         ..DocumentAudit::default()
-    };
-    audit.readiness_score = compute_readiness_score(&audit);
-    audit
+    }
 }
 
 fn block(
@@ -166,7 +122,6 @@ fn block(
         section_path: (!path.is_empty()).then_some(path),
         semantic_role: None,
         heading_source: None,
-        region: Some("body".to_string()),
     }
 }
 
@@ -251,6 +206,7 @@ fn image_only(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oximd_core::DEFAULT_CHUNK_MAX_TOKENS;
 
     #[test]
     fn image_followed_by_measurement_is_not_a_decoration() {
@@ -272,8 +228,7 @@ mod tests {
     #[test]
     fn good_text_cannot_compensate_for_a_missing_chapter() {
         let audit = audit_markup_text(&"A readable sentence. ".repeat(20), Some("c2.xhtml".into()));
-        assert!(audit.has_missing_chapter());
-        assert_eq!(audit.readiness_score, 0.0);
+        assert!(audit.warns_of(EPUB_MISSING_CHAPTER));
     }
 
     #[test]
@@ -283,19 +238,13 @@ mod tests {
             "text ".repeat(300)
         );
         let doc = from_html(&source);
-        let audit = doc.metadata.audit.unwrap();
+        let audit = doc.metadata.audit;
         assert!(audit.ocr_recommended);
-        assert!(
-            audit
-                .warnings
-                .iter()
-                .any(|warning| warning.code == "code_image_unread")
-        );
+        assert!(audit.warns_of("code_image_unread"));
         assert!(
             !from_html("<pre>a<img alt='∪' src='union.png'>b</pre>")
                 .metadata
                 .audit
-                .unwrap()
                 .ocr_recommended
         );
     }
@@ -377,64 +326,32 @@ mod tests {
         assert_eq!(document.metadata.table_of_contents.len(), 3);
     }
 
-    fn chunks_of(document: &StructuredDocumentOut) -> serde_json::Value {
-        let options = oximd_structured::ChunkOptions::default();
-        serde_json::to_value(oximd_structured::build_chunks(document, &options)).unwrap()
-    }
-
-    fn embed_gate_of(markdown: &str) -> serde_json::Value {
-        let document = from_html(markdown);
-        let chunks = chunks_of(&document);
-        chunks["embed_gate"].clone()
-    }
-
     #[test]
-    fn a_readable_book_is_ready_to_embed() {
-        let gate = embed_gate_of(&BOOK.repeat(3));
-        assert_eq!(gate["ready_to_embed"], true, "{gate}");
-        assert_eq!(gate["refuse_to_embed"], false, "{gate}");
-        assert!(gate["reason_codes"].is_null(), "{gate}");
-    }
-
-    #[test]
-    fn a_page_with_lost_letters_or_almost_no_text_is_not_ready_to_embed() {
+    fn a_page_with_lost_letters_or_almost_no_text_is_to_be_reviewed() {
         let damaged = "A programa\u{fffd}\u{fffd}o \u{e9} r\u{fffd}pida. ".repeat(20);
-        for markdown in [
-            damaged.as_str(),
-            "Please enable JavaScript to run this app.",
-        ] {
-            let gate = embed_gate_of(markdown);
-            assert_eq!(gate["ready_to_embed"], false, "{gate}");
-            assert_eq!(
-                gate["reason_codes"],
-                serde_json::json!(["below_ready_threshold"]),
-                "{gate}"
-            );
-        }
-        let warnings = |markdown| {
-            let document = from_html(markdown);
-            let audit = document.metadata.audit.unwrap();
-            audit.warnings[0].code.clone()
-        };
-        assert_eq!(warnings(damaged.as_str()), "document_encoding");
-        assert_eq!(warnings("Enable JavaScript."), "document_little_text");
+        let warnings = |markdown: &str| from_html(markdown).metadata.audit.warnings;
+        assert_eq!(warnings(&damaged)[0].code, "document_encoding");
+        assert_eq!(
+            warnings("Enable JavaScript.")[0].code,
+            "document_little_text"
+        );
+        assert!(warnings(&BOOK.repeat(3)).is_empty());
     }
 
     #[test]
     fn markup_chunks_follow_the_sections_of_the_book() {
         let document = from_html(BOOK);
-        let chunks = chunks_of(&document);
-        let paths: Vec<String> = chunks["chunks"]
-            .as_array()
-            .unwrap()
+        let chunks =
+            crate::pipeline::chunks::build_chunks(&document, DEFAULT_CHUNK_MAX_TOKENS).chunks;
+        let paths: Vec<String> = chunks
             .iter()
-            .map(|chunk| chunk["heading_path"].to_string())
+            .map(|chunk| chunk.heading_path.join(" > "))
             .collect();
         assert!(
             paths.iter().any(|path| path.contains("Patterns")),
             "{paths:?}"
         );
-        let json = oximd_structured::export_document_json(&document).unwrap();
-        assert!(json.contains("\"document_type\":\"structured_document\""));
+        let json = crate::pipeline::structured_output::export_document_json(&document).unwrap();
+        assert!(json.contains("\"schema_version\":\"oximd.structured.v2\""));
     }
 }

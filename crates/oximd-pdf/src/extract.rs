@@ -197,8 +197,6 @@ pub fn sample_needs_ocr(signals: &[PageExtractSignals]) -> bool {
 
 #[derive(Debug, Clone)]
 pub struct PageExtractSignals {
-    pub text_op_count: usize,
-    pub image_op_count: usize,
     pub inline_images: usize,
     pub image_coverage: f64,
     pub text_chars: usize,
@@ -207,11 +205,6 @@ pub struct PageExtractSignals {
 }
 
 impl PageExtractSignals {
-    pub fn text_op_density(&self) -> f64 {
-        let denom = (self.text_op_count + self.image_op_count).max(1) as f64;
-        self.text_op_count as f64 / denom
-    }
-
     pub fn replacement_char_ratio(&self) -> f64 {
         if self.text_chars == 0 {
             return 0.0;
@@ -472,8 +465,6 @@ pub(crate) fn measure_page_signals(
             (chars + 1, bad + usize::from(ch == '\u{FFFD}'))
         });
     Ok(PageExtractSignals {
-        text_op_count: interpreter.spans.len(),
-        image_op_count: images.image_count,
         inline_images,
         image_coverage: images.image_coverage,
         text_chars,

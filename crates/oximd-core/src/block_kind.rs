@@ -1,5 +1,3 @@
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -34,12 +32,6 @@ impl BlockKind {
     }
 }
 
-impl fmt::Display for BlockKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::BlockKind;
@@ -58,7 +50,7 @@ mod tests {
             BlockKind::Furniture,
         ] {
             let json = serde_json::to_string(&kind).unwrap();
-            assert_eq!(json, format!("\"{kind}\""));
+            assert_eq!(json, format!("\"{}\"", kind.as_str()));
         }
     }
 }

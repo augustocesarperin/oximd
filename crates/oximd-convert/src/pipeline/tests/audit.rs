@@ -1,314 +1,62 @@
 use super::*;
+use crate::pipeline::audit::{audit_warning, unreadable_pages};
+use oximd_core::{AuditSeverity, IMAGE_TABLE_UNREAD, OCR_CODE_REVIEW};
 
-#[test]
-fn low_confidence_markdown_gets_visible_quality_notice() {
-    let audit = DocumentAudit {
-        confidence: 0.52,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![1, 2],
-        suspicious_encoding: true,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: true,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![PageAudit {
-            page: 1,
-            confidence: 0.52,
-            text_chars: 12,
-            text_density: 1.0,
-            alpha_ratio: 0.10,
-            whitespace_ratio: 0.20,
-            suspicious_encoding: true,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: true,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        }],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-
-    let markdown =
-        prepend_extraction_quality_notice("# Title\n\nBroken text", &audit, &Options::default());
-
-    assert!(markdown.starts_with("> [!WARNING]\n"));
-    assert!(markdown.contains("confidence 0.52"));
-    assert!(markdown.contains("ocr_recommended"));
-    assert!(markdown.contains("encoding_suspect"));
-    assert!(markdown.contains("Pages requiring attention: 1, 2"));
-    assert!(markdown.contains("Rerun with `--ocr auto`. The built-in reader"));
+fn notice(audit: &DocumentAudit, ocr_mode: OcrMode) -> String {
+    put_notices_on_top("Body".to_string(), audit, ocr_mode)
 }
 
 #[test]
-fn risk_adjusted_confidence_notice_reports_page_average() {
-    let mut pages = (1..=4)
-        .map(|page| PageAudit {
-            page,
-            confidence: 0.96,
-            text_chars: 1200,
-            text_density: 100.0,
-            alpha_ratio: 0.80,
-            whitespace_ratio: 0.18,
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: false,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        })
-        .collect::<Vec<_>>();
-    pages.push(PageAudit {
-        page: 5,
-        confidence: 0.54,
-        text_chars: 700,
-        text_density: 70.0,
-        alpha_ratio: 0.70,
-        whitespace_ratio: 0.40,
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: true,
-        suspicious_math: true,
-        suspicious_columns: false,
-        needs_ocr: false,
-        spacing: TextSpacingAudit::default(),
-        classifier: oximd_core::PageClassifierSignals::default(),
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-    });
-    let audit = DocumentAudit {
-        confidence: 0.70,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![5],
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: true,
-        suspicious_math: true,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages,
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
+fn the_markdown_starts_with_the_pages_that_have_no_text() {
+    let audit = digital_book_audit(6, &[2, 5]);
 
-    let markdown = prepend_extraction_quality_notice("Body", &audit, &Options::default());
+    let unread = notice(&audit, OcrMode::Off);
+    let read = notice(&audit, OcrMode::Auto);
 
-    assert!(markdown.contains("risk-adjusted extraction"));
-    assert!(markdown.contains("trust 0.70"));
-    assert!(markdown.contains("page average 0.88"));
-    assert!(markdown.contains("adjusted for document risk flags"));
-    assert!(markdown.contains("low-confidence pages: 1"));
+    let start =
+        "> [!WARNING]\n> The text of pages 2, 5 is missing or damaged. Rerun with `--ocr auto`.";
+    assert!(unread.starts_with(start), "{unread}");
+    assert!(unread.ends_with("\n\nBody"), "{unread}");
+    assert!(read.contains("Review the OCR output"), "{read}");
+    assert!(!read.contains("Rerun"), "{read}");
 }
 
 #[test]
-fn high_confidence_markdown_is_not_modified() {
-    let audit = DocumentAudit {
-        confidence: 0.96,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: Vec::new(),
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![PageAudit {
-            page: 1,
-            confidence: 0.96,
-            text_chars: 1200,
-            text_density: 100.0,
-            alpha_ratio: 0.80,
-            whitespace_ratio: 0.18,
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: false,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        }],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-
-    let markdown = "# Title\n\nReliable text.";
-
-    assert_eq!(
-        prepend_extraction_quality_notice(markdown, &audit, &Options::default()),
-        markdown
-    );
-}
-
-#[test]
-fn layout_review_signals_stay_in_the_audit_not_the_markdown() {
-    let audit = DocumentAudit {
-        confidence: 0.82,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
+fn a_doubt_about_the_layout_stays_in_the_audit() {
+    let doubt = |code, severity| DocumentAudit {
+        warnings: vec![audit_warning(code, severity, "Look again.", None)],
         pages_requiring_attention: vec![7],
-        suspicious_encoding: false,
-        suspicious_reading_order: true,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![PageAudit {
-            page: 7,
-            confidence: 0.82,
-            text_chars: 1500,
-            text_density: 120.0,
-            alpha_ratio: 0.72,
-            whitespace_ratio: 0.20,
-            suspicious_encoding: false,
-            suspicious_reading_order: true,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: true,
-            needs_ocr: false,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        }],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
+        ..DocumentAudit::default()
     };
+    let columns = doubt("document_reading_order", AuditSeverity::Warning);
+    let tables = doubt("document_tables", AuditSeverity::Info);
 
-    let markdown = prepend_extraction_quality_notice("Body", &audit, &Options::default());
-
-    assert_eq!(markdown, "Body");
+    assert_eq!(notice(&columns, OcrMode::Off), "Body");
+    assert_eq!(
+        strict_quality_error(&columns, OcrMode::Off).as_deref(),
+        Some("strict quality gate failed: Look again. Review page 7.")
+    );
+    assert!(strict_quality_error(&tables, OcrMode::Off).is_none());
 }
 
 #[test]
-fn a_document_read_with_ocr_is_to_be_reviewed_not_read_again() {
-    let audit = DocumentAudit {
-        confidence: 0.52,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![1],
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: true,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![PageAudit {
-            page: 1,
-            confidence: 0.52,
-            text_chars: 0,
-            text_density: 0.0,
-            alpha_ratio: 0.0,
-            whitespace_ratio: 1.0,
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: true,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        }],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-    let options = Options {
-        ocr_mode: OcrMode::Auto,
-        ..Options::default()
-    };
+fn a_document_goes_to_ocr_when_a_quarter_of_its_pages_have_no_text() {
+    let some = digital_book_audit(12, &[4, 8]);
+    assert!(!some.ocr_recommended);
+    assert_eq!(some.pages_requiring_attention, [4, 8]);
+    assert_eq!(notice(&some, OcrMode::Off), "Body");
+    assert!(strict_quality_error(&some, OcrMode::Off).is_none());
 
-    let markdown = prepend_extraction_quality_notice("Body", &audit, &options);
-
-    assert!(markdown.contains("Review the OCR output and the flagged pages"));
-    assert!(!markdown.contains("Rerun with"));
+    assert!(!digital_book_audit(300, &[1, 120, 300]).ocr_recommended);
+    let many = digital_book_audit(12, &[4, 8, 12]);
+    assert!(many.warns_of("document_ocr_recommended"));
+    let error = strict_quality_error(&many, OcrMode::Off).expect("error");
+    assert!(error.contains("--ocr auto"), "{error}");
 }
 
 #[test]
-fn isolated_low_text_pages_do_not_make_ocr_blocking_when_document_text_is_reliable() {
-    let mut pages = Vec::new();
-    for page in 1..=12 {
-        pages.push(PageAudit {
-            page,
-            confidence: if matches!(page, 4 | 8) { 0.52 } else { 0.96 },
-            text_chars: if matches!(page, 4 | 8) { 0 } else { 1200 },
-            text_density: if matches!(page, 4 | 8) { 0.0 } else { 120.0 },
-            alpha_ratio: if matches!(page, 4 | 8) { 0.0 } else { 0.88 },
-            whitespace_ratio: if matches!(page, 4 | 8) { 1.0 } else { 0.18 },
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: matches!(page, 4 | 8),
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        });
-    }
-    let audit = DocumentAudit {
-        confidence: 0.75,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![4, 8],
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages,
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-    let options = Options {
-        strict_quality: true,
-        ..Options::default()
-    };
-
-    assert!(!has_blocking_ocr_need(&audit));
-    assert!(strict_quality_error(Some(&audit), &options).is_none());
-    assert!(extraction_quality_notice_signals(&audit).is_empty());
+fn blank_pages_before_a_good_text_do_not_ask_for_ocr() {
+    assert!(!digital_book_audit(3, &[1, 2]).ocr_recommended);
 }
 
 #[test]
@@ -333,12 +81,7 @@ fn audit_tracks_suspicious_spacing_decisions_without_rewriting_text() {
             .any(|sample| sample == "split:'process ion'")
     );
     assert!(audit.pages_requiring_attention.contains(&1));
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_spacing_review")
-    );
+    assert!(audit.warns_of("document_spacing_review"));
 }
 
 #[test]
@@ -367,14 +110,9 @@ fn audit_tracks_dense_intra_word_pdf_spacing_fragments() {
     let spacing = &audit.pages[0].spacing;
 
     assert!(spacing.suspicious_split_count >= 4, "{spacing:?}");
-    assert!(spacing.confidence < 0.70, "{spacing:?}");
+    assert!(spacing.is_suspicious(), "{spacing:?}");
     assert!(audit.pages_requiring_attention.contains(&1));
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_spacing_review")
-    );
+    assert!(audit.warns_of("document_spacing_review"));
 }
 
 #[test]
@@ -393,12 +131,7 @@ fn audit_ignores_normal_short_word_pairs_in_prose() {
 
     assert_eq!(spacing.suspicious_split_count, 0);
     assert_eq!(spacing.suspicious_fused_count, 0);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_spacing_review")
-    );
+    assert!(!audit.warns_of("document_spacing_review"));
 }
 
 #[test]
@@ -416,22 +149,7 @@ fn audit_does_not_warn_for_repairable_bare_apostrophe_suffixes() {
     let spacing = &audit.pages[0].spacing;
 
     assert_eq!(spacing.suspicious_split_count, 0);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_spacing_review")
-    );
-}
-
-#[test]
-fn audit_path_reports_high_confidence_for_simple_pdf() {
-    let audit =
-        audit_path(&fixture_path("dummy.pdf"), None, &Options::default()).expect("audit path");
-    assert!(audit.confidence > 0.70);
-    assert!(!audit.ocr_recommended);
-    assert!(!audit.suspicious_encoding);
-    assert_eq!(audit.pages.len(), 1);
+    assert!(!audit.warns_of("document_spacing_review"));
 }
 
 #[test]
@@ -484,72 +202,13 @@ fn audit_records_flag_encoding_ocr_tables_and_reading_order() {
     let audit =
         build_document_audit_records(&[page_one, page_two, page_three], body_sizes.as_slice());
 
-    assert!(!audit.suspicious_reading_order);
-    assert!(audit.suspicious_encoding);
-    assert!(audit.suspicious_tables);
     assert!(audit.ocr_recommended);
     assert!(audit.pages_requiring_attention.contains(&2));
     assert!(audit.pages_requiring_attention.contains(&3));
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_reading_order")
-    );
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_encoding")
-    );
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_tables")
-    );
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_ocr_recommended")
-    );
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "needs_ocr")
-    );
-}
-
-#[test]
-fn minority_ocr_pages_do_not_force_document_ocr() {
-    let prose_page = vec![record_block(
-        0,
-        "This is a normal text-heavy page with enough prose to avoid OCR recommendations.",
-        vec!["This is a normal text-heavy page with enough prose to avoid OCR recommendations."],
-        Some((10.0, 10.0, 320.0, 48.0)),
-        None,
-        0.0,
-    )];
-    let empty_page: Vec<StructuredBlockRecord> = Vec::new();
-    let audit = build_document_audit_records(
-        &[
-            prose_page.clone(),
-            prose_page.clone(),
-            prose_page.clone(),
-            empty_page,
-        ],
-        &[11.0, 11.0, 11.0, 11.0],
-    );
-    assert!(!audit.ocr_recommended);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_ocr_recommended")
-    );
-    assert!(audit.pages.iter().any(|page| page.needs_ocr));
+    assert!(!audit.warns_of("document_reading_order"));
+    assert!(audit.warns_of("document_encoding"));
+    assert!(audit.warns_of("document_tables"));
+    assert!(audit.warns_of("document_ocr_recommended"));
 }
 
 #[test]
@@ -574,15 +233,8 @@ fn a_clean_document_full_of_tables_is_not_sent_to_ocr() {
     let pages = vec![vec![table]; 12];
     let audit = build_document_audit_records(&pages, &[11.0; 12]);
 
-    assert!(audit.pages.iter().all(|page| page.confidence < 0.70));
     assert!(!audit.ocr_recommended, "{:?}", audit.warnings);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "needs_ocr")
-    );
-    assert!(ocr_routing::unreadable_pages(&audit).is_empty());
+    assert!(unreadable_pages(&audit.pages).is_empty());
 }
 
 #[test]
@@ -594,12 +246,7 @@ fn broken_words_on_a_quarter_of_the_pages_recommend_ocr() {
     };
     let audit = document(3);
     assert!(audit.ocr_recommended, "{:?}", audit.warnings);
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_text_layer_untrusted")
-    );
+    assert!(audit.warns_of("document_text_layer_untrusted"));
     assert!(!document(2).ocr_recommended);
 }
 
@@ -608,13 +255,13 @@ fn a_scanned_cover_does_not_keep_the_pages_with_broken_words_from_ocr() {
     let mut pages = vec![Vec::new()];
     pages.extend(vec![page_of(BROKEN_WORDS); 4]);
     pages.resize(12, page_of(&CLEAN_PROSE.repeat(5)));
-    let mut signals = vec![oximd_core::PageSignals::default(); 12];
+    let mut signals = vec![PageSignals::default(); 12];
     signals[0].image_count = 1;
     signals[0].image_coverage = 0.95;
     let audit = build_document_audit_records_with_images(&pages, &[11.0; 12], &signals);
 
     assert!(audit.ocr_recommended, "{:?}", audit.warnings);
-    assert_eq!(ocr_routing::unreadable_pages(&audit), [0, 1, 2, 3, 4]);
+    assert_eq!(unreadable_pages(&audit.pages), [1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -642,97 +289,20 @@ fn dense_columns_need_review_only_when_the_output_disagrees_with_the_layout() {
             .remove(0)
     };
     let aligned = check(page.clone());
-    assert!(aligned.suspicious_columns);
     assert!(!aligned.suspicious_reading_order);
 
     page.swap(1, 2);
     let interleaved = check(page);
     assert!(interleaved.suspicious_reading_order);
-    assert!(
-        interleaved
-            .warnings
-            .iter()
-            .any(|w| w.code == "reading_order_suspect")
-    );
+    assert!(interleaved.warns_of("reading_order_suspect"));
 }
 
 #[test]
-fn audit_tracks_low_risk_columns_without_reading_order_warning() {
-    let page = vec![
-        record_block(
-            0,
-            "Left one",
-            vec!["Left one"],
-            Some((10.0, 10.0, 90.0, 30.0)),
-            None,
-            0.0,
-        ),
-        record_block(
-            1,
-            "Left two",
-            vec!["Left two"],
-            Some((10.0, 50.0, 90.0, 70.0)),
-            None,
-            0.0,
-        ),
-        record_block(
-            2,
-            "Right one",
-            vec!["Right one"],
-            Some((220.0, 12.0, 300.0, 32.0)),
-            None,
-            0.0,
-        ),
-        record_block(
-            3,
-            "Right two",
-            vec!["Right two"],
-            Some((220.0, 52.0, 300.0, 72.0)),
-            None,
-            0.0,
-        ),
-    ];
-
-    let audit = build_document_audit_records(&[page], &[11.0]);
-    assert!(audit.pages[0].suspicious_columns);
-    assert!(!audit.pages[0].suspicious_reading_order);
-    assert!(!audit.suspicious_reading_order);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_reading_order")
-    );
-}
-
-#[test]
-fn audit_keeps_interleaved_multicolumn_fixture_high_confidence_after_reorder() {
-    let audit = audit_path(
-        &fixture_path("multi-column-interleaved.pdf"),
-        None,
-        &Options::default(),
-    )
-    .expect("audit path");
-
-    assert_eq!(audit.pages.len(), 1);
-    assert!(audit.pages[0].suspicious_columns);
-    assert!(!audit.pages[0].suspicious_reading_order);
-    assert!(!audit.pages[0].suspicious_math);
-    assert!(!audit.suspicious_reading_order);
-    assert!(!audit.suspicious_math);
-    assert!(audit.confidence >= 0.90, "confidence={}", audit.confidence);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_reading_order")
-    );
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_math_review")
-    );
+fn columns_put_back_in_order_leave_nothing_to_review() {
+    let input = fixture_path("multi-column-interleaved.pdf");
+    let audit = audit_path(&input, None, &Options::default()).expect("audit path");
+    assert!(audit.warnings.is_empty(), "{:?}", audit.warnings);
+    assert!(audit.pages_requiring_attention.is_empty());
 }
 
 #[test]
@@ -780,58 +350,25 @@ fn leaving_out_the_index_on_purpose_does_not_lower_the_audit() {
         )
     });
     let pages: Vec<StructuredPageRecord> = prose.chain(index).collect();
-    let compiled = |content_mode| {
+    let compiled = |ai_rag| {
         let options = Options {
-            content_mode,
-            ..Options::default()
+            ai_rag,
+            ..Options::of(Mode::Clean)
         };
-        let outputs = compile_records(pages.clone(), &options, false).expect("compiled");
-        (outputs.markdown, outputs.audit.expect("audit"))
+        let outputs = compile_records(pages.clone(), &options).expect("compiled");
+        (outputs.markdown, outputs.audit)
     };
 
-    let (smart_markdown, smart) = compiled(ContentMode::Smart);
-    let (llm_markdown, llm) = compiled(ContentMode::Llm);
+    let (whole_markdown, whole) = compiled(false);
+    let (rag_markdown, rag) = compiled(true);
 
-    assert!(
-        smart_markdown.contains("anchor point, 9"),
-        "{smart_markdown}"
-    );
-    assert!(!llm_markdown.contains("anchor point, 9"), "{llm_markdown}");
-    let codes = |audit: &DocumentAudit| -> Vec<String> {
-        audit
-            .warnings
-            .iter()
-            .map(|warning| warning.code.clone())
-            .collect()
-    };
-    let confidences = |audit: &DocumentAudit| -> Vec<f64> {
-        audit.pages.iter().map(|page| page.confidence).collect()
-    };
-    assert_eq!(codes(&llm), codes(&smart));
-    assert!(
-        llm.pages[24]
-            .warnings
-            .iter()
-            .any(|w| w.code == "navigation_omitted")
-    );
-    assert_eq!(confidences(&llm), confidences(&smart));
-    assert_eq!(llm.confidence, smart.confidence);
-}
-
-#[test]
-fn a_few_image_only_pages_do_not_mark_a_digital_book_for_ocr() {
-    let audit = digital_book_audit(300, &[1, 120, 300]);
-    let markdown = prepend_extraction_quality_notice("Body", &audit, &Options::default());
-    assert_eq!(markdown, "Body");
-}
-
-#[test]
-fn a_book_with_many_image_only_pages_still_asks_for_ocr() {
-    let image_only = (1..=300).filter(|page| page % 3 == 0).collect::<Vec<_>>();
-    let audit = digital_book_audit(300, &image_only);
-    let markdown = prepend_extraction_quality_notice("Body", &audit, &Options::default());
-    assert!(markdown.contains("OCR-required extraction"));
-    assert!(markdown.contains("--ocr auto"));
+    let entry = "anchor point, 9";
+    assert!(whole_markdown.contains(entry), "{whole_markdown}");
+    assert!(!rag_markdown.contains(entry), "{rag_markdown}");
+    assert_eq!(rag.warnings, whole.warnings);
+    assert!(rag.pages[24].warns_of("navigation_omitted"));
+    let attention = &whole.pages_requiring_attention;
+    assert_eq!(&rag.pages_requiring_attention, attention);
 }
 
 #[test]
@@ -846,7 +383,7 @@ fn one_damaged_page_does_not_flag_the_whole_document_encoding() {
     );
     let audit = build_document_audit_records(&pages, &[11.0; 40]);
     assert!(audit.pages[20].suspicious_encoding);
-    assert!(!audit.suspicious_encoding);
+    assert!(!audit.warns_of("document_encoding"));
 }
 
 #[test]
@@ -856,12 +393,11 @@ fn widespread_encoding_damage_flags_the_document() {
         .map(|index| prose_page(index, damaged))
         .collect::<Vec<_>>();
     let audit = build_document_audit_records(&pages, &[11.0; 10]);
-    assert!(audit.suspicious_encoding);
+    assert!(audit.warns_of("document_encoding"));
 }
 
 #[test]
 fn blank_pages_are_not_sent_to_ocr_when_image_signals_are_known() {
-    use oximd_core::PageSignals;
     let clean = "Every chapter of this book explains one idea with a short example and a summary.";
     let pages = vec![
         prose_page(0, clean),
@@ -886,12 +422,11 @@ fn blank_pages_are_not_sent_to_ocr_when_image_signals_are_known() {
         .map(|page| page.needs_ocr)
         .collect::<Vec<_>>();
     assert_eq!(needs_ocr, vec![false, false, true, false]);
-    assert_eq!(audit.pages[2].classifier.image_coverage, Some(0.97));
 }
 
 #[test]
 fn a_caption_is_not_a_substitute_for_a_table_image() {
-    let signals = [oximd_core::PageSignals {
+    let signals = [PageSignals {
         image_count: 1,
         images: vec![oximd_core::PlacedImage {
             object: (2, 0),
@@ -918,25 +453,19 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
     };
     let title = "Tabela 3: Custos por grupo";
     let audit = check(title, 60.0, 110.0, None);
-    assert!(audit.has_unread_table());
+    assert!(audit.warns_of(IMAGE_TABLE_UNREAD));
     assert_eq!(audit.pages_requiring_attention, [1]);
     assert!(!audit.pages[0].needs_ocr, "do not reroute the native page");
-    let mut options = oximd_core::Options {
-        strict_quality: true,
-        ..Default::default()
-    };
-    assert!(strict_quality_error(Some(&audit), &options).is_some());
-    let notice = prepend_extraction_quality_notice("body", &audit, &options);
-    assert!(
-        notice.contains("--ocr auto") && notice.contains("pages 1") && notice.ends_with("body")
-    );
-    options.ocr_mode = OcrMode::Auto;
-    assert!(!prepend_extraction_quality_notice("body", &audit, &options).contains("--ocr auto"));
-    assert!(check("Table II. Costs", 60.0, 220.0, None).has_unread_table());
-    assert!(!check("Figure 3: Costs", 60.0, 110.0, None).has_unread_table());
-    assert!(!check("Table 3 shows costs.", 60.0, 110.0, None).has_unread_table());
-    assert!(!check(title, 270.0, 110.0, None).has_unread_table());
-    assert!(!check(title, 60.0, 32.0, None).has_unread_table());
+    assert!(strict_quality_error(&audit, OcrMode::Off).is_some());
+    let unread = notice(&audit, OcrMode::Off);
+    assert!(unread.contains("(page 1): try --ocr auto"), "{unread}");
+    assert!(unread.ends_with("Body"), "{unread}");
+    assert!(!notice(&audit, OcrMode::Auto).contains("--ocr auto"));
+    assert!(check("Table II. Costs", 60.0, 220.0, None).warns_of(IMAGE_TABLE_UNREAD));
+    assert!(!check("Figure 3: Costs", 60.0, 110.0, None).warns_of(IMAGE_TABLE_UNREAD));
+    assert!(!check("Table 3 shows costs.", 60.0, 110.0, None).warns_of(IMAGE_TABLE_UNREAD));
+    assert!(!check(title, 270.0, 110.0, None).warns_of(IMAGE_TABLE_UNREAD));
+    assert!(!check(title, 60.0, 32.0, None).warns_of(IMAGE_TABLE_UNREAD));
 
     let mut data = record_block(
         2,
@@ -946,19 +475,18 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
         None,
         0.0,
     );
-    assert!(!check(title, 60.0, 110.0, Some(data.clone())).has_unread_table());
+    assert!(!check(title, 60.0, 110.0, Some(data.clone())).warns_of(IMAGE_TABLE_UNREAD));
     data.role = Some(BlockRole::FigureText);
-    assert!(check(title, 60.0, 110.0, Some(data.clone())).has_unread_table());
+    assert!(check(title, 60.0, 110.0, Some(data.clone())).warns_of(IMAGE_TABLE_UNREAD));
     data.table_grid = Some(vec![
         vec!["Team".into(), "Cost".into()],
         vec!["A".into(), "15".into()],
     ]);
-    assert!(!check(title, 60.0, 110.0, Some(data)).has_unread_table());
+    assert!(!check(title, 60.0, 110.0, Some(data)).warns_of(IMAGE_TABLE_UNREAD));
 }
 
 #[test]
 fn only_code_on_pages_accepted_from_ocr_requires_symbol_review() {
-    use oximd_core::{OCR_CODE_REVIEW, PageSignals};
     let code = vec![monospace_block(
         0,
         vec!["fn main() {", "    report();", "}"],
@@ -968,33 +496,26 @@ fn only_code_on_pages_accepted_from_ocr_requires_symbol_review() {
         text_from_ocr: true,
         ..Default::default()
     };
-    let result = compile_document_outputs(
-        vec![
-            code.clone(),
-            code,
-            prose_page(
-                0,
-                "The last page is only prose, with no source code to check.",
-            ),
-        ],
-        vec![PageSignals::default(), scan.clone(), scan],
-        Vec::new(),
-        &Options {
-            ocr_mode: OcrMode::Auto,
-            ..Default::default()
-        },
-        false,
-        &[],
-        false,
-    )
-    .unwrap();
-    let audit = result.audit.unwrap();
-    assert!(audit.has_ocr_code());
+    let last = "The last page is only prose, with no source code to check.";
+    let document = NativeDocument {
+        pages: vec![code.clone(), code, prose_page(0, last)],
+        page_signals: vec![PageSignals::default(), scan.clone(), scan],
+        outline: Vec::new(),
+        struct_tree_used: false,
+    };
+    let options = Options {
+        ocr_mode: OcrMode::Auto,
+        ..Options::default()
+    };
+    let audit = compile_document_outputs(document, Vec::new(), &options)
+        .unwrap()
+        .audit;
+    assert!(audit.warns_of(OCR_CODE_REVIEW));
     let flagged: Vec<_> = audit
         .pages
         .iter()
-        .filter(|p| p.warnings.iter().any(|w| w.code == OCR_CODE_REVIEW))
-        .map(|p| p.page)
+        .filter(|page| page.warns_of(OCR_CODE_REVIEW))
+        .map(|page| page.page)
         .collect();
     assert_eq!(flagged, [2]);
 }
@@ -1005,8 +526,8 @@ fn code_read_from_pixels_needs_symbol_review_not_another_ocr_pass() {
         "Every chapter contains demonstrations with different possible outcomes and explanations.";
     let pages = vec![prose_page(0, text), prose_page(1, text)];
     let signals = [
-        oximd_core::PageSignals::default(),
-        oximd_core::PageSignals {
+        PageSignals::default(),
+        PageSignals {
             ocr_listing: true,
             ..Default::default()
         },
@@ -1019,25 +540,15 @@ fn code_read_from_pixels_needs_symbol_review_not_another_ocr_pass() {
         "{:?}",
         audit.pages[0].warnings
     );
-    assert!(audit.warnings.iter().any(|w| w.code == "ocr_code_review"));
-    assert!(
-        audit.pages[1]
-            .warnings
-            .iter()
-            .any(|w| w.code == "ocr_code_review" && w.page == Some(2))
-    );
-    let options = oximd_core::Options {
-        strict_quality: true,
-        ..Default::default()
-    };
-    assert!(strict_quality_error(Some(&audit), &options).is_some());
-    let markdown = prepend_extraction_quality_notice("body", &audit, &options);
-    assert!(markdown.contains("OCR") && markdown.contains("2") && markdown.ends_with("body"));
+    assert!(audit.warns_of(OCR_CODE_REVIEW));
+    assert!(audit.pages[1].warns_of(OCR_CODE_REVIEW));
+    assert!(strict_quality_error(&audit, OcrMode::Off).is_some());
+    let markdown = notice(&audit, OcrMode::Off);
+    assert!(markdown.starts_with("> OCR code (page 2)"), "{markdown}");
 }
 
 #[test]
-fn a_failed_table_search_is_flagged_without_costing_the_page_its_confidence() {
-    use oximd_core::PageSignals;
+fn a_failed_table_search_is_flagged() {
     let clean = "Every chapter of this book explains one idea with a short example and a summary.";
     let pages = vec![prose_page(0, clean)];
     let signals = [PageSignals {
@@ -1045,19 +556,12 @@ fn a_failed_table_search_is_flagged_without_costing_the_page_its_confidence() {
         ..PageSignals::default()
     }];
     let audit = build_document_audit_records_with_images(&pages, &[11.0], &signals);
-    let page = &audit.pages[0];
-    assert!(page.confidence > 0.5);
-    assert!(
-        page.warnings
-            .iter()
-            .any(|warning| warning.code == "table_detection_failed")
-    );
+    assert!(audit.pages[0].warns_of("table_detection_failed"));
     assert_eq!(audit.pages_requiring_attention, [1]);
 }
 
 #[test]
 fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
-    use oximd_core::{PageClass, PageSignals};
     let scan = PageSignals {
         image_count: 1,
         image_coverage: 1.,
@@ -1073,18 +577,11 @@ fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
             &vec![11.; signals.len()],
             &signals,
         );
-        finish_document_audit(&mut audit, &Vec::new(), false, mode);
-        let options = Options {
-            ocr_mode: mode,
-            strict_quality: true,
-            ..Options::default()
-        };
-        assert_eq!((audit.confidence, audit.readiness_score), (0., 0.));
-        let md = prepend_extraction_quality_notice("![](cover.jpg)", &audit, &options);
-        assert!(!md.contains("confidence"));
+        flag_empty_pdf(&mut audit, mode);
+        let md = put_notices_on_top("![](cover.jpg)".to_string(), &audit, mode);
         assert!(md.ends_with("![](cover.jpg)"));
         assert!(md.lines().count() <= 3);
-        let error = strict_quality_error(Some(&audit), &options).unwrap();
+        let error = strict_quality_error(&audit, mode).unwrap();
         assert_eq!(error.contains("--ocr auto"), md.contains("--ocr auto"));
         (md, audit)
     };
@@ -1100,15 +597,11 @@ fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
     );
     assert!(md.contains("2 pages") && !md.contains("--ocr"));
     assert!(!audit.ocr_recommended);
-    assert_eq!(
-        audit.page_router.unwrap().pages[1].class,
-        PageClass::Garbled
-    );
+    assert!(!audit.pages[1].needs_ocr);
 }
 
 #[test]
-fn a_page_that_failed_to_extract_is_flagged_and_the_rest_keep_their_confidence() {
-    use oximd_core::PageSignals;
+fn only_the_page_that_failed_to_extract_is_flagged() {
     let clean = "Every chapter of this book explains one idea with a short example and a summary.";
     let pages = vec![prose_page(0, clean), Vec::new(), prose_page(2, clean)];
     let signals = [
@@ -1120,17 +613,8 @@ fn a_page_that_failed_to_extract_is_flagged_and_the_rest_keep_their_confidence()
         PageSignals::default(),
     ];
     let audit = build_document_audit_records_with_images(&pages, &[11.0; 3], &signals);
-    let failed = &audit.pages[1];
-    assert_eq!(failed.confidence, 0.0);
-    assert!(
-        failed
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "page_extraction_failed")
-    );
-    assert!(audit.pages_requiring_attention.contains(&2));
-    assert!(audit.pages[0].confidence > 0.75);
-    assert!(audit.pages[2].confidence > 0.75);
+    assert!(audit.pages[1].warns_of("page_extraction_failed"));
+    assert_eq!(audit.pages_requiring_attention, [2]);
 }
 
 #[test]
@@ -1156,7 +640,7 @@ fn the_audit_lists_every_line_left_out_and_does_not_count_it_as_lost() {
     assert_eq!(cleaned.recall, 1.0);
 
     let untouched = coverage(&Options {
-        remove_headers_footers: false,
+        keep_headers_footers: true,
         ..Options::default()
     });
     assert!(
@@ -1231,9 +715,9 @@ fn a_small_number_apart_from_its_line_is_listed_and_counts_as_lost() {
             "The next page has the proof.",
         ),
     ]]);
-    for remove_headers_footers in [true, false] {
+    for keep_headers_footers in [true, false] {
         let options = Options {
-            remove_headers_footers,
+            keep_headers_footers,
             ..Options::default()
         };
 
@@ -1257,12 +741,12 @@ fn a_title_drawn_in_two_blocks_is_not_listed_as_left_out() {
         set_lines(2, &RUNNING_TEXT, 11.0, false, (60.0, 200.0, 500.0)),
         set_lines(3, &RUNNING_TEXT, 11.0, false, (60.0, 300.0, 500.0)),
     ];
-    let outputs = compile_records(vec![page], &Options::default(), false).expect("compiled");
+    let outputs = compile_records(vec![page], &Options::default()).expect("compiled");
     assert!(
         outputs.markdown.contains("Slow Rivers and Their Bridges"),
         "{}",
         outputs.markdown
     );
-    let coverage = outputs.audit.unwrap().text_coverage.unwrap();
+    let coverage = outputs.audit.text_coverage.unwrap();
     assert_eq!(coverage.left_out, []);
 }

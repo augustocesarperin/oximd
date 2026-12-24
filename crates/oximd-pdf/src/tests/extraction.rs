@@ -4035,8 +4035,6 @@ fn sampled_pages_spread_across_the_document() {
 
 fn page_signals(text_chars: usize, image_coverage: f64) -> crate::PageExtractSignals {
     crate::PageExtractSignals {
-        text_op_count: text_chars / 40,
-        image_op_count: usize::from(image_coverage > 0.0),
         inline_images: 0,
         image_coverage,
         text_chars,

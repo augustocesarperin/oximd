@@ -230,7 +230,7 @@ fn exported_code_keeps_the_same_indentation_as_markdown() {
     .unwrap();
     assert_eq!(output.text, "def answer():\n    return 42");
     assert_eq!(output.lines[1].text, "    return 42");
-    let md = render_document_markdown_records(&[vec![block]], &[11.0], 4, 1.15, true, false, &[]);
+    let md = render_document_markdown_records(&[vec![block]], &[11.0], &[]);
     assert!(md.contains(&output.text), "{md}");
 }
 
@@ -266,55 +266,32 @@ fn forced_ocr_keeps_requested_page_images() {
 }
 
 #[test]
-fn markup_can_show_quality_warnings_without_writing_sidecars() {
-    let dir = create_temp_dir().unwrap();
-    let dir = dir.path();
-    let input = dir.join("empty.html");
-    let output = dir.join("empty.md");
-    fs::write(&input, "<p>Not loaded.</p>").unwrap();
-    let md = crate::convert_path(
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        None,
-        Options {
-            quality_notice: true,
-            ..Options::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(md, fs::read_to_string(&output).unwrap());
-    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
-    assert!(md.starts_with("> [!WARNING]\n"), "{md}");
-    assert!(md.ends_with("Not loaded."), "{md}");
-}
-
-#[test]
-fn html_scope_keeps_peer_sections_and_honors_preserve() {
+fn a_tidy_web_page_is_its_main_part_and_a_standard_one_is_whole() {
     let dir = create_temp_dir().unwrap();
     let dir = dir.path();
     let input = dir.join("full.html");
     let output = dir.join("full.md");
-    let render = |html: &str, content_mode| {
+    let render = |html: &str, options| {
         fs::write(&input, html).unwrap();
         crate::convert_path(
             input.to_str().unwrap(),
             output.to_str().unwrap(),
             None,
-            Options {
-                content_mode,
-                ..Options::default()
-            },
+            options,
         )
         .unwrap()
     };
     let main = "<p>Before</p><main>Middle</main><p>After</p>";
-    assert_eq!(render(main, ContentMode::Smart), "Middle");
+    assert_eq!(render(main, Options::of(Mode::Clean)), "Middle");
     assert_eq!(
-        render(main, ContentMode::Preserve),
+        render(main, Options::default()),
         "Before\n\nMiddle\n\nAfter"
     );
     let paper = "<section>Intro</section><article>Study</article><section>Data</section>";
-    assert_eq!(render(paper, ContentMode::Llm), "Intro\n\nStudy\n\nData");
+    assert_eq!(
+        render(paper, Options::of(Mode::Clean)),
+        "Intro\n\nStudy\n\nData"
+    );
 }
 
 #[test]
@@ -328,23 +305,19 @@ fn compact_spacing_uses_markup_blocks_without_flattening_paragraphs() {
         "<h2>Setup</h2><p>First.</p><p>Second.</p><pre>a\n\n  b</pre><p>Done.</p><h2>Next</h2><p>End.</p>",
     )
     .unwrap();
-    let render = |content_mode| {
+    let render = |mode| {
         crate::convert_path(
             input.to_str().unwrap(),
             output.to_str().unwrap(),
             None,
-            Options {
-                content_mode,
-                ..Options::default()
-            },
+            Options::of(mode),
         )
         .unwrap()
     };
     let compact = "## Setup\nFirst.\n\nSecond.\n```\na\n\n  b\n```\nDone.\n\n## Next\nEnd.";
-    assert_eq!(render(ContentMode::Smart), compact);
-    assert_eq!(render(ContentMode::Llm), compact);
+    assert_eq!(render(Mode::Clean), compact);
     assert_eq!(
-        render(ContentMode::Preserve),
+        render(Mode::Standard),
         "## Setup\n\nFirst.\n\nSecond.\n\n```\na\n\n  b\n```\n\nDone.\n\n## Next\n\nEnd."
     );
 }
@@ -554,41 +527,10 @@ fn coverage_measures_the_markdown_that_is_actually_saved() {
 }
 
 #[test]
-fn the_embed_gate_uses_the_final_audited_confidence() {
-    let records = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("table-numeric-misaligned.pdf"),
-        None,
-        false,
-    )
-    .unwrap();
-    let outputs = compile_records(
-        records,
-        &Options {
-            export_chunks: true,
-            ..Options::default()
-        },
-        true,
-    )
-    .unwrap();
-    let audit = outputs.audit.unwrap();
-    let chunks: serde_json::Value = serde_json::from_str(&outputs.chunks_text.unwrap()).unwrap();
-    assert_eq!(
-        audit.readiness_score,
-        oximd_core::compute_readiness_score(&audit)
-    );
-    assert_eq!(
-        chunks["embed_gate"]["readiness_score"],
-        audit.readiness_score
-    );
-    assert_eq!(chunks["embed_gate"]["ready_to_embed"], false);
-}
-
-#[test]
 fn a_single_requested_export_does_not_build_the_other() {
     for json in [true, false] {
         let records =
-            extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None, false)
-                .unwrap();
+            extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None).unwrap();
         let outputs = compile_records(
             records,
             &Options {
@@ -596,209 +538,11 @@ fn a_single_requested_export_does_not_build_the_other() {
                 export_chunks: !json,
                 ..Options::default()
             },
-            true,
         )
         .unwrap();
-        assert_eq!(outputs.json_text.is_some(), json);
-        assert_eq!(outputs.chunks_text.is_some(), !json);
+        assert_eq!(outputs.sidecars.json.is_some(), json);
+        assert_eq!(outputs.sidecars.chunks.is_some(), !json);
     }
-}
-
-#[test]
-fn strict_embed_rejects_review_even_without_a_hard_refusal() {
-    let gate = oximd_core::EmbedGateOut {
-        readiness_score: 0.96,
-        ready_to_embed: false,
-        refuse_to_embed: false,
-        reason_codes: vec![oximd_core::IMAGE_TABLE_UNREAD.into()],
-    };
-    let mut options = Options::default();
-    assert!(strict_embed_error(Some(&gate), &options).is_none());
-    options.strict_embed = true;
-    let error = strict_embed_error(Some(&gate), &options).unwrap();
-    assert!(error.contains(oximd_core::IMAGE_TABLE_UNREAD));
-}
-
-#[test]
-fn strict_quality_blocks_untrustworthy_markdown() {
-    let audit = DocumentAudit {
-        confidence: 0.52,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![1, 2, 3],
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: true,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![PageAudit {
-            page: 1,
-            confidence: 0.52,
-            text_chars: 0,
-            text_density: 0.0,
-            alpha_ratio: 0.0,
-            whitespace_ratio: 1.0,
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: true,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        }],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-    let options = Options {
-        strict_quality: true,
-        ..Options::default()
-    };
-
-    let error = strict_quality_error(Some(&audit), &options).expect("strict gate error");
-
-    assert!(error.contains("strict quality gate failed"));
-    assert!(error.contains("ocr_recommended"));
-    assert!(error.contains("pages requiring attention: 1, 2, 3"));
-    assert!(error.contains("Rerun with `--ocr auto`"));
-}
-
-#[test]
-fn strict_quality_allows_review_only_table_documents() {
-    let audit = DocumentAudit {
-        confidence: 0.84,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![4],
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: true,
-        suspicious_math: true,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![PageAudit {
-            page: 4,
-            confidence: 0.78,
-            text_chars: 1800,
-            text_density: 160.0,
-            alpha_ratio: 0.65,
-            whitespace_ratio: 0.18,
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: true,
-            suspicious_math: true,
-            suspicious_columns: false,
-            needs_ocr: false,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        }],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-    let options = Options {
-        strict_quality: true,
-        ..Options::default()
-    };
-
-    assert!(strict_quality_error(Some(&audit), &options).is_none());
-}
-
-#[test]
-fn strict_quality_allows_blank_front_matter_when_body_text_is_reliable() {
-    let audit = DocumentAudit {
-        confidence: 0.75,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: vec![1, 2],
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages: vec![
-            PageAudit {
-                page: 1,
-                confidence: 0.52,
-                text_chars: 0,
-                text_density: 0.0,
-                alpha_ratio: 0.0,
-                whitespace_ratio: 1.0,
-                suspicious_encoding: false,
-                suspicious_reading_order: false,
-                suspicious_tables: false,
-                suspicious_math: false,
-                suspicious_columns: false,
-                needs_ocr: true,
-                spacing: TextSpacingAudit::default(),
-                classifier: oximd_core::PageClassifierSignals::default(),
-                warnings: Vec::new(),
-                recommendations: Vec::new(),
-            },
-            PageAudit {
-                page: 2,
-                confidence: 0.52,
-                text_chars: 0,
-                text_density: 0.0,
-                alpha_ratio: 0.0,
-                whitespace_ratio: 1.0,
-                suspicious_encoding: false,
-                suspicious_reading_order: false,
-                suspicious_tables: false,
-                suspicious_math: false,
-                suspicious_columns: false,
-                needs_ocr: true,
-                spacing: TextSpacingAudit::default(),
-                classifier: oximd_core::PageClassifierSignals::default(),
-                warnings: Vec::new(),
-                recommendations: Vec::new(),
-            },
-            PageAudit {
-                page: 3,
-                confidence: 0.96,
-                text_chars: 1236,
-                text_density: 120.0,
-                alpha_ratio: 0.94,
-                whitespace_ratio: 0.16,
-                suspicious_encoding: false,
-                suspicious_reading_order: false,
-                suspicious_tables: false,
-                suspicious_math: false,
-                suspicious_columns: false,
-                needs_ocr: false,
-                spacing: TextSpacingAudit::default(),
-                classifier: oximd_core::PageClassifierSignals::default(),
-                warnings: Vec::new(),
-                recommendations: Vec::new(),
-            },
-        ],
-        page_router: None,
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    };
-    let options = Options {
-        strict_quality: true,
-        ..Options::default()
-    };
-
-    assert!(strict_quality_error(Some(&audit), &options).is_none());
-    assert!(extraction_quality_notice_signals(&audit).is_empty());
 }
 
 #[test]
@@ -856,103 +600,35 @@ fn table_block_text_follows_logical_rows_while_lines_keep_the_physical_order() {
 }
 
 #[test]
-fn structured_output_keeps_block_line_and_span_boundaries_consistent() {
-    let span = |text: &str| StructuredSpanRecord {
-        text: text.to_string(),
-        size: 11.0,
-        ..Default::default()
-    };
-    let bad = "Make new compilers compatible wit hold ones.";
-    let block = StructuredBlockRecord {
-        text: bad.to_string(),
-        raw_lines: vec![bad.to_string()],
-        line_sizes: vec![11.0],
-        lines: vec![StructuredLineRecord {
-            text: bad.to_string(),
-            spans: vec![
-                span("Make"),
-                span("new"),
-                span("compilers"),
-                span("compatible"),
-                span("with"),
-                span("old"),
-                span("ones."),
-            ],
-            math_kind: None,
-            math_tex: None,
-        }],
-        role: Some(BlockRole::Paragraph),
-        ..Default::default()
-    };
-    let plan = PlannedBlock {
-        kind: BlockKind::Paragraph,
-        heading_level: None,
-        heading_text: None,
-        heading_line_count: 0,
-        section_path: Vec::new(),
-        section_title: None,
-        section_level: None,
-        heading_source: None,
-    };
-
-    let output = build_structured_block_output_records(0, &block, &plan, &[]).unwrap();
-
-    assert_eq!(output.text, "Make new compilers compatible with old ones.");
-    assert_eq!(output.lines[0].text, output.text);
-
-    let markdown =
-        render_document_markdown_records(&[vec![block]], &[11.0], 6, 1.15, true, false, &[]);
-    assert_eq!(
-        markdown.trim(),
-        "Make new compilers compatible with old ones."
-    );
-}
-
-#[test]
-fn read_path_runs_through_pure_service_pipeline() {
-    let request = ReadRequest {
-        input_pdf: fixture_path("dummy.pdf"),
-        pdf_password: None,
-        options: Options::default(),
-    };
-    let text = read_path(&request).expect("read path");
+fn a_pdf_is_read_without_writing_a_file() {
+    let text = read_path(&fixture_path("dummy.pdf"), None, &Options::default()).expect("read path");
     assert!(text.contains("Dummy PDF file"));
     assert!(!text.contains('\0'));
 }
 
 #[test]
-fn convert_path_supports_encrypted_pdf_via_service_pipeline() {
-    let temp_dir = create_temp_dir().unwrap();
-    let temp_dir = temp_dir.path();
-    let output_md = temp_dir.join("out.md");
-    let request = ConvertRequest {
-        input_pdf: fixture_path("dummy-encrypted.pdf"),
-        pdf_password: Some("123456".to_string()),
-        paths: ConvertPaths {
-            output_md: output_md.to_string_lossy().into_owned(),
-            output_json: None,
-            output_chunks: None,
-            output_audit: None,
-        },
-        options: Options::default(),
-    };
-    let text = convert_path(&request).expect("convert path");
-    assert!(output_md.exists());
-    let written = fs::read_to_string(&output_md).expect("written markdown");
-    assert!(written.contains("Dummy PDF file"));
-    assert_eq!(text, written);
+fn an_encrypted_pdf_opens_with_its_password() {
+    let dir = create_temp_dir().unwrap();
+    let output = dir.path().join("out.md");
+    let text = crate::convert_path(
+        &fixture_path("dummy-encrypted.pdf"),
+        output.to_str().unwrap(),
+        Some("123456"),
+        Options::default(),
+    )
+    .expect("convert path");
+    assert!(text.contains("Dummy PDF file"));
+    assert_eq!(fs::read_to_string(&output).unwrap(), text);
 }
 
 #[test]
 fn markdown_only_compile_skips_structured_payload_generation() {
-    let extracted =
-        extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None, false)
-            .expect("extract dummy");
-    let outputs =
-        compile_records(extracted, &Options::default(), false).expect("compile markdown only");
+    let extracted = extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None)
+        .expect("extract dummy");
+    let outputs = compile_records(extracted, &Options::default()).expect("compile markdown only");
     assert!(outputs.markdown.contains("Dummy PDF file"));
-    assert!(outputs.json_text.is_none());
-    assert!(outputs.chunks_text.is_none());
+    assert!(outputs.sidecars.json.is_none());
+    assert!(outputs.sidecars.chunks.is_none());
 }
 
 #[test]

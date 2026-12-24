@@ -196,10 +196,7 @@ pub(super) fn convert(request: &ConvertRequest) -> Result<String, Error> {
 
     let result = crate::pipeline::convert_path(&staged);
     let _lock = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(result, Err(Error::Conversion(_)))
-        && (opts.strict_quality || opts.strict_embed)
-        && opts.export_audit
-    {
+    if matches!(result, Err(Error::Conversion(_))) && opts.strict_quality && opts.export_audit {
         batch.first_audit(&staged, request)?;
     }
     let markdown = result?;

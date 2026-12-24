@@ -9,7 +9,6 @@ use oximd_convert::{convert_path, time_conversion_phases};
 use oximd_core::{DocumentAudit, Options, PhaseTiming, full_path};
 use serde::{Deserialize, Serialize};
 
-const HIGH_CONFIDENCE: f64 = 0.80;
 const TOP_PHASES: usize = 6;
 
 #[derive(Parser, Debug)]
@@ -49,7 +48,6 @@ struct Case {
     category: String,
     input_pdf: String,
     password: Option<String>,
-    expect_high_confidence: Option<bool>,
     expect_ocr_recommended: Option<bool>,
     expect_warnings: Vec<String>,
     expect_markdown_contains: Vec<String>,
@@ -84,7 +82,6 @@ struct CaseReport {
     min_ms: u128,
     max_ms: u128,
     word_count: Option<usize>,
-    confidence: Option<f64>,
     ocr_recommended: Option<bool>,
     warning_codes: Vec<String>,
     failures: Vec<String>,
@@ -192,7 +189,6 @@ fn run_case(case: &Case, manifest_dir: &Path, args: &Args) -> CaseReport {
         Ok(conversion) => {
             report.word_count = Some(conversion.markdown.split_whitespace().count());
             if let Some(audit) = &conversion.audit {
-                report.confidence = Some(audit.confidence);
                 report.ocr_recommended = Some(audit.ocr_recommended);
                 report.warning_codes = warning_codes(audit);
             }
@@ -253,21 +249,11 @@ fn evaluate(case: &Case, audit: Option<&DocumentAudit>, markdown: &str) -> Vec<S
 }
 
 fn expects_audit(case: &Case) -> bool {
-    case.expect_high_confidence.is_some()
-        || case.expect_ocr_recommended.is_some()
-        || !case.expect_warnings.is_empty()
+    case.expect_ocr_recommended.is_some() || !case.expect_warnings.is_empty()
 }
 
 fn audit_failures(case: &Case, audit: &DocumentAudit) -> Vec<String> {
     let mut failures = Vec::new();
-    if let Some(expected) = case.expect_high_confidence
-        && (audit.confidence >= HIGH_CONFIDENCE) != expected
-    {
-        failures.push(format!(
-            "expected_high_confidence={expected} actual_confidence={:.2}",
-            audit.confidence
-        ));
-    }
     if let Some(expected) = case.expect_ocr_recommended
         && audit.ocr_recommended != expected
     {
@@ -277,10 +263,11 @@ fn audit_failures(case: &Case, audit: &DocumentAudit) -> Vec<String> {
         ));
     }
     let actual = warning_codes(audit);
-    for code in &case.expect_warnings {
-        if !actual.contains(code) {
-            failures.push(format!("missing_warning_code={code}"));
-        }
+    if actual != case.expect_warnings {
+        failures.push(format!(
+            "expected_warnings={:?} actual_warnings={actual:?}",
+            case.expect_warnings
+        ));
     }
     failures
 }
@@ -343,10 +330,6 @@ fn resolve_path(base_dir: &Path, input: &str) -> PathBuf {
     }
 }
 
-fn or_dash(value: Option<String>) -> String {
-    value.unwrap_or_else(|| "-".to_string())
-}
-
 fn joined_or_dash(items: &[String], separator: &str) -> String {
     if items.is_empty() {
         "-".to_string()
@@ -360,20 +343,24 @@ fn render_summary(report: &Report) -> String {
     let _ = writeln!(out, "- Manifest: `{}`", report.manifest);
     let _ = writeln!(out, "- Warmup runs: {}", report.warmup_runs);
     let _ = writeln!(out, "- Measured runs: {}\n", report.measured_runs);
-    out.push_str("| Case | Category | Passed | Median ms | Range ms | Confidence | OCR | Warnings | Failures |\n");
-    out.push_str("|------|----------|--------|-----------|----------|------------|-----|----------|----------|\n");
+    out.push_str(
+        "| Case | Category | Passed | Median ms | Range ms | OCR | Warnings | Failures |\n",
+    );
+    out.push_str(
+        "|------|----------|--------|-----------|----------|-----|----------|----------|\n",
+    );
     for case in &report.cases {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {}-{} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {}-{} | {} | {} | {} |",
             case.id,
             case.category,
             case.passed,
             case.median_ms,
             case.min_ms,
             case.max_ms,
-            or_dash(case.confidence.map(|value| format!("{value:.2}"))),
-            or_dash(case.ocr_recommended.map(|value| value.to_string())),
+            case.ocr_recommended
+                .map_or_else(|| "-".to_string(), |value| value.to_string()),
             joined_or_dash(&case.warning_codes, ", "),
             joined_or_dash(&case.failures, "; "),
         );

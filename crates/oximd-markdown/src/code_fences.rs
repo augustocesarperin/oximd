@@ -8,8 +8,8 @@ use super::code_detection::{
 use super::markdown_cleanup::{reads_as_prose, starts_display_formula};
 use super::text_repair::unescape_markdown_text;
 use super::{
-    CODE_OPERATOR_RE, CODE_PROMPT_RE, CodeFences, FenceLine, INDEX_PAGE_REF_RE, backtick_run,
-    closing_fence, code_fence_open, parse_markdown_heading_line, strip_markdown_probe_chars,
+    CODE_OPERATOR_RE, CODE_PROMPT_RE, CodeFences, FenceLine, INDEX_PAGE_REF_RE, closing_fence,
+    code_fence_open, parse_markdown_heading_line, strip_markdown_probe_chars,
 };
 
 pub fn map_prose_lines(
@@ -312,55 +312,6 @@ pub(crate) fn vet_rendered_fences(rendered: Vec<String>, set_in_code_font: bool)
     out
 }
 
-pub(crate) fn tidy_fenced_blocks(text: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut buf: Vec<String> = Vec::new();
-    let mut fence_open: Option<String> = None;
-    let mut fences = CodeFences::default();
-
-    for line in text.lines() {
-        let inside_longer_fence = fence_open
-            .as_deref()
-            .is_some_and(|open| backtick_run(line) < backtick_run(open));
-        if let Some(payload) = malformed_fence_payload(line.trim()).filter(|_| !inside_longer_fence)
-        {
-            if fence_open.is_some() {
-                buf.push(payload);
-            } else {
-                out.push(payload);
-            }
-            continue;
-        }
-
-        match fences.classify(line) {
-            FenceLine::Opening => {
-                fence_open = Some(line.to_string());
-                buf.clear();
-            }
-            FenceLine::Closing => {
-                out.push(fence_open.take().unwrap_or_default());
-                out.append(&mut buf);
-                out.push(line.to_string());
-            }
-            FenceLine::Code => buf.push(line.to_string()),
-            FenceLine::Text => out.push(line.to_string()),
-        }
-    }
-
-    if let Some(open) = fence_open {
-        if buffer_looks_like_wrapped_prose(buf.as_slice()) {
-            out.extend(buf);
-        } else {
-            let close = closing_fence(&open);
-            out.push(open);
-            out.extend(buf);
-            out.push(close);
-        }
-    }
-
-    out.join("\n")
-}
-
 fn monospaced_expression(line: &str) -> bool {
     CODE_OPERATOR_RE.is_match(line)
         || line
@@ -402,7 +353,6 @@ fn short_fenced_body_looks_like_prose(lines: &[String]) -> bool {
     }
     if alpha_words < 3 {
         return short_fenced_body_looks_like_title_label(non_empty.as_slice())
-            || short_fenced_body_looks_like_subtitle_label(non_empty.as_slice())
             || short_fenced_body_looks_like_sentence_fragment(non_empty.as_slice());
     }
 
@@ -464,37 +414,6 @@ fn short_fenced_body_looks_like_title_label(lines: &[&str]) -> bool {
                     .next()
                     .is_some_and(|ch| ch.is_ascii_uppercase()))
     })
-}
-
-fn short_fenced_body_looks_like_subtitle_label(lines: &[&str]) -> bool {
-    if lines.len() != 1 {
-        return false;
-    }
-    let line = strip_markdown_probe_chars(lines[0]);
-    if line
-        .chars()
-        .any(|ch| matches!(ch, '=' | '{' | '}' | ';' | '<' | '>' | '`' | '|' | ':'))
-    {
-        return false;
-    }
-
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    if !(2..=5).contains(&tokens.len()) {
-        return false;
-    }
-    if !tokens.iter().all(|token| {
-        let clean = token.trim_matches(|ch: char| ch.is_ascii_punctuation());
-        !clean.is_empty() && clean.chars().all(|ch| ch.is_ascii_alphabetic())
-    }) {
-        return false;
-    }
-
-    let lower = line.to_ascii_lowercase();
-    lower.starts_with("for ")
-        || lower.starts_with("with ")
-        || lower.starts_with("without ")
-        || lower.starts_with("from ")
-        || lower.starts_with("to ")
 }
 
 const PROSE_MIN_WORDS: usize = 5;
@@ -675,26 +594,6 @@ fn trim_blank_edges(lines: &mut Vec<String>) {
     while lines.last().is_some_and(|line| line.trim().is_empty()) {
         lines.pop();
     }
-}
-
-fn malformed_fence_payload(line: &str) -> Option<String> {
-    let rest = line.strip_prefix("```")?.trim_start();
-    if rest.is_empty()
-        || rest
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ',' | '+' | '.'))
-    {
-        return None;
-    }
-
-    let payload = if let Some((_, tail)) = rest.split_once(',') {
-        tail.trim()
-    } else if let Some((_, tail)) = rest.split_once(char::is_whitespace) {
-        tail.trim()
-    } else {
-        return None;
-    };
-    (!payload.is_empty()).then(|| payload.to_string())
 }
 
 const UNTITLED_INDEX_LEVEL: usize = 2;

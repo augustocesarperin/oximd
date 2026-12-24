@@ -12,10 +12,10 @@ are parsed as a DOM and join the shared rendering and audit.
 oximd   oximd-mcp   oximd-bench        programs
     \        |         /
                  oximd-convert                                  the pipeline
-       /        /         |            \             \
-oximd-document  oximd-markdown  oximd-transform  oximd-structured  oximd-layout
+       /              |               \            \
+oximd-document   oximd-markdown   oximd-layout   oximd-ocr
       |
-oximd-pdf                                                     oximd-cache
+oximd-pdf
             every crate depends on oximd-core
 ```
 
@@ -23,14 +23,11 @@ oximd-pdf                                                     oximd-cache
 |---|---|
 | `oximd-core` | Records shared by every stage, options, typography rules, the audit types |
 | `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
-| `oximd-document` | Probing, metadata, page images and OCR input around the native engine |
+| `oximd-document` | Metadata, page images and OCR input around the native engine |
 | `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules; a layout model finds running titles and page numbers |
 | `oximd-layout` | XY-cut reading order; where a line goes on with the text of the one above (`line_flow.rs`) |
-| `oximd-transform` | Block filtering at the page edges and span merging |
-| `oximd-convert` | The pipeline, document routing, the audit, OCR routing, EPUB and HTML |
+| `oximd-convert` | The pipeline, the audit, OCR routing, EPUB and HTML, JSON and chunks, the cache |
 | `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
-| `oximd-structured` | Structured JSON and retrieval chunks with their embed gate |
-| `oximd-cache` | Cache of conversions, keyed to the file, the options and the build |
 
 Programs call `oximd-convert` only; they never reach into the native engine.
 
@@ -84,49 +81,47 @@ pages have no number at its height. A series of titles numbered one after anothe
 either. A line alone in the top or bottom margin is taken for a running title or page number, unless
 it reads as a sentence, a caption or a heading. Short documents, where nothing repeats, also ask a
 small layout model built into the program (`pipeline/seen_edges.rs`) which text sits at the page
-edge. `--no-remove-headers-footers` keeps all of it.
+edge. `--keep-headers-footers` keeps all of it.
 
 ## 2. Preparation (`prepare_document_records`)
 
 In order:
 
 1. Reading order per page: single column by position, two-column plans, XY-cut for the rest.
-2. Edge bands: blocks at the top and bottom margins that repeat become header and footer.
-3. List items drawn in pieces (a number, a bold name and its definition on separate lines) are
-   joined; chapters named one after another in body type become a list.
-4. Borderless and positioned tables are detected.
-5. Math is annotated, page fragments that belong together are merged, and code lines get a
+2. List items drawn in pieces (a sign, a number, a bold name and its definition on separate lines)
+   are joined; chapters named one after another in body type become a list.
+3. Borderless and positioned tables are detected.
+4. Math is annotated, page fragments that belong together are merged, and code lines get a
    first role. Where the lines stand tells the code a sentence runs onto from a listing set under it
    (`code_in_sentences.rs`).
-6. Private-use glyphs are read, and diagram labels mistaken for tables are demoted. Numbers alone
+5. Private-use glyphs are read, and diagram labels mistaken for tables are demoted. Numbers alone
    at the top or the foot of a page are marked as its number. Small numbers that stand apart from
    their line (exponents, note marks, labels on an axis) are left out, and the audit lists them and
    counts them as lost text. Any other number is text: only this stage, which knows where a line
    stands and how large it is set, takes a number out.
-7. The blocks are put in reading order for the last time. Then every block of running text becomes
+6. The blocks are put in reading order for the last time. Then every block of running text becomes
    one paragraph, one entry or one item (`paragraphs.rs`). Where the lines of the whole document
    break tells whether the next one goes on with the text; only where that leaves it open do the
    words of the sentence have a say (`sentence_breaks.rs`). An entry of an index ends with the
    number of its page. What opens with a number, a dash, a star or another sign that is no bullet is
    an item where the text beside it opens the same way (`list_items.rs`).
-8. Text repairs on the whole document: line-end hyphens (with the document's own vocabulary),
+7. Text repairs on the whole document: line-end hyphens (with the document's own vocabulary),
    identifiers split across lines, words whose letters are spaced apart. The body text size of each
    page is estimated.
 
 ## 3. Compilation (`compile_prepared_document_outputs`)
 
-1. Document routing decides whether the file reads as a book, an article or another document.
-2. In `--content-mode llm` (and `--ai-rag`), contents and index pages are left out. Nothing else
-   is dropped, and the audit does not count those pages as lost text.
-3. Bookmarks anchor headings: a label printed beside its title is joined to it, a block that opens
+1. With `--ai-rag`, contents and index pages are left out. Nothing else is dropped, and the audit
+   does not count those pages as lost text.
+2. Bookmarks anchor headings: a label printed beside its title is joined to it, a block that opens
    with a bookmarked title is split there, and a title without a bookmark is ranked by its print
    inside the section it stands in.
-4. Block semantics decide headings (from bookmarks, numbering and type style), code, lists,
+3. Block semantics decide headings (from bookmarks, numbering and type style), code, lists,
    captions and furniture, then `oximd-markdown` writes the Markdown.
-5. The audit measures text coverage against the extraction, flags pages that need review or OCR,
-   and gives the document a confidence and a readiness score.
-6. With `--export-json`, `--export-chunks` or `--ai-rag`, `oximd-structured` builds the JSON
-   tree and the chunks, each chunk carrying its section path.
+4. The audit measures text coverage against the extraction and names the pages that need review or
+   OCR.
+5. With `--export-json`, `--export-chunks` or `--ai-rag`, the JSON tree and the chunks are built
+   from the same blocks, each chunk carrying its section path.
 
 ## Figures
 
@@ -197,6 +192,6 @@ one. `reading.rs` writes the answer within the size that the AI programs show wh
 | Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `code_in_sentences.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
 | Figures missing, cut short or cut too wide | `oximd-convert/src/pipeline/drawn_figures.rs`, `drawn_figures/without_caption.rs`, `oximd-document/src/page_cutter.rs` |
-| Chunks | `oximd-structured/src/chunks.rs` |
+| Chunks | `oximd-convert/src/pipeline/chunks.rs` |
 | Places, sections and figures of the MCP server | `oximd-mcp/src/` (`search.rs`, `places.rs`, `reading.rs`) |
-| Audit figures | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |
+| Audit warnings | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

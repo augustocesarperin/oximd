@@ -1,5 +1,5 @@
 use super::*;
-use oximd_core::{TableType, median};
+use oximd_core::TableType;
 
 const TABLE_TEXT_SIZE: f64 = 10.0;
 
@@ -8,15 +8,6 @@ pub(super) use page_fragments::*;
 
 mod positioned_tables;
 pub(super) use positioned_tables::*;
-
-pub(crate) fn median_size(values: Vec<f64>) -> f64 {
-    median(
-        values
-            .into_iter()
-            .filter(|value| value.is_finite() && *value > 0.0),
-    )
-    .unwrap_or(0.0)
-}
 
 pub(super) fn apply_basic_table_heuristics(
     pages: StructuredDocumentRecord,
@@ -32,10 +23,6 @@ pub(super) fn apply_basic_table_heuristics_to_page(
     mut page: StructuredPageRecord,
     writes_in_monospace: bool,
 ) -> StructuredPageRecord {
-    if !page_may_need_basic_table_heuristics(&page) {
-        return page;
-    }
-
     for block in &mut page {
         if let Some(grid) = detect_line_table_grid(block, writes_in_monospace) {
             block.table_grid = Some(grid);
@@ -44,47 +31,8 @@ pub(super) fn apply_basic_table_heuristics_to_page(
         }
     }
     number_blocks(&mut page);
-    normalize_structural_table_metadata_for_page(page)
-}
-
-fn page_may_need_basic_table_heuristics(page: &[StructuredBlockRecord]) -> bool {
-    if page.iter().any(|block| block.table_grid.is_some()) {
-        return true;
-    }
-    if page_may_contain_semantic_two_column_table(page) {
-        return true;
-    }
-
-    let mut positioned_blocks = 0usize;
-    let mut short_positioned_blocks = 0usize;
-    let mut numeric_blocks = 0usize;
-    let mut multiline_tableish_blocks = 0usize;
-    for block in page {
-        let text = block.text.as_str();
-        if block.raw_lines.len() >= 2
-            && block.raw_lines.iter().any(|line| {
-                line.contains('\t')
-                    || line.contains('|')
-                    || line.contains("  ")
-                    || line.matches(',').count() >= 2
-            })
-        {
-            multiline_tableish_blocks += 1;
-        }
-        if block.bbox.is_some() {
-            positioned_blocks += 1;
-            if text.trim().chars().count() <= 128 && block.raw_lines.len() <= 3 {
-                short_positioned_blocks += 1;
-            }
-            if block_is_mostly_numeric(block) {
-                numeric_blocks += 1;
-            }
-        }
-    }
-
-    multiline_tableish_blocks > 0
-        || (positioned_blocks >= 6 && numeric_blocks >= 2)
-        || (short_positioned_blocks >= 6 && numeric_blocks >= 1)
+    mark_tables(&mut page);
+    page
 }
 
 pub(super) fn detect_line_table_grid(
@@ -232,7 +180,7 @@ fn grid_prose_score(text: &str, raw_lines: &[&str], cells: &CellCounts) -> f64 {
     {
         word_count += 1;
         let lower_word = word.to_lowercase();
-        if is_portuguese_stopword(lower_word.as_str()) || is_english_stopword(lower_word.as_str()) {
+        if is_common_word(&lower_word) {
             stopwords += 1;
         }
     }
@@ -433,172 +381,8 @@ pub(super) fn detect_gap_table_grid(lines: &[&str]) -> Option<Vec<Vec<String>>> 
         rows.push(cells);
     }
 
-    if rows.len() >= 2 && gap_table_rows_are_plausible(rows.as_slice()) {
-        Some(normalize_positioned_table_grid(rows))
-    } else {
-        detect_loose_token_table_grid(lines)
-    }
-}
-
-pub(super) fn detect_loose_token_table_grid(lines: &[&str]) -> Option<Vec<Vec<String>>> {
-    if lines.len() < 3 {
-        return None;
-    }
-
-    let header = loose_table_header_tokens(lines.first()?)?;
-    let column_count = header.len();
-    if !(3..=8).contains(&column_count) {
-        return None;
-    }
-
-    let mut rows = Vec::with_capacity(lines.len());
-    rows.push(header.clone());
-    let mut tableish_rows = 0usize;
-
-    for line in &lines[1..] {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < column_count {
-            return None;
-        }
-        if looks_like_loose_table_data_row(tokens.as_slice()) {
-            tableish_rows += 1;
-        }
-
-        rows.push(build_loose_token_table_row(
-            header.as_slice(),
-            tokens.as_slice(),
-        )?);
-    }
-
-    if tableish_rows * 2 < lines.len() - 1 || !has_a_column_of_figures(&rows[1..], column_count) {
-        return None;
-    }
-
-    if gap_table_rows_are_plausible(rows.as_slice()) {
-        Some(normalize_positioned_table_grid(rows))
-    } else {
-        None
-    }
-}
-
-pub(super) fn build_loose_token_table_row(
-    headers: &[String],
-    tokens: &[&str],
-) -> Option<Vec<String>> {
-    let column_count = headers.len();
-    if tokens.len() < column_count {
-        return None;
-    }
-
-    if let Some(time_column) = loose_time_column_index(headers)
-        && time_column > 0
-        && time_column + 1 < column_count
-        && let Some(row) =
-            build_loose_token_table_row_with_time_anchor(headers, tokens, time_column)
-    {
-        return Some(row);
-    }
-
-    let mut row = Vec::with_capacity(column_count);
-    for token in tokens.iter().take(column_count - 1) {
-        row.push((*token).to_string());
-    }
-    row.push(tokens[column_count - 1..].join(" "));
-    Some(row)
-}
-
-pub(super) fn build_loose_token_table_row_with_time_anchor(
-    headers: &[String],
-    tokens: &[&str],
-    time_column: usize,
-) -> Option<Vec<String>> {
-    let column_count = headers.len();
-    let mut row = vec![String::new(); column_count];
-    let mut cursor = 0usize;
-    let anchor = tokens[cursor..]
-        .iter()
-        .position(|token| looks_like_time_or_date_cell(token))
-        .map(|offset| cursor + offset);
-
-    for (column, cell) in row.iter_mut().enumerate().take(time_column) {
-        if cursor >= tokens.len() {
-            return None;
-        }
-
-        if column + 1 == time_column {
-            if let Some(anchor_index) = anchor {
-                if anchor_index > cursor {
-                    *cell = tokens[cursor..anchor_index].join(" ");
-                    cursor = anchor_index;
-                } else {
-                    *cell = tokens[cursor].to_string();
-                    cursor += 1;
-                }
-            } else {
-                *cell = tokens[cursor].to_string();
-                cursor += 1;
-            }
-        } else {
-            *cell = tokens[cursor].to_string();
-            cursor += 1;
-        }
-    }
-
-    if let Some(anchor_index) = anchor
-        && anchor_index >= cursor
-    {
-        row[time_column] = tokens[anchor_index].to_string();
-        cursor = anchor_index + 1;
-    }
-
-    if cursor > tokens.len() {
-        return None;
-    }
-
-    for (column, cell) in row
-        .iter_mut()
-        .enumerate()
-        .take(column_count)
-        .skip(time_column + 1)
-    {
-        if column + 1 == column_count {
-            *cell = tokens[cursor..].join(" ");
-            cursor = tokens.len();
-        } else {
-            if cursor >= tokens.len() {
-                return None;
-            }
-            *cell = tokens[cursor].to_string();
-            cursor += 1;
-        }
-    }
-
-    if row
-        .iter()
-        .enumerate()
-        .filter(|(index, cell)| *index != time_column && !cell.trim().is_empty())
-        .count()
-        + usize::from(!row[time_column].trim().is_empty())
-        < column_count.saturating_sub(1)
-    {
-        return None;
-    }
-
-    Some(row)
-}
-
-pub(super) fn loose_time_column_index(headers: &[String]) -> Option<usize> {
-    headers
-        .iter()
-        .position(|header| looks_like_time_header_cell(header))
-}
-
-pub(super) fn looks_like_time_header_cell(header: &str) -> bool {
-    let normalized = header.trim().to_ascii_lowercase();
-    matches!(
-        normalized.as_str(),
-        "eta" | "time" | "date" | "deadline" | "due" | "prazo" | "hora" | "horario"
-    )
+    (rows.len() >= 2 && gap_table_rows_are_plausible(rows.as_slice()))
+        .then(|| normalize_positioned_table_grid(rows))
 }
 
 pub(super) fn looks_like_time_or_date_cell(token: &str) -> bool {
@@ -612,85 +396,6 @@ pub(super) fn looks_like_time_or_date_cell(token: &str) -> bool {
         || trimmed.contains('-')
         || trimmed.ends_with('h')
         || trimmed.ends_with('H')
-}
-
-pub(super) fn loose_table_header_tokens(line: &str) -> Option<Vec<String>> {
-    let mut tokens: Vec<String> = line
-        .split_whitespace()
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-        .collect();
-    if tokens.len() < 3 {
-        return None;
-    }
-    if !tokens
-        .iter()
-        .all(|token| looks_like_loose_table_header_token(token))
-    {
-        return None;
-    }
-
-    while tokens.len() > 3
-        && tokens
-            .last()
-            .and_then(|token| token.chars().next())
-            .is_some_and(|ch| ch.is_ascii_lowercase())
-    {
-        let suffix = tokens.pop()?;
-        if let Some(previous) = tokens.last_mut() {
-            previous.push(' ');
-            previous.push_str(&suffix);
-        }
-    }
-
-    Some(tokens)
-}
-
-pub(super) fn looks_like_loose_table_header_token(token: &str) -> bool {
-    let trimmed = token.trim_matches(|ch: char| matches!(ch, ':' | '/' | '-' | '_'));
-    !trimmed.is_empty()
-        && trimmed.len() <= 24
-        && trimmed.chars().any(|ch| ch.is_ascii_alphabetic())
-        && !trimmed
-            .chars()
-            .any(|ch| matches!(ch, '.' | ',' | ';' | '(' | ')'))
-}
-
-const MAX_FIGURE_WORDS: usize = 3;
-
-fn holds_a_figure(cell: &str) -> bool {
-    cell.chars().any(|ch| ch.is_ascii_digit())
-        && cell.split_whitespace().count() <= MAX_FIGURE_WORDS
-}
-
-fn has_a_column_of_figures(data_rows: &[Vec<String>], column_count: usize) -> bool {
-    (0..column_count).any(|column| {
-        let figures = data_rows
-            .iter()
-            .filter(|row| row.get(column).is_some_and(|cell| holds_a_figure(cell)))
-            .count();
-        figures * 4 >= data_rows.len() * 3
-    })
-}
-
-pub(super) fn looks_like_loose_table_data_row(tokens: &[&str]) -> bool {
-    tokens
-        .iter()
-        .any(|token| looks_like_numeric_or_code_cell(token))
-}
-
-pub(super) fn looks_like_numeric_or_code_cell(token: &str) -> bool {
-    let trimmed = token.trim_matches(|ch: char| matches!(ch, ',' | ';' | ':' | ')' | '('));
-    if trimmed.is_empty() {
-        return false;
-    }
-    let has_digit = trimmed.chars().any(|ch| ch.is_ascii_digit());
-    has_digit
-        || trimmed.contains('-')
-        || trimmed.contains('+')
-        || trimmed.contains(':')
-        || trimmed.contains('/')
 }
 
 pub(super) fn split_line_into_gap_segments(line: &str) -> Vec<GapCellSegment> {
@@ -959,25 +664,19 @@ pub(super) fn looks_short_label_phrase(cell: &str) -> bool {
     alpha_chars >= 3
 }
 
-pub(super) fn demote_mirrored_diagram_table_blocks(pages: &mut [StructuredPageRecord]) -> usize {
-    let mut demotions = 0usize;
-    for page in pages.iter_mut() {
-        for block in page.iter_mut() {
-            let Some(grid) = block.table_grid.as_ref() else {
-                continue;
-            };
-            if !table_grid_is_mirrored_diagram(grid) {
-                continue;
-            }
-            let lines: Vec<String> = grid.iter().filter_map(|row| row_text(row)).collect();
-            if lines.len() < 2 {
-                continue;
-            }
+pub(super) fn demote_mirrored_diagram_table_blocks(pages: &mut [StructuredPageRecord]) {
+    for block in pages.iter_mut().flatten() {
+        let Some(grid) = &block.table_grid else {
+            continue;
+        };
+        if !table_grid_is_mirrored_diagram(grid) {
+            continue;
+        }
+        let lines: Vec<String> = grid.iter().filter_map(|row| row_text(row)).collect();
+        if lines.len() >= 2 {
             demote_table_block_to_paragraph(block, lines);
-            demotions += 1;
         }
     }
-    demotions
 }
 
 fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec<String>) {

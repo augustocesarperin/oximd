@@ -13,22 +13,22 @@ workspace = true
 [dependencies]
 encoding_rs = "0.8"
 epub = "2.1"
+flate2.workspace = true
 html5ever = "0.40"
 image.workspace = true
 percent-encoding = "2.3"
 rayon.workspace = true
 regex.workspace = true
 same-file = "1"
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile = "3"
-oximd-cache.workspace = true
 oximd-core.workspace = true
 oximd-layout.workspace = true
 oximd-pdf.workspace = true
 oximd-ocr.workspace = true
 oximd-document.workspace = true
 oximd-markdown.workspace = true
-oximd-structured.workspace = true
-oximd-transform.workspace = true
 url = "2.5"
 zip = { version = "9", default-features = false, features = ["deflate"] }

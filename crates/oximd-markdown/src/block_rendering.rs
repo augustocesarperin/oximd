@@ -119,9 +119,6 @@ fn render_code_kind_block(
     lines: &[StructuredLineRecord],
     code_font_known: bool,
 ) -> Option<Vec<String>> {
-    if let Some(prose) = render_code_prompt_prose_artifact(lines) {
-        return Some(prose);
-    }
     if let Some(inline) = render_single_inline_code_word(lines) {
         return Some(inline);
     }
@@ -171,23 +168,12 @@ fn render_heading_with_tail(
         "#".repeat(level),
         heading_text_from_structured_line_records(lines, heading_line_count)
     );
-    let split_at = if heading_line_count > 0 {
-        heading_line_count.min(rendered_lines.len())
-    } else {
-        rendered_lines.len()
+    let heading_lines = match heading_line_count {
+        0 => rendered_lines.len(),
+        count => count.min(rendered_lines.len()),
     };
-
-    if split_at >= rendered_lines.len() {
-        return vec![heading_line, String::new()];
-    }
-
-    let tail_lines: Vec<String> = rendered_lines.into_iter().skip(split_at).collect();
-    let para = normalize_rendered_lines_text(&tail_lines, BlockKind::Paragraph);
     let mut out = vec![heading_line, String::new()];
-    if !para.trim().is_empty() {
-        out.push(para);
-        out.push(String::new());
-    }
+    push_paragraph(&mut out, &rendered_lines[heading_lines..]);
     out
 }
 
@@ -215,13 +201,7 @@ fn render_box_drawing_mixed_block(lines: &[StructuredLineRecord]) -> Option<Vec<
     let mut out = Vec::new();
     for piece in pieces {
         match piece {
-            table_rendering::BoxDrawingPiece::Prose(prose_lines) => {
-                let para = normalize_rendered_lines_text(&prose_lines, BlockKind::Paragraph);
-                if !para.trim().is_empty() {
-                    out.push(para);
-                    out.push(String::new());
-                }
-            }
+            table_rendering::BoxDrawingPiece::Prose(lines) => push_paragraph(&mut out, &lines),
             table_rendering::BoxDrawingPiece::Table(grid) => {
                 out.extend(render_markdown_table(grid.as_slice()));
             }
@@ -283,37 +263,21 @@ fn render_line_or_text(line: &StructuredLineRecord, among_prose: bool) -> String
 
 fn render_mixed_math_block(lines: &[StructuredLineRecord]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut paragraph_buffer = Vec::new();
-
+    let mut prose = Vec::new();
     for line in lines {
         let rendered = render_structured_line_record(line);
         if rendered.trim().is_empty() {
             continue;
         }
         if line.math_kind == Some(MathKind::Display) {
-            if !paragraph_buffer.is_empty() {
-                let para = normalize_rendered_lines_text(&paragraph_buffer, BlockKind::Paragraph);
-                if !para.trim().is_empty() {
-                    out.push(para);
-                    out.push(String::new());
-                }
-                paragraph_buffer.clear();
-            }
+            flush_prose(&mut out, &mut prose);
             out.push(rendered);
             out.push(String::new());
         } else {
-            paragraph_buffer.push(rendered);
+            prose.push(rendered);
         }
     }
-
-    if !paragraph_buffer.is_empty() {
-        let para = normalize_rendered_lines_text(&paragraph_buffer, BlockKind::Paragraph);
-        if !para.trim().is_empty() {
-            out.push(para);
-            out.push(String::new());
-        }
-    }
-
+    flush_prose(&mut out, &mut prose);
     out
 }
 
@@ -441,27 +405,32 @@ fn code_on_both_sides(lines: &[StructuredLineRecord], code_flags: &[bool], index
 }
 
 fn flush_prose(out: &mut Vec<String>, prose: &mut Vec<String>) {
-    if prose.is_empty() {
-        return;
-    }
-    let paragraph = normalize_rendered_lines_text(prose, BlockKind::Paragraph);
+    push_paragraph(out, &std::mem::take(prose));
+}
+
+fn push_paragraph(out: &mut Vec<String>, lines: &[String]) {
+    let paragraph = normalize_rendered_lines_text(lines, BlockKind::Paragraph);
     if !paragraph.trim().is_empty() {
         out.push(paragraph);
         out.push(String::new());
     }
-    prose.clear();
 }
 
 fn flush_code(out: &mut Vec<String>, code: &mut Vec<String>) {
-    if code.is_empty() {
-        return;
+    if !code.is_empty() {
+        out.extend(fenced(std::mem::take(code)));
     }
-    let open = code_fence_open(code.as_slice());
+}
+
+fn fenced(code: Vec<String>) -> Vec<String> {
+    let open = code_fence_open(&code);
     let close = closing_fence(&open);
+    let mut out = Vec::with_capacity(code.len() + 3);
     out.push(open);
-    out.append(code);
+    out.extend(code);
     out.push(close);
     out.push(String::new());
+    out
 }
 
 fn block_ends_with_prose_tail(lines: &[StructuredLineRecord]) -> bool {
@@ -531,79 +500,7 @@ fn render_explicit_code_block(lines: &[StructuredLineRecord]) -> Vec<String> {
     if rendered.iter().all(|line| line.trim().is_empty()) {
         return Vec::new();
     }
-
-    let open = code_fence_open(rendered.as_slice());
-    let close = closing_fence(&open);
-    let mut out = Vec::with_capacity(rendered.len() + 3);
-    out.push(open);
-    out.extend(rendered);
-    out.push(close);
-    out.push(String::new());
-    out
-}
-
-fn render_code_prompt_prose_artifact(lines: &[StructuredLineRecord]) -> Option<Vec<String>> {
-    if lines.len() < 5 {
-        return None;
-    }
-
-    let mut prompt_markers = 0usize;
-    let mut prose_fragments = 0usize;
-    let mut fragments = Vec::with_capacity(lines.len());
-
-    for line in lines {
-        if line.math_kind.is_some() || line.math_tex.is_some() {
-            return None;
-        }
-        if line_monospace_ratio(line) >= 0.35 {
-            return None;
-        }
-
-        let trimmed = line.text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if is_prompt_marker_only(trimmed) {
-            prompt_markers += 1;
-            fragments.push(trimmed.to_string());
-            continue;
-        }
-        if looks_like_shell_command_signal(trimmed) {
-            return None;
-        }
-        if has_structural_code_signal(trimmed) && !CODE_KEYWORD_RE.is_match(trimmed) {
-            return None;
-        }
-        if !looks_like_prompt_prose_fragment(trimmed) {
-            return None;
-        }
-        prose_fragments += 1;
-        fragments.push(trimmed.to_string());
-    }
-
-    if prompt_markers == 0 || prose_fragments < 4 {
-        return None;
-    }
-
-    let paragraph =
-        normalize_simple_rendered_line_text(fragments.join(" ").as_str(), BlockKind::Paragraph);
-    (!paragraph.is_empty()).then(|| vec![paragraph, String::new()])
-}
-
-fn is_prompt_marker_only(line: &str) -> bool {
-    matches!(line.trim(), "$" | "#" | ">")
-}
-
-fn looks_like_prompt_prose_fragment(line: &str) -> bool {
-    let alpha = line.chars().filter(|ch| ch.is_alphabetic()).count();
-    if alpha == 0 {
-        return false;
-    }
-    let symbolic = line
-        .chars()
-        .filter(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
-        .count();
-    alpha >= 2 && symbolic <= alpha / 2 + 3
+    fenced(rendered)
 }
 
 fn render_code_block(lines: &[StructuredLineRecord], code_font_known: bool) -> Option<Vec<String>> {
@@ -651,14 +548,7 @@ fn render_code_block(lines: &[StructuredLineRecord], code_font_known: bool) -> O
         return None;
     }
 
-    let open = code_fence_open(rendered.as_slice());
-    let close = closing_fence(&open);
-    let mut out = Vec::with_capacity(rendered.len() + 3);
-    out.push(open);
-    out.extend(rendered);
-    out.push(close);
-    out.push(String::new());
-    Some(out)
+    Some(fenced(rendered))
 }
 
 pub fn listing_indents(lines: &[StructuredLineRecord]) -> Vec<usize> {

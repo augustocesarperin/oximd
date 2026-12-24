@@ -1,36 +1,32 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    Bbox, BlockKind, BlockRole, DEFAULT_BODY_SIZE, DocumentAudit, Error, HeadingSource, MathKind,
-    NoTitle, OcrMode, StructuredBlockOut, StructuredBlockRecord, StructuredDocumentOut,
-    StructuredLineOut, StructuredLineRecord, StructuredMetadataOut, StructuredOutlineEntryOut,
-    StructuredPageOut, StructuredPageRecord, StructuredSpanOut, StructuredSpanRecord,
-    StructuredTableOut, body_size_at, compute_readiness_score, opens_a_figure_caption, page_mark,
+    Bbox, BlockKind, BlockRole, DEFAULT_BODY_SIZE, Error, HeadingSource, MathKind, NoTitle,
+    STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut, StructuredBlockRecord,
+    StructuredDocumentOut, StructuredLineOut, StructuredLineRecord, StructuredMetadataOut,
+    StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord, StructuredSpanOut,
+    StructuredSpanRecord, StructuredTableOut, body_size_at, opens_a_figure_caption, page_mark,
     weighted_median,
 };
 use oximd_document::ExportedImage;
 use oximd_markdown::{Vocabulary, render_structured_payload_markdown};
-use oximd_structured::build_document_profile_from_structured_records;
 use rayon::prelude::*;
+use serde::Serialize;
 
 use super::StructuredCompileRequest;
 use super::block_semantics::{
     BlockClassificationInput, BlockSemantics, HeadingStyleSignature, PageDocumentContext,
     PageHeadingScale, annotate_code_related_semantics, annotate_table_related_semantics,
-    apply_materialized_semantic_role, classify_block, collect_repeated_heading_style_counts,
-    demote_callout_labels, demote_chart_label_headings, document_sets_code_in_monospace,
-    looks_like_false_heading_payload, normalize_document_heading_levels,
-    normalize_page_semantics_for_document_context, page_document_context,
-    promote_repeated_heading_style, promote_standalone_bold_titles, rank_sections_under_the_title,
-    rank_titles_in_their_section, title_a_document_without_headings, title_the_first_page,
+    apply_materialized_semantic_role, classify_block, demote_callout_labels,
+    demote_chart_label_headings, document_sets_code_in_monospace,
+    normalize_document_heading_levels, normalize_page_semantics_for_document_context,
+    page_document_context, promote_repeated_heading_style, promote_standalone_bold_titles,
+    rank_sections_under_the_title, rank_titles_in_their_section, reads_like_a_title,
+    repeated_heading_styles, title_a_document_without_headings, title_the_first_page,
 };
 use super::footnote_links::{PageNoteLinks, find_note_links, rewritten_note};
 use super::listings::{ListingTurn, listings_over_page_breaks};
-use super::markdown_finalization::{
-    compact_non_whitespace, rebuild_structured_line_text_from_spans,
-    should_insert_space_between_structured_span_text,
-};
-use super::page_router::{append_force_page_unresolved_reasons, page_router_force_unresolved};
+use super::size_profile::{SizeProfile, size_profile};
 use super::structural_toc::structured_block_is_toc_heading;
 use super::text_frame::TextFrame;
 use super::text_normalization::squeeze_spaces;
@@ -76,38 +72,34 @@ pub(super) struct PlannedBlock {
     pub(super) heading_source: Option<HeadingSource>,
 }
 
+#[derive(Serialize)]
+struct StructuredJson<'a> {
+    schema_version: &'static str,
+    #[serde(flatten)]
+    document: &'a StructuredDocumentOut,
+}
+
+pub(super) fn export_document_json(document: &StructuredDocumentOut) -> serde_json::Result<String> {
+    serde_json::to_string(&StructuredJson {
+        schema_version: STRUCTURED_DOCUMENT_SCHEMA_VERSION,
+        document,
+    })
+}
+
 pub(super) type DocumentPlan = Vec<Vec<PlannedBlock>>;
 
 const TITLE_LINE_SIZE: f64 = 12.0;
 
-#[derive(Clone, Copy)]
-pub(super) struct HeadingRules {
-    pub(super) max_levels: usize,
-    pub(super) size_ratio: f64,
-    pub(super) caps_to_headings: bool,
-}
-
 const MAX_HEADING_LEVELS: usize = 4;
-
-impl HeadingRules {
-    pub(super) fn of(options: &oximd_core::Options) -> Self {
-        HeadingRules {
-            max_levels: MAX_HEADING_LEVELS,
-            size_ratio: options.heading_size_ratio,
-            caps_to_headings: options.caps_to_headings,
-        }
-    }
-}
 
 pub(super) fn classify_pages(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    headings: HeadingRules,
 ) -> (Vec<Vec<BlockSemantics>>, Vec<PageDocumentContext>) {
-    let oximd_structured::SizeProfile {
+    let SizeProfile {
         body_size: profile_body_size,
         heading_sizes: profile_heading_sizes,
-    } = build_document_profile_from_structured_records(pages, page_body_sizes, headings.max_levels);
+    } = size_profile(pages, page_body_sizes, MAX_HEADING_LEVELS);
 
     let mut all_page_semantics: Vec<Vec<BlockSemantics>> = pages
         .par_iter()
@@ -117,8 +109,6 @@ pub(super) fn classify_pages(
                 page_body_size: body_size_at(page_body_sizes, page_index),
                 profile_body_size,
                 profile_heading_sizes: &profile_heading_sizes,
-                heading_size_ratio: headings.size_ratio,
-                caps_to_headings: headings.caps_to_headings,
                 page_index,
             };
             classify_page_blocks(page, scale)
@@ -126,20 +116,20 @@ pub(super) fn classify_pages(
         .collect();
 
     let mut page_contexts = page_contexts_of(pages, &all_page_semantics);
-    let repeated_heading_styles = collect_repeated_heading_style_counts(
+    let repeated_styles = repeated_heading_styles(
         pages,
         page_body_sizes,
         all_page_semantics.as_slice(),
         page_contexts.as_slice(),
     );
-    if !repeated_heading_styles.is_empty() {
+    if !repeated_styles.is_empty() {
         promote_repeated_heading_styles(
             pages,
             page_body_sizes,
             &mut all_page_semantics,
             &page_contexts,
             &profile_heading_sizes,
-            &repeated_heading_styles,
+            &repeated_styles,
         );
         page_contexts = page_contexts_of(pages, &all_page_semantics);
     }
@@ -166,8 +156,6 @@ fn classify_page_blocks(
                 page_body_size: scale.page_body_size,
                 profile_body_size: scale.profile_body_size,
                 profile_heading_sizes: scale.profile_heading_sizes,
-                heading_size_ratio: scale.heading_size_ratio,
-                caps_to_headings: scale.caps_to_headings,
                 page_index: scale.page_index,
             });
             apply_materialized_semantic_role(block, &mut semantics);
@@ -197,7 +185,7 @@ fn promote_repeated_heading_styles(
     all_page_semantics: &mut [Vec<BlockSemantics>],
     page_contexts: &[PageDocumentContext],
     profile_heading_sizes: &[f64],
-    repeated_heading_styles: &HashMap<HeadingStyleSignature, usize>,
+    repeated_heading_styles: &HashSet<HeadingStyleSignature>,
 ) {
     for (page_index, (page, page_semantics)) in
         pages.iter().zip(all_page_semantics.iter_mut()).enumerate()
@@ -224,10 +212,9 @@ fn promote_repeated_heading_styles(
 pub(super) fn structured_plan_from_records_with_flags(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    headings: HeadingRules,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
 ) -> (DocumentPlan, bool) {
-    let (mut all_page_semantics, page_contexts) = classify_pages(pages, page_body_sizes, headings);
+    let (mut all_page_semantics, page_contexts) = classify_pages(pages, page_body_sizes);
 
     let outline_applied = settle_document_semantics(
         pages,
@@ -351,7 +338,7 @@ fn plan_pages(
 fn make_a_contents_title(block: &StructuredBlockRecord, semantics: &mut BlockSemantics) {
     if structured_block_is_toc_heading(block) {
         let title = squeeze_spaces(&block.text);
-        if !looks_like_false_heading_payload(&title) {
+        if reads_like_a_title(&title) {
             *semantics = BlockSemantics::heading(2, title, 1, HeadingSource::Style);
         }
     }
@@ -387,7 +374,8 @@ pub(super) fn build_structured_block_output_records(
 
     let mut export_text =
         if let Some(grid) = block.table_grid.as_ref().filter(|grid| !grid.is_empty()) {
-            oximd_structured::table_text_from_grid(grid)
+            let rows: Vec<String> = grid.iter().map(|row| row.join(" | ")).collect();
+            rows.join("\n")
         } else if line_outputs.is_empty() {
             block.text.clone()
         } else {
@@ -407,8 +395,6 @@ pub(super) fn build_structured_block_output_records(
             retitled_heading_lines(block, title, *heading_line_count, line_outputs);
         export_heading_line_count = 1;
     }
-
-    let region = region_for_semantics_kind(*kind).to_string();
 
     Ok(StructuredBlockOut {
         id: format!("p{}-b{}", page_index + 1, block.index + 1),
@@ -435,7 +421,6 @@ pub(super) fn build_structured_block_output_records(
         section_level: *section_level,
         semantic_role: Some(semantic_role(block, *kind).to_string()),
         heading_source: *heading_source,
-        region: Some(region),
     })
 }
 
@@ -480,9 +465,6 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
         math_kind: line.math_kind,
         math_tex: line.math_tex.clone(),
     };
-    if let Some(rebuilt) = rebuild_structured_output_line_text(&output, kind) {
-        output.text = rebuilt;
-    }
     if matches!(
         kind,
         BlockKind::Math | BlockKind::Paragraph | BlockKind::List
@@ -533,56 +515,6 @@ fn retitled_heading_lines(
     .chain(tail)
     .collect();
     (export_text, lines)
-}
-
-fn rebuild_structured_output_line_text(
-    line: &StructuredLineOut,
-    kind: BlockKind,
-) -> Option<String> {
-    if line
-        .spans
-        .iter()
-        .map(|span| span.text.as_str())
-        .collect::<String>()
-        .trim()
-        == line.text.trim()
-    {
-        return None;
-    }
-    if matches!(kind, BlockKind::Code | BlockKind::Table | BlockKind::Math) || line.spans.len() < 2
-    {
-        return None;
-    }
-    let mut rebuilt = String::new();
-    for span in &line.spans {
-        let text = span.text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        if !rebuilt.is_empty()
-            && should_insert_space_between_structured_span_text(rebuilt.as_str(), text)
-        {
-            rebuilt.push(' ');
-        }
-        rebuilt.push_str(text);
-    }
-    let rebuilt = squeeze_spaces(rebuilt.as_str());
-    let current = squeeze_spaces(line.text.as_str());
-    if rebuilt.is_empty()
-        || rebuilt == current
-        || compact_non_whitespace(rebuilt.as_str()) != compact_non_whitespace(current.as_str())
-    {
-        return None;
-    }
-    Some(rebuilt)
-}
-
-fn region_for_semantics_kind(kind: BlockKind) -> &'static str {
-    if kind == BlockKind::Furniture {
-        "furniture"
-    } else {
-        "body"
-    }
 }
 
 pub(super) fn build_document_outline_from_structured_pages(
@@ -648,30 +580,21 @@ pub(super) fn compile_structured_document_records(
     let StructuredCompileRequest {
         pages,
         page_body_sizes,
-        header,
-        footer,
         options,
-        page_routing,
         plan,
         assembly,
         audit,
     } = request;
     let page_outputs = structured_page_outputs(pages, page_body_sizes, plan, assembly)?;
-    let page_router = audit.page_router.clone();
 
     Ok(StructuredDocumentOut {
         metadata: StructuredMetadataOut {
             page_count: page_outputs.len(),
-            header: header.map(str::to_string),
-            footer: footer.map(str::to_string),
-            profile: options.profile,
+            mode: options.mode,
             ocr_mode: options.ocr_mode,
             ocr_backend: options.ocr_backend,
-            preview_only: options.preview_only,
-            audit: Some(audit),
+            audit,
             table_of_contents: build_document_outline_from_structured_pages(&page_outputs),
-            page_routing,
-            page_router,
         },
         pages: page_outputs,
     })
@@ -735,26 +658,6 @@ fn structured_page_outputs(
             .join("\n\n");
     }
     Ok(page_outputs)
-}
-
-pub(super) fn finish_document_audit(
-    audit: &mut DocumentAudit,
-    plan: &DocumentPlan,
-    outline_applied: bool,
-    ocr_mode: OcrMode,
-) {
-    audit.furniture_blocks = plan
-        .iter()
-        .flatten()
-        .filter(|block| block.kind == BlockKind::Furniture)
-        .count();
-    audit.outline_applied = outline_applied;
-    if !ocr_mode.reads_pages() && page_router_force_unresolved(audit, false) {
-        append_force_page_unresolved_reasons(audit);
-    }
-    super::audit::flag_empty_pdf(audit, ocr_mode);
-    super::normalize_document_audit_confidence(audit);
-    audit.readiness_score = compute_readiness_score(audit);
 }
 
 fn join_structured_continuations(pages: &mut [StructuredPageOut]) {
@@ -912,12 +815,6 @@ fn render_page_blocks(
         let render_lines = heading_override
             .as_deref()
             .unwrap_or_else(|| turn.lines(item_index, block));
-        let reconciled_lines = if heading_override.is_none() {
-            reconcile_structured_lines_for_render(render_lines, plan_item.kind)
-        } else {
-            None
-        };
-        let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
         rendered.push(RenderedBlock {
             kind: plan_item.kind,
             figure_text: is_in_a_figure(block, plan_item.kind),
@@ -1580,21 +1477,6 @@ fn join_with_sources(
     }
 }
 
-fn reconcile_structured_lines_for_render(
-    lines: &[StructuredLineRecord],
-    kind: BlockKind,
-) -> Option<Vec<StructuredLineRecord>> {
-    let mut reconciled: Option<Vec<StructuredLineRecord>> = None;
-    for (index, line) in lines.iter().enumerate() {
-        let Some(text) = rebuild_structured_line_text_from_spans(line, kind) else {
-            continue;
-        };
-        let output = reconciled.get_or_insert_with(|| lines.to_vec());
-        output[index].text = text;
-    }
-    reconciled
-}
-
 fn style_runs(spans: impl Iterator<Item = StructuredSpanOut>) -> Vec<StructuredSpanOut> {
     let mut runs: Vec<StructuredSpanOut> = Vec::new();
     for span in spans {
@@ -1863,7 +1745,6 @@ mod tests {
             section_level: None,
             semantic_role: None,
             heading_source: None,
-            region: None,
         }
     }
 

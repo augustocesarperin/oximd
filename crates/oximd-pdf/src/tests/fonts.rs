@@ -14,10 +14,15 @@ fn font_page(encoding: Object) -> (Document, ObjectId) {
     (doc, page)
 }
 
+fn shown(doc: &Document, page: ObjectId, bytes: &[u8]) -> String {
+    let fonts = unicode::FontMaps::from_page(doc, page, &unicode::FontCache::default());
+    let glyphs = fonts.glyphs("F1", bytes);
+    glyphs.into_iter().map(|(_, glyph)| glyph).collect()
+}
+
 fn decode(encoding: Object, bytes: &[u8]) -> String {
     let (doc, page) = font_page(encoding);
-    let fonts = unicode::FontMaps::from_page(&doc, page, &unicode::FontCache::default());
-    unicode::resolve_show_string(&fonts, "F1", bytes)
+    shown(&doc, page, bytes)
 }
 
 #[test]
@@ -78,8 +83,7 @@ fn decode_with_program(program: &[u8], encoding: Option<Object>, bytes: &[u8]) -
         "Type" => "Page",
         "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
     });
-    let fonts = unicode::FontMaps::from_page(&doc, page, &unicode::FontCache::default());
-    unicode::resolve_show_string(&fonts, "F1", bytes)
+    shown(&doc, page, bytes)
 }
 
 #[test]

@@ -13,7 +13,7 @@ mod tables;
 use std::path::Path;
 
 use oximd_core::{
-    LeftOutReason, MathKind, NoTitle, Options, StructuredBlockOut, StructuredBlockRecord,
+    LeftOutReason, MathKind, Mode, NoTitle, Options, StructuredBlockOut, StructuredBlockRecord,
     StructuredLineOut, StructuredLineRecord, StructuredPageOut, StructuredSpanRecord, TableType,
 };
 
@@ -31,25 +31,11 @@ fn apply_structured_pre_render_processors(
 fn render_document_markdown_records(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
-    mark_pages: bool,
-    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+    pdf_outline: &[PdfOutlineEntry],
 ) -> String {
-    let plan = structured_plan_from_records(
-        pages,
-        page_body_sizes,
-        max_heading_levels,
-        heading_size_ratio,
-        caps_to_headings,
-        pdf_outline,
-    );
-    render_planned_markdown(
-        pages,
-        &plan,
-        &PageAssembly::new(pages, &plan, mark_pages, &[]),
-    )
+    let plan = structured_plan_from_records(pages, page_body_sizes, pdf_outline);
+    let assembly = PageAssembly::new(pages, &plan, false, &[]);
+    render_planned_markdown(pages, &plan, &assembly)
 }
 
 fn build_document_audit_records(
@@ -62,59 +48,40 @@ fn build_document_audit_records(
 pub(super) fn extract_native_document_bundle_from_pdf_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    preview_only: bool,
 ) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
-    let options = Options {
-        preview_only,
-        ..Options::default()
-    };
-    extract_native_document_from_pdf_path(input_pdf, pdf_password, &options)
+    extract_native_document_from_pdf_path(input_pdf, pdf_password, &Options::default())
         .map(|document| document.pages)
 }
 
 fn structured_plan_from_records(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
-    max_heading_levels: usize,
-    heading_size_ratio: f64,
-    caps_to_headings: bool,
-    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+    pdf_outline: &[PdfOutlineEntry],
 ) -> DocumentPlan {
-    structured_plan_from_records_with_flags(
-        pages,
-        page_body_sizes,
-        HeadingRules {
-            max_levels: max_heading_levels,
-            size_ratio: heading_size_ratio,
-            caps_to_headings,
-        },
-        pdf_outline,
-    )
-    .0
+    structured_plan_from_records_with_flags(pages, page_body_sizes, pdf_outline).0
 }
 
-fn finalize(markdown: &str, defragment_short: bool, orphan_max_len: usize) -> String {
-    finalize_markdown_output(markdown, defragment_short, orphan_max_len, false)
+fn finalize(markdown: &str) -> String {
+    finalize_markdown_output(markdown, false)
 }
 
 fn compile_records(
     extracted: Vec<Vec<StructuredBlockRecord>>,
     options: &Options,
-    include_structured: bool,
 ) -> Result<CompiledDocumentOutputs, Error> {
     let prepared = prepare_document_records(extracted, options)?;
-    compile_prepared_document_outputs(prepared, options, include_structured, &[], false)
+    compile_prepared_document_outputs(prepared, options, &[], false)
 }
 
 pub(super) fn compile_extracted_document_outputs(
     extracted: Vec<Vec<StructuredBlockRecord>>,
     options: &Options,
 ) -> Result<(String, String, String), Error> {
-    let outputs = compile_records(extracted, options, true)?;
+    let outputs = compile_records(extracted, options)?;
     Ok((
         outputs.markdown,
-        outputs.json_text.unwrap_or_default(),
-        outputs.chunks_text.unwrap_or_default(),
+        outputs.sidecars.json.unwrap_or_default(),
+        outputs.sidecars.chunks.unwrap_or_default(),
     ))
 }
 
@@ -267,7 +234,6 @@ fn classify_test_block(
     raw_lines: &[String],
     line_sizes: &[f64],
     body_size: f64,
-    heading_size_ratio: f64,
     page_index: usize,
 ) -> BlockSemantics {
     classify_block(BlockClassificationInput {
@@ -278,8 +244,6 @@ fn classify_test_block(
         page_body_size: body_size,
         profile_body_size: body_size,
         profile_heading_sizes: &[18.0, 14.0],
-        heading_size_ratio,
-        caps_to_headings: true,
         page_index,
     })
 }
@@ -323,7 +287,6 @@ fn page_context_for(page: &[StructuredBlockRecord]) -> PageDocumentContext {
                 block.raw_lines.as_slice(),
                 block.line_sizes.as_slice(),
                 11.0,
-                1.15,
                 0,
             )
         })
@@ -336,66 +299,20 @@ fn positioned(index: usize, text: &str, bbox: (f64, f64, f64, f64)) -> Structure
 }
 
 fn digital_book_audit(page_count: usize, image_only_pages: &[usize]) -> DocumentAudit {
-    use oximd_core::{OcrDecision, PageClass, PageRouteOut, PageRouteSignals, PageRouterAuditOut};
-    let pages = (1..=page_count)
-        .map(|page| PageAudit {
-            page,
-            confidence: 0.92,
-            text_chars: 2400,
-            text_density: 110.0,
-            alpha_ratio: 0.80,
-            whitespace_ratio: 0.18,
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: false,
-            suspicious_math: false,
-            suspicious_columns: false,
-            needs_ocr: false,
-            spacing: TextSpacingAudit::default(),
-            classifier: oximd_core::PageClassifierSignals::default(),
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-        })
-        .collect();
-    let routes = (1..=page_count)
-        .map(|page| {
-            let image_only = image_only_pages.contains(&page);
-            PageRouteOut {
-                page,
-                class: if image_only {
-                    PageClass::Scanned
-                } else {
-                    PageClass::NativeClean
-                },
-                decision: if image_only {
-                    OcrDecision::ForcePage
-                } else {
-                    OcrDecision::Skip
-                },
-                reasons: Vec::new(),
-                signals: PageRouteSignals::default(),
-            }
-        })
-        .collect();
-    DocumentAudit {
-        confidence: 0.90,
-        readiness_score: 0.0,
-        furniture_blocks: 0,
-        pages_requiring_attention: image_only_pages.to_vec(),
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: true,
-        suspicious_math: false,
-        ocr_recommended: false,
-        warnings: Vec::new(),
-        recommendations: Vec::new(),
-        pages,
-        page_router: Some(PageRouterAuditOut::from_routes(routes)),
-        table_honesty: None,
-        outline_applied: false,
-        struct_tree_used: false,
-        text_coverage: None,
-    }
+    let pages = (1..=page_count).map(|page| {
+        if image_only_pages.contains(&page) {
+            let signals = PageSignals {
+                image_count: 1,
+                image_coverage: 0.97,
+                ..PageSignals::default()
+            };
+            (Vec::new(), signals)
+        } else {
+            (page_of(&CLEAN_PROSE.repeat(8)), PageSignals::default())
+        }
+    });
+    let (pages, signals): (Vec<_>, Vec<_>) = pages.unzip();
+    build_document_audit_records_with_images(&pages, &vec![11.0; page_count], &signals)
 }
 
 fn prose_page(index: usize, text: &str) -> Vec<StructuredBlockRecord> {
@@ -514,18 +431,14 @@ fn markdown_of_pdf(pdf: &[u8], options: Options) -> String {
     let temp_dir = temp_dir.path();
     let input = temp_dir.join("running.pdf");
     fs::write(&input, pdf).expect("write pdf");
-    let request = ConvertRequest {
-        input_pdf: input.to_string_lossy().into_owned(),
-        pdf_password: None,
-        paths: ConvertPaths {
-            output_md: temp_dir.join("out.md").to_string_lossy().into_owned(),
-            output_json: None,
-            output_chunks: None,
-            output_audit: None,
-        },
+    let output = temp_dir.join("out.md");
+    crate::convert_path(
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        None,
         options,
-    };
-    convert_path(&request).expect("convert path")
+    )
+    .expect("convert path")
 }
 
 fn audit_of_pdf(pdf: &[u8], options: &Options) -> DocumentAudit {

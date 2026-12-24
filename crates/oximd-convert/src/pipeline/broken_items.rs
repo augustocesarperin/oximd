@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use oximd_core::{
-    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union, number_blocks,
-    trim_closing_marks,
+    BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    is_bullet_glyph, median, number_blocks, trim_closing_marks,
 };
 
 const MAX_ORDINAL_DIGITS: usize = 2;
@@ -17,6 +17,67 @@ type LineAt = (usize, usize);
 struct Pieces {
     numbers: HashSet<LineAt>,
     joined: HashSet<LineAt>,
+}
+
+pub(super) fn join_lone_bullets(pages: &mut [StructuredPageRecord]) {
+    for page in pages {
+        for block in page.iter_mut() {
+            let is_text = block.table_grid.is_none()
+                && !matches!(block.role, Some(BlockRole::Code | BlockRole::Heading(_)));
+            let count = block.lines.len();
+            if is_text {
+                join_bullets(&mut block.lines);
+            }
+            if block.lines.len() != count {
+                refresh_text(block);
+            }
+        }
+        page.retain(|block| {
+            !block.text.is_empty() || !block.lines.is_empty() || block.table_grid.is_some()
+        });
+    }
+}
+
+fn join_bullets(lines: &mut Vec<StructuredLineRecord>) {
+    let mut marker: Option<char> = None;
+    let mut remaining = lines.len();
+    lines.retain_mut(|line| {
+        remaining -= 1;
+        if let Some(prefix) = marker.take() {
+            line.text = format!("{prefix} {}", line.text.trim_start());
+            if let Some(first) = line.spans.first_mut() {
+                first.text = format!("{prefix} {}", first.text.trim_start());
+            }
+        } else if remaining > 0 {
+            marker = lone_bullet(line.text.trim());
+        }
+        marker.is_none()
+    });
+}
+
+fn lone_bullet(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let sign = chars.next().filter(|&ch| {
+        is_bullet_glyph(ch) || matches!(ch, '\u{b7}' | '-' | '\u{2014}' | '\u{2013}')
+    });
+    sign.filter(|_| chars.next().is_none())
+}
+
+fn refresh_text(block: &mut StructuredBlockRecord) {
+    let size = |line: &StructuredLineRecord| {
+        let printed = line
+            .spans
+            .iter()
+            .filter(|span| span.size > 0.0 && !span.text.trim().is_empty());
+        median(printed.map(|span| span.size)).unwrap_or(0.0)
+    };
+    block.line_sizes = block.lines.iter().map(size).collect();
+    block.raw_lines = block
+        .lines
+        .iter()
+        .map(|line| line.text.trim().to_owned())
+        .collect();
+    block.text = block.raw_lines.join("\n");
 }
 
 pub(super) fn rejoin_items_drawn_in_pieces(pages: &mut [StructuredPageRecord]) -> usize {
@@ -154,23 +215,24 @@ fn push_line(block: &mut StructuredBlockRecord, line: StructuredLineRecord, size
     block.text = block.raw_lines.join("\n");
 }
 
+pub(super) fn append_line(last: &mut StructuredLineRecord, line: StructuredLineRecord, gap: &str) {
+    last.text.truncate(last.text.trim_end().len());
+    last.text.push_str(gap);
+    last.text.push_str(&line.text);
+    if let Some(span) = last.spans.last_mut() {
+        span.text.truncate(span.text.trim_end().len());
+        span.text.push_str(gap);
+    }
+    last.spans.extend(line.spans);
+}
+
 fn join_to_last_line(block: &mut StructuredBlockRecord, line: StructuredLineRecord, size: f64) {
     let (Some(last), Some(raw)) = (block.lines.last_mut(), block.raw_lines.last_mut()) else {
         return push_line(block, line, size);
     };
-    last.text.truncate(last.text.trim_end().len());
-    if let Some(span) = last.spans.last_mut() {
-        span.text.truncate(span.text.trim_end().len());
-    }
-    if !is_definition(&line) {
-        last.text.push(' ');
-        if let Some(span) = last.spans.last_mut() {
-            span.text.push(' ');
-        }
-    }
     block.bbox = block.bbox.into_iter().chain(line.bbox()).reduce(bbox_union);
-    last.text.push_str(&line.text);
-    last.spans.extend(line.spans);
+    let gap = if is_definition(&line) { "" } else { " " };
+    append_line(last, line, gap);
     raw.clone_from(&last.text);
     if let Some(known) = block.line_sizes.last_mut() {
         *known = known.max(size);
@@ -223,6 +285,18 @@ mod tests {
         let mut pages = vec![page];
         rejoin_items_drawn_in_pieces(&mut pages);
         pages[0].iter().map(|block| block.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_lone_bullet_line_joins_the_item_after_it() {
+        let mut pages = vec![vec![block(0, 51.0, &[("•", false), ("Item", false)])]];
+
+        join_lone_bullets(&mut pages);
+
+        let item = &pages[0][0];
+        assert_eq!(item.text, "• Item");
+        assert_eq!(item.lines[0].text, "• Item");
+        assert_eq!(item.line_sizes.len(), 1);
     }
 
     #[test]

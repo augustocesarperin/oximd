@@ -29,7 +29,11 @@ pub(in crate::pipeline) fn closes_an_index_entry(block: &StructuredBlockRecord) 
 }
 
 pub(in crate::pipeline) fn heads_an_index_group(block: &StructuredBlockRecord) -> bool {
-    let mut letters = block.text.trim().chars();
+    is_one_letter(block.text.trim())
+}
+
+fn is_one_letter(text: &str) -> bool {
+    let mut letters = text.chars();
     letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
 }
 
@@ -112,8 +116,8 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
 
     let (vertical_gap, left_edge_delta, overlap_ratio) = adjacent_fragment_geometry(left, right)?;
 
-    let left_size = average_positive_line_size(left.line_sizes.as_slice(), 10.0);
-    let right_size = average_positive_line_size(right.line_sizes.as_slice(), left_size);
+    let left_size = median_line_size(left.line_sizes.as_slice(), 10.0);
+    let right_size = median_line_size(right.line_sizes.as_slice(), left_size);
     let size_ratio = left_size.min(right_size) / left_size.max(right_size).max(1.0);
     if size_ratio < 0.78 {
         return None;
@@ -207,6 +211,12 @@ pub(in crate::pipeline) fn line_ends_with_code_joiner(text: &str) -> bool {
         || trimmed.ends_with("::")
         || trimmed.ends_with("=>")
         || trimmed.ends_with("->")
+}
+
+pub(in crate::pipeline) fn block_reads_as_code(block: &StructuredBlockRecord) -> bool {
+    block.table_grid.is_none()
+        && block_code_stats(block)
+            .is_some_and(|stats| stats.looks_like_code() && !stats.is_obviously_prose())
 }
 
 pub(in crate::pipeline) fn block_code_stats(
@@ -356,51 +366,20 @@ pub(in crate::pipeline) fn looks_letter_spaced_heading_run(text: &str) -> bool {
     if tokens.len() < 2 {
         return false;
     }
-    let single_letter = tokens
-        .iter()
-        .filter(|token| {
-            let mut chars = token.chars();
-            matches!(chars.next(), Some(ch) if ch.is_alphabetic()) && chars.next().is_none()
-        })
-        .count();
-    single_letter >= 2 && single_letter * 2 >= tokens.len()
+    let letters = tokens.iter().filter(|token| is_one_letter(token)).count();
+    letters >= 2 && letters * 2 >= tokens.len()
 }
 
 pub(in crate::pipeline) fn collapse_spaced_letter_tokens(text: &str) -> String {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
     let mut out = String::new();
-    let mut index = 0usize;
-    while index < tokens.len() {
-        let token = tokens[index];
-        let is_single_alpha = {
-            let mut chars = token.chars();
-            matches!(chars.next(), Some(ch) if ch.is_alphabetic()) && chars.next().is_none()
-        };
-        if is_single_alpha {
-            let mut run = String::new();
-            while index < tokens.len() {
-                let current = tokens[index];
-                let current_single = {
-                    let mut chars = current.chars();
-                    matches!(chars.next(), Some(ch) if ch.is_alphabetic()) && chars.next().is_none()
-                };
-                if !current_single {
-                    break;
-                }
-                run.push_str(current);
-                index += 1;
-            }
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(run.as_str());
-            continue;
-        }
-        if !out.is_empty() {
+    let mut after_a_letter = false;
+    for token in text.split_whitespace() {
+        let is_letter = is_one_letter(token);
+        if !out.is_empty() && !(is_letter && after_a_letter) {
             out.push(' ');
         }
         out.push_str(token);
-        index += 1;
+        after_a_letter = is_letter;
     }
     out
 }
@@ -485,7 +464,7 @@ pub(in crate::pipeline) fn block_line_sizes_for_merge(
     if block.line_sizes.len() == line_count {
         return block.line_sizes.clone();
     }
-    let size = average_positive_line_size(block.line_sizes.as_slice(), 10.0);
+    let size = median_line_size(block.line_sizes.as_slice(), 10.0);
     vec![size; line_count]
 }
 
@@ -515,10 +494,10 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         } else {
             merged_text
         };
-        let size = average_positive_line_size(
+        let size = median_line_size(
             &[
-                average_positive_line_size(left.line_sizes.as_slice(), 10.0),
-                average_positive_line_size(right.line_sizes.as_slice(), 10.0),
+                median_line_size(left.line_sizes.as_slice(), 10.0),
+                median_line_size(right.line_sizes.as_slice(), 10.0),
             ],
             10.0,
         );
@@ -539,7 +518,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
     let mut lines = left.lines.clone();
     lines.extend(right.lines.clone());
     if lines.is_empty() {
-        let fallback_size = average_positive_line_size(line_sizes.as_slice(), 10.0);
+        let fallback_size = median_line_size(line_sizes.as_slice(), 10.0);
         lines = raw_lines
             .iter()
             .map(|line| StructuredLineRecord::plain(line, fallback_size))

@@ -1,30 +1,31 @@
+mod block_rendering;
 mod code_detection;
 mod code_fences;
 mod code_language;
 mod document;
+mod finalize;
 mod heading_markdown;
 mod heading_repair;
 mod inline_math;
+mod markdown_cleanup;
 mod prose_spacing;
 mod table_rendering;
 mod text_repair;
 mod vocabulary;
 
-mod block_rendering;
-mod finalize;
-mod markdown_cleanup;
-
 use std::sync::LazyLock;
 
-use oximd_core::{BlockKind, MathKind, StructuredLineRecord};
-use oximd_core::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
-use oximd_core::{is_full_stop, needs_space_between, starts_with_list_marker, trim_closing_marks};
+use oximd_core::{
+    BlockKind, CodeFences, FenceLine, MathKind, StructuredLineRecord, closing_fence,
+    fence_enclosing, is_full_stop, needs_space_between, starts_with_list_marker,
+    trim_closing_marks,
+};
 use regex::Regex;
 
 use self::block_rendering::*;
 use self::markdown_cleanup::*;
 use code_detection::{has_structural_code_signal, lines_quoting_code};
-use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks, tidy_fenced_blocks};
+use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks};
 use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
 
 pub use self::block_rendering::{listing_indents, render_structured_payload_markdown};
@@ -37,20 +38,23 @@ pub use code_detection::{
 };
 pub use code_fences::map_prose_lines;
 pub use code_language::label_code_fences;
-pub fn code_language_tag(code: &str) -> Option<&'static str> {
-    code_language::detect_code_language(code.lines()).map(code_language::CodeLanguage::tag)
-}
 pub use document::{Block, append_blocks, render_blocks};
 pub(crate) use heading_markdown::*;
+pub use heading_markdown::{holds_a_link_isbn_or_price, may_be_a_numbered_title, may_be_a_title};
 pub use inline_math::{display_tex, math_share};
-pub fn inline_tex(line: &oximd_core::StructuredLineRecord) -> Option<String> {
-    inline_math::with_inline_math(line).map(|line| line.text)
-}
 pub use markdown_cleanup::join_paragraph_continuation;
 pub use prose_spacing::tidy_prose_spacing;
 pub use table_rendering::render_markdown_table;
 pub(crate) use text_repair::*;
 pub use vocabulary::{CutWord, HYPHENS, Vocabulary, hyphen_hangs_before};
+
+pub fn code_language_tag(code: &str) -> Option<&'static str> {
+    code_language::detect_code_language(code.lines()).map(code_language::CodeLanguage::tag)
+}
+
+pub fn inline_tex(line: &StructuredLineRecord) -> Option<String> {
+    inline_math::with_inline_math(line).map(|line| line.text)
+}
 
 static SENTENCE_END_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]+$").unwrap());
 
@@ -71,19 +75,11 @@ pub fn is_email_line(text: &str) -> bool {
     text.contains('@') && EMAILS.is_match(text.trim())
 }
 
-pub static STRUCT_PRICE_RE: LazyLock<Regex> =
+static STRUCT_PRICE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:US|CAN|EUR|GBP|R\$)?\s*[$€£]\s*\d").unwrap());
 
 static URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(https?://[^\s<>]+|www\.[^\s<>]+)").unwrap());
-
-static FOOTER_DASH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[-–—]\s*[-–—]?\s*\d*\s*$").unwrap());
-
-static FOOTER_PAGENUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\s*$").unwrap());
-
-static FOOTER_PAGE_LABEL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*#{0,6}\s*\*?\s*Page\s+\d+\s*\*?\s*$").unwrap());
 
 static LONE_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-–—]\s*[-–—]?$").unwrap());
 
@@ -158,14 +154,6 @@ static CODE_PROMPT_RE: LazyLock<Regex> =
 
 static DOTTED_CALL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Za-z_][\w:]*\.[A-Za-z_][\w:]*\s*\(").unwrap());
-
-pub fn is_footer_noise(text: &str) -> bool {
-    let s = text.trim();
-    !s.is_empty()
-        && (FOOTER_DASH_RE.is_match(s)
-            || FOOTER_PAGENUM_RE.is_match(s)
-            || FOOTER_PAGE_LABEL_RE.is_match(s))
-}
 
 fn split_page_numeral(text: &str) -> (&str, &str) {
     let text = text.trim_end();

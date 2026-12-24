@@ -152,9 +152,6 @@ pub fn join_paragraph_continuation(
         return None;
     }
 
-    if let Some(merged) = merge_split_word_across_markdown_break(previous, current, vocabulary) {
-        return Some(merged);
-    }
     if let Some(cut) = vocabulary
         .cut_word(previous, current)
         .filter(|cut| !cut.doubtful)
@@ -259,62 +256,6 @@ fn short_raw_literal_or_assignment_fragment(line: &str) -> bool {
             || line.contains('`')
             || line.starts_with(')')
             || line.starts_with('}'))
-}
-
-fn merge_split_word_across_markdown_break(
-    previous: &str,
-    current: &str,
-    vocabulary: &Vocabulary,
-) -> Option<String> {
-    let previous_token = trailing_alpha_token(previous)?;
-    if previous_token.len() > 3 || fused_alpha_boundary_stopword(previous_token) {
-        return None;
-    }
-    let current_token = leading_alpha_token(current)?;
-    if current_token.len() < 2 {
-        return None;
-    }
-    let previous_last = previous.chars().last()?;
-    let current_first = current.chars().next()?;
-    if !previous_last.is_ascii_lowercase() || !current_first.is_ascii_lowercase() {
-        return None;
-    }
-
-    let combined = format!("{previous_token}{current_token}").to_ascii_lowercase();
-    if combined.len() < 4
-        || fused_alpha_boundary_stopword(combined.as_str())
-        || !vocabulary.is_word(&combined)
-    {
-        return None;
-    }
-
-    let split_at = previous.len() - previous_token.len();
-    if previous[..split_at]
-        .chars()
-        .last()
-        .is_some_and(|ch| matches!(ch, '\'' | '’' | '`'))
-    {
-        return None;
-    }
-    let mut merged = String::with_capacity(previous.len() + current.len());
-    merged.push_str(&previous[..split_at]);
-    merged.push_str(previous_token);
-    merged.push_str(current);
-    Some(normalize_spaces(&tighten_punctuation_spacing(
-        merged.as_str(),
-    )))
-}
-
-fn trailing_alpha_token(text: &str) -> Option<&str> {
-    let text = text.trim_end();
-    let before = text.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
-    (before.len() < text.len()).then(|| &text[before.len()..])
-}
-
-fn leading_alpha_token(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    let after = text.trim_start_matches(|ch: char| ch.is_ascii_alphabetic());
-    (after.len() < text.len()).then(|| &text[..text.len() - after.len()])
 }
 
 fn without_inline_spans(line: &str) -> std::borrow::Cow<'_, str> {

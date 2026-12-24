@@ -571,14 +571,6 @@ pub(super) fn settle_page_edges(pages: &mut [StructuredPageRecord], remove: bool
     }
 }
 
-pub(super) fn remove_repeated_page_furniture(
-    pages: StructuredDocumentRecord,
-) -> StructuredDocumentRecord {
-    let mut pages = pages;
-    mark_repeated_page_furniture(pages.as_mut_slice());
-    pages
-}
-
 pub(super) fn mark_standalone_page_number_blocks(pages: &mut [StructuredPageRecord]) {
     for page in pages.iter_mut() {
         let Some(geometry) = page_band_geometry(page) else {
@@ -721,22 +713,11 @@ fn looks_standalone_page_number_block(block: &StructuredBlockRecord) -> bool {
                 .chars()
                 .all(|ch| ch.is_ascii_digit() || ch == '-' || ch.is_whitespace());
     }
-    text.chars().all(|ch| {
-        ch.is_ascii_digit()
-            || matches!(
-                ch,
-                'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'
-            )
-            || DASHES.contains(&ch)
-            || ch.is_whitespace()
-    }) && text.chars().any(|ch| ch.is_ascii_alphanumeric())
-        && !text.chars().any(|ch| {
-            ch.is_ascii_alphabetic()
-                && !matches!(
-                    ch,
-                    'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'
-                )
-        })
+    let is_numeral = |ch: char| ch.is_ascii_digit() || "ivxlcIVXLC".contains(ch);
+    text.chars().any(is_numeral)
+        && text
+            .chars()
+            .all(|ch| is_numeral(ch) || DASHES.contains(&ch) || ch.is_whitespace())
 }
 
 struct PageBandGeometry {
@@ -753,7 +734,7 @@ impl PageBandGeometry {
     }
 
     fn size_of(&self, block: &StructuredBlockRecord) -> f64 {
-        average_positive_line_size(&block.line_sizes, self.text_size) / self.text_size
+        median_line_size(&block.line_sizes, self.text_size) / self.text_size
     }
 
     fn is_large(&self, size: f64) -> bool {

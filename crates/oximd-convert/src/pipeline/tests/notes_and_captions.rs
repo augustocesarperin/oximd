@@ -52,7 +52,7 @@ fn detached_note_numbers_survive_page_number_removal() {
     assert_eq!(page[1].text, "3 https://example.org/repo");
     assert!(page[1].lines_in_step());
     assert_eq!(page[1].bbox.unwrap().0, 70.0);
-    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[10.0], &[]);
     assert!(
         markdown.contains("repository[^3]") && markdown.contains("[^3]: "),
         "{markdown}"
@@ -71,8 +71,7 @@ fn a_raised_mark_in_a_caption_still_points_to_the_note() {
         vec![("2 See the earlier edition.", 8., false)],
         Some((72., 560., 432., 570.)),
     );
-    let md =
-        render_document_markdown_records(&[vec![caption, note]], &[10.], 4, 1.15, true, false, &[]);
+    let md = render_document_markdown_records(&[vec![caption, note]], &[10.], &[]);
     assert!(
         md.contains("Modelo[^2]") && md.contains("[^2]: See the earlier edition."),
         "{md}"
@@ -93,7 +92,7 @@ fn numbered_captions_are_not_prose_or_references_to_a_figure() {
     .enumerate()
     .map(|(idx, text)| multiline_block(idx, vec![(text, 10., false)], None))
     .collect();
-    let plan = structured_plan_from_records(&[page], &[10.], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(&[page], &[10.], &[]);
     for (i, block) in plan[0].iter().enumerate() {
         assert_eq!(
             block.kind == BlockKind::Caption,
@@ -161,7 +160,7 @@ fn an_unpunctuated_table_caption_does_not_swallow_the_next_column() {
             Some((50., 168., 285., 178.)),
         ),
     ];
-    let md = render_document_markdown_records(&[page], &[10.], 4, 1.15, true, false, &[]);
+    let md = render_document_markdown_records(&[page], &[10.], &[]);
     assert!(
         md.contains("*Table 3: Costs for each area*\n\nwhich otherwise"),
         "{md}"
@@ -252,7 +251,7 @@ fn two_cited_notes_do_not_interrupt_a_listing_at_a_page_turn() {
     ];
     let options = Options::default();
     let prepared = prepare_document_records(pages, &options).unwrap();
-    let out = compile_prepared_document_outputs(prepared, &options, false, &[], false).unwrap();
+    let out = compile_prepared_document_outputs(prepared, &options, &[], false).unwrap();
     let md = out.markdown;
     assert!(
         md.contains("import pathlib\nprint(pathlib.Path.cwd())"),
@@ -305,7 +304,7 @@ fn a_long_note_below_the_body_text_is_a_footnote() {
             Some((73.0, 549.0, 430.0, 600.0)),
         ),
     ];
-    let markdown = render_document_markdown_records(&[page], &[10.5], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[10.5], &[]);
     assert!(markdown.contains("\n> 4 There is some doubt"), "{markdown}");
 }
 
@@ -339,7 +338,7 @@ fn a_note_split_into_two_blocks_stays_a_note_below_the_body_text() {
             Some((73.0, 560.0, 430.0, 568.0)),
         ),
     ];
-    let markdown = render_document_markdown_records(&[page], &[10.5], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[10.5], &[]);
     assert!(
         markdown.contains("dropped with an error, and\n"),
         "{markdown}"
@@ -385,8 +384,7 @@ fn a_raised_note_mark_links_to_the_note_at_the_foot_of_its_page() {
         ],
         Some((72.0, 560.0, 432.0, 580.0)),
     );
-    let markdown =
-        render_document_markdown_records(&[vec![body, note]], &[10.5], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[vec![body, note]], &[10.5], &[]);
     assert!(markdown.contains("has a lifetime[^1] set by"), "{markdown}");
     assert!(
         markdown.contains(
@@ -412,7 +410,7 @@ fn a_note_that_opens_with_a_sign_links_to_its_mark() {
         let place = Some((72.0, 560.0, 432.0, 568.0));
         let note = multiline_block(1, vec![(&text, 8.0, false)], place);
         let pages = [vec![calling, note]];
-        let markdown = render_document_markdown_records(&pages, &[10.5], 4, 1.15, true, false, &[]);
+        let markdown = render_document_markdown_records(&pages, &[10.5], &[]);
         assert!(
             markdown.contains("lifetime[^1] set") && markdown.contains("[^1]: "),
             "{markdown}"
@@ -430,7 +428,7 @@ fn page_calling_note_two(pieces: &[(&str, f64, bool, f64)]) -> StructuredPageRec
 }
 
 fn markdown_of_page(page: StructuredPageRecord) -> String {
-    render_document_markdown_records(&[page], &[10.5], 4, 1.15, true, false, &[])
+    render_document_markdown_records(&[page], &[10.5], &[])
 }
 
 #[test]
@@ -532,8 +530,7 @@ fn a_note_mark_links_when_its_word_is_split_across_spans() {
         )],
         Some((73.0, 559.0, 430.0, 567.0)),
     );
-    let markdown =
-        render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[vec![body, note]], &[10.0], &[]);
     assert!(
         markdown.contains("correct synchronization.[^2]"),
         "{markdown}"
@@ -578,8 +575,7 @@ fn a_note_mark_after_an_italic_title_and_its_full_stop_links() {
         vec![("5 Ada Example, The Reader's Guide.", 8.0, false)],
         Some((73.0, 559.0, 430.0, 567.0)),
     );
-    let markdown =
-        render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[vec![body, note]], &[10.0], &[]);
     assert!(markdown.contains("*Guide*.[^5]"), "{markdown}");
 }
 
@@ -621,8 +617,7 @@ fn a_note_mark_after_a_closing_curly_quote_links() {
         )],
         Some((73.0, 559.0, 430.0, 567.0)),
     );
-    let markdown =
-        render_document_markdown_records(&[vec![body, note]], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[vec![body, note]], &[10.0], &[]);
     assert!(markdown.contains("[^4]: The first source"), "{markdown}");
 }
 
@@ -642,15 +637,7 @@ fn a_sentence_that_cites_an_example_is_not_its_caption() {
         )],
         Some((72.0, 120.0, 500.0, 132.0)),
     );
-    let markdown = render_document_markdown_records(
-        &[vec![cites, caption]],
-        &[10.0],
-        4,
-        1.15,
-        true,
-        false,
-        &[],
-    );
+    let markdown = render_document_markdown_records(&[vec![cites, caption]], &[10.0], &[]);
     assert!(
         markdown.contains("\nExample 4-18 shows tidy_text in use.")
             || markdown.starts_with("Example 4-18 shows tidy_text in use."),
@@ -704,7 +691,7 @@ fn a_centered_caption_can_end_in_a_separate_line_before_its_credit() {
     assert_eq!(page.len(), 2);
     assert!(page[0].text.ends_with("example.c"));
     assert_eq!(page[1].index, 1);
-    let plan = structured_plan_from_records(&[page], &[8.0], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(&[page], &[8.0], &[]);
     assert_eq!(plan[0][0].kind, BlockKind::Caption);
     assert_eq!(plan[0][1].kind, BlockKind::Footnote);
 }
@@ -728,7 +715,7 @@ fn a_source_under_a_figure_is_a_credit_not_a_section_title() {
             Some((90., 450., 350., 469.)),
         ),
     ];
-    let plan = structured_plan_from_records(&[page], &[6.5], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(&[page], &[6.5], &[]);
     assert_eq!(plan[0][0].kind, BlockKind::Caption);
     assert_eq!(plan[0][1].kind, BlockKind::Footnote);
     assert_eq!(plan[0][2].kind, BlockKind::Heading);
@@ -761,13 +748,12 @@ fn structured_plan_marks_captions_and_footnotes_as_distinct_blocks() {
             None,
         ),
     ];
-    let plan =
-        structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(std::slice::from_ref(&page), &[11.0], &[]);
     assert_eq!(plan[0][0].kind, BlockKind::Caption);
     assert_eq!(plan[0][1].kind, BlockKind::Paragraph);
     assert_eq!(plan[0][2].kind, BlockKind::Footnote);
 
-    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[11.0], &[]);
     assert!(markdown.contains("*Figure 2. The ingestion pipeline preserves page order.*"));
     assert!(markdown.contains("> 1 This footnote explains a source constraint."));
     assert!(!markdown.contains("## Figure 2."));
@@ -785,7 +771,7 @@ fn kinds_of_items_under(
         spans_block(1, items[0], 140.0),
         spans_block(2, items[1], 160.0),
     ];
-    let plan = structured_plan_from_records(&[page], &[10.5], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(&[page], &[10.5], &[]);
     [plan[0][1].kind, plan[0][2].kind]
 }
 
@@ -850,13 +836,12 @@ fn table_adjacent_caption_and_footnote_are_typed_before_rendering() {
         ),
     ];
 
-    let plan =
-        structured_plan_from_records(std::slice::from_ref(&page), &[12.0], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(std::slice::from_ref(&page), &[12.0], &[]);
     assert_eq!(plan[0][0].kind, BlockKind::Caption);
     assert_eq!(plan[0][1].kind, BlockKind::Table);
     assert_eq!(plan[0][2].kind, BlockKind::Footnote);
 
-    let markdown = render_document_markdown_records(&[page], &[12.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[12.0], &[]);
     assert!(markdown.contains("*Table 1. Latency Results*"));
     assert!(markdown.contains("| Model | Latency |"));
     assert!(
@@ -894,10 +879,6 @@ fn a_numbered_run_in_continues_past_a_figure_on_the_next_page() {
     let md = render_document_markdown_records(
         &[vec![example], vec![labels, caption, tail]],
         &[10., 10.],
-        4,
-        1.15,
-        true,
-        false,
         &[],
     );
     assert!(

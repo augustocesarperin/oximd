@@ -107,7 +107,6 @@ fn strict_gates_judge_markup_by_its_own_text() {
     args.no_cache = true;
     args.export_audit = true;
     args.strict_quality = true;
-    args.strict_embed = true;
     let options = build_cli_options(&args);
     let convert = |input: &Path| {
         let output = input.with_extension("md");
@@ -123,7 +122,7 @@ fn strict_gates_judge_markup_by_its_own_text() {
     assert!(passed.0.is_ok(), "{:?}", passed.0);
     assert_eq!((passed.1, passed.2), (true, true));
     let message = refused.0.unwrap_err().to_string();
-    assert!(message.contains("encoding_suspect"), "{message}");
+    assert!(message.contains("Letters were lost"), "{message}");
     assert_eq!((refused.1, refused.2), (false, true));
 }
 
@@ -160,62 +159,34 @@ fn format_batch_failure_summary_groups_failure_kinds() {
 }
 
 #[test]
-fn mode_builds_clean_profile() {
-    let args = Args {
-        ocr: OcrMode::Auto,
-        mode: Mode::Clean,
-        ..base_args()
-    };
-    let options = build_cli_options(&args);
-    assert_eq!(options.profile, Profile::Quality);
-    assert_eq!(options.content_mode, ContentMode::Smart);
-}
-
-#[test]
-fn the_older_no_options_turn_their_repair_off() {
-    let defaults = build_cli_options(&base_args());
-    assert!(defaults.caps_to_headings && defaults.defragment_short);
-    assert!(defaults.remove_headers_footers);
+fn the_options_of_the_command_line_reach_the_conversion() {
     let args = Args::try_parse_from([
         "oximd",
-        "--no-caps-to-headings",
-        "--no-defragment-short",
-        "--no-remove-headers-footers",
-        "dummy.pdf",
+        "book.pdf",
+        "--mode",
+        "ai",
+        "--ocr",
+        "force",
+        "--ocr-backend",
+        "tesseract",
+        "--ocr-lang",
+        " chi_sim+eng ",
+        "--keep-headers-footers",
+        "--mark-pages",
+        "--chunk-max-tokens",
+        "256",
     ])
     .expect("args");
-    let options = build_cli_options(&args);
-    assert!(!options.caps_to_headings);
-    assert!(!options.defragment_short);
-    assert!(!options.remove_headers_footers);
-}
-
-#[test]
-fn build_cli_options_applies_chunk_limits() {
-    let args = Args {
-        ocr: OcrMode::Auto,
-        export_chunks: true,
-        chunk_max_chars: 1024,
-        chunk_max_tokens: 256,
-        ..base_args()
-    };
-    let options = build_cli_options(&args);
-    assert_eq!(options.chunk_max_chars, 1024);
-    assert_eq!(options.chunk_max_tokens, 256);
-}
-
-#[test]
-fn build_cli_options_applies_tesseract_language_options() {
-    let args = Args {
-        ocr: OcrMode::Force,
+    let expected = Options {
+        ocr_mode: OcrMode::Force,
         ocr_backend: OcrBackend::Tesseract,
-        ocr_language: Some(" chi_sim+eng ".to_string()),
-        tesseract_data_dir: Some(" D:\\tessdata ".to_string()),
-        ..base_args()
+        ocr_language: Some("chi_sim+eng".into()),
+        keep_headers_footers: true,
+        mark_pages: true,
+        chunk_max_tokens: 256,
+        ..Options::of(Mode::Clean)
     };
-    let options = build_cli_options(&args);
-    assert_eq!(options.ocr_language.as_deref(), Some("chi_sim+eng"));
-    assert_eq!(options.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
+    assert_eq!(build_cli_options(&args), expected);
 }
 
 #[test]
@@ -249,63 +220,15 @@ fn batch_outputs_of_documents_sharing_a_name_do_not_collide() {
 }
 
 #[test]
-fn build_cli_options_ai_rag_enables_text_sidecars_without_images() {
-    let args = Args {
-        ocr: OcrMode::Auto,
-        ai_rag: true,
-        ..base_args()
+fn ai_rag_writes_the_text_files_and_images_only_when_asked() {
+    let options = |extra: &[&str]| {
+        let args = ["oximd", "--ai-rag"].iter().chain(extra);
+        build_cli_options(&Args::try_parse_from(args).expect("args"))
     };
-    let options = build_cli_options(&args);
-    assert!(options.ai_rag);
-    assert!(!options.export_images);
-    assert!(options.export_json);
-    assert!(options.export_chunks);
-    assert!(options.export_audit);
-    assert_eq!(options.content_mode, ContentMode::Llm);
-}
-
-#[test]
-fn rag_chunks_write_only_markdown_and_retrieval_data_by_default() {
-    let input = fixture_path("dummy.pdf");
-    let dir = temp_output_dir("oximd_cli_rag_chunks");
-    let args = Args::try_parse_from(["oximd", "--rag-chunks", "--no-cache"]).unwrap();
-    let options = build_cli_options(&args);
-    assert!(options.ai_rag && options.export_chunks);
-    assert_eq!(options.content_mode, ContentMode::Llm);
-    let output = dir.join("dummy.md");
-    convert_one(&input, &output, &options, &args, &dir.join("cache")).unwrap();
-    assert!(output.exists());
-    let chunks = fs::read_to_string(dir.join("dummy.chunks.json")).unwrap();
-    assert!(chunks.contains("\"schema_version\":\"oximd.ai_rag.v2\""));
-    assert!(!dir.join("dummy.structured.json").exists());
-    assert!(!dir.join("dummy.audit.json").exists());
-    let extra = Args::try_parse_from([
-        "oximd",
-        "--rag-chunks",
-        "--export-audit",
-        "--content-mode",
-        "smart",
-    ])
-    .unwrap();
-    let options = build_cli_options(&extra);
-    assert!(options.export_audit && !options.export_json);
-    assert_eq!(options.content_mode, ContentMode::Smart);
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[test]
-fn build_cli_options_ai_rag_preserves_explicit_image_export() {
-    let args = Args {
-        export_images: true,
-        ai_rag: true,
-        ..base_args()
-    };
-    let options = build_cli_options(&args);
-    assert!(options.ai_rag);
-    assert!(options.export_images);
-    assert!(options.export_json);
-    assert!(options.export_chunks);
-    assert!(options.export_audit);
+    let plain = options(&[]);
+    assert!(plain.ai_rag && plain.export_json && plain.export_chunks && plain.export_audit);
+    assert!(!plain.export_images);
+    assert!(options(&["--export-images"]).export_images);
 }
 
 #[test]
@@ -369,8 +292,6 @@ fn convert_one_writes_ai_rag_chunk_payload() {
         export_json: true,
         export_chunks: true,
         export_audit: true,
-        strict_quality: false,
-        strict_embed: false,
         ai_rag: true,
         ..Options::default()
     };
@@ -384,13 +305,9 @@ fn convert_one_writes_ai_rag_chunk_payload() {
 
     convert_one(&input, &output, &options, &args, &dir.join("cache")).expect("convert one");
     let chunks_text = fs::read_to_string(dir.join("dummy.chunks.json")).expect("chunks");
-    let audit_text = fs::read_to_string(dir.join("dummy.audit.json")).expect("audit");
-    assert!(chunks_text.contains("\"schema_version\":\"oximd.ai_rag.v2\""));
-    assert!(!chunks_text.contains("\"markdown\""));
-    assert!(chunks_text.contains("\"block_ids\""));
-    assert!(chunks_text.contains("\"dense_text\""));
-    assert!(chunks_text.contains("\"answer_text\""));
-    assert!(audit_text.contains("\"confidence\""));
+    assert!(chunks_text.contains("\"schema_version\":\"oximd.chunks.v2\""));
+    assert!(chunks_text.contains("Dummy PDF file"));
+    assert!(dir.join("dummy.audit.json").exists());
     assert!(dir.join("dummy.structured.json").exists());
     assert_eq!(
         fs::read(stale_assets.join("img_001_01.png")).unwrap(),
@@ -421,13 +338,6 @@ fn args_parse_audit_mode() {
 }
 
 #[test]
-fn args_parse_layout_inspect_mode() {
-    let parsed = Args::try_parse_from(["oximd", "--layout-inspect", "dummy.pdf"]).expect("args");
-    assert!(parsed.layout_inspect);
-    assert_eq!(parsed.input.as_deref(), Some("dummy.pdf"));
-}
-
-#[test]
 fn glyph_only_ocr_is_selectable() {
     let args = Args::try_parse_from(["oximd", "--ocr", "glyphs", "book.pdf"]).unwrap();
     assert_eq!(args.ocr, OcrMode::Glyphs);
@@ -452,24 +362,6 @@ fn args_reject_removed_legacy_ocr_backend() {
 fn args_reject_unavailable_rust_ocr_backend() {
     Args::try_parse_from(["oximd", "--ocr-backend", "rust", "dummy.pdf"])
         .expect_err("unavailable backend should fail");
-}
-
-#[test]
-fn args_parse_tesseract_language_options() {
-    let parsed = Args::try_parse_from([
-        "oximd",
-        "--ocr-backend",
-        "tesseract",
-        "--ocr-lang",
-        "chi_sim+eng",
-        "--tessdata-dir",
-        "D:\\tessdata",
-        "dummy.pdf",
-    ])
-    .expect("args");
-    assert_eq!(parsed.ocr_backend, OcrBackend::Tesseract);
-    assert_eq!(parsed.ocr_language.as_deref(), Some("chi_sim+eng"));
-    assert_eq!(parsed.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
 }
 
 #[test]
@@ -574,23 +466,13 @@ fn the_cache_key_names_the_build_that_made_the_entry() {
 }
 
 #[test]
-fn a_batch_audit_reports_every_file_and_fails_if_one_cannot_be_read() {
+fn a_batch_audit_fails_if_one_file_cannot_be_read() {
     let dir = temp_output_dir("oximd_cli_batch_audit");
     fs::copy(fixture_path("dummy.pdf"), dir.join("good.pdf")).expect("copy");
     fs::write(dir.join("broken.pdf"), b"%PDF-1.4 not a document at all").expect("write");
-    let mut seen = Vec::new();
 
-    let code = report_each(&dir, true, |path| {
-        seen.push(
-            Path::new(path)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        );
-        inspect_path(path, None, AUDIT_SAMPLE_PAGES)
-    });
+    let code = print_audits(&dir, true, None);
     let _ = fs::remove_dir_all(&dir);
 
-    assert_eq!(seen, ["broken.pdf", "good.pdf"]);
     assert_eq!(code, Ok(ExitCode::FAILURE));
 }

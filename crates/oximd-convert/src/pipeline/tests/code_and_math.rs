@@ -223,12 +223,11 @@ fn structured_plan_marks_code_blocks_and_renders_language_fence() {
         ),
     ];
 
-    let plan =
-        structured_plan_from_records(std::slice::from_ref(&page), &[11.0], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(std::slice::from_ref(&page), &[11.0], &[]);
     assert_eq!(plan[0][0].kind, BlockKind::Paragraph);
     assert_eq!(plan[0][1].kind, BlockKind::Code);
 
-    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[11.0], &[]);
     assert!(
         markdown.contains("```go"),
         "expected explicit go fence for structured code block: {markdown}"
@@ -237,8 +236,7 @@ fn structured_plan_marks_code_blocks_and_renders_language_fence() {
 
 #[test]
 fn classify_block_does_not_promote_a_code_fragment_to_heading() {
-    let semantics =
-        classify_test_block("open()", &[String::from("open()")], &[12.0], 11.0, 1.08, 8);
+    let semantics = classify_test_block("open()", &[String::from("open()")], &[12.0], 11.0, 8);
     assert_eq!(semantics.kind, BlockKind::Paragraph);
 }
 
@@ -258,8 +256,8 @@ fn adjacent_fragment_assembly_merges_code_continuations_for_fenced_rendering() {
         vec!["file, err := os.OpenFile(path,", "O_RDONLY, 0644)"]
     );
 
-    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
-    let finalized = finalize(&markdown, false, 40);
+    let markdown = render_document_markdown_records(&[page], &[10.0], &[]);
+    let finalized = finalize(&markdown);
     assert!(
         finalized.contains("```")
             && finalized.contains("os.OpenFile(path,")
@@ -546,7 +544,7 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
         ),
     ];
 
-    let markdown = render_document_markdown_records(&[page], &[10.5], 6, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[10.5], &[]);
 
     let fences: Vec<&str> = markdown
         .lines()

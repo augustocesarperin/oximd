@@ -203,15 +203,23 @@ fn name_before_a_number(text: &str) -> Option<String> {
     let text = text.trim_start();
     let end_of_name = text.find(|ch: char| !ch.is_alphabetic())?;
     let (name, rest) = text.split_at(end_of_name);
-    let mut words = rest.trim_start_matches('.').split_whitespace();
-    let label = words.next()?;
-    let goes_on_as_a_sentence = label.ends_with(',')
-        || label.ends_with(char::is_alphanumeric)
-            && words
-                .next()
-                .is_some_and(|word| word.starts_with(char::is_lowercase));
-    (label.contains(|ch: char| ch.is_ascii_digit()) && !goes_on_as_a_sentence)
+    let rest = rest.trim_start_matches('.');
+    let label = rest.split_whitespace().next()?;
+    (label.contains(|ch: char| ch.is_ascii_digit()) && !goes_on_as_a_sentence(rest))
         .then(|| plain_letters(name))
+}
+
+pub fn goes_on_as_a_sentence(from_the_number: &str) -> bool {
+    let mut words = from_the_number.split_whitespace();
+    let number = words.next().unwrap_or_default();
+    let label = number.trim_end_matches(',');
+    let is_a_label = label.contains(|ch: char| ch.is_ascii_digit())
+        || !label.is_empty() && label.chars().all(char::is_uppercase);
+    let next_is_lowercase = words
+        .next()
+        .is_some_and(|word| word.starts_with(char::is_lowercase));
+    is_a_label
+        && (number.ends_with(',') || label.ends_with(char::is_alphanumeric) && next_is_lowercase)
 }
 
 pub fn is_contents_title(text: &str) -> bool {

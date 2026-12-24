@@ -96,7 +96,6 @@ fn isolated_definition_page_does_not_trip_toc_suppression_without_toc_anchors() 
                 block.raw_lines.as_slice(),
                 block.line_sizes.as_slice(),
                 11.0,
-                1.15,
                 0,
             )
         })
@@ -107,8 +106,8 @@ fn isolated_definition_page_does_not_trip_toc_suppression_without_toc_anchors() 
         "definition-like isolated page should not become TOC"
     );
 
-    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
-    let markdown = finalize(&markdown, true, 45);
+    let markdown = render_document_markdown_records(&[page], &[11.0], &[]);
+    let markdown = finalize(&markdown);
     assert!(
         markdown.contains("Identifies the blocks of free page frames in the zone"),
         "{markdown}"
@@ -299,7 +298,7 @@ fn a_running_head_over_the_contents_is_no_title() {
         record_block(1, entry, vec![entry], place(90.0), None, 0.0),
     ];
 
-    let plan = structured_plan_from_records(&[page], &[10.0], 3, 1.2, false, &[]);
+    let plan = structured_plan_from_records(&[page], &[10.0], &[]);
 
     assert_eq!(plan[0][0].kind, BlockKind::Furniture);
 }
@@ -636,8 +635,7 @@ fn pre_render_processor_normalizes_split_toc_pages_into_compact_lists() {
         ),
     ]];
     let processed = apply_structured_pre_render_processors(&pages, true);
-    let markdown =
-        render_document_markdown_records(processed.as_slice(), &[11.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(processed.as_slice(), &[11.0], &[]);
 
     assert!(
         markdown
@@ -653,47 +651,6 @@ fn pre_render_processor_normalizes_split_toc_pages_into_compact_lists() {
     assert!(markdown.contains("- 4 Syntax and Semantics ... 46"));
     assert!(!markdown.contains("# Contents 1 Introduction"));
     assert!(!markdown.contains("Page 2"));
-}
-
-#[test]
-fn toc_entry_repair_compacts_decorative_part_artifacts() {
-    let entries = vec![
-        "1 Introducing Rust",
-        "PART",
-        "1: R TSU",
-        "L EGAUGNA",
-        "D NCITSISEVIT",
-        "2 Language Foundations",
-        "PART",
-        "2: S EMTSYS",
-        "PROGRAMMING FROM THE",
-        "G",
-        "U P (A LMOST)",
-        "ROUND",
-        "5 Data in Depth",
-    ]
-    .into_iter()
-    .map(|text| TocListEntry {
-        text: text.to_string(),
-        page: None,
-    })
-    .collect();
-
-    let repaired = repair_structured_toc_entries(entries);
-    let rendered = repaired
-        .iter()
-        .map(render_toc_list_entry)
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(rendered.contains("- 1 Introducing Rust"));
-    assert!(rendered.contains("- PART 1"));
-    assert!(rendered.contains("- 2 Language Foundations"));
-    assert!(rendered.contains("- PART 2"));
-    assert!(rendered.contains("- 5 Data in Depth"));
-    assert!(!rendered.contains("R TSU"));
-    assert!(!rendered.contains("EGAUGNA"));
-    assert!(!rendered.contains("U P (A LMOST)"));
 }
 
 #[test]
@@ -753,7 +710,7 @@ fn short_early_pages_keep_their_text() {
         .enumerate()
         .map(|(index, text)| prose_page(index, text))
         .collect::<Vec<_>>();
-    let markdown = render_document_markdown_records(&pages, &[11.0; 4], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&pages, &[11.0; 4], &[]);
     for line in lines {
         assert!(
             markdown.contains(line),

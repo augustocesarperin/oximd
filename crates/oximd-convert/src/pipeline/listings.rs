@@ -756,12 +756,7 @@ mod tests {
         assert_eq!(doc["pages"][0]["blocks"][0]["text"], listing);
         let rag: serde_json::Value = serde_json::from_str(&chunks).unwrap();
         assert_eq!(rag["chunks"][0]["kind"], "code");
-        assert!(
-            rag["chunks"][0]["answer_text"]
-                .as_str()
-                .unwrap()
-                .contains(listing)
-        );
+        assert!(rag["chunks"][0]["text"].as_str().unwrap().contains(listing));
     }
 
     #[test]

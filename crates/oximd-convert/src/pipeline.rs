@@ -1,11 +1,32 @@
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::sync::LazyLock;
+use std::time::Instant;
+
+use oximd_core::{
+    BlockKind, BlockRole, ConvertRequest, DocumentAudit, Error, HeadingSource, OcrMode, Options,
+    PageSignals, PhaseTiming, StructuredBlockRecord, StructuredDocumentRecord,
+    StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord, TextSpacingAudit,
+    number_blocks, starts_with_list_marker,
+};
+use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
+use oximd_markdown::{
+    NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_URLISH_RE, finalize_markdown_output,
+};
+use oximd_pdf::PdfOutlineEntry;
+use rayon::prelude::*;
+use regex::Regex;
+use tempfile::TempDir;
+
 mod audit;
 mod block_semantics;
 mod broken_items;
 mod bylines;
 mod chapter_lists;
+mod chunks;
 mod code_in_sentences;
 mod dehyphenation;
-mod document_routing;
 mod drawn_figures;
 mod figures;
 mod footnote_links;
@@ -23,13 +44,13 @@ mod ocr_routing;
 mod outline_hierarchy;
 mod page_furniture;
 mod page_marks;
-mod page_router;
 mod paragraphs;
 mod private_glyphs;
 mod quality_notice;
 mod reading_order;
 mod seen_edges;
 mod sentence_breaks;
+mod size_profile;
 mod structural_toc;
 mod structured_output;
 mod table_processing;
@@ -39,74 +60,38 @@ mod text_frame;
 mod text_normalization;
 mod text_spacing_audit;
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::path::Path;
-use std::sync::LazyLock;
-use std::time::Instant;
-
-use oximd_core::{
-    BlockKind, BlockRole, ContentMode, ConvertPaths, ConvertRequest, DocumentAudit, HeadingSource,
-    LayoutInspectBlock, LayoutInspectDocument, LayoutInspectMetadata, LayoutInspectPage, OcrMode,
-    PageAudit, PageRoutingKindOut, PageRoutingProfileOut, Profile, ReadRequest,
-    StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord, StructuredPageRecord,
-    StructuredSpanRecord, TextSpacingAudit,
-};
-use oximd_core::{Error, PhaseTiming, number_blocks, starts_with_list_marker};
-use oximd_document::{ExportedImage, NativeDocument, detect_math_signal, export_pdf_images};
-use oximd_markdown::finalize_markdown_output;
-use oximd_markdown::{NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE, STRUCT_URLISH_RE};
-use oximd_structured::{ChunkOptions, build_chunks, export_document_json};
-use oximd_transform::{TransformOptions, TransformedDocument, transform_document};
-use rayon::prelude::*;
-use regex::Regex;
-use tempfile::TempDir;
-
-use self::audit::has_blocking_ocr_need;
-use self::audit::{
-    attach_table_honesty_audit, build_document_audit_records_with_images,
-    serialize_document_audit_json,
-};
+use self::audit::{build_document_audit_records_with_images, flag_empty_pdf};
 use self::block_semantics::*;
-use self::document_routing::{block_looks_like_code_for_routing, classify_page_routing_records};
+use self::chunks::build_chunks;
 use self::drawn_figures::Drawings;
 use self::markdown_finalization::*;
+#[cfg(test)]
+use self::math::is_explicit_math_line;
 use self::math::{annotate_math_document_records, contains_explicit_latex, math_density};
 use self::ocr_routing::{compile_with_ocr_on_every_page, compile_with_ocr_where_text_is_missing};
 use self::page_furniture::looks_page_edge_marker_block;
 use self::page_marks::{put_page_marks_in, take_page_marks_out};
-use self::quality_notice::{
-    prepend_extraction_quality_notice, strict_embed_error, strict_quality_error,
-};
+use self::quality_notice::{put_notices_on_top, strict_quality_error};
 use self::reading_order::{
     reorder_structured_document_for_reading, reorder_structured_page_for_reading,
 };
 use self::structural_toc::*;
 use self::structured_output::{
-    DocumentPlan, HeadingRules, PageAssembly, compile_structured_document_records,
-    estimate_body_sizes_from_structured_document_records, finish_document_audit,
+    DocumentPlan, PageAssembly, compile_structured_document_records,
+    estimate_body_sizes_from_structured_document_records, export_document_json,
     render_planned_markdown, structured_plan_from_records_with_flags,
 };
-use self::table_processing::*;
-use self::text_normalization::{
-    repair_bare_apostrophe_suffixes, repair_spaced_apostrophe_suffixes,
-    should_repair_bare_apostrophe_suffix,
-};
-use table_processing::median_size;
-
-pub(crate) use self::audit::normalize_document_audit_confidence;
-pub(crate) use self::document_routing::page_routing_from_document_audit;
-#[cfg(test)]
-use self::math::is_explicit_math_line;
-#[cfg(test)]
-use self::quality_notice::extraction_quality_notice_signals;
 #[cfg(test)]
 use self::structured_output::{
     PlannedBlock, build_document_outline_from_structured_pages,
     build_structured_block_output_records,
 };
+use self::table_processing::*;
 pub(crate) use self::text_normalization::squeeze_spaces;
+use self::text_normalization::{
+    repair_bare_apostrophe_suffixes, repair_spaced_apostrophe_suffixes,
+    should_repair_bare_apostrophe_suffix,
+};
 
 static MULTI_NUMBERED_HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(\d+(?:\.\d+){1,5})\.?|(\d+)[\.\:\)])\s+\S").unwrap());
@@ -201,47 +186,31 @@ struct GapCellSegment {
     text: String,
 }
 
-#[derive(Clone, Copy)]
-struct ConvertPathsBorrowed<'a> {
-    output_md: &'a str,
-    output_json: Option<&'a str>,
-    output_chunks: Option<&'a str>,
-    output_audit: Option<&'a str>,
-}
-
 struct PreparedDocumentRecords {
     transformed: StructuredDocumentRecord,
     body_sizes: Vec<f64>,
-    header: Option<String>,
-    footer: Option<String>,
     taken_from_blocks: Vec<oximd_core::LeftOutLine>,
-    prose_column_demotions: usize,
-    large_document_scale: bool,
-    page_images: Vec<oximd_core::PageSignals>,
+    page_images: Vec<PageSignals>,
     exported_images: Vec<Vec<ExportedImage>>,
     source_pages: Vec<Vec<String>>,
 }
 
 struct CompiledDocumentOutputs {
     markdown: String,
-    json_text: Option<String>,
-    chunks_text: Option<String>,
-    audit_text: Option<String>,
-    audit: Option<DocumentAudit>,
+    sidecars: Sidecars,
+    audit: DocumentAudit,
 }
 
 struct StructuredCompileRequest<'a> {
     pages: &'a [StructuredPageRecord],
     page_body_sizes: &'a [f64],
-    header: Option<&'a str>,
-    footer: Option<&'a str>,
-    options: &'a oximd_core::Options,
-    page_routing: Vec<PageRoutingProfileOut>,
+    options: &'a Options,
     plan: &'a DocumentPlan,
     assembly: &'a PageAssembly<'a>,
     audit: DocumentAudit,
 }
 
+#[derive(Default)]
 struct Sidecars {
     json: Option<String>,
     chunks: Option<String>,
@@ -249,35 +218,47 @@ struct Sidecars {
 
 fn export_sidecars(
     document: &oximd_core::StructuredDocumentOut,
-    options: &oximd_core::Options,
+    options: &Options,
 ) -> Result<Sidecars, Error> {
-    let chunks = if options.export_chunks || options.strict_embed {
-        let chunks = build_chunks(
-            document,
-            &ChunkOptions {
-                max_chars: options.chunk_max_chars,
-                max_tokens: options.chunk_max_tokens,
-                rag: options.ai_rag,
-                merge_peers: options.chunk_merge_peers,
-            },
-        );
-        if let Some(error) = strict_embed_error(chunks.embed_gate(), options) {
-            return Err(error.into());
-        }
-        options
-            .export_chunks
-            .then(|| serde_json::to_string(&chunks))
-            .transpose()
-            .map_err(|err| err.to_string())?
-    } else {
-        None
-    };
     let json = options
         .export_json
         .then(|| export_document_json(document))
         .transpose()
         .map_err(|err| err.to_string())?;
+    let chunks = options
+        .export_chunks
+        .then(|| serde_json::to_string(&build_chunks(document, options.chunk_max_tokens)))
+        .transpose()
+        .map_err(|err| err.to_string())?;
     Ok(Sidecars { json, chunks })
+}
+
+fn write_files(
+    request: &ConvertRequest,
+    markdown: &str,
+    sidecars: Sidecars,
+    audit: &DocumentAudit,
+) -> Result<(), Error> {
+    let ConvertRequest { paths, options, .. } = request;
+    if let Some(path) = paths.output_audit.as_ref().filter(|_| options.export_audit) {
+        let json = serde_json::to_string_pretty(audit).map_err(|err| err.to_string())?;
+        fs::write(path, json)?;
+    }
+    if options.strict_quality
+        && let Some(error) = strict_quality_error(audit, options.ocr_mode)
+    {
+        return Err(error.into());
+    }
+    fs::write(&paths.output_md, markdown)?;
+    for (path, text) in [
+        (&paths.output_json, sidecars.json),
+        (&paths.output_chunks, sidecars.chunks),
+    ] {
+        if let (Some(path), Some(text)) = (path, text) {
+            fs::write(path, text)?;
+        }
+    }
+    Ok(())
 }
 
 fn write_markup_outputs(
@@ -288,11 +269,12 @@ fn write_markup_outputs(
     for chapter in &mut source.chapters {
         clean_markup_prose(chapter);
     }
-    let mut markdown = source.markdown(options.content_mode.tidies_the_text());
-    if !should_compile_sidecar_analysis(options)
-        && !options.strict_quality
-        && !options.quality_notice
-    {
+    let markdown = source.markdown(options.tidies_the_text());
+    let needs_the_structure = options.export_json
+        || options.export_chunks
+        || options.export_audit
+        || options.strict_quality;
+    if !needs_the_structure {
         fs::write(&request.paths.output_md, &markdown)?;
         return Ok(markdown);
     }
@@ -302,163 +284,66 @@ fn write_markup_outputs(
         missing,
         options,
     );
-    let audit = document.metadata.audit.as_ref();
-    if let Some((path, audit)) = request
-        .paths
-        .output_audit
-        .as_deref()
-        .filter(|_| options.export_audit)
-        .zip(audit)
-    {
-        fs::write(path, serialize_document_audit_json(audit)?)?;
-    }
-    if let Some(error) = strict_quality_error(audit, options) {
-        return Err(error.into());
-    }
-    if let Some(audit) = audit.filter(|_| options.quality_notice) {
-        let mut notice = String::new();
-        for warning in audit
-            .warnings
-            .iter()
-            .filter(|w| w.code != oximd_core::EPUB_MISSING_CHAPTER)
-        {
-            if notice.is_empty() {
-                notice.push_str("> [!WARNING]\n");
-            }
-            notice.push_str(&format!("> {}\n", warning.message));
-        }
-        if !notice.is_empty() {
-            notice.push('\n');
-            markdown.insert_str(0, &notice);
-        }
-    }
-    let Sidecars { json, chunks } = export_sidecars(&document, options)?;
-    fs::write(&request.paths.output_md, &markdown)?;
-    if let (Some(path), Some(json)) = (&request.paths.output_json, json) {
-        fs::write(path, json)?;
-    }
-    if let (Some(path), Some(chunks)) = (&request.paths.output_chunks, chunks) {
-        fs::write(path, chunks)?;
-    }
+    let sidecars = export_sidecars(&document, options)?;
+    write_files(request, &markdown, sidecars, &document.metadata.audit)?;
     Ok(markdown)
 }
 
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     let options = &request.options;
-    let paths = ConvertPathsBorrowed {
-        output_md: &request.paths.output_md,
-        output_json: request
-            .paths
-            .output_json
-            .as_deref()
-            .filter(|_| options.export_json),
-        output_chunks: request
-            .paths
-            .output_chunks
-            .as_deref()
-            .filter(|_| options.export_chunks),
-        output_audit: request
-            .paths
-            .output_audit
-            .as_deref()
-            .filter(|_| options.export_audit),
-    };
     let built_in = crate::extraction::ocr::OcrOptions::of(options).built_in_reader_will_do();
     if options.ocr_mode == OcrMode::Glyphs && !built_in {
         return Err("Glyph OCR requires the built-in reader.".into());
     }
     let read_glyphs = options.ocr_mode != OcrMode::Off && built_in;
-    if crate::extraction::epub::file_looks_like_epub(request.input_pdf.as_str()) {
+    let input = request.input_pdf.as_str();
+    let output = request.paths.output_md.as_str();
+    if crate::extraction::epub::file_looks_like_epub(input) {
         let source = crate::extraction::epub::extract_epub(
-            request.input_pdf.as_str(),
-            request.paths.output_md.as_str(),
+            input,
+            output,
             options.export_images,
             read_glyphs,
         )?;
         return write_markup_outputs(source, request);
     }
-
-    if crate::extraction::html::file_looks_like_html(request.input_pdf.as_str()) {
+    if crate::extraction::html::file_looks_like_html(input) {
         let source = crate::extraction::html::extract_html(
-            request.input_pdf.as_str(),
-            request.paths.output_md.as_str(),
+            input,
+            output,
             options.export_images,
             read_glyphs,
-            options.content_mode == ContentMode::Preserve,
+            !options.tidies_the_text(),
         )?;
         return write_markup_outputs(source, request);
     }
+    match options.ocr_mode {
+        OcrMode::Off | OcrMode::Glyphs => compile_without_ocr(request),
+        OcrMode::Auto => compile_with_ocr_where_text_is_missing(request),
+        OcrMode::Force => compile_with_ocr_on_every_page(request),
+    }
+}
 
-    let compile = match options.ocr_mode {
-        OcrMode::Off | OcrMode::Glyphs => compile_pdf_document_outputs_from_path_to_files,
-        OcrMode::Auto => compile_with_ocr_where_text_is_missing,
-        OcrMode::Force => compile_with_ocr_on_every_page,
+pub fn read_path(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    options: &Options,
+) -> Result<String, Error> {
+    let folder = create_temp_dir()?;
+    let output = folder.path().join("read.md");
+    let options = Options {
+        export_images: false,
+        export_json: false,
+        export_chunks: false,
+        export_audit: false,
+        ..options.clone()
     };
-    compile(
-        request.input_pdf.as_str(),
-        request.pdf_password.as_deref(),
-        paths,
+    convert_path(&crate::conversion_request(
+        input_pdf,
+        &output.to_string_lossy(),
+        pdf_password,
         options,
-    )
-}
-
-pub fn read_path(request: &ReadRequest) -> Result<String, Error> {
-    let temp_dir = create_temp_dir()?;
-    let output_md = temp_dir.path().join("read.md");
-    let output_json = if request.options.export_json {
-        Some(temp_dir.path().join("read.structured.json"))
-    } else {
-        None
-    };
-    let output_chunks = if request.options.export_chunks {
-        Some(temp_dir.path().join("read.chunks.json"))
-    } else {
-        None
-    };
-    let output_audit = if request.options.export_audit {
-        Some(temp_dir.path().join("read.audit.json"))
-    } else {
-        None
-    };
-    let convert_request = ConvertRequest {
-        input_pdf: request.input_pdf.clone(),
-        pdf_password: request.pdf_password.clone(),
-        paths: ConvertPaths {
-            output_md: output_md.to_string_lossy().into_owned(),
-            output_json: output_json
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            output_chunks: output_chunks
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            output_audit: output_audit
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-        },
-        options: oximd_core::Options {
-            export_images: false,
-            ..request.options.clone()
-        },
-    };
-    convert_path(&convert_request)
-}
-
-fn is_fast_profile(options: &oximd_core::Options) -> bool {
-    options.profile == Profile::Fast
-}
-
-fn should_remove_repeating_edges(options: &oximd_core::Options) -> bool {
-    options.content_mode.tidies_the_text()
-        && options.remove_headers_footers
-        && !is_fast_profile(options)
-}
-
-fn should_compile_sidecar_analysis(options: &oximd_core::Options) -> bool {
-    options.export_json || options.export_chunks || options.export_audit || options.strict_embed
-}
-
-fn default_probe_pages(options: &oximd_core::Options) -> usize {
-    if is_fast_profile(options) { 1 } else { 3 }
+    ))
 }
 
 fn create_temp_dir() -> Result<TempDir, Error> {
@@ -468,23 +353,22 @@ fn create_temp_dir() -> Result<TempDir, Error> {
 fn extract_native_document_from_pdf_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    options: &oximd_core::Options,
+    options: &Options,
 ) -> Result<NativeDocument, Error> {
-    let limit = if options.preview_only { 3 } else { usize::MAX };
-    let phase = std::time::Instant::now();
-    let mut document = oximd_document::extract_native_document(input_pdf, pdf_password, limit)?;
+    let phase = Instant::now();
+    let mut document = oximd_document::extract_native_document(input_pdf, pdf_password)?;
     log_phase_timing("extract.native_pages", phase);
-    let pages = std::mem::take(&mut document.pages)
+    document.pages = document
+        .pages
         .into_iter()
         .map(reorder_structured_page_for_reading)
         .collect();
-    document.pages = if options.remove_headers_footers {
-        page_furniture::remove_repeated_page_furniture(pages)
-    } else {
-        pages
-    };
-    if options.remove_headers_footers && !is_fast_profile(options) {
-        let phase = std::time::Instant::now();
+    if options.keep_headers_footers {
+        return Ok(document);
+    }
+    page_furniture::mark_repeated_page_furniture(&mut document.pages);
+    if !options.is_fast() {
+        let phase = Instant::now();
         seen_edges::mark_edges_seen_on_pages(
             input_pdf,
             pdf_password,
@@ -499,7 +383,7 @@ fn extract_native_document_from_pdf_path(
 fn read_document(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    options: &oximd_core::Options,
+    options: &Options,
 ) -> Result<NativeDocument, Error> {
     let mut document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
     if matches!(options.ocr_mode, OcrMode::Auto | OcrMode::Glyphs)
@@ -561,7 +445,7 @@ fn check_lines_in_step(pages: &[StructuredPageRecord], stage: &str) {
 
 fn prepare_document_records(
     mut extracted: Vec<Vec<StructuredBlockRecord>>,
-    options: &oximd_core::Options,
+    options: &Options,
 ) -> Result<PreparedDocumentRecords, Error> {
     let phase = Instant::now();
     margin_notes::set_margin_notes_apart(extracted.as_mut_slice());
@@ -572,31 +456,16 @@ fn prepare_document_records(
     for page in &mut extracted_records {
         footnote_links::reattach_note_labels(page);
     }
-    page_furniture::settle_page_edges(&mut extracted_records, options.remove_headers_footers);
+    page_furniture::settle_page_edges(&mut extracted_records, !options.keep_headers_footers);
     log_phase_timing("prepare.reading_order", phase);
     check_lines_in_step(&extracted_records, "reading order and page edges");
-    let large_document = oximd_core::is_large_document(extracted_records.len());
     let source_pages: Vec<Vec<String>> = extracted_records
         .iter()
         .map(|page| page.iter().map(|block| block.text.clone()).collect())
         .collect();
     let phase = Instant::now();
-    let TransformedDocument {
-        pages: mut transformed,
-        header,
-        footer,
-        left_out: mut taken_from_blocks,
-    } = transform_document(
-        extracted_records,
-        &TransformOptions {
-            wide_edge_bands: options.content_mode == ContentMode::Llm,
-            remove_running_edges: should_remove_repeating_edges(options),
-        },
-    );
-    log_phase_timing("prepare.transform", phase);
-    check_lines_in_step(&transformed, "transform");
-    let phase = Instant::now();
-    transformed = reorder_structured_document_for_reading(transformed);
+    broken_items::join_lone_bullets(&mut extracted_records);
+    let mut transformed = reorder_structured_document_for_reading(extracted_records);
     let rejoined = broken_items::rejoin_items_drawn_in_pieces(&mut transformed);
     let listed = chapter_lists::list_chapters_named_in_a_row(&mut transformed);
     transformed = apply_basic_table_heuristics(transformed);
@@ -613,13 +482,11 @@ fn prepare_document_records(
     transformed = annotate_pre_repair_semantic_roles(transformed);
     listings::rejoin_listings_split_at_blank_lines(transformed.as_mut_slice());
     private_glyphs::decode_private_use_glyphs(transformed.as_mut_slice());
-    let prose_column_demotions = demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
-    if options.remove_headers_footers {
+    demote_mirrored_diagram_table_blocks(transformed.as_mut_slice());
+    if !options.keep_headers_footers {
         page_furniture::mark_standalone_page_number_blocks(transformed.as_mut_slice());
     }
-    taken_from_blocks.extend(page_furniture::leave_out_detached_scripts(
-        transformed.as_mut_slice(),
-    ));
+    let taken_from_blocks = page_furniture::leave_out_detached_scripts(&mut transformed);
     transformed = reorder_structured_document_for_reading(transformed);
     transformed = paragraphs::settle_paragraphs(transformed);
     check_lines_in_step(&transformed, "math, page numbers and paragraphs");
@@ -627,17 +494,13 @@ fn prepare_document_records(
     dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());
     letter_spacing::close_up_letter_spaced_words(transformed.as_mut_slice());
     log_phase_timing("prepare.math_fragments_roles", phase);
-    normalize_structural_table_metadata_in_place(transformed.as_mut_slice());
+    transformed.iter_mut().for_each(|page| mark_tables(page));
     check_lines_in_step(&transformed, "line repairs and table metadata");
     let body_sizes = estimate_body_sizes_from_structured_document_records(transformed.as_slice());
     Ok(PreparedDocumentRecords {
         transformed,
         body_sizes,
-        header,
-        footer,
         taken_from_blocks,
-        prose_column_demotions,
-        large_document_scale: large_document && !is_fast_profile(options),
         page_images: Vec::new(),
         exported_images: Vec::new(),
         source_pages,
@@ -662,22 +525,17 @@ fn log_phase_timing(name: &'static str, started: Instant) {
 
 fn compile_prepared_document_outputs(
     mut prepared: PreparedDocumentRecords,
-    options: &oximd_core::Options,
-    include_structured: bool,
-    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
+    options: &Options,
+    pdf_outline: &[PdfOutlineEntry],
     struct_tree_used: bool,
 ) -> Result<CompiledDocumentOutputs, Error> {
-    let large_document_scale = prepared.large_document_scale;
-    let mut prose_column_demotions = prepared.prose_column_demotions;
-    let needs_structure = include_structured
-        && (options.export_json || options.export_chunks || options.strict_embed);
     let phase = Instant::now();
     letter_spacing::rejoin_scanned_scopes(&mut prepared.transformed, &prepared.page_images);
     let omitted = prepare_render_pages(
         &mut prepared.transformed,
         &prepared.page_images,
         pdf_outline,
-        options.content_mode.keeps_contents_pages(),
+        !options.ai_rag,
     );
     log_phase_timing("compile.pre_render", phase);
     let mut processed = prepared.transformed;
@@ -686,10 +544,6 @@ fn compile_prepared_document_outputs(
     check_lines_in_step(&processed, "pre-render and outline titles");
 
     let phase = Instant::now();
-    if !large_document_scale {
-        prose_column_demotions += demote_mirrored_diagram_table_blocks(processed.as_mut_slice());
-        normalize_structural_table_metadata_in_place(processed.as_mut_slice());
-    }
     if let Some(first) = processed.first_mut() {
         bylines::separate_affiliations(first);
     }
@@ -701,12 +555,8 @@ fn compile_prepared_document_outputs(
     log_phase_timing("compile.table_cleanup", phase);
     check_lines_in_step(&processed, "table cleanup");
     let phase = Instant::now();
-    let (plan, outline_applied) = structured_plan_from_records_with_flags(
-        &processed,
-        &prepared.body_sizes,
-        HeadingRules::of(options),
-        pdf_outline,
-    );
+    let (plan, outline_applied) =
+        structured_plan_from_records_with_flags(&processed, &prepared.body_sizes, pdf_outline);
     ocr_routing::mark_ocr_listings(&mut prepared.page_images, &plan);
     let assembly = PageAssembly::new(
         &processed,
@@ -733,17 +583,11 @@ fn compile_prepared_document_outputs(
         audit.pages[index].warnings.push(audit::audit_warning(
             "navigation_omitted",
             oximd_core::AuditSeverity::Info,
-            "Contents or index page omitted in llm mode; use --content-mode smart to retain it.",
+            "Contents or index page left out. Convert with --mode clean to keep it.",
             Some(index + 1),
         ));
     }
-    attach_table_honesty_audit(
-        &mut audit,
-        processed.as_slice(),
-        prose_column_demotions,
-        large_document_scale,
-        Some(markdown.as_str()),
-    );
+    audit.outline_applied = outline_applied;
     audit.struct_tree_used = struct_tree_used;
     let left_out = text_coverage::lines_left_out(&processed, &plan, prepared.taken_from_blocks);
     if let Some(coverage) = text_coverage::measure_text_coverage(
@@ -754,259 +598,84 @@ fn compile_prepared_document_outputs(
     ) {
         text_coverage::apply_text_coverage(&mut audit, coverage);
     }
-    finish_document_audit(&mut audit, &plan, outline_applied, options.ocr_mode);
+    flag_empty_pdf(&mut audit, options.ocr_mode);
     log_phase_timing("compile.audit", phase);
-    let audit_text = if include_structured && options.export_audit {
-        Some(serialize_document_audit_json(&audit)?)
-    } else {
-        None
-    };
-    if !needs_structure {
-        return Ok(CompiledDocumentOutputs {
-            markdown,
-            json_text: None,
-            chunks_text: None,
-            audit_text,
-            audit: Some(audit),
-        });
+    let mut sidecars = Sidecars::default();
+    if options.export_json || options.export_chunks {
+        let document = compile_structured_document_records(StructuredCompileRequest {
+            pages: processed.as_slice(),
+            assembly: &assembly,
+            page_body_sizes: prepared.body_sizes.as_slice(),
+            options,
+            plan: &plan,
+            audit: audit.clone(),
+        })?;
+        sidecars = export_sidecars(&document, options)?;
     }
-    let page_routing = classify_page_routing_records(&processed, &audit);
-    let document = compile_structured_document_records(StructuredCompileRequest {
-        pages: processed.as_slice(),
-        assembly: &assembly,
-        page_body_sizes: prepared.body_sizes.as_slice(),
-        header: prepared.header.as_deref(),
-        footer: prepared.footer.as_deref(),
-        options,
-        page_routing,
-        plan: &plan,
-        audit: audit.clone(),
-    })?;
-    let Sidecars {
-        json: json_text,
-        chunks: chunks_text,
-    } = export_sidecars(&document, options)?;
     Ok(CompiledDocumentOutputs {
         markdown,
-        json_text,
-        chunks_text,
-        audit_text,
-        audit: Some(audit),
+        sidecars,
+        audit,
     })
 }
 
 fn compile_document_outputs(
-    extracted: Vec<Vec<StructuredBlockRecord>>,
-    page_images: Vec<oximd_core::PageSignals>,
+    document: NativeDocument,
     exported_images: Vec<Vec<ExportedImage>>,
-    options: &oximd_core::Options,
-    include_structured: bool,
-    pdf_outline: &[oximd_pdf::PdfOutlineEntry],
-    struct_tree_used: bool,
+    options: &Options,
 ) -> Result<CompiledDocumentOutputs, Error> {
-    let mut prepared = prepare_document_records(extracted, options)?;
-    prepared.page_images = page_images;
+    let mut prepared = prepare_document_records(document.pages, options)?;
+    prepared.page_images = document.page_signals;
     prepared.exported_images = exported_images;
     compile_prepared_document_outputs(
         prepared,
         options,
-        include_structured,
-        pdf_outline,
-        struct_tree_used,
+        &document.outline,
+        document.struct_tree_used,
     )
 }
 
 pub fn audit_path(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    options: &oximd_core::Options,
+    options: &Options,
 ) -> Result<DocumentAudit, Error> {
     let mut document = read_document(input_pdf, pdf_password, options)?;
     figures::settle_labels(&mut document.pages, &document.page_signals, &[]);
-    compile_document_outputs(
-        document.pages,
-        document.page_signals,
-        Vec::new(),
-        options,
-        false,
-        document.outline.as_slice(),
-        document.struct_tree_used,
-    )?
-    .audit
-    .ok_or_else(|| Error::from("audit was not compiled".to_string()))
-}
-
-pub fn inspect_layout_path(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    options: &oximd_core::Options,
-) -> Result<LayoutInspectDocument, Error> {
-    let document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
-    let prepared = prepare_document_records(document.pages, options)?;
-    let mut audit = build_document_audit_records_with_images(
-        prepared.transformed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        &document.page_signals,
-    );
-    let (plan, outline_applied) = structured_plan_from_records_with_flags(
-        &prepared.transformed,
-        &prepared.body_sizes,
-        HeadingRules::of(options),
-        &document.outline,
-    );
-    finish_document_audit(&mut audit, &plan, outline_applied, options.ocr_mode);
-    let page_routing = classify_page_routing_records(&prepared.transformed, &audit);
-    let structured = compile_structured_document_records(StructuredCompileRequest {
-        pages: prepared.transformed.as_slice(),
-        assembly: &PageAssembly::new(&prepared.transformed, &plan, options.mark_pages, &[]),
-        page_body_sizes: prepared.body_sizes.as_slice(),
-        header: prepared.header.as_deref(),
-        footer: prepared.footer.as_deref(),
-        options,
-        page_routing: page_routing.clone(),
-        plan: &plan,
-        audit: audit.clone(),
-    })?;
-
-    let pages = structured
-        .pages
-        .iter()
-        .enumerate()
-        .map(|(page_index, page)| LayoutInspectPage {
-            page: page.page,
-            body_size: page.body_size,
-            text_chars: page.text.chars().count(),
-            block_count: page.blocks.len(),
-            audit: audit
-                .pages
-                .get(page_index)
-                .cloned()
-                .unwrap_or_else(|| PageAudit {
-                    page: page.page,
-                    confidence: audit.confidence,
-                    text_chars: page.text.chars().count(),
-                    text_density: 0.0,
-                    alpha_ratio: 0.0,
-                    whitespace_ratio: 0.0,
-                    suspicious_encoding: false,
-                    suspicious_reading_order: false,
-                    suspicious_tables: false,
-                    suspicious_math: false,
-                    suspicious_columns: false,
-                    needs_ocr: false,
-                    spacing: TextSpacingAudit::default(),
-                    classifier: oximd_core::PageClassifierSignals::default(),
-                    warnings: Vec::new(),
-                    recommendations: Vec::new(),
-                }),
-            blocks: page
-                .blocks
-                .iter()
-                .map(|block| LayoutInspectBlock {
-                    id: block.id.clone(),
-                    page: block.page,
-                    block: block.block,
-                    kind: block.kind,
-                    text: block.text.clone(),
-                    text_chars: block.text.chars().count(),
-                    raw_lines: block.lines.iter().map(|line| line.text.clone()).collect(),
-                    line_sizes: block
-                        .lines
-                        .iter()
-                        .flat_map(|line| line.spans.iter().map(|span| span.size))
-                        .collect(),
-                    lines: block.lines.clone(),
-                    heading_level: block.heading_level,
-                    heading_line_count: block.heading_line_count,
-                    bbox: block.bbox.clone(),
-                    table: block.table.clone(),
-                    section_path: block.section_path.clone(),
-                    section_title: block.section_title.clone(),
-                    section_level: block.section_level,
-                })
-                .collect(),
-        })
-        .collect();
-
-    Ok(LayoutInspectDocument {
-        path: input_pdf.to_string(),
-        filename: Path::new(input_pdf)
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or(input_pdf)
-            .to_string(),
-        metadata: LayoutInspectMetadata {
-            page_count: structured.metadata.page_count,
-            header: structured.metadata.header.clone(),
-            footer: structured.metadata.footer.clone(),
-            profile: structured.metadata.profile,
-            ocr_mode: structured.metadata.ocr_mode,
-            ocr_backend: structured.metadata.ocr_backend,
-            content_mode: options.content_mode,
-            preview_only: structured.metadata.preview_only,
-            caps_to_headings: options.caps_to_headings,
-            remove_headers_footers: options.remove_headers_footers,
-            mark_pages: options.mark_pages,
-            audit,
-            page_routing,
-        },
-        pages,
-    })
+    Ok(compile_document_outputs(document, Vec::new(), options)?.audit)
 }
 
 pub fn time_conversion_phases(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    options: &oximd_core::Options,
+    options: &Options,
 ) -> Result<Vec<PhaseTiming>, Error> {
     RECORDED_PHASES.set(Some(Vec::new()));
-    let compiled = read_document(input_pdf, pdf_password, options).and_then(|document| {
-        compile_document_outputs(
-            document.pages,
-            document.page_signals,
-            Vec::new(),
-            options,
-            true,
-            document.outline.as_slice(),
-            document.struct_tree_used,
-        )
-    });
+    let compiled = read_document(input_pdf, pdf_password, options)
+        .and_then(|document| compile_document_outputs(document, Vec::new(), options));
     let phases = RECORDED_PHASES.take().unwrap_or_default();
     compiled.map(|_| phases)
 }
 
-fn compile_pdf_document_outputs_from_path_to_files(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    paths: ConvertPathsBorrowed<'_>,
-    options: &oximd_core::Options,
-) -> Result<String, Error> {
-    let mut document = read_document(input_pdf, pdf_password, options)?;
-    let exported_images = export_page_images(
+fn compile_without_ocr(request: &ConvertRequest) -> Result<String, Error> {
+    let ConvertRequest {
         input_pdf,
         pdf_password,
-        paths.output_md,
         options,
-        &document.page_signals,
-    )?;
+        ..
+    } = request;
+    let mut document = read_document(input_pdf, pdf_password.as_deref(), options)?;
+    let exported_images = export_page_images(request, &document.page_signals)?;
     figures::settle_labels(
         &mut document.pages,
         &document.page_signals,
         &exported_images,
     );
-    let outputs = compile_document_outputs(
-        document.pages,
-        document.page_signals,
-        exported_images,
-        options,
-        should_compile_sidecar_analysis(options),
-        document.outline.as_slice(),
-        document.struct_tree_used,
-    )?;
-    write_outputs(paths, options, outputs)
+    let outputs = compile_document_outputs(document, exported_images, options)?;
+    write_outputs(request, outputs)
 }
 
-fn finalize_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> String {
+fn finalize_pdf_markdown(markdown: &str, options: &Options) -> String {
     if !options.mark_pages {
         return clean_pdf_markdown(markdown, options);
     }
@@ -1014,14 +683,9 @@ fn finalize_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> Strin
     put_page_marks_in(&clean_pdf_markdown(&bare, options), &pages)
 }
 
-fn clean_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> String {
+fn clean_pdf_markdown(markdown: &str, options: &Options) -> String {
     let phase = Instant::now();
-    let finalized = finalize_markdown_output(
-        markdown,
-        options.defragment_short,
-        options.orphan_max_len,
-        options.content_mode.tidies_the_text(),
-    );
+    let finalized = finalize_markdown_output(markdown, options.tidies_the_text());
     log_phase_timing("finalize.render_crate", phase);
     let finalized = apply_format_independent_cleanups(&finalized);
     let phase = Instant::now();
@@ -1031,70 +695,32 @@ fn clean_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> String {
 }
 
 fn write_outputs(
-    paths: ConvertPathsBorrowed<'_>,
-    options: &oximd_core::Options,
+    request: &ConvertRequest,
     outputs: CompiledDocumentOutputs,
 ) -> Result<String, Error> {
     let CompiledDocumentOutputs {
-        markdown: mut finalized,
-        json_text,
-        chunks_text,
-        audit_text,
+        markdown,
+        sidecars,
         audit,
     } = outputs;
-    let notice = audit.as_ref().filter(|audit| {
-        options.quality_notice
-            || audit.no_text_notice().is_some()
-            || has_blocking_ocr_need(audit)
-            || audit.has_ocr_code()
-            || audit.has_unread_table()
-    });
-    if let Some(audit) = notice {
-        finalized = prepend_extraction_quality_notice(finalized.as_str(), audit, options);
-    }
-    if let Some(error) = strict_quality_error(audit.as_ref(), options) {
-        if let Some(path) = paths.output_audit {
-            let audit_text = audit_text
-                .as_deref()
-                .ok_or_else(|| "structured audit was requested but not generated".to_string())?;
-            fs::write(path, audit_text.as_bytes())?;
-        }
-        return Err(error.into());
-    }
-    fs::write(paths.output_md, finalized.as_bytes())?;
-    if let Some(path) = paths.output_json {
-        let json_text = json_text
-            .as_deref()
-            .ok_or_else(|| "structured JSON output was requested but not generated".to_string())?;
-        fs::write(path, json_text.as_bytes())?;
-    }
-    if let Some(path) = paths.output_chunks {
-        let chunks_text = chunks_text
-            .as_deref()
-            .ok_or_else(|| "chunks output was requested but not generated".to_string())?;
-        fs::write(path, chunks_text.as_bytes())?;
-    }
-    if let Some(path) = paths.output_audit {
-        let audit_text = audit_text
-            .as_deref()
-            .ok_or_else(|| "audit output was requested but not generated".to_string())?;
-        fs::write(path, audit_text.as_bytes())?;
-    }
-    Ok(finalized)
+    let markdown = put_notices_on_top(markdown, &audit, request.options.ocr_mode);
+    write_files(request, &markdown, sidecars, &audit)?;
+    Ok(markdown)
 }
 
 fn export_page_images(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    output_md: &str,
-    options: &oximd_core::Options,
-    page_signals: &[oximd_core::PageSignals],
+    request: &ConvertRequest,
+    page_signals: &[PageSignals],
 ) -> Result<Vec<Vec<ExportedImage>>, Error> {
-    if options.export_images {
-        export_pdf_images(input_pdf, pdf_password, output_md, page_signals)
-    } else {
-        Ok(Vec::new())
+    if !request.options.export_images {
+        return Ok(Vec::new());
     }
+    export_pdf_images(
+        &request.input_pdf,
+        request.pdf_password.as_deref(),
+        &request.paths.output_md,
+        page_signals,
+    )
 }
 
 #[cfg(test)]

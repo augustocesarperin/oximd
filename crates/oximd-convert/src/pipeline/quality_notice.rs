@@ -1,269 +1,95 @@
-use super::audit::{has_blocking_ocr_need, page_has_blocking_low_confidence};
+use super::audit::unreadable_pages;
 use oximd_core::{
-    DocumentAudit, EPUB_MISSING_CHAPTER, IMAGE_TABLE_UNREAD, OCR_CODE_REVIEW, OcrMode, PageAudit,
-    audit_average_page_confidence, audit_confidence_adjustment_reason, audit_low_confidence_pages,
+    AuditSeverity, DocumentAudit, IMAGE_TABLE_UNREAD, NO_TEXT_EXTRACTED, OCR_CODE_REVIEW, OcrMode,
 };
 
-const CRITICAL_TEXT_RECALL: f64 = 0.85;
+const PAGES_NAMED: usize = 12;
+const RERUN_WITH_OCR: &str = "Rerun with `--ocr auto`.";
 const READER_LANGUAGES: &str = "The built-in reader knows the Latin script and Chinese; for any \
     other language install Tesseract and name it, as in `--ocr-lang rus`.";
 
-pub(super) fn strict_quality_error(
-    audit: Option<&DocumentAudit>,
-    options: &oximd_core::Options,
-) -> Option<String> {
-    if !options.strict_quality {
+pub(super) fn strict_quality_error(audit: &DocumentAudit, ocr_mode: OcrMode) -> Option<String> {
+    let problems = audit.warnings.iter();
+    let problems: Vec<&str> = problems
+        .filter(|warning| warning.severity != AuditSeverity::Info)
+        .map(|warning| warning.message.as_str())
+        .collect();
+    if problems.is_empty() {
         return None;
     }
-    let audit = audit?;
-    if let Some(reason) = audit.no_text_notice() {
-        return Some(format!("strict quality gate failed: {reason}"));
+    let mut error = format!("strict quality gate failed: {}", problems.join(" "));
+    if audit.ocr_recommended && !ocr_mode.reads_pages() {
+        error.push_str(&format!(" {RERUN_WITH_OCR} {READER_LANGUAGES}"));
     }
-    let signals = strict_quality_blocking_signals(audit);
-    if signals.is_empty() {
-        return None;
+    if !audit.pages_requiring_attention.is_empty() {
+        let pages = list_of_pages(&audit.pages_requiring_attention);
+        error.push_str(&format!(" Review {pages}."));
     }
-
-    let pages = summarize_attention_pages(audit.pages_requiring_attention.as_slice())
-        .unwrap_or_else(|| "none".to_string());
-    let action = if has_blocking_ocr_need(audit) && options.ocr_mode == OcrMode::Off {
-        rerun_with_ocr()
-    } else if has_blocking_ocr_need(audit) {
-        "review the OCR output and the flagged pages before publishing or indexing this Markdown"
-            .to_string()
-    } else {
-        "review the audit JSON and source PDF before publishing or indexing this Markdown"
-            .to_string()
-    };
-
-    Some(format!(
-        "strict quality gate failed: confidence {:.2}; blocking signals: {}; pages requiring attention: {pages}; recommended action: {action}",
-        audit.confidence,
-        signals.join(", ")
-    ))
+    Some(error)
 }
 
-pub(super) fn strict_embed_error(
-    gate: Option<&oximd_core::EmbedGateOut>,
-    options: &oximd_core::Options,
-) -> Option<String> {
-    if !options.strict_embed {
-        return None;
-    }
-    let Some(gate) = gate else {
-        return Some("strict embed gate failed: the chunks carry no embed gate".to_string());
-    };
-    if gate.ready_to_embed && !gate.refuse_to_embed {
-        return None;
-    }
-    let readiness = gate.readiness_score;
-    let reasons = if gate.reason_codes.is_empty() {
-        "not_ready_to_embed".to_string()
-    } else {
-        gate.reason_codes.join(", ")
-    };
-    Some(format!(
-        "strict embed gate failed: readiness {readiness:.2}; reason_codes: {reasons}"
-    ))
-}
-
-fn names_of(signals: &[(bool, &'static str)]) -> Vec<&'static str> {
-    let given = signals.iter().filter(|(given, _)| *given);
-    given.map(|&(_, name)| name).collect()
-}
-
-fn strict_quality_blocking_signals(audit: &DocumentAudit) -> Vec<&'static str> {
-    let some_page = |test: &dyn Fn(&PageAudit) -> bool| audit.pages.iter().any(test);
-    names_of(&[
-        (audit.has_missing_chapter(), EPUB_MISSING_CHAPTER),
-        (audit.has_unread_table(), IMAGE_TABLE_UNREAD),
-        (audit.has_ocr_code(), OCR_CODE_REVIEW),
-        (audit.confidence < 0.75, "low_confidence"),
-        (has_blocking_ocr_need(audit), "ocr_recommended"),
-        (audit.suspicious_encoding, "encoding_suspect"),
-        (audit.suspicious_reading_order, "reading_order_suspect"),
-        (loses_text(audit), "text_loss"),
-        (
-            some_page(&|page| page_has_blocking_low_confidence(audit, page)),
-            "page_confidence_critical",
-        ),
-        (
-            some_page(&|page| page.spacing.confidence < 0.45),
-            "spacing_confidence_critical",
-        ),
-    ])
-}
-
-pub(super) fn prepend_extraction_quality_notice(
-    markdown: &str,
+pub(super) fn put_notices_on_top(
+    markdown: String,
     audit: &DocumentAudit,
-    options: &oximd_core::Options,
+    ocr_mode: OcrMode,
 ) -> String {
-    if let Some(reason) = audit.no_text_notice() {
-        let notice = format!("> OxiMD: {reason}");
-        return if markdown.trim().is_empty() {
-            notice
-        } else {
-            format!("{notice}\n\n{}", markdown.trim_start())
-        };
+    let mut parts = notices(audit, ocr_mode);
+    if parts.is_empty() {
+        return markdown;
     }
-    let mut notice = String::new();
-    let affected_pages = |code: &str| {
-        let pages = audit
-            .pages
-            .iter()
-            .filter(|page| page.warnings.iter().any(|w| w.code == code))
-            .map(|page| page.page)
-            .collect::<Vec<_>>();
-        summarize_attention_pages(&pages).map_or(String::new(), |list| format!(" (pages {list})"))
+    if !markdown.trim().is_empty() {
+        parts.push(markdown.trim_start().to_string());
+    }
+    parts.join("\n\n")
+}
+
+fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
+    let mut warnings = audit.warnings.iter();
+    if let Some(warning) = warnings.find(|warning| warning.code == NO_TEXT_EXTRACTED) {
+        return vec![format!("> OxiMD: {}", warning.message)];
+    }
+    let pages_that_warn_of = |code| {
+        let pages = audit.pages.iter().filter(|page| page.warns_of(code));
+        list_of_pages(&pages.map(|page| page.page).collect::<Vec<_>>())
     };
-    if audit.has_unread_table() {
-        let pages = affected_pages(IMAGE_TABLE_UNREAD);
-        let action = if options.ocr_mode == OcrMode::Off {
-            "try --ocr auto or check the original for missing values"
-        } else {
+    let mut notices = Vec::new();
+    if audit.warns_of(IMAGE_TABLE_UNREAD) {
+        let pages = pages_that_warn_of(IMAGE_TABLE_UNREAD);
+        let action = if ocr_mode.reads_pages() {
             "check the original for missing values"
+        } else {
+            "try --ocr auto or check the original for missing values"
         };
-        notice.push_str(&format!(
-            "> Table image without a recovered grid{pages}: {action}.\n\n"
+        notices.push(format!(
+            "> Table image without a recovered grid ({pages}): {action}."
         ));
     }
-    if audit.has_ocr_code() {
-        let pages = affected_pages(OCR_CODE_REVIEW);
-        notice.push_str(&format!("> OCR code{pages}: verify symbols and indentation against the original image before use.\n\n"));
+    if audit.warns_of(OCR_CODE_REVIEW) {
+        let pages = pages_that_warn_of(OCR_CODE_REVIEW);
+        notices.push(format!(
+            "> OCR code ({pages}): verify symbols and indentation against the original image before use."
+        ));
     }
-    if !document_is_unreliable(audit)
-        || !notice.is_empty() && !options.quality_notice && !has_blocking_ocr_need(audit)
-    {
-        notice.push_str(markdown);
-        return notice;
+    if audit.ocr_recommended {
+        let pages = list_of_pages(&unreadable_pages(&audit.pages));
+        let action = if ocr_mode.reads_pages() {
+            "Review the OCR output of these pages."
+        } else {
+            RERUN_WITH_OCR
+        };
+        notices.push(format!(
+            "> [!WARNING]\n> The text of {pages} is missing or damaged. {action} {READER_LANGUAGES}"
+        ));
     }
-    let signals = extraction_quality_notice_signals(audit);
-
-    let pages = summarize_attention_pages(audit.pages_requiring_attention.as_slice());
-    let needs_ocr = has_blocking_ocr_need(audit);
-    let adjustment_reason = audit_confidence_adjustment_reason(audit);
-    let title = if needs_ocr {
-        "OxiMD OCR-required extraction"
-    } else if adjustment_reason.is_some() {
-        "OxiMD risk-adjusted extraction"
-    } else if audit.confidence < 0.75 || audit.suspicious_encoding {
-        "OxiMD low-confidence extraction"
-    } else {
-        "OxiMD quality review recommended"
-    };
-    let detail = if needs_ocr {
-        "This Markdown may contain OCR/text-extraction garbage."
-    } else if audit.suspicious_encoding {
-        "This Markdown has localized text-layer or encoding risk flags."
-    } else {
-        "This Markdown may contain layout, spacing, table, or reading-order errors."
-    };
-    let recommended_action = if needs_ocr && options.ocr_mode == OcrMode::Off {
-        rerun_with_ocr()
-    } else if needs_ocr {
-        format!(
-            "Review the OCR output and the flagged pages before using this Markdown for final reading or AI/RAG indexing. {READER_LANGUAGES}"
-        )
-    } else if audit.suspicious_encoding {
-        "Compare the flagged pages against the source PDF; consider OCR only if the embedded text layer is corrupted.".to_string()
-    } else {
-        "Review the flagged pages and audit JSON before using this Markdown for final reading or AI/RAG indexing.".to_string()
-    };
-
-    notice.push_str("> [!WARNING]\n");
-    notice.push_str(&format!(
-        "> {title}: {} {detail}\n",
-        confidence_notice(audit)
-    ));
-    notice.push_str(&format!("> Signals: {}.\n", signals.join(", ")));
-    if let Some(pages) = pages {
-        notice.push_str(&format!("> Pages requiring attention: {pages}.\n"));
-    }
-    let low_confidence_pages = audit_low_confidence_pages(audit);
-    if let Some(pages) = summarize_attention_pages(low_confidence_pages.as_slice()) {
-        notice.push_str(&format!("> Low-confidence pages: {pages}.\n"));
-    }
-    notice.push_str(&format!("> Recommended action: {recommended_action}\n\n"));
-
-    if markdown.trim().is_empty() {
-        notice.trim_end().to_string()
-    } else {
-        format!("{notice}{}", markdown.trim_start())
-    }
+    notices
 }
 
-fn document_is_unreliable(audit: &DocumentAudit) -> bool {
-    audit.confidence < 0.75
-        || audit.suspicious_encoding
-        || has_blocking_ocr_need(audit)
-        || loses_text(audit)
-}
-
-fn loses_text(audit: &DocumentAudit) -> bool {
-    audit
-        .text_coverage
-        .as_ref()
-        .is_some_and(|coverage| coverage.recall < CRITICAL_TEXT_RECALL)
-}
-
-fn rerun_with_ocr() -> String {
-    format!("Rerun with `--ocr auto`. {READER_LANGUAGES}")
-}
-
-fn confidence_notice(audit: &DocumentAudit) -> String {
-    let Some(reason) = audit_confidence_adjustment_reason(audit) else {
-        return format!("confidence {:.2}.", audit.confidence);
-    };
-    let average = audit_average_page_confidence(audit).unwrap_or(audit.confidence);
-    let low_pages = audit_low_confidence_pages(audit).len();
-    format!(
-        "trust {:.2} (page average {:.2}, adjusted for {reason_label}; low-confidence pages: {low_pages}).",
-        audit.confidence,
-        average,
-        reason_label = confidence_adjustment_reason_label(reason),
-    )
-}
-
-fn confidence_adjustment_reason_label(reason: &str) -> &'static str {
-    match reason {
-        "blocking_ocr_or_unusable_text" => "blocking OCR or unusable native text",
-        "document_risk_adjustment" => "document risk flags",
-        "low_confidence_pages" => "low-confidence pages",
-        _ => "risk-adjusted document scoring",
-    }
-}
-
-pub(super) fn extraction_quality_notice_signals(audit: &DocumentAudit) -> Vec<&'static str> {
-    let spacing_is_doubtful = audit
-        .pages
-        .iter()
-        .any(|page| page.spacing.confidence < 0.70);
-    names_of(&[
-        (audit.confidence < 0.75, "low_confidence"),
-        (has_blocking_ocr_need(audit), "ocr_recommended"),
-        (audit.suspicious_encoding, "encoding_suspect"),
-        (loses_text(audit), "text_loss"),
-        (audit.suspicious_reading_order, "reading_order_review"),
-        (audit.suspicious_tables, "table_review"),
-        (audit.suspicious_math, "math_review"),
-        (spacing_is_doubtful, "spacing_review"),
-    ])
-}
-
-fn summarize_attention_pages(pages: &[usize]) -> Option<String> {
-    if pages.is_empty() {
-        return None;
-    }
-    let shown = pages
-        .iter()
-        .take(12)
-        .map(|page| page.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if pages.len() > 12 {
-        Some(format!("{shown}, ... (+{} more)", pages.len() - 12))
-    } else {
-        Some(shown)
+fn list_of_pages(pages: &[usize]) -> String {
+    let named = pages.iter().take(PAGES_NAMED).map(usize::to_string);
+    let named = named.collect::<Vec<_>>().join(", ");
+    match pages.len().saturating_sub(PAGES_NAMED) {
+        0 if pages.len() == 1 => format!("page {named}"),
+        0 => format!("pages {named}"),
+        more => format!("pages {named}, ... (+{more} more)"),
     }
 }

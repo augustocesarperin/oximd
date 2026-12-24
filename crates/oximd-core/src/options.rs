@@ -4,7 +4,6 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const DEFAULT_CHUNK_MAX_CHARS: usize = 3_200;
 pub const DEFAULT_CHUNK_MAX_TOKENS: usize = 700;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,107 +75,64 @@ choice!(OcrBackend {
     Tesseract = "tesseract",
 });
 
-choice!(Profile {
-    Fast = "fast",
-    #[default]
-    Quality = "quality",
-});
-
-choice!(ContentMode {
-    #[default]
-    Preserve = "preserve",
-    Smart = "smart",
-    Llm = "llm",
-});
-
 impl OcrMode {
     pub fn reads_pages(self) -> bool {
         matches!(self, Self::Auto | Self::Force)
     }
 }
 
-impl ContentMode {
-    pub fn tidies_the_text(self) -> bool {
-        self != Self::Preserve
-    }
-
-    pub fn keeps_contents_pages(self) -> bool {
-        self != Self::Llm
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Options {
+    pub mode: Mode,
+    pub ai_rag: bool,
     pub ocr_mode: OcrMode,
     pub ocr_backend: OcrBackend,
     pub ocr_language: Option<String>,
-    pub tesseract_data_dir: Option<String>,
-    pub profile: Profile,
-    pub content_mode: ContentMode,
-    pub preview_only: bool,
-    pub caps_to_headings: bool,
-    pub defragment_short: bool,
-    pub heading_size_ratio: f64,
-    pub orphan_max_len: usize,
-    pub remove_headers_footers: bool,
+    pub keep_headers_footers: bool,
     pub mark_pages: bool,
     pub export_images: bool,
     pub export_json: bool,
     pub export_chunks: bool,
     pub export_audit: bool,
-    pub strict_quality: bool,
-    pub quality_notice: bool,
-    pub chunk_max_chars: usize,
     pub chunk_max_tokens: usize,
-    pub chunk_merge_peers: bool,
-    pub ai_rag: bool,
-    pub strict_embed: bool,
+    pub strict_quality: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
+            mode: Mode::default(),
+            ai_rag: false,
             ocr_mode: OcrMode::default(),
             ocr_backend: OcrBackend::default(),
             ocr_language: None,
-            tesseract_data_dir: None,
-            profile: Profile::default(),
-            content_mode: ContentMode::default(),
-            preview_only: false,
-            caps_to_headings: true,
-            defragment_short: true,
-            heading_size_ratio: 1.15,
-            orphan_max_len: 45,
-            remove_headers_footers: true,
+            keep_headers_footers: false,
             mark_pages: false,
             export_images: false,
             export_json: false,
             export_chunks: false,
             export_audit: false,
-            strict_quality: false,
-            quality_notice: false,
-            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
-            chunk_merge_peers: true,
-            ai_rag: false,
-            strict_embed: false,
+            strict_quality: false,
         }
     }
 }
 
 impl Options {
     pub fn of(mode: Mode) -> Self {
-        let (profile, content_mode) = match mode {
-            Mode::Standard => (Profile::Quality, ContentMode::Preserve),
-            Mode::Clean => (Profile::Quality, ContentMode::Smart),
-            Mode::Fast => (Profile::Fast, ContentMode::Preserve),
-        };
         Self {
-            profile,
-            content_mode,
+            mode,
             ..Self::default()
         }
+    }
+
+    pub fn is_fast(&self) -> bool {
+        self.mode == Mode::Fast
+    }
+
+    pub fn tidies_the_text(&self) -> bool {
+        self.ai_rag || self.mode == Mode::Clean
     }
 
     pub fn cache_key(&self) -> Result<String, String> {

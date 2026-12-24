@@ -1,20 +1,18 @@
 mod glyphs;
 mod listing;
 mod scan_symbols;
-pub(super) use glyphs::recover_unmapped_runs;
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use super::block_semantics::BlockSemantics;
 use crate::extraction::ocr::{OcrOptions, on_threads, read_image};
+pub(super) use glyphs::recover_unmapped_runs;
 use oximd_core::{
-    BlockKind, BlockRole, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord,
+    Bbox, BlockKind, BlockRole, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord,
     number_blocks,
 };
 use oximd_pdf::{ReadPage, ReadText, lay_out_read_page};
-
-use oximd_core::Bbox;
 
 const MIN_OCR_IMAGE_AREA: f64 = 7200.0;
 const MIN_IMAGE_WORDS: usize = 6;

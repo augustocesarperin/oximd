@@ -4,25 +4,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use oximd_cache::cache_store_folder;
-pub use oximd_cache::{cache_clear_all, cache_get_markdown, cache_key, cache_store_markdown};
 pub use oximd_core::Error;
-use oximd_core::{
-    ConvertPaths, ConvertRequest, DocumentAudit, DocumentInfo, Options, PdfAnalysis, ReadRequest,
-    run_bounded,
-};
-use oximd_document as pdf;
+use oximd_core::{ConvertPaths, ConvertRequest, DocumentReport, Options, run_bounded};
+pub use oximd_document::document_info;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+mod cache;
 pub mod extraction;
 mod pipeline;
 mod publication;
+pub use cache::{cache_clear_all, cache_get_markdown, cache_key, cache_store_markdown};
+use cache::{cache_store_folder, hash_file_full};
 pub use publication::write_cached_markdown;
 #[cfg(test)]
 mod test_pdf;
 
-pub use pipeline::{audit_path, inspect_layout_path, time_conversion_phases};
+pub use pipeline::time_conversion_phases;
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 const COPY_NAME: &str = "text.md";
@@ -32,15 +30,7 @@ pub struct OcrBackendStatus {
     pub name: &'static str,
     pub available: bool,
     pub detail: String,
-    pub resolved_paths: Vec<(String, String)>,
     pub languages: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OcrEnvironmentStatus {
-    pub default_strategy: &'static str,
-    pub auto_backend: &'static str,
-    pub backends: Vec<OcrBackendStatus>,
 }
 
 pub fn default_cache_dir() -> PathBuf {
@@ -121,16 +111,7 @@ pub fn read_path(
     pdf_password: Option<&str>,
     options: Options,
 ) -> Result<String, Error> {
-    let request = ReadRequest {
-        input_pdf: input_pdf.to_string(),
-        pdf_password: pdf_password.map(str::to_string),
-        options,
-    };
-    read_request(&request)
-}
-
-pub fn read_request(request: &ReadRequest) -> Result<String, Error> {
-    guarded(|| pipeline::read_path(request))
+    guarded(|| pipeline::read_path(input_pdf, pdf_password, &options))
 }
 
 pub fn converted_copy(input: &Path, cache_dir: &Path, options: Options) -> Result<PathBuf, Error> {
@@ -153,15 +134,11 @@ pub fn converted_copy(input: &Path, cache_dir: &Path, options: Options) -> Resul
     Ok(folder.join(COPY_NAME))
 }
 
-pub fn inspect_path(
-    input_pdf: &str,
-    pdf_password: Option<&str>,
-    sample_pages: usize,
-) -> Result<DocumentInfo, Error> {
-    let mut info = pdf::inspect_path(input_pdf, pdf_password, sample_pages)?;
-    let audit = pipeline::audit_path(input_pdf, pdf_password, &Options::default())?;
-    attach_audit(&mut info, audit);
-    Ok(info)
+pub fn inspect_path(input_pdf: &str, pdf_password: Option<&str>) -> Result<DocumentReport, Error> {
+    Ok(DocumentReport {
+        info: document_info(input_pdf, pdf_password)?,
+        audit: pipeline::audit_path(input_pdf, pdf_password, &Options::default())?,
+    })
 }
 
 pub fn markdown_output_paths(inputs: &[PathBuf], output_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -218,68 +195,43 @@ pub fn build_fingerprint() -> Option<&'static str> {
     FINGERPRINT
         .get_or_init(|| {
             let program = std::env::current_exe().ok()?;
-            oximd_cache::hash_file_full(&program).ok()
+            hash_file_full(&program).ok()
         })
         .as_deref()
 }
 
-pub fn inspect_ocr_environment() -> OcrEnvironmentStatus {
-    OcrEnvironmentStatus {
-        default_strategy: "native Rust extraction first; OCR only for scanned/low-text pages or when forced",
-        auto_backend: "built-in",
-        backends: vec![
-            OcrBackendStatus {
-                name: "built-in",
-                available: true,
-                detail: "Latin scripts and Chinese, nothing to install".to_string(),
-                resolved_paths: Vec::new(),
-                languages: oximd_ocr::LANGUAGES.map(str::to_string).to_vec(),
-            },
-            inspect_tesseract_backend(),
-        ],
-    }
+pub fn ocr_backends() -> Vec<OcrBackendStatus> {
+    let built_in = OcrBackendStatus {
+        name: "built-in",
+        available: true,
+        detail: "Latin scripts and Chinese, nothing to install".to_string(),
+        languages: oximd_ocr::LANGUAGES.map(str::to_string).to_vec(),
+    };
+    vec![built_in, tesseract_status()]
 }
 
-fn inspect_tesseract_backend() -> OcrBackendStatus {
-    match run_bounded(Command::new("tesseract").arg("--version"), PROBE_TIMEOUT) {
-        Ok(output) if output.status.success() => {
-            let version = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .next()
-                .unwrap_or("tesseract available")
-                .trim()
-                .to_string();
-            OcrBackendStatus {
-                name: "tesseract",
-                available: true,
-                detail: version,
-                resolved_paths: Vec::new(),
-                languages: inspect_tesseract_languages(),
-            }
-        }
+fn tesseract_status() -> OcrBackendStatus {
+    let first_line = |text: &[u8]| {
+        let text = String::from_utf8_lossy(text);
+        text.lines().next().unwrap_or_default().trim().to_string()
+    };
+    let version = run_bounded(Command::new("tesseract").arg("--version"), PROBE_TIMEOUT);
+    let (available, detail) = match version {
+        Ok(output) if output.status.success() => (true, first_line(&output.stdout)),
         Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let detail = stderr
-                .lines()
-                .next()
-                .filter(|line| !line.trim().is_empty())
-                .unwrap_or("tesseract --version returned a non-zero exit status")
-                .trim()
-                .to_string();
-            OcrBackendStatus {
-                name: "tesseract",
-                available: false,
-                detail,
-                resolved_paths: Vec::new(),
-                languages: Vec::new(),
-            }
+            let reason = first_line(&output.stderr);
+            (false, format!("tesseract --version failed: {reason}"))
         }
-        Err(err) => OcrBackendStatus {
-            name: "tesseract",
-            available: false,
-            detail: format!("not found on PATH: {err}"),
-            resolved_paths: Vec::new(),
-            languages: Vec::new(),
+        Err(err) => (false, format!("not found on PATH: {err}")),
+    };
+    OcrBackendStatus {
+        name: "tesseract",
+        available,
+        detail,
+        languages: if available {
+            inspect_tesseract_languages()
+        } else {
+            Vec::new()
         },
     }
 }
@@ -336,86 +288,10 @@ fn home_from(
         .map(PathBuf::from)
 }
 
-fn attach_audit(info: &mut DocumentInfo, mut audit: DocumentAudit) {
-    pipeline::normalize_document_audit_confidence(&mut audit);
-    let page_routing = pipeline::page_routing_from_document_audit(&audit);
-    let avg_chars_per_page = audit
-        .pages
-        .iter()
-        .map(|page| page.text_chars)
-        .sum::<usize>()
-        / audit.pages.len().max(1);
-    match info.analysis.as_mut() {
-        Some(analysis) => {
-            analysis.page_count = analysis.page_count.max(audit.pages.len());
-            analysis.is_scanned = analysis.is_scanned || audit.ocr_recommended;
-            analysis.has_tables = analysis.has_tables || audit.suspicious_tables;
-            analysis.has_encoding_issues =
-                analysis.has_encoding_issues || audit.suspicious_encoding;
-            analysis.avg_chars_per_page = avg_chars_per_page;
-            analysis.confidence = audit.confidence;
-            analysis.recommended_processing = recommended_processing_from_audit(&audit);
-            analysis.risk_signals = risk_signals_from_audit(&audit);
-            analysis.page_routing = page_routing;
-            analysis.audit = Some(audit);
-        }
-        None => {
-            info.analysis = Some(PdfAnalysis {
-                page_count: audit.pages.len(),
-                has_images: false,
-                is_scanned: audit.ocr_recommended,
-                has_tables: audit.suspicious_tables,
-                has_encoding_issues: audit.suspicious_encoding,
-                avg_chars_per_page,
-                recommended_processing: recommended_processing_from_audit(&audit),
-                risk_signals: risk_signals_from_audit(&audit),
-                confidence: audit.confidence,
-                audit: Some(audit),
-                page_routing,
-                error: None,
-            });
-        }
-    }
-}
-
-fn recommended_processing_from_audit(audit: &DocumentAudit) -> String {
-    if audit.ocr_recommended {
-        "native_ocr".to_string()
-    } else if audit.suspicious_encoding
-        || audit.suspicious_reading_order
-        || audit.suspicious_tables
-        || audit.suspicious_math
-    {
-        "manual_review".to_string()
-    } else {
-        "native_text".to_string()
-    }
-}
-
-fn risk_signals_from_audit(audit: &DocumentAudit) -> Vec<String> {
-    let mut signals = Vec::new();
-    if audit.ocr_recommended {
-        signals.push("ocr_needed".to_string());
-    }
-    if audit.suspicious_encoding {
-        signals.push("encoding_loss".to_string());
-    }
-    if audit.suspicious_reading_order {
-        signals.push("reading_order".to_string());
-    }
-    if audit.suspicious_tables {
-        signals.push("table_layout".to_string());
-    }
-    if audit.suspicious_math {
-        signals.push("math_notation".to_string());
-    }
-    signals
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::{PageAudit, TextSpacingAudit};
+    use oximd_core::DocumentAudit;
     use std::path::Path;
 
     #[test]
@@ -435,7 +311,7 @@ mod tests {
 
         assert_eq!(
             build_fingerprint().expect("fingerprint"),
-            oximd_cache::hash_file_full(&program).expect("hash")
+            hash_file_full(&program).expect("hash")
         );
         assert_eq!(build_fingerprint(), build_fingerprint());
     }
@@ -520,194 +396,16 @@ mod tests {
     }
 
     #[test]
-    fn inspect_path_attaches_document_audit() {
-        let info = inspect_path(&fixture_path("dummy.pdf"), None, 3).expect("inspect");
-        let analysis = info.analysis.expect("analysis");
-        let audit = analysis.audit.expect("audit");
-        assert!(audit.confidence > 0.70);
-        assert!(!audit.ocr_recommended);
-        assert_eq!(audit.pages.len(), 1);
+    fn the_report_of_a_file_holds_what_it_is_and_its_audit() {
+        let report = inspect_path(&fixture_path("dummy.pdf"), None).expect("inspect");
+        assert_eq!(report.info.filename, "dummy.pdf");
+        assert_eq!(report.info.page_count, 1);
+        assert_eq!(report.audit.pages.len(), 1);
+        assert!(report.audit.warnings.is_empty());
     }
 
     #[test]
-    fn attach_audit_publishes_normalized_audit_confidence() {
-        let mut info = DocumentInfo {
-            filename: "fixture.pdf".to_string(),
-            path: "fixture.pdf".to_string(),
-            size_bytes: 1,
-            size_mb: 0.0,
-            extension: ".pdf".to_string(),
-            file_hash: "hash".to_string(),
-            native_capabilities: Vec::new(),
-            title: None,
-            author: None,
-            subject: None,
-            creator: None,
-            producer: None,
-            keywords: None,
-            format: None,
-            encryption: None,
-            creation_date: None,
-            mod_date: None,
-            analysis: Some(PdfAnalysis {
-                page_count: 1,
-                has_images: false,
-                is_scanned: false,
-                has_tables: false,
-                has_encoding_issues: false,
-                avg_chars_per_page: 0,
-                recommended_processing: "native_text".to_string(),
-                risk_signals: Vec::new(),
-                confidence: 0.90,
-                audit: None,
-                page_routing: Vec::new(),
-                error: None,
-            }),
-        };
-        let audit = DocumentAudit {
-            confidence: 0.78,
-            readiness_score: 0.0,
-            furniture_blocks: 0,
-            pages_requiring_attention: vec![1],
-            suspicious_encoding: false,
-            suspicious_reading_order: false,
-            suspicious_tables: true,
-            suspicious_math: false,
-            ocr_recommended: false,
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-            pages: vec![PageAudit {
-                page: 1,
-                confidence: 0.70,
-                text_chars: 100,
-                text_density: 10.0,
-                alpha_ratio: 0.8,
-                whitespace_ratio: 0.4,
-                suspicious_encoding: false,
-                suspicious_reading_order: false,
-                suspicious_tables: true,
-                suspicious_math: false,
-                suspicious_columns: false,
-                needs_ocr: false,
-                spacing: TextSpacingAudit::default(),
-                classifier: oximd_core::PageClassifierSignals::default(),
-                warnings: Vec::new(),
-                recommendations: Vec::new(),
-            }],
-            page_router: None,
-            table_honesty: None,
-            outline_applied: false,
-            struct_tree_used: false,
-            text_coverage: None,
-        };
-
-        attach_audit(&mut info, audit);
-
-        let analysis = info.analysis.expect("analysis");
-        let audit = analysis.audit.expect("audit");
-        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
-        assert!(analysis.confidence <= 0.78);
-        assert!(analysis.confidence > 0.70);
-        assert!(analysis.has_tables);
-        assert_eq!(analysis.avg_chars_per_page, 100);
-    }
-
-    #[test]
-    fn attach_audit_promotes_public_analysis_flags_from_audit() {
-        let mut info = DocumentInfo {
-            filename: "fixture.pdf".to_string(),
-            path: "fixture.pdf".to_string(),
-            size_bytes: 1,
-            size_mb: 0.0,
-            extension: ".pdf".to_string(),
-            file_hash: "hash".to_string(),
-            native_capabilities: Vec::new(),
-            title: None,
-            author: None,
-            subject: None,
-            creator: None,
-            producer: None,
-            keywords: None,
-            format: None,
-            encryption: None,
-            creation_date: None,
-            mod_date: None,
-            analysis: Some(PdfAnalysis {
-                page_count: 1,
-                has_images: false,
-                is_scanned: false,
-                has_tables: false,
-                has_encoding_issues: false,
-                avg_chars_per_page: 0,
-                recommended_processing: "native_text".to_string(),
-                risk_signals: Vec::new(),
-                confidence: 0.95,
-                audit: None,
-                page_routing: Vec::new(),
-                error: None,
-            }),
-        };
-        let audit = DocumentAudit {
-            confidence: 0.66,
-            readiness_score: 0.0,
-            furniture_blocks: 0,
-            pages_requiring_attention: vec![1],
-            suspicious_encoding: true,
-            suspicious_reading_order: false,
-            suspicious_tables: true,
-            suspicious_math: false,
-            ocr_recommended: true,
-            warnings: Vec::new(),
-            recommendations: Vec::new(),
-            pages: vec![PageAudit {
-                page: 1,
-                confidence: 0.52,
-                text_chars: 0,
-                text_density: 0.0,
-                alpha_ratio: 0.0,
-                whitespace_ratio: 1.0,
-                suspicious_encoding: true,
-                suspicious_reading_order: false,
-                suspicious_tables: true,
-                suspicious_math: false,
-                suspicious_columns: false,
-                needs_ocr: true,
-                spacing: TextSpacingAudit::default(),
-                classifier: oximd_core::PageClassifierSignals::default(),
-                warnings: Vec::new(),
-                recommendations: Vec::new(),
-            }],
-            page_router: None,
-            table_honesty: None,
-            outline_applied: false,
-            struct_tree_used: false,
-            text_coverage: None,
-        };
-
-        attach_audit(&mut info, audit);
-
-        let analysis = info.analysis.expect("analysis");
-        assert!(analysis.is_scanned);
-        assert!(analysis.has_tables);
-        assert!(analysis.has_encoding_issues);
-        assert_eq!(analysis.avg_chars_per_page, 0);
-        assert_eq!(analysis.recommended_processing, "native_ocr");
-        assert!(
-            analysis
-                .risk_signals
-                .iter()
-                .any(|signal| signal == "ocr_needed")
-        );
-        assert!(
-            analysis
-                .risk_signals
-                .iter()
-                .any(|signal| signal == "encoding_loss")
-        );
-    }
-
-    #[test]
-    fn the_quick_audit_gives_the_figures_of_a_conversion() {
+    fn the_report_of_a_file_says_what_its_conversion_says() {
         for name in [
             "dummy.pdf",
             "multi-column-interleaved.pdf",
@@ -727,17 +425,9 @@ mod tests {
             convert_request(&request).expect("convert");
             let exported = std::fs::read(request.paths.output_audit.unwrap()).expect("audit file");
             let exported: DocumentAudit = serde_json::from_slice(&exported).expect("audit");
-            let quick = inspect_path(&input, None, 3).expect("inspect");
-            let quick = quick.analysis.and_then(|analysis| analysis.audit).unwrap();
-            for (quick, exported) in [
-                (quick.confidence, exported.confidence),
-                (quick.readiness_score, exported.readiness_score),
-            ] {
-                assert!(
-                    (quick - exported).abs() < 1e-6,
-                    "{name}: {quick} {exported}"
-                );
-            }
+            let quick = inspect_path(&input, None).expect("inspect").audit;
+            assert_eq!(quick.warnings, exported.warnings, "{name}");
+            assert_eq!(quick.pages, exported.pages, "{name}");
         }
     }
 
@@ -819,107 +509,21 @@ mod tests {
     #[test]
     fn a_report_with_dotted_pages_and_ragged_tables_asks_for_table_review_not_ocr() {
         let report = report_with_dotted_pages_and_ragged_tables();
-        let info = inspect_path(&report, None, 3).expect("inspect");
+        let audit = inspect_path(&report, None).expect("inspect").audit;
         let _ = std::fs::remove_file(&report);
-        let analysis = info.analysis.expect("analysis");
-        let audit = analysis.audit.expect("audit");
 
         assert!(!audit.ocr_recommended);
-        assert_eq!(analysis.recommended_processing, "manual_review");
-        assert!((analysis.confidence - audit.confidence).abs() < f64::EPSILON);
-        let signals = analysis.risk_signals;
-        assert!(
-            signals.iter().any(|signal| signal == "table_layout"),
-            "{signals:?}"
-        );
-        assert!(
-            !signals
-                .iter()
-                .any(|signal| signal == "ocr_needed" || signal == "reading_order"),
-            "{signals:?}"
-        );
-        let warnings: Vec<&str> = audit
-            .warnings
-            .iter()
-            .map(|warning| warning.code.as_str())
-            .collect();
-        assert!(warnings.contains(&"document_tables"), "{warnings:?}");
-        assert!(
-            !warnings.contains(&"document_reading_order"),
-            "{warnings:?}"
-        );
+        assert!(audit.warns_of("document_tables"), "{:?}", audit.warnings);
+        let columns = audit.warns_of("document_reading_order");
+        assert!(!columns, "{:?}", audit.warnings);
     }
 
     #[test]
-    fn layout_inspection_of_the_report_shows_the_same_table_risk() {
-        let report = report_with_dotted_pages_and_ragged_tables();
-        let layout =
-            inspect_layout_path(&report, None, &Options::default()).expect("layout inspect");
-        let _ = std::fs::remove_file(&report);
-        let audit = layout.metadata.audit;
-
-        assert!(!audit.ocr_recommended);
-        let warnings: Vec<&str> = audit
-            .warnings
-            .iter()
-            .map(|warning| warning.code.as_str())
-            .collect();
-        assert!(warnings.contains(&"document_tables"), "{warnings:?}");
-        assert!(
-            !warnings.contains(&"document_reading_order"),
-            "{warnings:?}"
-        );
-    }
-
-    #[test]
-    fn inspect_layout_path_exposes_page_audit_and_raw_block_shape() {
-        let layout = inspect_layout_path(&fixture_path("dummy.pdf"), None, &Options::default())
-            .expect("layout inspect");
-
-        assert_eq!(layout.filename, "dummy.pdf");
-        assert_eq!(layout.metadata.page_count, 1);
-        assert_eq!(layout.metadata.audit.pages.len(), layout.pages.len());
-        assert_eq!(layout.metadata.page_routing.len(), layout.pages.len());
-
-        let page = layout.pages.first().expect("page");
-        assert_eq!(page.page, 1);
-        assert_eq!(page.audit.page, 1);
-        assert!(!page.blocks.is_empty());
-        assert!(page.blocks.iter().all(|block| block.page == page.page));
-        assert!(page.blocks.iter().any(|block| !block.raw_lines.is_empty()));
-    }
-
-    #[test]
-    fn inspect_ocr_environment_reports_expected_backends() {
-        let status = inspect_ocr_environment();
-
-        assert_eq!(
-            status.default_strategy,
-            "native Rust extraction first; OCR only for scanned/low-text pages or when forced"
-        );
-        assert!(
-            status
-                .backends
-                .iter()
-                .any(|backend| backend.name == "tesseract")
-        );
-        assert!(
-            status
-                .backends
-                .iter()
-                .filter(|backend| backend.name == "tesseract")
-                .all(|backend| backend
-                    .languages
-                    .iter()
-                    .all(|language| !language.trim().is_empty()))
-        );
-        assert_eq!(status.auto_backend, "built-in");
-        assert!(
-            status
-                .backends
-                .iter()
-                .any(|backend| backend.name == "built-in" && backend.available)
-        );
+    fn the_built_in_reader_is_always_there_and_tesseract_is_looked_for() {
+        let backends = ocr_backends();
+        assert_eq!(backends[0].name, "built-in");
+        assert!(backends[0].available);
+        assert_eq!(backends[1].name, "tesseract");
     }
 
     #[test]

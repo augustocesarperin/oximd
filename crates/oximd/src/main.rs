@@ -10,14 +10,11 @@ use std::time::Instant;
 use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use oximd_convert::{
-    Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
-    cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
-    inspect_ocr_environment, inspect_path, markdown_output_paths,
+    Error, OcrBackendStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
+    cache_store_markdown, convert_path, default_cache_dir, inspect_path, markdown_output_paths,
+    ocr_backends,
 };
-use oximd_core::{
-    ContentMode, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode,
-    Options, Profile, UnknownChoice,
-};
+use oximd_core::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -55,44 +52,14 @@ struct Args {
     #[arg(long = "ocr-backend", default_value_t, value_parser = one_of::<OcrBackend>(OcrBackend::NAMES))]
     ocr_backend: OcrBackend,
     /// Tesseract languages, such as eng+por
-    #[arg(long = "ocr-lang", alias = "ocr-language")]
+    #[arg(long = "ocr-lang")]
     ocr_language: Option<String>,
-    /// Folder holding the Tesseract language data
-    #[arg(long = "tessdata-dir", alias = "tesseract-data-dir")]
-    tesseract_data_dir: Option<String>,
-    /// Output preset: standard, clean (alias ai) or fast
+    /// standard keeps the spacing of the text, clean (alias ai) tidies it for an AI, fast skips the slower repairs
     #[arg(long, default_value_t)]
     mode: Mode,
-    /// fast skips the slower repairs; quality runs all of them
-    #[arg(long, value_parser = one_of::<Profile>(Profile::NAMES))]
-    profile: Option<Profile>,
-    /// preserve keeps the text as extracted, smart tidies it, llm also leaves out contents and index pages
-    #[arg(long = "content-mode", value_parser = one_of::<ContentMode>(ContentMode::NAMES))]
-    content_mode: Option<ContentMode>,
-    /// Convert only the first three pages
+    /// Keep running headers, footers and page numbers
     #[arg(long)]
-    preview_only: bool,
-    /// Treat short lines set in capitals as headings
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    caps_to_headings: bool,
-    #[arg(long, hide = true)]
-    no_caps_to_headings: bool,
-    /// Join short fragments back into their paragraph
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    defragment_short: bool,
-    #[arg(long, hide = true)]
-    no_defragment_short: bool,
-    /// How much larger than body text a line must be to count as a heading
-    #[arg(long, default_value_t = 1.15)]
-    heading_size_ratio: f64,
-    /// Longest stray line, in characters, that is joined to the text around it
-    #[arg(long, default_value_t = 45)]
-    orphan_max_len: usize,
-    /// Drop running headers, footers and page numbers
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    remove_headers_footers: bool,
-    #[arg(long, hide = true)]
-    no_remove_headers_footers: bool,
+    keep_headers_footers: bool,
     /// Mark in the Markdown where each page starts, as <!-- page 12 -->
     #[arg(long)]
     mark_pages: bool,
@@ -111,28 +78,12 @@ struct Args {
     /// Fail when the audit says the result needs review
     #[arg(long)]
     strict_quality: bool,
-    /// Start the Markdown with the audit's warning when the result needs review
-    /// (pages that need OCR are always flagged)
-    #[arg(long)]
-    quality_notice: bool,
-    /// Fail when the chunks are not ready to embed
-    #[arg(long)]
-    strict_embed: bool,
-    /// Preset for retrieval: llm content plus JSON, chunks and audit
+    /// Everything for retrieval: tidy text without contents and index pages, plus JSON, chunks and audit
     #[arg(long)]
     ai_rag: bool,
-    /// Like --ai-rag, but write only Markdown and retrieval chunks by default
-    #[arg(long)]
-    rag_chunks: bool,
-    /// Largest chunk, in characters
-    #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_CHARS)]
-    chunk_max_chars: usize,
-    /// Token budget (o200k_base for retrieval presets, estimated otherwise; 0 disables)
+    /// Largest chunk, in estimated tokens
     #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
     chunk_max_tokens: usize,
-    /// Keep small neighbouring chunks apart
-    #[arg(long = "no-chunk-merge-peers", action = clap::ArgAction::SetTrue)]
-    no_chunk_merge_peers: bool,
     /// Password of an encrypted PDF (or set OXIMD_PASSWORD)
     #[arg(long, env = "OXIMD_PASSWORD", hide_env_values = true)]
     password: Option<String>,
@@ -146,15 +97,11 @@ struct Args {
     #[arg(long = "ocr-doctor")]
     ocr_doctor: bool,
     /// Print a quick quality audit of the input and exit
-    #[arg(long, conflicts_with = "layout_inspect")]
+    #[arg(long)]
     audit: bool,
-    /// Print the detected page layout and exit
-    #[arg(long, conflicts_with = "audit")]
-    layout_inspect: bool,
 }
 
 const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
-const AUDIT_SAMPLE_PAGES: usize = 5;
 
 fn one_of<T>(names: &'static [&'static str]) -> impl TypedValueParser<Value = T>
 where
@@ -211,7 +158,7 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     if args.ocr_doctor {
-        print_line(ocr_doctor_report(&inspect_ocr_environment())).map_err(|err| err.to_string())?;
+        print_line(ocr_doctor_report(&ocr_backends())).map_err(|err| err.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -227,15 +174,8 @@ fn run() -> Result<ExitCode, String> {
         ));
     }
     let options = build_cli_options(&args);
-    let password = args.password.as_deref();
-    if args.layout_inspect {
-        report_each(&input, args.batch, |path| {
-            inspect_layout_path(path, password, &options)
-        })
-    } else if args.audit {
-        report_each(&input, args.batch, |path| {
-            inspect_path(path, password, AUDIT_SAMPLE_PAGES)
-        })
+    if args.audit {
+        print_audits(&input, args.batch, args.password.as_deref())
     } else if args.batch {
         run_batch(&input, args.output.as_deref(), &options, &args)
     } else {
@@ -246,37 +186,33 @@ fn run() -> Result<ExitCode, String> {
     }
 }
 
-fn report_each<T: Serialize>(
-    input: &Path,
-    batch: bool,
-    mut inspect: impl FnMut(&str) -> Result<T, Error>,
-) -> Result<ExitCode, String> {
-    let mut inspect_one = |path: &Path| {
-        inspect(&path.to_string_lossy()).map_err(|err| format_typed_runtime_error(path, &err))
+fn print_audits(input: &Path, batch: bool, password: Option<&str>) -> Result<ExitCode, String> {
+    let audit = |path: &Path| {
+        inspect_path(&path.to_string_lossy(), password)
+            .map_err(|err| format_typed_runtime_error(path, &err))
     };
     if !batch {
-        let json = serde_json::to_string_pretty(&inspect_one(input)?);
-        print_line(json.map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
+        print_json(&audit(input)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     let mut reports = Vec::new();
-    let mut failed = false;
+    let mut code = ExitCode::SUCCESS;
     for path in documents_in(input, &["pdf"])? {
-        match inspect_one(&path) {
+        match audit(&path) {
             Ok(report) => reports.push(report),
             Err(message) => {
                 eprintln!("[ERROR] {message}");
-                failed = true;
+                code = ExitCode::FAILURE;
             }
         }
     }
-    let json = serde_json::to_string_pretty(&reports).map_err(|err| err.to_string())?;
-    print_line(json).map_err(|err| err.to_string())?;
-    Ok(if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    print_json(&reports)?;
+    Ok(code)
+}
+
+fn print_json(value: &impl Serialize) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(value).map_err(|err| err.to_string())?;
+    print_line(json).map_err(|err| err.to_string())
 }
 
 fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
@@ -304,63 +240,38 @@ fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, Stri
 }
 
 fn build_cli_options(args: &Args) -> Options {
-    let mut options = Options::of(args.mode);
-    options.ocr_mode = args.ocr;
-    options.ocr_backend = args.ocr_backend;
-    options.profile = args.profile.unwrap_or(options.profile);
-    options.export_images = args.export_images;
-    options.export_json = args.export_json || args.ai_rag;
-    options.ai_rag = args.ai_rag || args.rag_chunks;
-    options.export_chunks = args.export_chunks || options.ai_rag;
-    options.ocr_language = non_empty(args.ocr_language.as_deref());
-    options.tesseract_data_dir = non_empty(args.tesseract_data_dir.as_deref());
-    options.preview_only = args.preview_only;
-    options.caps_to_headings = args.caps_to_headings && !args.no_caps_to_headings;
-    options.defragment_short = args.defragment_short && !args.no_defragment_short;
-    options.heading_size_ratio = args.heading_size_ratio;
-    options.orphan_max_len = args.orphan_max_len;
-    options.remove_headers_footers = args.remove_headers_footers && !args.no_remove_headers_footers;
-    options.mark_pages = args.mark_pages;
-    options.chunk_max_chars = args.chunk_max_chars;
-    options.chunk_max_tokens = args.chunk_max_tokens;
-    options.chunk_merge_peers = !args.no_chunk_merge_peers;
-    options.export_audit = args.export_audit || args.ai_rag;
-    options.strict_quality = args.strict_quality;
-    options.quality_notice = args.quality_notice;
-    options.strict_embed = args.strict_embed;
-    if options.ai_rag {
-        options.content_mode = ContentMode::Llm;
+    let language = args.ocr_language.as_deref().map(str::trim);
+    Options {
+        mode: args.mode,
+        ai_rag: args.ai_rag,
+        ocr_mode: args.ocr,
+        ocr_backend: args.ocr_backend,
+        ocr_language: language
+            .filter(|language| !language.is_empty())
+            .map(str::to_string),
+        keep_headers_footers: args.keep_headers_footers,
+        mark_pages: args.mark_pages,
+        export_images: args.export_images,
+        export_json: args.export_json || args.ai_rag,
+        export_chunks: args.export_chunks || args.ai_rag,
+        export_audit: args.export_audit || args.ai_rag,
+        chunk_max_tokens: args.chunk_max_tokens,
+        strict_quality: args.strict_quality,
     }
-    options.content_mode = args.content_mode.unwrap_or(options.content_mode);
-    options
 }
 
-fn non_empty(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn ocr_doctor_report(status: &OcrEnvironmentStatus) -> String {
-    let mut lines = vec![
-        "OxiMD OCR doctor".to_string(),
-        format!("strategy: {}", status.default_strategy),
-        format!("auto_backend: {}", status.auto_backend),
-    ];
-    for backend in &status.backends {
+fn ocr_doctor_report(backends: &[OcrBackendStatus]) -> String {
+    let mut lines = Vec::new();
+    for backend in backends {
         let state = if backend.available {
             "available"
         } else {
             "unavailable"
         };
-        lines.push(String::new());
-        lines.push(format!("backend: {} ({state})", backend.name));
-        lines.push(format!("detail: {}", backend.detail));
-        let paths = backend.resolved_paths.iter();
-        lines.extend(paths.map(|(label, path)| format!("{label}: {path}")));
+        lines.push(format!("{}: {state}", backend.name));
+        lines.push(format!("  {}", backend.detail));
         if !backend.languages.is_empty() {
-            lines.push(format!("languages: {}", backend.languages.join(", ")));
+            lines.push(format!("  languages: {}", backend.languages.join(", ")));
         }
     }
     lines.join("\n")

@@ -1229,35 +1229,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "oximd-cache"
-version = "2.0.0"
-dependencies = [
- "flate2",
- "sha2",
-]
-
-[[package]]
 name = "oximd-convert"
 version = "2.0.0"
 dependencies = [
  "encoding_rs",
  "epub",
+ "flate2",
  "html5ever",
  "image",
- "oximd-cache",
  "oximd-core",
  "oximd-document",
  "oximd-layout",
  "oximd-markdown",
  "oximd-ocr",
  "oximd-pdf",
- "oximd-structured",
- "oximd-transform",
  "percent-encoding",
  "rayon",
  "regex",
  "same-file",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "url",
  "zip",
@@ -1279,7 +1271,6 @@ dependencies = [
  "hayro",
  "image",
  "lopdf",
- "oximd-cache",
  "oximd-core",
  "oximd-pdf",
  "pic-scale",
@@ -1336,26 +1327,6 @@ dependencies = [
  "ttf-parser",
  "unicode-normalization",
  "weezl 0.2.1",
-]
-
-[[package]]
-name = "oximd-structured"
-version = "2.0.0"
-dependencies = [
- "oximd-core",
- "oximd-markdown",
- "regex",
- "serde",
- "serde_json",
- "tiktoken",
-]
-
-[[package]]
-name = "oximd-transform"
-version = "2.0.0"
-dependencies = [
- "oximd-core",
- "oximd-markdown",
 ]
 
 [[package]]
@@ -1784,15 +1755,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "ruzstd"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2055,24 +2017,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiktoken"
-version = "5.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35246b0490624a815ff67bac1407cbcde90838a2312d94565ab15fa883e57158"
-dependencies = [
- "regex",
- "rustc-hash",
- "ruzstd",
- "tiktoken-vocab-openai",
-]
-
-[[package]]
-name = "tiktoken-vocab-openai"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85976400a4532e23985f1107744c683cd02352bbb1e99d95eabef86706800953"
-
-[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2132,12 +2076,6 @@ name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-
-[[package]]
-name = "twox-hash"
-version = "2.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-path"

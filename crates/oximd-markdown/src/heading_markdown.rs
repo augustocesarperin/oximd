@@ -1,9 +1,11 @@
-use oximd_core::{Division, opening_division};
+use oximd_core::{Division, opening_division, starts_with_list_marker};
+use regex::Regex;
 
+use crate::code_detection::is_preprocessor_directive;
 use crate::text_repair::tighten_punctuation_spacing;
 use crate::{
-    LOOSE_NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_URLISH_RE, looks_numbered_heading,
-    normalize_spaces, strip_markdown_probe_chars,
+    LOOSE_NUMBERED_PREFIX_RE, NUMBERED_PREFIX_RE, STRUCT_ISBN_RE, STRUCT_PRICE_RE,
+    STRUCT_URLISH_RE, normalize_spaces, strip_markdown_probe_chars,
 };
 
 pub(crate) fn parse_markdown_heading_line(line: &str) -> Option<(usize, &str)> {
@@ -47,26 +49,6 @@ fn looks_like_false_atx_code_directive(body: &str) -> bool {
                     ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'
                 })
         })
-}
-
-fn is_preprocessor_directive(directive: &str) -> bool {
-    matches!(
-        directive,
-        "include"
-            | "define"
-            | "undef"
-            | "if"
-            | "ifdef"
-            | "ifndef"
-            | "elif"
-            | "else"
-            | "endif"
-            | "pragma"
-            | "error"
-            | "warning"
-            | "line"
-            | "import"
-    )
 }
 
 pub(crate) fn split_leading_bold_heading(line: &str) -> Option<(String, &str)> {
@@ -139,24 +121,52 @@ pub(crate) fn inferred_markdown_heading_level(title: &str) -> usize {
     }
 }
 
+pub(crate) fn looks_numbered_heading(text: &str) -> bool {
+    is_numbered_title(text, &NUMBERED_PREFIX_RE)
+}
+
 pub(crate) fn looks_loose_numbered_heading(text: &str) -> bool {
-    let text = normalize_spaces(&tighten_punctuation_spacing(text))
+    is_numbered_title(text, &LOOSE_NUMBERED_PREFIX_RE)
+}
+
+pub(crate) fn looks_like_heading_line(text: &str) -> bool {
+    let text = tidy_title(text);
+    looks_numbered_heading(&text) || may_be_a_title(&text) && !text.ends_with('?')
+}
+
+fn is_numbered_title(text: &str, number: &Regex) -> bool {
+    let text = tidy_title(text);
+    number.is_match(&text) && may_be_a_numbered_title(&text)
+}
+
+fn tidy_title(text: &str) -> String {
+    normalize_spaces(&tighten_punctuation_spacing(text))
         .trim()
-        .to_string();
-    if !LOOSE_NUMBERED_PREFIX_RE.is_match(&text) {
-        return false;
-    }
-    if text.contains('|') || STRUCT_URLISH_RE.is_match(&text) || STRUCT_ISBN_RE.is_match(&text) {
-        return false;
-    }
-    if text.chars().count() > 90 || text.split_whitespace().count() > 10 {
-        return false;
-    }
-    if matches!(
-        text.chars().last(),
-        Some('.') | Some('!') | Some('?') | Some(';') | Some(':')
-    ) {
-        return false;
-    }
-    true
+        .to_string()
+}
+
+pub fn may_be_a_numbered_title(text: &str) -> bool {
+    !text.contains('|')
+        && !STRUCT_URLISH_RE.is_match(text)
+        && !STRUCT_ISBN_RE.is_match(text)
+        && text.chars().count() <= 90
+        && text.split_whitespace().count() <= 10
+        && !text.ends_with(['.', '!', '?', ';', ':'])
+}
+
+pub fn may_be_a_title(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with(['"', '\'', '“', '‘'])
+        && !starts_with_list_marker(text)
+        && !text.contains('|')
+        && !holds_a_link_isbn_or_price(text)
+        && text.chars().count() <= 120
+        && text.split_whitespace().count() <= 14
+        && !text.ends_with(['.', '!', ';'])
+}
+
+pub fn holds_a_link_isbn_or_price(text: &str) -> bool {
+    STRUCT_ISBN_RE.is_match(text)
+        || STRUCT_URLISH_RE.is_match(text)
+        || STRUCT_PRICE_RE.is_match(text)
 }

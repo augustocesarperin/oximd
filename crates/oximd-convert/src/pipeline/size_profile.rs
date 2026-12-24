@@ -1,93 +1,14 @@
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
 
-pub mod ast;
-
-mod chunk_text;
-mod chunks;
-
-use self::chunk_text::*;
-use self::chunks::*;
-pub use self::chunks::{build_chunks, table_text_from_grid};
-use oximd_core::{
-    AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
-    AiRagDocumentOut, AiRagSourceOut, BlockKind, BlockRole, ChunkKind, ChunkQualityOut,
-    DEFAULT_BODY_SIZE, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, DocumentAstNode,
-    EMBED_READY_THRESHOLD, EMBED_REFUSE_THRESHOLD, EmbedGateOut, HeadingSource, MathKind,
-    STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut, StructuredDocumentOut,
-    StructuredMetadataOut, StructuredPageOut, StructuredPageRecord, median,
-};
-use oximd_markdown::render_markdown_table;
-use regex::Regex;
-use serde::Serialize;
-
-#[derive(Clone, Copy, Debug)]
-pub struct ChunkOptions {
-    pub max_chars: usize,
-    pub max_tokens: usize,
-    pub rag: bool,
-    pub merge_peers: bool,
-}
-
-impl Default for ChunkOptions {
-    fn default() -> Self {
-        Self {
-            max_chars: DEFAULT_CHUNK_MAX_CHARS,
-            max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
-            rag: false,
-            merge_peers: true,
-        }
-    }
-}
-
-impl ChunkOptions {
-    fn budget(&self) -> ChunkBudget {
-        ChunkBudget::new(self.max_chars, self.max_tokens, self.rag)
-    }
-}
-
-#[derive(Serialize)]
-struct StructuredJson<'a> {
-    schema_version: &'static str,
-    document_type: &'static str,
-    metadata: &'a StructuredMetadataOut,
-    document_node: DocumentAstNode,
-    pages: &'a [StructuredPageOut],
-}
-
-pub fn export_document_json(document: &StructuredDocumentOut) -> serde_json::Result<String> {
-    serde_json::to_string(&StructuredJson {
-        schema_version: STRUCTURED_DOCUMENT_SCHEMA_VERSION,
-        document_type: "structured_document",
-        metadata: &document.metadata,
-        document_node: ast::build_document_ast(document),
-        pages: &document.pages,
-    })
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub enum ChunkExport {
-    Standard(Box<AiChunkDocumentOut>),
-    Rag(Box<AiRagDocumentOut>),
-}
-
-impl ChunkExport {
-    pub fn embed_gate(&self) -> Option<&EmbedGateOut> {
-        match self {
-            Self::Standard(chunks) => chunks.embed_gate.as_ref(),
-            Self::Rag(chunks) => chunks.source.embed_gate.as_ref(),
-        }
-    }
-}
+use oximd_core::{BlockRole, DEFAULT_BODY_SIZE, StructuredPageRecord, median};
 
 const SAME_STYLE_SIZE_RATIO: f64 = 1.05;
 const PAGES_PER_RECURRENCE: usize = 300;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SizeProfile {
-    pub body_size: f64,
-    pub heading_sizes: Vec<f64>,
+pub(super) struct SizeProfile {
+    pub(super) body_size: f64,
+    pub(super) heading_sizes: Vec<f64>,
 }
 
 struct SizedLine {
@@ -103,7 +24,7 @@ struct SizeCluster {
     pages: BTreeSet<usize>,
 }
 
-pub fn build_document_profile_from_structured_records(
+pub(super) fn size_profile(
     pages: &[StructuredPageRecord],
     body_sizes: &[f64],
     max_heading_levels: usize,
@@ -183,7 +104,5 @@ fn size_clusters(mut lines: Vec<SizedLine>) -> Vec<SizeCluster> {
     clusters
 }
 
-#[cfg(test)]
-mod profile_tests;
 #[cfg(test)]
 mod tests;

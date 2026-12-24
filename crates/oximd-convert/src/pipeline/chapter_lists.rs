@@ -1,7 +1,9 @@
 use oximd_core::{
-    Division, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
-    number_blocks, opening_division,
+    Division, StructuredBlockRecord, StructuredPageRecord, bbox_union, number_blocks,
+    opening_division,
 };
+
+use super::broken_items::append_line;
 
 const MIN_CHAPTERS: usize = 3;
 const SAME_SIZE: f64 = 0.02;
@@ -126,7 +128,7 @@ fn list_of(blocks: Vec<StructuredBlockRecord>) -> StructuredBlockRecord {
                 list.lines.push(line);
                 list.line_sizes.push(size);
             } else if let Some(last) = list.lines.last_mut() {
-                append_line(last, line);
+                append_line(last, line, " ");
             }
         }
     }
@@ -135,21 +137,10 @@ fn list_of(blocks: Vec<StructuredBlockRecord>) -> StructuredBlockRecord {
     list
 }
 
-fn append_line(last: &mut StructuredLineRecord, line: StructuredLineRecord) {
-    last.text.truncate(last.text.trim_end().len());
-    last.text.push(' ');
-    last.text.push_str(&line.text);
-    if let Some(span) = last.spans.last_mut() {
-        span.text.truncate(span.text.trim_end().len());
-        span.text.push(' ');
-    }
-    last.spans.extend(line.spans);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::StructuredSpanRecord;
+    use oximd_core::{StructuredLineRecord, StructuredSpanRecord};
 
     const LEADING: f64 = 42.0;
     const CHAR_WIDTH: f64 = 9.0;

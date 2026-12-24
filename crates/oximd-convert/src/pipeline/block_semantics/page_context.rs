@@ -10,10 +10,6 @@ pub(in crate::pipeline) struct PageDocumentContext {
     pub(in crate::pipeline) probable_front_matter: bool,
 }
 
-pub(in crate::pipeline) fn is_explicit_contents_heading(text: &str) -> bool {
-    is_contents_title(text)
-}
-
 fn count_dot_leader_runs(text: &str) -> usize {
     let mut runs = 0usize;
     let mut current = 0usize;
@@ -38,36 +34,15 @@ pub(in crate::pipeline) fn looks_dense_toc_line(text: &str) -> bool {
     if normalized.is_empty() {
         return false;
     }
-    let lower = normalized.to_ascii_lowercase();
-    let keyword_hits = [
-        "chapter ",
-        "appendix ",
-        "bibliography",
-        "index",
-        "preface",
-        "brief contents",
-        "contents in detail",
-    ]
-    .into_iter()
-    .filter(|needle| lower.contains(needle))
-    .count();
     let pageish_hits = normalized
         .split_whitespace()
         .filter(|token| {
-            let compact: String = token
-                .chars()
-                .filter(|ch| ch.is_ascii_alphanumeric())
-                .collect();
-            !compact.is_empty()
-                && compact.chars().count() <= 8
-                && compact.chars().all(|ch| {
-                    ch.is_ascii_digit()
-                        || matches!(ch.to_ascii_lowercase(), 'i' | 'v' | 'x' | 'l' | 'c')
-                })
+            let label: String = token.chars().filter(char::is_ascii_alphanumeric).collect();
+            is_page_label(&label)
         })
         .count();
     let dot_runs = count_dot_leader_runs(text);
-    dot_runs >= 3 || (dot_runs >= 1 && keyword_hits >= 2) || (dot_runs >= 2 && pageish_hits >= 2)
+    dot_runs >= 3 || (dot_runs >= 2 && pageish_hits >= 2)
 }
 
 pub(in crate::pipeline) fn looks_like_contents_line(text: &str) -> bool {
@@ -88,7 +63,7 @@ pub(in crate::pipeline) fn looks_like_contents_line(text: &str) -> bool {
         return false;
     }
     let words = normalized.split_whitespace().count();
-    if is_explicit_contents_heading(&normalized)
+    if is_contents_title(&normalized)
         || opening_division(&normalized).is_some_and(|division| division != Division::Section)
         || is_front_matter_title(&normalized)
         || looks_numbered_heading_normalized(&normalized)
@@ -108,7 +83,7 @@ pub(in crate::pipeline) fn looks_fused_toc_block(block: &StructuredBlockRecord) 
     }
 
     let first = squeeze_spaces(&lines[0]);
-    if !is_explicit_contents_heading(&first) {
+    if !is_contents_title(&first) {
         return false;
     }
 
@@ -190,8 +165,7 @@ fn is_probable_front_matter_page(
             sentence_blocks += 1;
         }
         if semantics.kind == BlockKind::Heading {
-            front_heading |= text.eq_ignore_ascii_case("about")
-                || is_front_matter_title(&text)
+            front_heading |= is_front_matter_title(&text)
                 || is_contents_title(&text)
                 || is_back_matter_title(&text);
         }
@@ -244,7 +218,7 @@ fn mark_notes_at_the_foot_of_the_page(
     page_body_size: f64,
 ) {
     let is_small = |block: &StructuredBlockRecord| {
-        let size = average_positive_line_size(&block.line_sizes, page_body_size);
+        let size = median_line_size(&block.line_sizes, page_body_size);
         is_small_text(size, page_body_size)
     };
     for (index, block) in page.iter().enumerate() {

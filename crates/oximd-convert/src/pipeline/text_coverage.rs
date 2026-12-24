@@ -14,8 +14,6 @@ const MIN_RECALL: f64 = 0.97;
 const MIN_PRECISION: f64 = 0.9;
 const MIN_PAGE_RECALL: f64 = 0.85;
 const MIN_PAGE_WORDS: usize = 30;
-const VERIFIED: f64 = 0.99;
-const REVIEW_FLOOR: f64 = 0.72;
 
 static LINK_TARGET_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\]\([^)\s]*\)").expect("valid link target regex"));
@@ -175,7 +173,6 @@ pub(super) fn apply_text_coverage(audit: &mut DocumentAudit, coverage: TextCover
             ),
             page: None,
         });
-        audit.confidence = audit.confidence.min(coverage.recall);
     }
     if coverage.precision < MIN_PRECISION {
         audit.warnings.push(AuditWarning {
@@ -187,19 +184,11 @@ pub(super) fn apply_text_coverage(audit: &mut DocumentAudit, coverage: TextCover
             ),
             page: None,
         });
-        audit.confidence = audit.confidence.min(coverage.precision);
     }
-    let text_verified = coverage.recall >= VERIFIED && coverage.precision >= VERIFIED;
-    let text_trustworthy =
-        !audit.suspicious_encoding && !audit.ocr_recommended && !audit.suspicious_reading_order;
-    if text_verified && text_trustworthy {
-        audit.confidence = audit.confidence.max(REVIEW_FLOOR);
-    }
-    for &page in &coverage.pages_with_loss {
-        if !audit.pages_requiring_attention.contains(&page) {
-            audit.pages_requiring_attention.push(page);
-        }
-    }
+    let attention = &mut audit.pages_requiring_attention;
+    attention.extend(&coverage.pages_with_loss);
+    attention.sort_unstable();
+    attention.dedup();
     audit.text_coverage = Some(coverage);
 }
 
@@ -260,29 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn verified_text_keeps_a_structural_doubt_in_the_review_band() {
-        let mut audit = DocumentAudit {
-            confidence: 0.58,
-            ..DocumentAudit::default()
-        };
-        let complete = TextCoverageAudit {
-            recall: 1.0,
-            precision: 1.0,
-            ..TextCoverageAudit::default()
-        };
-        apply_text_coverage(&mut audit, complete.clone());
-        assert_eq!(audit.confidence, REVIEW_FLOOR);
-
-        let mut garbled = DocumentAudit {
-            confidence: 0.4,
-            suspicious_encoding: true,
-            ..DocumentAudit::default()
-        };
-        apply_text_coverage(&mut garbled, complete);
-        assert_eq!(garbled.confidence, 0.4);
-    }
-
-    #[test]
     fn a_line_left_out_is_no_loss_on_its_own_page_and_a_loss_on_any_other() {
         let head = "Field Guide Volume Two";
         let source = pages(&[&[head, PARAGRAPH], &[head, PARAGRAPH]]);
@@ -308,11 +274,8 @@ mod tests {
     }
 
     #[test]
-    fn missing_text_caps_the_confidence_and_warns() {
-        let mut audit = DocumentAudit {
-            confidence: 0.9,
-            ..DocumentAudit::default()
-        };
+    fn missing_text_warns_and_names_the_page() {
+        let mut audit = DocumentAudit::default();
         apply_text_coverage(
             &mut audit,
             TextCoverageAudit {
@@ -322,7 +285,6 @@ mod tests {
                 ..TextCoverageAudit::default()
             },
         );
-        assert_eq!(audit.confidence, 0.56);
         assert_eq!(audit.pages_requiring_attention, vec![3]);
         assert!(
             audit

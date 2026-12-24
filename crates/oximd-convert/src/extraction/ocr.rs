@@ -20,8 +20,6 @@ use super::read_page::{BASELINE_SHARE, BOX_HEIGHT_EM, page_from_reading};
 
 const TESSERACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const PAGE_DPI: f32 = 300.0;
-const PREVIEW_DPI: f32 = 200.0;
-const PREVIEW_PAGES: usize = 3;
 const IMAGES_AT_ONCE: usize = 4;
 const FINDER_SIDE: u32 = 1280;
 const TESSERACT_MIN_CONFIDENCE: f64 = 30.0;
@@ -33,18 +31,14 @@ pub fn uses_external_reader(options: &oximd_core::Options) -> bool {
 
 pub(crate) struct OcrOptions<'a> {
     pub(crate) backend: OcrBackend,
-    pub(crate) preview_only: bool,
     pub(crate) language: Option<&'a str>,
-    pub(crate) tessdata_dir: Option<&'a str>,
 }
 
 impl<'a> OcrOptions<'a> {
     pub(crate) fn of(options: &'a oximd_core::Options) -> Self {
         Self {
             backend: options.ocr_backend,
-            preview_only: options.preview_only,
             language: options.ocr_language.as_deref(),
-            tessdata_dir: options.tesseract_data_dir.as_deref(),
         }
     }
 
@@ -60,18 +54,11 @@ pub(crate) fn read_pages(
     tmpdir: &Path,
     options: &OcrOptions<'_>,
 ) -> Result<Vec<(usize, Vec<StructuredBlockRecord>)>, Error> {
-    let (dpi, limit) = if options.preview_only {
-        (PREVIEW_DPI, PREVIEW_PAGES)
-    } else {
-        (PAGE_DPI, usize::MAX)
-    };
-    let images = PageImages::open(input_pdf, pdf_password, dpi)?;
-    let mut pages: Vec<usize> = match page_indexes {
+    let images = PageImages::open(input_pdf, pdf_password, PAGE_DPI)?;
+    let pages: Vec<usize> = match page_indexes {
         Some(indexes) => indexes.to_vec(),
         None => (0..images.page_count()).collect(),
     };
-    pages.sort_unstable();
-    pages.truncate(limit);
     on_threads(&pages, |&page| {
         let Ok(image) = images.image(page) else {
             return Ok((page, Vec::new()));
@@ -131,11 +118,7 @@ pub(crate) fn read_image(
         pixels
             .save_with_format(scratch, image::ImageFormat::Png)
             .map_err(|err| Error::Ocr(format!("{}: {err}", scratch.display())))?;
-        let tsv = run_tesseract_tsv_cli(
-            &scratch.to_string_lossy(),
-            options.language,
-            options.tessdata_dir,
-        );
+        let tsv = run_tesseract_tsv_cli(&scratch.to_string_lossy(), options.language);
         let _ = std::fs::remove_file(scratch);
         lines_from_tsv(&tsv?)
     };
@@ -254,33 +237,18 @@ fn lines_from_tsv(tsv: &str) -> Vec<ReadLine> {
         .collect()
 }
 
-fn build_tesseract_tsv_args(
-    image_path: &str,
-    language: Option<&str>,
-    tessdata_dir: Option<&str>,
-) -> Vec<String> {
+fn build_tesseract_tsv_args(image_path: &str, language: Option<&str>) -> Vec<String> {
     let mut args = vec![image_path.to_string(), "stdout".to_string()];
     if let Some(language) = language.map(str::trim).filter(|value| !value.is_empty()) {
         args.push("-l".to_string());
         args.push(language.to_string());
     }
-    if let Some(tessdata_dir) = tessdata_dir
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        args.push("--tessdata-dir".to_string());
-        args.push(tessdata_dir.to_string());
-    }
     args.push("tsv".to_string());
     args
 }
 
-fn run_tesseract_tsv_cli(
-    image_path: &str,
-    language: Option<&str>,
-    tessdata_dir: Option<&str>,
-) -> Result<String, Error> {
-    let args = build_tesseract_tsv_args(image_path, language, tessdata_dir);
+fn run_tesseract_tsv_cli(image_path: &str, language: Option<&str>) -> Result<String, Error> {
+    let args = build_tesseract_tsv_args(image_path, language);
     let output = run_bounded(
         Command::new("tesseract")
             .args(args)
@@ -338,15 +306,8 @@ mod tests {
 
     #[test]
     fn tesseract_reads_only_when_asked_or_when_the_model_lacks_the_language() {
-        let will_do = |backend, language| {
-            OcrOptions {
-                backend,
-                preview_only: false,
-                language,
-                tessdata_dir: None,
-            }
-            .built_in_reader_will_do()
-        };
+        let will_do =
+            |backend, language| OcrOptions { backend, language }.built_in_reader_will_do();
 
         assert!(will_do(OcrBackend::Auto, None));
         assert!(will_do(OcrBackend::Auto, Some("por+eng")));
@@ -387,26 +348,14 @@ mod tests {
     }
 
     #[test]
-    fn build_tesseract_tsv_args_includes_language_and_tessdata_dir() {
+    fn tesseract_is_told_the_language_that_was_asked_for() {
         assert_eq!(
-            build_tesseract_tsv_args("page.png", Some(" eng+por "), Some(" C:\\tessdata ")),
-            vec![
-                "page.png",
-                "stdout",
-                "-l",
-                "eng+por",
-                "--tessdata-dir",
-                "C:\\tessdata",
-                "tsv"
-            ]
+            build_tesseract_tsv_args("page.png", Some(" eng+por ")),
+            ["page.png", "stdout", "-l", "eng+por", "tsv"]
         );
-    }
-
-    #[test]
-    fn build_tesseract_tsv_args_omits_blank_language_options() {
         assert_eq!(
-            build_tesseract_tsv_args("page.png", Some(" "), None),
-            vec!["page.png", "stdout", "tsv"]
+            build_tesseract_tsv_args("page.png", Some(" ")),
+            ["page.png", "stdout", "tsv"]
         );
     }
 }

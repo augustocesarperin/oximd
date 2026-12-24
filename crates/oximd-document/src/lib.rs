@@ -10,20 +10,18 @@ use std::path::{Path, PathBuf};
 
 use image::{ColorType, ImageFormat, write_buffer_with_format};
 use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string};
-use oximd_cache::file_hash_prefix_from_path;
 use oximd_core::{
-    Bbox, DocumentInfo, Error, PageRoutingKindOut, PageRoutingProfileOut, PageSignals, PdfAnalysis,
-    PlacedImage, StructuredBlockRecord, bbox_intersection, bbox_union, full_path,
+    Bbox, DocumentInfo, Error, PageSignals, PlacedImage, StructuredBlockRecord, bbox_intersection,
+    bbox_union, full_path,
 };
 use oximd_pdf::objects::{as_i64, dict_at, i64_at, numbers_at, resolve};
-use oximd_pdf::{DecodedStream, PageExtractSignals, decode_stream};
+use oximd_pdf::{DecodedStream, decode_stream};
 use rayon::prelude::*;
 
 use page_cutter::{DPI, PageCutter};
 pub use page_images::{PageImage, PageImages};
 use saved_picture::{SavedPicture, lighter};
 
-const GARBLED_TEXT_RATIO: f64 = 0.05;
 const MIN_IMAGE_DIMENSION: i64 = 24;
 /// Decoding a larger picture only to see whether it is blank would slow down a scanned book.
 const MAX_PIXELS_TO_LOOK_AT: i64 = 1_000_000;
@@ -35,148 +33,33 @@ const SAME_SIDE_POINTS: f64 = 1.0;
 const PAGES_AT_ONCE: usize = 8;
 const PAGES_FOR_EACH_THREAD: usize = 8;
 
-const NATIVE_CAPABILITIES: [&str; 11] = [
-    "native_text",
-    "native_audit",
-    "page_routing",
-    "structured_json",
-    "chunks_jsonl",
-    "image_export",
-    "encrypted_pdf",
-    "fast_pdf_detection",
-    "ocr",
-    "table_heuristics",
-    "math_annotation",
-];
-
-pub fn inspect_path(
-    input_path: &str,
-    pdf_password: Option<&str>,
-    sample_pages: usize,
-) -> Result<DocumentInfo, Error> {
-    let path = Path::new(input_path);
-    let size_bytes = fs::metadata(path)
-        .map_err(|err| Error::opening(path, err))?
+pub fn document_info(path: &str, pdf_password: Option<&str>) -> Result<DocumentInfo, Error> {
+    let file = Path::new(path);
+    let size_bytes = fs::metadata(file)
+        .map_err(|err| Error::opening(file, err))?
         .len();
-    let extension = path
-        .extension()
-        .map(|value| format!(".{}", value.to_string_lossy().to_ascii_lowercase()))
-        .unwrap_or_default();
-    let mut info = DocumentInfo {
-        filename: path
+    let doc = oximd_pdf::open_document(path, pdf_password)?;
+    let info = dict_at(&doc, &doc.trailer, b"Info");
+    let value = |key: &[u8]| info_value(&doc, info?, key);
+    Ok(DocumentInfo {
+        filename: file
             .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
+            .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        path: full_path(path),
+        path: full_path(file),
         size_bytes,
-        size_mb: size_bytes as f64 / (1024.0 * 1024.0),
-        extension,
-        file_hash: file_hash_prefix_from_path(input_path)?,
-        native_capabilities: NATIVE_CAPABILITIES
-            .iter()
-            .map(|name| name.to_string())
-            .collect(),
-        title: None,
-        author: None,
-        subject: None,
-        creator: None,
-        producer: None,
-        keywords: None,
-        format: None,
-        encryption: None,
-        creation_date: None,
-        mod_date: None,
-        analysis: None,
-    };
-    if info.extension == ".pdf" {
-        let doc = oximd_pdf::open_document(input_path, pdf_password)?;
-        fill_metadata(&mut info, &doc);
-        let signals = oximd_pdf::probe_page_signals(input_path, pdf_password, sample_pages.max(1))?;
-        info.analysis = Some(analyze(doc.get_pages().len(), &signals));
-    }
-    Ok(info)
-}
-
-fn analyze(page_count: usize, signals: &[PageExtractSignals]) -> PdfAnalysis {
-    let chars: usize = signals.iter().map(|signal| signal.text_chars).sum();
-    let is_scanned = oximd_pdf::sample_needs_ocr(signals);
-    let has_encoding_issues = signals.iter().any(is_garbled);
-    let mut risk_signals = Vec::new();
-    if is_scanned {
-        risk_signals.push("ocr_recommended".to_string());
-    }
-    if has_encoding_issues {
-        risk_signals.push("encoding_suspect".to_string());
-    }
-    let confidence = match (is_scanned, has_encoding_issues) {
-        (true, _) => 0.45,
-        (false, true) => 0.62,
-        (false, false) => 0.88,
-    };
-    PdfAnalysis {
-        page_count,
-        has_images: signals.iter().any(|signal| signal.image_op_count > 0),
-        is_scanned,
-        has_tables: false,
-        has_encoding_issues,
-        avg_chars_per_page: chars / signals.len().max(1),
-        recommended_processing: if is_scanned { "ocr" } else { "native" }.to_string(),
-        risk_signals,
-        confidence,
-        audit: None,
-        page_routing: signals
-            .iter()
-            .enumerate()
-            .map(|(index, signal)| page_routing(index + 1, signal))
-            .collect(),
-        error: None,
-    }
-}
-
-fn is_garbled(signal: &PageExtractSignals) -> bool {
-    signal.replacement_char_ratio() >= GARBLED_TEXT_RATIO
-}
-
-fn page_routing(page: usize, signal: &PageExtractSignals) -> PageRoutingProfileOut {
-    let kind = if signal.likely_needs_ocr() {
-        PageRoutingKindOut::ScannedPage
-    } else if signal.image_op_count > 0 && signal.text_op_density() < 0.4 {
-        PageRoutingKindOut::HybridPage
-    } else {
-        PageRoutingKindOut::NativeText
-    };
-    PageRoutingProfileOut {
-        page,
-        kind,
-        garbled_text: is_garbled(signal),
-        multi_column: false,
-        table_heavy: false,
-        code_heavy: false,
-        likely_needs_ocr: signal.likely_needs_ocr(),
-    }
-}
-
-fn fill_metadata(info: &mut DocumentInfo, doc: &Document) {
-    info.format = Some(doc.version.clone());
-    info.encryption = Some(
-        if doc.is_encrypted() {
-            "encrypted"
-        } else {
-            "none"
-        }
-        .to_string(),
-    );
-    let Some(dict) = dict_at(doc, &doc.trailer, b"Info") else {
-        return;
-    };
-    info.title = info_value(doc, dict, b"Title");
-    info.author = info_value(doc, dict, b"Author");
-    info.subject = info_value(doc, dict, b"Subject");
-    info.creator = info_value(doc, dict, b"Creator");
-    info.producer = info_value(doc, dict, b"Producer");
-    info.keywords = info_value(doc, dict, b"Keywords");
-    info.creation_date = info_value(doc, dict, b"CreationDate");
-    info.mod_date = info_value(doc, dict, b"ModDate");
+        page_count: doc.get_pages().len(),
+        pdf_version: doc.version.clone(),
+        encrypted: doc.was_encrypted(),
+        title: value(b"Title"),
+        author: value(b"Author"),
+        subject: value(b"Subject"),
+        keywords: value(b"Keywords"),
+        creator: value(b"Creator"),
+        producer: value(b"Producer"),
+        creation_date: value(b"CreationDate"),
+        mod_date: value(b"ModDate"),
+    })
 }
 
 fn info_value(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<String> {
@@ -209,9 +92,8 @@ pub struct NativeDocument {
 pub fn extract_native_document(
     input_pdf: &str,
     pdf_password: Option<&str>,
-    limit: usize,
 ) -> Result<NativeDocument, Error> {
-    let document = oximd_pdf::extract_document(input_pdf, pdf_password, limit)?;
+    let document = oximd_pdf::extract_document(input_pdf, pdf_password, usize::MAX)?;
     let (mut pages, page_signals): (Vec<_>, Vec<_>) = document
         .pages
         .into_iter()
@@ -1088,9 +970,7 @@ mod tests {
         let (input, output) = (dir.join("input.pdf"), dir.join("out.md"));
         doc.save(&input).unwrap();
         let (input, output) = (input.to_str().unwrap(), output.to_str().unwrap());
-        let signals = extract_native_document(input, None, usize::MAX)
-            .unwrap()
-            .page_signals;
+        let signals = extract_native_document(input, None).unwrap().page_signals;
 
         let exported = export_pdf_images(input, None, output, &signals).unwrap();
 

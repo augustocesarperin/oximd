@@ -12,15 +12,6 @@ pub(crate) fn reads_right_to_left(text: &str) -> bool {
     rtl > ltr
 }
 
-#[cfg(test)]
-pub(crate) fn visual_to_logical(visual: &str) -> String {
-    let marked: Vec<(char, ())> = visual.chars().map(|ch| (ch, ())).collect();
-    in_reading_order(&marked)
-        .into_iter()
-        .map(|(ch, ())| ch)
-        .collect()
-}
-
 pub(crate) fn in_reading_order<T: Copy>(visual: &[(char, T)]) -> Vec<(char, T)> {
     let mut runs: Vec<(bool, &[(char, T)])> = Vec::new();
     let mut start = 0;
@@ -72,6 +63,14 @@ fn is_right_to_left(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn visual_to_logical(visual: &str) -> String {
+        let marked: Vec<(char, ())> = visual.chars().map(|ch| (ch, ())).collect();
+        in_reading_order(&marked)
+            .into_iter()
+            .map(|(ch, ())| ch)
+            .collect()
+    }
 
     #[test]
     fn arabic_drawn_left_to_right_reads_right_to_left() {

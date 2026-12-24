@@ -6,15 +6,11 @@ use oximd_core::{
 };
 use oximd_pdf::PdfOutlineEntry;
 
-use super::block_semantics::{BlockSemantics, compact_heading_signal_text, heading_signal_chars};
+use super::block_semantics::{BlockSemantics, heading_key, heading_signal_chars};
 
 const MIN_TITLE_KEY_CHARS: usize = 4;
 const MAX_TITLE_LINES: usize = 3;
 const MAX_LABEL_WORDS: usize = 3;
-
-fn heading_key(text: &str) -> String {
-    compact_heading_signal_text(text)
-}
 
 fn has_key(text: &str, key: &str) -> bool {
     heading_signal_chars(text).eq(key.chars())

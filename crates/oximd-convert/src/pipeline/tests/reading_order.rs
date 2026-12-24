@@ -55,7 +55,6 @@ fn two_column_plan_handles_middle_full_width_separator() {
 
     let plan = column_plan_of(&layout).expect("two-column plan");
     assert!(plan.reordered);
-    assert_eq!(plan.band_count, 2);
     assert_eq!(plan.ordered_indices, vec![0, 1, 3, 2, 4, 5, 6, 8, 7, 9]);
 }
 
@@ -565,7 +564,7 @@ fn compile_extracted_outputs_preserves_single_column_visual_reading_order() {
         ),
     ];
     let extracted = vec![page];
-    let outputs = compile_records(extracted, &Options::default(), false).expect("compile outputs");
+    let outputs = compile_records(extracted, &Options::default()).expect("compile outputs");
 
     let req_pos = outputs
         .markdown
@@ -592,12 +591,8 @@ fn compile_extracted_outputs_preserves_single_column_visual_reading_order() {
 
 #[test]
 fn read_path_reorders_interleaved_multicolumn_fixture() {
-    let request = ReadRequest {
-        input_pdf: fixture_path("multi-column-interleaved.pdf"),
-        pdf_password: None,
-        options: Options::default(),
-    };
-    let text = read_path(&request).expect("read path");
+    let input = fixture_path("multi-column-interleaved.pdf");
+    let text = read_path(&input, None, &Options::default()).expect("read path");
 
     let left_a = text.find("LEFT_A").expect("LEFT_A");
     let left_b = text.find("LEFT_B").expect("LEFT_B");
@@ -627,7 +622,6 @@ fn native_bundle_reorders_interleaved_multicolumn_fixture() {
     let pages = extract_native_document_bundle_from_pdf_path(
         &fixture_path("multi-column-interleaved.pdf"),
         None,
-        false,
     )
     .expect("native bundle");
     let text = pages[0]
@@ -647,7 +641,6 @@ fn prepared_records_keep_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
         &fixture_path("multi-column-interleaved.pdf"),
         None,
-        false,
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
@@ -668,13 +661,11 @@ fn compiled_markdown_keeps_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
         &fixture_path("multi-column-interleaved.pdf"),
         None,
-        false,
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
-    let outputs =
-        compile_prepared_document_outputs(prepared, &Options::default(), false, &[], false)
-            .expect("compiled");
+    let outputs = compile_prepared_document_outputs(prepared, &Options::default(), &[], false)
+        .expect("compiled");
     let text = outputs.markdown;
 
     let left_a = text.find("LEFT_A").expect("LEFT_A");
@@ -688,7 +679,6 @@ fn pre_render_processors_keep_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
         &fixture_path("multi-column-interleaved.pdf"),
         None,
-        false,
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
@@ -710,7 +700,6 @@ fn post_pre_render_reorder_is_idempotent_for_interleaved_multicolumn_order() {
     let pages = extract_native_document_bundle_from_pdf_path(
         &fixture_path("multi-column-interleaved.pdf"),
         None,
-        false,
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");

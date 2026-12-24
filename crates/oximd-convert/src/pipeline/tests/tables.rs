@@ -55,35 +55,7 @@ fn gap_table_detector_preserves_borderless_headers() {
 }
 
 #[test]
-fn loose_token_table_detector_recovers_space_collapsed_borderless_rows() {
-    let lines = vec![
-        "Quarter Revenue Margin Notes".to_string(),
-        "Q1-2025 1200.50 0.41 baseline".to_string(),
-        "Q2-2025 1188.00 0.39 promo dip".to_string(),
-        "Q3-2025 1344.75 0.44 recovery".to_string(),
-        "Q4-2025 1410.25 0.46 holiday push".to_string(),
-    ];
-
-    let grid = detect_table_grid_from_lines(lines.as_slice()).expect("loose table");
-    assert_eq!(grid[0], vec!["Quarter", "Revenue", "Margin", "Notes"]);
-    assert_eq!(grid[2], vec!["Q2-2025", "1188.00", "0.39", "promo dip"]);
-    assert_eq!(grid[4], vec!["Q4-2025", "1410.25", "0.46", "holiday push"]);
-}
-
-#[test]
-fn loose_token_table_detector_rejects_plain_prose_blocks() {
-    let lines = vec![
-        "Background Method Result".to_string(),
-        "This paragraph explains why the method matters".to_string(),
-        "Another sentence continues the argument without rows".to_string(),
-        "Final prose line has words but no table signal".to_string(),
-    ];
-
-    assert!(detect_table_grid_from_lines(lines.as_slice()).is_none());
-}
-
-#[test]
-fn a_paragraph_with_a_number_in_each_line_is_not_a_loose_table() {
+fn a_paragraph_with_a_number_in_each_line_is_not_a_table() {
     let lines = vec![
         "Several researchers have given better methods for the shortest".to_string(),
         "paths via matrix products. Smith [111] shows how to solve the".to_string(),
@@ -94,7 +66,7 @@ fn a_paragraph_with_a_number_in_each_line_is_not_a_loose_table() {
 }
 
 #[test]
-fn a_margin_note_split_on_spaces_is_not_a_loose_table() {
+fn a_margin_note_is_not_a_table() {
     let lines = vec![
         "Cross-Reference For details".to_string(),
         "on class design, see Chapter".to_string(),
@@ -203,7 +175,7 @@ fn gap_table_detector_rejects_utf8_error_equation_fragments() {
 }
 
 #[test]
-fn clean_gap_table_stays_high_confidence_without_noise_warning() {
+fn a_clean_table_is_no_reason_to_check_its_page() {
     let mut table = record_block(
         1,
         "Quarter      Revenue      Margin      Notes\nQ1-2025      1200.50      0.41        baseline\nQ2-2025      1188.00      0.39        promo dip\nQ3-2025      1344.75      0.44        recovery",
@@ -236,15 +208,9 @@ fn clean_gap_table_stays_high_confidence_without_noise_warning() {
     ];
 
     let audit = build_document_audit_records(&[page], &[10.0]);
-    assert!(!audit.suspicious_math);
-    assert!(audit.suspicious_tables);
-    assert!(
-        !audit.pages[0]
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "whitespace_sanity")
-    );
-    assert!(audit.confidence >= 0.88);
+    assert!(audit.warns_of("document_tables"));
+    assert!(!audit.warns_of("document_math_review"));
+    assert!(audit.pages_requiring_attention.is_empty());
 }
 
 #[test]
@@ -275,15 +241,8 @@ fn audit_flags_math_dense_pages_for_review() {
     }];
 
     let audit = build_document_audit_records(&[page], &[10.0]);
-    assert!(audit.suspicious_math);
     assert!(audit.pages[0].suspicious_math);
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_math_review")
-    );
-    assert!(audit.confidence < 0.90);
+    assert!(audit.warns_of("document_math_review"));
 }
 
 #[test]
@@ -320,10 +279,9 @@ fn audit_treats_positioned_numeric_tables_as_table_review_not_math() {
     ];
 
     let audit = build_document_audit_records(&[page], &[10.0]);
-    assert!(audit.suspicious_tables);
-    assert!(!audit.suspicious_math);
+    assert!(audit.warns_of("document_tables"));
+    assert!(!audit.warns_of("document_math_review"));
     assert!(audit.pages_requiring_attention.contains(&1));
-    assert!(audit.confidence < 0.80);
 }
 
 #[test]
@@ -360,9 +318,8 @@ fn audit_treats_gap_numeric_tables_as_table_review_not_math() {
     ];
 
     let audit = build_document_audit_records(&[page], &[10.0]);
-    assert!(audit.suspicious_tables);
-    assert!(!audit.suspicious_math);
-    assert!(audit.confidence >= 0.78);
+    assert!(audit.warns_of("document_tables"));
+    assert!(!audit.warns_of("document_math_review"));
 }
 
 #[test]
@@ -384,19 +341,8 @@ fn a_page_of_equations_is_reviewed_for_math_and_not_for_tables() {
     )];
 
     let audit = build_document_audit_records(&[page], &[10.0]);
-    assert!(!audit.suspicious_tables);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_tables")
-    );
-    assert!(
-        audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_math_review")
-    );
+    assert!(!audit.warns_of("document_tables"));
+    assert!(audit.warns_of("document_math_review"));
 }
 
 #[test]
@@ -413,7 +359,6 @@ fn code_blocks_do_not_trigger_math_dense_audit() {
     )];
 
     let audit = build_document_audit_records(&[page], &[10.0]);
-    assert!(!audit.suspicious_math);
     assert!(!audit.pages[0].suspicious_math);
 }
 
@@ -447,14 +392,8 @@ fn sparse_table_pages_do_not_raise_document_table_warning() {
     let body_sizes = vec![10.0; pages.len()];
     let audit = build_document_audit_records(&pages, &body_sizes);
 
-    assert!(!audit.suspicious_tables);
     assert!(audit.pages[5].suspicious_tables);
-    assert!(
-        !audit
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "document_tables")
-    );
+    assert!(!audit.warns_of("document_tables"));
 }
 
 #[test]
@@ -497,12 +436,8 @@ fn audit_does_not_promote_math_fragments_to_table_review() {
 
 #[test]
 fn read_path_recovers_numeric_cells_in_positioned_table_fixture() {
-    let request = ReadRequest {
-        input_pdf: fixture_path("table-numeric-misaligned.pdf"),
-        pdf_password: None,
-        options: Options::default(),
-    };
-    let markdown = read_path(&request).expect("read path");
+    let input = fixture_path("table-numeric-misaligned.pdf");
+    let markdown = read_path(&input, None, &Options::default()).expect("read path");
     assert!(markdown.contains("| West | 95 | -3.8 | 0.071 | watch |"));
     assert!(markdown.contains("| Central | 42100 | +205.0 | 1.208 | surge |"));
 }
@@ -512,7 +447,6 @@ fn raw_extraction_keeps_numeric_units_in_positioned_table_fixture() {
     let extracted = extract_native_document_bundle_from_pdf_path(
         &fixture_path("table-numeric-misaligned.pdf"),
         None,
-        false,
     )
     .expect("extract fixture");
     let page_text = extracted[0]
@@ -536,7 +470,6 @@ fn prepared_records_keep_numeric_units_in_positioned_table_fixture() {
     let extracted = extract_native_document_bundle_from_pdf_path(
         &fixture_path("table-numeric-misaligned.pdf"),
         None,
-        false,
     )
     .expect("extract fixture");
     let prepared = prepare_document_records(extracted, &Options::default()).expect("prepare");
@@ -554,84 +487,15 @@ fn prepared_records_keep_numeric_units_in_positioned_table_fixture() {
 }
 
 #[test]
-fn transform_stage_keeps_numeric_units_in_positioned_table_fixture() {
-    let extracted = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("table-numeric-misaligned.pdf"),
-        None,
-        false,
-    )
-    .expect("extract fixture");
-    let transformed = oximd_transform::transform_document(
-        extracted,
-        &oximd_transform::TransformOptions {
-            wide_edge_bands: false,
-            remove_running_edges: true,
-        },
-    )
-    .pages;
-    let page_text = transformed[0]
-        .iter()
-        .map(|block| block.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(
-        page_text.contains("95"),
-        "transformed page_text={page_text}"
-    );
-    assert!(
-        page_text.contains("42100"),
-        "transformed page_text={page_text}"
-    );
-}
-
-#[test]
-fn audit_keeps_ambiguous_review_table_low_confidence() {
+fn a_table_with_a_blank_cell_is_to_be_compared_with_the_original() {
     let options = Options::default();
     let audit = audit_path(&fixture_path("table-ambiguous-review.pdf"), None, &options)
         .expect("audit path");
 
-    assert!(audit.suspicious_tables);
-    assert!(!audit.suspicious_math);
+    assert!(audit.warns_of("document_tables"));
+    assert!(!audit.warns_of("document_math_review"));
     assert!(audit.pages_requiring_attention.contains(&1));
-    assert!(audit.confidence < 0.75);
-    assert!(
-        audit.pages[0]
-            .warnings
-            .iter()
-            .any(|warning| warning.code == "whitespace_sanity")
-    );
-}
-
-#[test]
-fn inspect_path_keeps_ambiguous_review_table_low_confidence() {
-    let info = crate::inspect_path(&fixture_path("table-ambiguous-review.pdf"), None, 3)
-        .expect("inspect path");
-    let analysis = info.analysis.expect("analysis");
-    assert!(
-        analysis.confidence < 0.80,
-        "confidence={}",
-        analysis.confidence
-    );
-}
-
-#[test]
-fn inspect_path_keeps_numeric_misaligned_table_review_confidence() {
-    let info = crate::inspect_path(&fixture_path("table-numeric-misaligned.pdf"), None, 3)
-        .expect("inspect path");
-    let analysis = info.analysis.expect("analysis");
-    assert!(
-        analysis.confidence < 0.80,
-        "confidence={}",
-        analysis.confidence
-    );
-}
-
-#[test]
-fn large_document_threshold_is_500_pages() {
-    assert!(!oximd_core::is_large_document(499));
-    assert!(oximd_core::is_large_document(500));
-    assert_eq!(oximd_core::LARGE_DOCUMENT_PAGE_THRESHOLD, 500);
+    assert!(audit.pages[0].warns_of("table_structure_review"));
 }
 
 #[test]
@@ -650,8 +514,7 @@ fn demote_mirrored_diagram_table_blocks_node_pod_diagram() {
     ];
     let block = record_block(0, "diagram", vec!["diagram"], None, Some(grid), 0.7);
     let mut pages = vec![vec![block]];
-    let demoted = demote_mirrored_diagram_table_blocks(pages.as_mut_slice());
-    assert_eq!(demoted, 1);
+    demote_mirrored_diagram_table_blocks(&mut pages);
     assert!(pages[0][0].table_grid.is_none());
     assert!(pages[0][0].text.contains("Node"));
     assert!(pages[0][0].text.contains("Replication Controller"));

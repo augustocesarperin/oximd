@@ -1,7 +1,7 @@
 use super::{
-    CodeFences, collapse_markdown_blank_runs, inferred_markdown_heading_level,
-    is_promotable_bold_heading, looks_loose_numbered_heading, looks_numbered_heading,
-    normalize_heading_markdown, parse_markdown_heading_line, split_leading_bold_heading,
+    CodeFences, inferred_markdown_heading_level, is_promotable_bold_heading,
+    looks_loose_numbered_heading, looks_numbered_heading, normalize_heading_markdown,
+    parse_markdown_heading_line, split_leading_bold_heading,
 };
 
 pub(crate) fn normalize_markdown_heading_lines(text: &str) -> String {
@@ -92,5 +92,5 @@ pub(crate) fn promote_bold_heading_leads(text: &str) -> String {
         }
     }
 
-    collapse_markdown_blank_runs(&out.join("\n"))
+    out.join("\n")
 }

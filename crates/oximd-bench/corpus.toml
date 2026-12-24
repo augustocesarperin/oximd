@@ -2,7 +2,6 @@
 id = "dummy"
 category = "simple_digital"
 input_pdf = "../fixtures/dummy.pdf"
-expect_high_confidence = true
 expect_ocr_recommended = false
 expect_warnings = []
 notes = "Short clean digital PDF. Baseline sanity case."
@@ -12,7 +11,6 @@ id = "dummy_encrypted"
 category = "encrypted_simple"
 input_pdf = "../fixtures/dummy-encrypted.pdf"
 password = "123456"
-expect_high_confidence = true
 expect_ocr_recommended = false
 expect_warnings = []
 notes = "Password-protected simple PDF. Confirms encrypted path is still stable."
@@ -21,7 +19,6 @@ notes = "Password-protected simple PDF. Confirms encrypted path is still stable.
 id = "multi_column_interleaved"
 category = "multi_column"
 input_pdf = "../fixtures/multi-column-interleaved.pdf"
-expect_high_confidence = true
 expect_ocr_recommended = false
 expect_warnings = []
 expect_markdown_contains = [
@@ -44,9 +41,8 @@ notes = "Interleaved drawing-order fixture with two short balanced column bands 
 id = "scientific_math_mixed"
 category = "math_scientific"
 input_pdf = "../fixtures/scientific-math-mixed.pdf"
-expect_high_confidence = false
 expect_ocr_recommended = false
-expect_warnings = ["document_math_review", "math_dense"]
+expect_warnings = ["document_math_review"]
 expect_markdown_contains = [
   '$E = mc^2$',
   '$$\int_0^1 x^2 \, dx = 1/3$$',
@@ -62,9 +58,8 @@ notes = "Inline math plus display math. The output should preserve formulas but 
 id = "table_borderless_whitespace"
 category = "table_heavy"
 input_pdf = "../fixtures/table-borderless-whitespace.pdf"
-expect_high_confidence = true
 expect_ocr_recommended = false
-expect_warnings = ["document_tables", "table_signal"]
+expect_warnings = ["document_tables"]
 expect_markdown_contains = [
   "| Quarter | Revenue | Margin | Notes |",
   "| Q1-2025 | 1200.50 | 0.41 | baseline |",
@@ -78,9 +73,8 @@ notes = "Borderless whitespace-aligned table that should reconstruct cleanly."
 id = "table_numeric_misaligned"
 category = "table_heavy"
 input_pdf = "../fixtures/table-numeric-misaligned.pdf"
-expect_high_confidence = false
 expect_ocr_recommended = false
-expect_warnings = ["document_tables", "table_signal"]
+expect_warnings = ["document_tables", "table_structure_review"]
 expect_markdown_contains = [
   "| Region | Units | Delta | Rate | Comment |",
   "| North | 1200.5 | +18.2 | 0.412 | stable |",
@@ -91,15 +85,14 @@ expect_markdown_ordered = [
   ["| North | 1200.5 | +18.2 | 0.412 | stable |", "| West | 95 | -3.8 | 0.071 | watch |"],
   ["| West | 95 | -3.8 | 0.071 | watch |", "| Central | 42100 | +205.0 | 1.208 | surge |"],
 ]
-notes = "Positioned numeric columns. The missing Units values should now be recovered while the page stays low-confidence for manual review."
+notes = "Positioned numeric columns. The missing Units values are recovered, and the page is still to be compared with the original."
 
 [[cases]]
 id = "table_ambiguous_review"
 category = "table_review"
 input_pdf = "../fixtures/table-ambiguous-review.pdf"
-expect_high_confidence = false
 expect_ocr_recommended = false
-expect_warnings = ["document_tables", "table_signal"]
+expect_warnings = ["document_tables", "table_structure_review"]
 expect_markdown_contains = [
   "| Queue | Owner | ETA | Status note |",
   "| beta-run | Leon |  | waiting on upstream ack |",
@@ -109,4 +102,4 @@ expect_markdown_ordered = [
   ["| alpha-run | Maya | 12:30 | manual review needed |", "| beta-run | Leon |  | waiting on upstream ack |"],
   ["| gamma-run | Priya | 16:45 | ready if table aligns |", "| delta-run | Nora | 18:00 | hold until numeric fix |"],
 ]
-notes = "Whitespace-heavy review matrix with a missing ETA cell. The sparse table should reconstruct, but the audit should keep warning and confidence should stay low."
+notes = "Whitespace-heavy review matrix with a missing ETA cell. The sparse table is rebuilt, and the audit asks to compare it with the original."

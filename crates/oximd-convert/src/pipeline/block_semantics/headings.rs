@@ -1,7 +1,9 @@
 use super::*;
 use oximd_core::{
-    Bbox, Division, body_size_at, opening_division, opens_a_caption, weighted_median,
+    Bbox, Division, body_size_at, goes_on_as_a_sentence, opening_division, opens_a_caption,
+    weighted_median,
 };
+use oximd_markdown::{holds_a_link_isbn_or_price, may_be_a_numbered_title, may_be_a_title};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::pipeline) struct HeadingStyleSignature {
@@ -30,57 +32,15 @@ pub(in crate::pipeline) fn capitals_look_like_a_heading(letters: usize, upper: u
 }
 
 pub(in crate::pipeline) fn looks_numbered_heading_normalized(text: &str) -> bool {
-    if !NUMBERED_PREFIX_RE.is_match(text) {
-        return false;
-    }
-    if text.contains('|') || STRUCT_URLISH_RE.is_match(text) || STRUCT_ISBN_RE.is_match(text) {
-        return false;
-    }
-    if text.chars().count() > 90 || text.split_whitespace().count() > 10 {
-        return false;
-    }
-    if matches!(
-        text.chars().last(),
-        Some('.') | Some('!') | Some('?') | Some(';') | Some(':')
-    ) {
-        return false;
-    }
-    let tail = NUMBERED_PREFIX_RE.replace(text, "").trim().to_string();
-    !(tail.is_empty() || looks_like_sentence(&tail))
+    NUMBERED_PREFIX_RE.find(text).is_some_and(|number| {
+        let title = text[number.end()..].trim();
+        may_be_a_numbered_title(text) && !title.is_empty() && !looks_like_sentence(title)
+    })
 }
 
 pub(in crate::pipeline) fn looks_like_heading_line_normalized(text: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    if looks_numbered_heading_normalized(text) {
-        return true;
-    }
-    if matches!(
-        text.chars().next(),
-        Some('"') | Some('\'') | Some('“') | Some('‘')
-    ) {
-        return false;
-    }
-    if starts_with_list_marker(text) || text.contains('|') {
-        return false;
-    }
-    if STRUCT_ISBN_RE.is_match(text) || STRUCT_URLISH_RE.is_match(text) {
-        return false;
-    }
-    if STRUCT_DATE_LINE_RE.is_match(text) {
-        return false;
-    }
-    if STRUCT_PRICE_RE.is_match(text) {
-        return false;
-    }
-    if text.chars().count() > 120 {
-        return false;
-    }
-    if text.split_whitespace().count() > 14 {
-        return false;
-    }
-    !matches!(text.chars().last(), Some('.' | '!' | ';'))
+    looks_numbered_heading_normalized(text)
+        || may_be_a_title(text) && !STRUCT_DATE_LINE_RE.is_match(text)
 }
 
 fn looks_roman_page_label_heading(text: &str) -> bool {
@@ -120,7 +80,7 @@ fn looks_sparse_heading_fragment(text: &str) -> bool {
 fn heading_looks_like_a_caption(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if matches!(
-        compact_heading_signal_text(lower.as_str()).as_str(),
+        heading_key(lower.as_str()).as_str(),
         "tableofcontents" | "listoffigures" | "listoftables"
     ) {
         return false;
@@ -182,27 +142,11 @@ fn names_a_source_file(token: &str) -> bool {
     })
 }
 
-fn looks_early_front_matter_heading_noise(text: &str, page_index: usize) -> bool {
-    if page_index > 16 {
-        return false;
-    }
-    let lower = text.to_ascii_lowercase();
-    lower == "about the author"
-        || lower == "brief contents"
-        || lower == "contents in detail"
-        || lower.starts_with("covers current ")
-        || lower.starts_with("shelve in")
-        || STRUCT_ISBN_RE.is_match(text)
-        || STRUCT_URLISH_RE.is_match(text)
-        || STRUCT_PRICE_RE.is_match(text)
-}
-
 pub(super) fn should_suppress_heading_candidate(
     text: &str,
     avg_line_size: f64,
     page_body_size: f64,
     explicit_heading_level: Option<usize>,
-    early_page: Option<usize>,
 ) -> bool {
     let normalized = squeeze_spaces(text);
     if normalized.is_empty() {
@@ -214,9 +158,6 @@ pub(super) fn should_suppress_heading_candidate(
     if looks_roman_page_label_heading(normalized.as_str())
         || oximd_core::ends_with_page_reference(normalized.trim_end_matches(','))
         || looks_sparse_heading_fragment(normalized.as_str())
-        || early_page.is_some_and(|page_index| {
-            looks_early_front_matter_heading_noise(normalized.as_str(), page_index)
-        })
         || heading_looks_like_a_caption(normalized.as_str())
         || looks_like_prose_heading(normalized.as_str(), avg_line_size, page_body_size)
     {
@@ -285,59 +226,24 @@ pub(in crate::pipeline) fn looks_like_prose_heading(
     false
 }
 
+const NUMBERED_TITLE_MAX_CHARS: usize = 100;
+const DIVISION_TITLE_MAX_CHARS: usize = 72;
+
 pub(super) fn explicit_heading_level_hint(text: &str) -> Option<usize> {
-    let normalized = squeeze_spaces(text);
-    if normalized.is_empty() || normalized.chars().count() > 120 {
+    let title = squeeze_spaces(text);
+    let chars = title.chars().count();
+    if chars > NUMBERED_TITLE_MAX_CHARS || !reads_like_a_title(&title) {
         return None;
     }
-    if looks_like_chapter_prose_reference(normalized.as_str()) {
-        return None;
-    }
-    if looks_like_false_heading_payload(text) {
-        return None;
-    }
-    match opening_division(&normalized) {
-        Some(Division::Section) => numbered_heading_depth(&normalized).or(Some(2)),
-        Some(_) => Some(1),
-        None => numbered_heading_depth(&normalized),
-    }
+    let Some(division) = opening_division(&title) else {
+        return numbered_heading_depth(&title);
+    };
+    let from_the_number = title.split_once(' ').map_or("", |(_, rest)| rest);
+    let is_a_title = chars <= DIVISION_TITLE_MAX_CHARS && !goes_on_as_a_sentence(from_the_number);
+    is_a_title.then_some(if division == Division::Section { 2 } else { 1 })
 }
 
-pub(in crate::pipeline) fn looks_like_chapter_prose_reference(text: &str) -> bool {
-    let normalized = squeeze_spaces(text);
-    if normalized.is_empty() {
-        return false;
-    }
-    let lower = normalized.to_ascii_lowercase();
-    let chars = normalized.chars().count();
-    if numbered_heading_depth(normalized.as_str()).is_some()
-        && (lower.contains("listing ")
-            || (lower.contains(" chapter ") && chars > 60)
-            || chars > 100)
-    {
-        return true;
-    }
-    if opening_division(&normalized).is_none_or(|division| division == Division::Section) {
-        return false;
-    }
-    if chars > 72 {
-        return true;
-    }
-    if normalized.ends_with('-') || normalized.ends_with(',') {
-        return true;
-    }
-    lower.contains(" of [")
-        || lower.contains(" where ")
-        || lower.contains(" covers ")
-        || lower.contains(" summarizes ")
-        || lower.contains(", where")
-}
-
-pub(in crate::pipeline) fn looks_like_false_heading_payload(text: &str) -> bool {
-    !reads_like_a_title(text)
-}
-
-fn reads_like_a_title(text: &str) -> bool {
+pub(in crate::pipeline) fn reads_like_a_title(text: &str) -> bool {
     let text = text.trim();
     let words = text.split_whitespace().count();
     let visible = text.chars().filter(|ch| !ch.is_whitespace()).count();
@@ -360,89 +266,49 @@ pub(super) fn numbered_heading_depth(text: &str) -> Option<usize> {
     if depth == 0 { None } else { Some(depth.min(6)) }
 }
 
+const MAX_HEADING_LINES: usize = 3;
+
 pub(super) struct HeadingCandidate {
     pub(super) lines: Vec<String>,
     pub(super) joined_text: String,
 }
 
-pub(super) fn heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
-    let mut lines = Vec::with_capacity(raw_lines.len().min(3));
-    let mut total_chars = 0usize;
-    let mut total_words = 0usize;
-
-    for raw_line in raw_lines {
-        let line = squeeze_spaces(raw_line);
-        if line.is_empty() {
-            continue;
-        }
-        if lines.len() >= 3 || !looks_like_heading_line_normalized(&line) {
-            return None;
-        }
-        if !lines.is_empty() {
-            total_chars += 1;
-        }
-        total_chars += line.chars().count();
-        total_words += line.split_whitespace().count();
-        if total_chars > 160 || total_words > 18 {
-            return None;
-        }
-        lines.push(line);
-    }
-
-    if lines.is_empty() {
-        return None;
-    }
-
-    let joined_text = if lines.len() == 1 {
-        lines[0].clone()
-    } else {
-        lines.join(" ")
-    };
-    Some(HeadingCandidate { lines, joined_text })
-}
-
-fn leading_heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
-    let normalized_lines: Vec<String> = raw_lines
+fn first_lines(raw_lines: &[String]) -> Vec<String> {
+    raw_lines
         .iter()
         .map(|line| squeeze_spaces(line))
         .filter(|line| !line.is_empty())
-        .collect();
-    if normalized_lines.len() < 2 {
+        .take(MAX_HEADING_LINES + 1)
+        .collect()
+}
+
+fn short_heading(lines: Vec<String>) -> Option<HeadingCandidate> {
+    let joined_text = lines.join(" ");
+    let fits = joined_text.chars().count() <= 160 && joined_text.split_whitespace().count() <= 18;
+    (!lines.is_empty() && fits).then_some(HeadingCandidate { lines, joined_text })
+}
+
+pub(super) fn heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
+    let lines = first_lines(raw_lines);
+    let is_title = lines.len() <= MAX_HEADING_LINES
+        && lines
+            .iter()
+            .all(|line| looks_like_heading_line_normalized(line));
+    if is_title { short_heading(lines) } else { None }
+}
+
+fn leading_heading_line_group(raw_lines: &[String]) -> Option<HeadingCandidate> {
+    let mut lines = first_lines(raw_lines);
+    let titles = lines
+        .iter()
+        .take(MAX_HEADING_LINES)
+        .take_while(|line| looks_like_heading_line_normalized(line))
+        .count();
+    if lines.get(titles)?.starts_with(|ch: char| ch.is_lowercase()) {
         return None;
     }
-
-    let mut lines = Vec::with_capacity(normalized_lines.len().min(3));
-    let mut total_chars = 0usize;
-    let mut total_words = 0usize;
-
-    for line in normalized_lines.iter().take(3) {
-        if !looks_like_heading_line_normalized(line) {
-            break;
-        }
-        if !lines.is_empty() {
-            total_chars += 1;
-        }
-        total_chars += line.chars().count();
-        total_words += line.split_whitespace().count();
-        if total_chars > 160 || total_words > 18 {
-            return None;
-        }
-        lines.push(line.clone());
-    }
-
-    if lines.is_empty() || lines.len() >= normalized_lines.len() {
-        return None;
-    }
-    if normalized_lines[lines.len()].starts_with(|ch: char| ch.is_lowercase()) {
-        return None;
-    }
-
-    let joined_text = if lines.len() == 1 {
-        lines[0].clone()
-    } else {
-        lines.join(" ")
-    };
-    Some(HeadingCandidate { lines, joined_text })
+    lines.truncate(titles);
+    short_heading(lines)
 }
 
 fn has_hanging_number(block: &StructuredBlockRecord) -> bool {
@@ -579,9 +445,9 @@ fn average_leading_heading_size(
         .filter(|size| size.is_finite() && *size > 0.0)
         .collect();
     if sizes.is_empty() {
-        average_positive_line_size(block.line_sizes.as_slice(), fallback)
+        median_line_size(block.line_sizes.as_slice(), fallback)
     } else {
-        average_positive_line_size(sizes.as_slice(), fallback)
+        median_line_size(sizes.as_slice(), fallback)
     }
 }
 
@@ -590,8 +456,6 @@ pub(in crate::pipeline) struct PageHeadingScale<'a> {
     pub(in crate::pipeline) page_body_size: f64,
     pub(in crate::pipeline) profile_body_size: f64,
     pub(in crate::pipeline) profile_heading_sizes: &'a [f64],
-    pub(in crate::pipeline) heading_size_ratio: f64,
-    pub(in crate::pipeline) caps_to_headings: bool,
     pub(in crate::pipeline) page_index: usize,
 }
 
@@ -621,9 +485,7 @@ pub(super) fn normalize_leading_mixed_heading_block(
         page_body_size,
         profile_body_size,
         profile_heading_sizes,
-        heading_size_ratio,
-        caps_to_headings,
-        page_index,
+        ..
     } = scale;
     if semantics.kind != BlockKind::Paragraph
         || block.table_grid.is_some()
@@ -635,15 +497,10 @@ pub(super) fn normalize_leading_mixed_heading_block(
     let heading_candidate = title_over_its_text(block)?;
     let avg_line_size =
         average_leading_heading_size(block, heading_candidate.lines.len(), page_body_size);
-    let heading_by_size = avg_line_size >= page_body_size * heading_size_ratio
-        || avg_line_size >= profile_body_size * heading_size_ratio;
-    let (caps_letters, caps_upper) = if caps_to_headings {
-        caps_counts_lines(heading_candidate.lines.as_slice())
-    } else {
-        (0usize, 0usize)
-    };
-    let heading_by_caps =
-        caps_to_headings && capitals_look_like_a_heading(caps_letters, caps_upper);
+    let heading_by_size = avg_line_size >= page_body_size * HEADING_SIZE_RATIO
+        || avg_line_size >= profile_body_size * HEADING_SIZE_RATIO;
+    let (caps_letters, caps_upper) = caps_counts_lines(heading_candidate.lines.as_slice());
+    let heading_by_caps = capitals_look_like_a_heading(caps_letters, caps_upper);
     let explicit_heading_level =
         explicit_heading_level_hint(heading_candidate.joined_text.as_str());
 
@@ -655,7 +512,6 @@ pub(super) fn normalize_leading_mixed_heading_block(
         avg_line_size,
         page_body_size,
         explicit_heading_level,
-        Some(page_index),
     ) {
         return None;
     }
@@ -676,7 +532,7 @@ pub(in crate::pipeline) fn heading_signal_chars(text: &str) -> impl Iterator<Ite
         .flat_map(|ch| ch.to_lowercase())
 }
 
-pub(in crate::pipeline) fn compact_heading_signal_text(text: &str) -> String {
+pub(in crate::pipeline) fn heading_key(text: &str) -> String {
     heading_signal_chars(text).collect()
 }
 
@@ -702,13 +558,13 @@ fn heading_style_signature(
     })
 }
 
-pub(in crate::pipeline) fn collect_repeated_heading_style_counts(
+pub(in crate::pipeline) fn repeated_heading_styles(
     pages: &[StructuredPageRecord],
     page_body_sizes: &[f64],
     all_page_semantics: &[Vec<BlockSemantics>],
     page_contexts: &[PageDocumentContext],
-) -> HashMap<HeadingStyleSignature, usize> {
-    let mut counts = HashMap::new();
+) -> HashSet<HeadingStyleSignature> {
+    let mut counts: HashMap<HeadingStyleSignature, usize> = HashMap::new();
 
     for (page_index, (page, page_semantics)) in
         pages.iter().zip(all_page_semantics.iter()).enumerate()
@@ -731,8 +587,11 @@ pub(in crate::pipeline) fn collect_repeated_heading_style_counts(
         }
     }
 
-    counts.retain(|_, count| *count >= 2);
     counts
+        .into_iter()
+        .filter(|&(_, count)| count >= 2)
+        .map(|(style, _)| style)
+        .collect()
 }
 
 pub(in crate::pipeline) fn promote_repeated_heading_style(
@@ -740,7 +599,7 @@ pub(in crate::pipeline) fn promote_repeated_heading_style(
     semantics: &BlockSemantics,
     page_body_size: f64,
     profile_heading_sizes: &[f64],
-    repeated_heading_styles: &HashMap<HeadingStyleSignature, usize>,
+    repeated_heading_styles: &HashSet<HeadingStyleSignature>,
 ) -> Option<BlockSemantics> {
     if semantics.kind != BlockKind::Paragraph
         || block.table_grid.is_some()
@@ -751,12 +610,7 @@ pub(in crate::pipeline) fn promote_repeated_heading_style(
 
     let heading_candidate = heading_line_group(block.raw_lines.as_slice())?;
     let signature = heading_style_signature(block, heading_candidate.lines.len(), page_body_size)?;
-    if repeated_heading_styles
-        .get(&signature)
-        .copied()
-        .unwrap_or(0)
-        < 2
-    {
+    if !repeated_heading_styles.contains(&signature) {
         return None;
     }
 
@@ -769,7 +623,6 @@ pub(in crate::pipeline) fn promote_repeated_heading_style(
         avg_line_size,
         page_body_size,
         explicit_heading_level,
-        None,
     ) {
         return None;
     }
@@ -964,9 +817,7 @@ fn numbered_title_line(block: &StructuredBlockRecord) -> Option<String> {
     let plain_title = !line.ends_with(['?', '!'])
         && !line.contains('|')
         && line.split_whitespace().count() <= 14
-        && !STRUCT_ISBN_RE.is_match(&line)
-        && !STRUCT_URLISH_RE.is_match(&line)
-        && !STRUCT_PRICE_RE.is_match(&line);
+        && !holds_a_link_isbn_or_price(&line);
     (opens_with_section_number(&line) && plain_title).then_some(line)
 }
 
@@ -1059,7 +910,7 @@ pub(in crate::pipeline) fn demote_callout_labels(
             pages_of.entry(text).or_default().push(label.page);
         }
     }
-    let running: std::collections::HashSet<&str> = pages_of
+    let running: HashSet<&str> = pages_of
         .into_iter()
         .filter(|(_, pages)| runs_page_after_page(pages))
         .map(|(text, _)| text)

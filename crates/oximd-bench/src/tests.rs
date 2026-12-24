@@ -18,7 +18,6 @@ fn the_manifest_reads_cases_and_rejects_unknown_keys() {
             id = "dummy"
             category = "simple_digital"
             input_pdf = "fixtures/dummy.pdf"
-            expect_high_confidence = true
             expect_markdown_ordered = [["first", "second"]]
         "#,
     )
@@ -39,14 +38,12 @@ fn the_manifest_reads_cases_and_rejects_unknown_keys() {
 #[test]
 fn audit_expectations_report_each_mismatch() {
     let case = Case {
-        expect_high_confidence: Some(false),
         expect_ocr_recommended: Some(true),
-        expect_warnings: vec!["encoding_suspect".to_string(), "math_dense".to_string()],
+        expect_warnings: vec!["document_encoding".to_string()],
         ..Case::default()
     };
     let audit = DocumentAudit {
-        confidence: 0.92,
-        warnings: vec![warning("math_dense")],
+        warnings: vec![warning("document_tables")],
         ..DocumentAudit::default()
     };
 
@@ -55,9 +52,8 @@ fn audit_expectations_report_each_mismatch() {
     assert_eq!(
         failures,
         [
-            "expected_high_confidence=false actual_confidence=0.92",
             "expected_ocr_recommended=true actual_ocr_recommended=false",
-            "missing_warning_code=encoding_suspect",
+            r#"expected_warnings=["document_encoding"] actual_warnings=["document_tables"]"#,
         ]
     );
 }
@@ -106,30 +102,22 @@ fn markdown_expectations_check_content_order_and_counts() {
 #[test]
 fn warning_codes_gather_document_and_page_warnings_once() {
     let page = PageAudit {
-        page: 1,
-        confidence: 1.0,
-        text_chars: 0,
-        text_density: 0.0,
-        alpha_ratio: 0.0,
-        whitespace_ratio: 0.0,
-        suspicious_encoding: false,
-        suspicious_reading_order: false,
-        suspicious_tables: false,
-        suspicious_math: false,
-        suspicious_columns: false,
-        needs_ocr: false,
-        spacing: Default::default(),
-        classifier: Default::default(),
-        warnings: vec![warning("table_signal"), warning("math_dense")],
-        recommendations: Vec::new(),
+        warnings: vec![
+            warning("table_structure_review"),
+            warning("image_table_unread"),
+        ],
+        ..PageAudit::default()
     };
     let audit = DocumentAudit {
-        warnings: vec![warning("math_dense")],
+        warnings: vec![warning("image_table_unread")],
         pages: vec![page],
         ..DocumentAudit::default()
     };
 
-    assert_eq!(warning_codes(&audit), ["math_dense", "table_signal"]);
+    assert_eq!(
+        warning_codes(&audit),
+        ["image_table_unread", "table_structure_review"]
+    );
 }
 
 #[test]
@@ -155,9 +143,11 @@ fn the_summary_lists_every_case_and_its_failures() {
 
     let summary = render_summary(&report);
 
-    assert!(summary.contains(
-        "| tables | table_heavy | false | 12 | 10-15 | - | - | - | missing_markdown_text"
-    ));
+    assert!(
+        summary.contains(
+            "| tables | table_heavy | false | 12 | 10-15 | - | - | missing_markdown_text"
+        )
+    );
     assert!(summary.contains("| tables | extract=9ms |"));
 }
 

@@ -54,12 +54,7 @@ fn a_page_number_that_closes_an_index_entry_is_not_furniture() {
             )
         })
         .collect();
-    let headings = super::super::structured_output::HeadingRules {
-        max_levels: 6,
-        size_ratio: 1.2,
-        caps_to_headings: false,
-    };
-    let (semantics, _) = super::super::structured_output::classify_pages(&[page], &[9.0], headings);
+    let (semantics, _) = super::super::structured_output::classify_pages(&[page], &[9.0]);
     let kinds: Vec<BlockKind> = semantics[0].iter().map(|block| block.kind).collect();
     assert_eq!(kinds, vec![BlockKind::Paragraph; 4]);
 }
@@ -208,7 +203,7 @@ fn a_title_repeated_in_the_side_margin_page_after_page_is_page_furniture() {
         page("SEAM TYPES"),
     ];
 
-    let plan = structured_plan_from_records(&pages, &[10.0; 5], 4, 1.15, true, &[]);
+    let plan = structured_plan_from_records(&pages, &[10.0; 5], &[]);
 
     let kinds: Vec<BlockKind> = plan.iter().map(|page| page[1].kind).collect();
     assert_eq!(
@@ -358,7 +353,7 @@ fn turning_off_header_and_footer_removal_keeps_the_running_head() {
     let kept = markdown_of_pdf(
         &pdf,
         Options {
-            remove_headers_footers: false,
+            keep_headers_footers: true,
             ..Options::default()
         },
     );
@@ -395,7 +390,7 @@ fn numeric_graph_labels_are_not_running_page_numbers() {
         })
         .collect();
     crate::pipeline::page_furniture::mark_standalone_page_number_blocks(&mut pages);
-    let pages = crate::pipeline::page_furniture::remove_repeated_page_furniture(pages);
+    crate::pipeline::page_furniture::mark_repeated_page_furniture(&mut pages);
     for page in pages {
         assert_eq!(page[0].role, Some(BlockRole::FigureText));
         assert_eq!(page[2].role, Some(BlockRole::Furniture));

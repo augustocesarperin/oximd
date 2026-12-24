@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
-use oximd_convert::{Error, conversion_request, convert_request, inspect_path, read_path};
-use oximd_core::{ContentMode, DocumentInfo, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
+use oximd_convert::{
+    Error, conversion_request, convert_request, document_info, inspect_path, read_path,
+};
+use oximd_core::{DocumentReport, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 use serde_json::{Value, json};
 
 mod document;
@@ -28,8 +30,7 @@ const DEFAULT_READ_CHARS: usize = 36_000;
 const MAX_READ_CHARS: usize = 400_000;
 const CLAUDE_CODE_MAX_ANSWER_CHARS: usize = 500_000;
 static LAST_READ: Mutex<Option<(ReadKey, Arc<WindowedText>)>> = Mutex::new(None);
-const DEFAULT_SAMPLE_PAGES: usize = 5;
-const INFO_SAMPLE_PAGES: usize = 3;
+const MAX_PAGES_LISTED: usize = 60;
 const DEFAULT_HITS: usize = 6;
 const MAX_HITS: usize = 20;
 
@@ -253,18 +254,10 @@ fn list_tools(library: &Library) -> Value {
             },
             {
                 "name": "analyze_pdf",
-                "description": "Report conversion confidence, warnings and pages that need attention for a PDF.",
+                "description": "Tell how well a PDF converts: warnings, pages to compare with the original and whether it needs OCR.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "path": pdf_path,
-                        "password": password,
-                        "sample_pages": {
-                            "type": "integer",
-                            "description": "Number of pages to sample for coarse inspection",
-                            "default": DEFAULT_SAMPLE_PAGES,
-                        },
-                    },
+                    "properties": { "path": pdf_path, "password": password },
                     "required": ["path"],
                 },
             },
@@ -278,8 +271,7 @@ fn list_tools(library: &Library) -> Value {
                         "output": { "type": "string", "description": "Output .md path; defaults to the input path with .md" },
                         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing output file" },
                         "export_images": { "type": "boolean", "default": false, "description": "Also save the figures in name_assets and link them" },
-                        "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json" },
-                        "content_mode": { "type": "string", "enum": ContentMode::NAMES, "description": "ai_rag defaults to llm, which omits detected PDF contents and index pages. Use smart to retain them." },
+                        "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json, and leave out contents and index pages" },
                         "password": password,
                         "mode": mode,
                         "ocr_mode": ocr_mode,
@@ -291,7 +283,7 @@ fn list_tools(library: &Library) -> Value {
             },
             {
                 "name": "get_document_info",
-                "description": "Get metadata, page count and complexity analysis of a PDF.",
+                "description": "Get the title, author, page count and other facts of a PDF.",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "path": pdf_path, "password": password },
@@ -499,12 +491,8 @@ fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
     if !markdown_output {
         return Err(RpcError::new(RpcError::INVALID_PARAMS, "output must be a .md file").into());
     }
-    let overwrite = args
-        .get("overwrite")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let request = conversion_request(path, &output, password(args), export_options(args)?);
-    if !overwrite {
+    if !flag_arg(args, "overwrite") {
         let paths = &request.paths;
         for dest in [
             Some(&paths.output_md),
@@ -533,26 +521,14 @@ fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
 
 fn analyze_tool(args: &Value) -> Result<Value, ToolFailure> {
     let path = existing_path(args)?;
-    let sample_pages = args
-        .get("sample_pages")
-        .and_then(Value::as_u64)
-        .map_or(DEFAULT_SAMPLE_PAGES, |pages| {
-            usize::try_from(pages).unwrap_or(usize::MAX)
-        });
-    let info = inspect_path(path, password(args), sample_pages)?;
-    Ok(text_result(summarize_audit(&info)))
+    Ok(text_result(describe(&inspect_path(path, password(args))?)))
 }
 
 fn info_tool(args: &Value) -> Result<Value, ToolFailure> {
     let path = existing_path(args)?;
-    let mut info = inspect_path(path, password(args), INFO_SAMPLE_PAGES)?;
-    if let Some(analysis) = info.analysis.as_mut() {
-        analysis.audit = None;
-        analysis.page_routing.clear();
-    }
-    let payload = serde_json::to_string_pretty(&info)
+    let facts = serde_json::to_string_pretty(&document_info(path, password(args))?)
         .map_err(|err| RpcError::new(RpcError::INTERNAL, err.to_string()))?;
-    Ok(text_result(payload))
+    Ok(text_result(facts))
 }
 
 fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
@@ -566,20 +542,15 @@ fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
 }
 
 fn export_options(args: &Value) -> Result<Options, RpcError> {
-    let mut options = conversion_options(args)?;
-    options.export_images = args
-        .get("export_images")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if args.get("ai_rag").and_then(Value::as_bool).unwrap_or(false) {
-        options.export_json = true;
-        options.export_chunks = true;
-        options.export_audit = true;
-        options.ai_rag = true;
-        options.content_mode = ContentMode::Llm;
-    }
-    options.content_mode = choice_arg(args, "content_mode")?.unwrap_or(options.content_mode);
-    Ok(options)
+    let ai_rag = flag_arg(args, "ai_rag");
+    Ok(Options {
+        ai_rag,
+        export_images: flag_arg(args, "export_images"),
+        export_json: ai_rag,
+        export_chunks: ai_rag,
+        export_audit: ai_rag,
+        ..conversion_options(args)?
+    })
 }
 
 fn conversion_options(args: &Value) -> Result<Options, RpcError> {
@@ -592,6 +563,10 @@ fn conversion_options(args: &Value) -> Result<Options, RpcError> {
         .filter(|lang| !lang.is_empty())
         .map(str::to_string);
     Ok(options)
+}
+
+fn flag_arg(args: &Value, key: &str) -> bool {
+    args.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn usize_arg(args: &Value, key: &str) -> Option<usize> {
@@ -629,57 +604,36 @@ fn text_result(text: String) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
 }
 
-fn summarize_audit(info: &DocumentInfo) -> String {
-    let name = if info.filename.is_empty() {
-        &info.path
-    } else {
-        &info.filename
+fn describe(report: &DocumentReport) -> String {
+    let DocumentReport { info, audit } = report;
+    let count = match info.page_count {
+        1 => "1 page".to_string(),
+        pages => format!("{pages} pages"),
     };
-    let mut lines = vec![format!("Document: {name}")];
-    let Some(analysis) = info.analysis.as_ref() else {
-        lines.push("No analysis available.".to_string());
-        return lines.join("\n");
-    };
-    let audit = analysis.audit.as_ref();
-    let confidence = audit.map_or(analysis.confidence, |audit| audit.confidence);
-    lines.push(format!("Confidence: {confidence:.2}"));
-    lines.push(format!(
-        "Recommended processing: {}",
-        analysis.recommended_processing
-    ));
-    if !analysis.risk_signals.is_empty() {
+    let mut lines = vec![format!("{}: {count}", info.filename)];
+    if audit.warnings.is_empty() {
+        lines.push("No warnings.".to_string());
+    }
+    let warnings = audit.warnings.iter();
+    lines.extend(warnings.map(|warning| format!("- {}", warning.message)));
+    if audit.ocr_recommended {
+        lines.push("Read or convert it with ocr_mode auto.".to_string());
+    }
+    let pages = &audit.pages_requiring_attention;
+    let listed: Vec<String> = pages
+        .iter()
+        .take(MAX_PAGES_LISTED)
+        .map(usize::to_string)
+        .collect();
+    if !listed.is_empty() {
+        let more = match pages.len() - listed.len() {
+            0 => String::new(),
+            count => format!(" and {count} more"),
+        };
+        let listed = listed.join(", ");
         lines.push(format!(
-            "Risk signals: {}",
-            analysis.risk_signals.join(", ")
+            "Pages to compare with the original: {listed}{more}"
         ));
-    }
-    let ocr_recommended = audit.map_or(analysis.is_scanned, |audit| audit.ocr_recommended);
-    lines.push(format!("OCR recommended: {ocr_recommended}"));
-    let Some(audit) = audit else {
-        return lines.join("\n");
-    };
-    if !audit.pages_requiring_attention.is_empty() {
-        let pages: Vec<String> = audit
-            .pages_requiring_attention
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        lines.push(format!("Pages needing attention: {}", pages.join(", ")));
-    }
-    if !audit.warnings.is_empty() {
-        lines.push("Warnings:".to_string());
-        for warning in audit.warnings.iter().take(8) {
-            lines.push(match warning.page {
-                Some(page) => format!("- [page {page}] {}", warning.message),
-                None => format!("- {}", warning.message),
-            });
-        }
-    }
-    if !audit.recommendations.is_empty() {
-        lines.push("Recommendations:".to_string());
-        for recommendation in audit.recommendations.iter().take(5) {
-            lines.push(format!("- {recommendation}"));
-        }
     }
     lines.join("\n")
 }
@@ -819,16 +773,13 @@ mod tests {
     }
 
     #[test]
-    fn retrieval_uses_the_cli_content_policy_unless_overridden() {
-        let mode = |args| export_options(&args).unwrap().content_mode;
-        assert_eq!(mode(json!({})), ContentMode::Smart);
-        assert_eq!(mode(json!({"mode":"standard"})), ContentMode::Preserve);
-        assert_eq!(mode(json!({"ai_rag":true})), ContentMode::Llm);
-        assert_eq!(
-            mode(json!({"ai_rag":true, "content_mode":"smart"})),
-            ContentMode::Smart
-        );
-        assert!(export_options(&json!({"content_mode":"typo"})).is_err());
+    fn an_ai_gets_tidy_text_and_the_extra_files_only_when_it_asks() {
+        let options = |args| export_options(&args).unwrap();
+        assert_eq!(options(json!({})).mode, Mode::Clean);
+        assert!(!options(json!({})).export_json);
+        assert_eq!(options(json!({"mode": "standard"})).mode, Mode::Standard);
+        let rag = options(json!({"ai_rag": true}));
+        assert!(rag.ai_rag && rag.export_json && rag.export_chunks && rag.export_audit);
     }
 
     #[test]
@@ -913,15 +864,13 @@ mod tests {
     }
 
     #[test]
-    fn analyze_tool_returns_confidence_summary() {
-        let args = json!({
-            "path": fixture_path("dummy.pdf"),
-        });
-
-        let response = analyze_tool(&args).expect("analyze tool");
-        let text = response["content"][0]["text"].as_str().unwrap_or_default();
-        assert!(text.contains("Confidence:"), "{text}");
-        assert!(text.contains("Recommended processing:"));
+    fn a_pdf_without_warnings_is_reported_in_two_lines() {
+        let args = json!({ "path": fixture_path("dummy.pdf") });
+        let answer = analyze_tool(&args).expect("analyze tool");
+        assert_eq!(
+            answer["content"][0]["text"],
+            "dummy.pdf: 1 page\nNo warnings."
+        );
     }
 
     #[test]
@@ -932,7 +881,7 @@ mod tests {
         let report = analyze_tool(&args).unwrap().to_string();
         let facts = info_tool(&args).unwrap().to_string();
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
-        assert!(report.contains("Confidence:") && facts.contains("page_count"));
+        assert!(report.contains("300 pages") && facts.contains("page_count"));
         assert!(report.len() < 5_000, "{}", report.len());
         assert!(facts.len() < 5_000, "{}", facts.len());
     }
@@ -1133,9 +1082,10 @@ mod tests {
 
         assert_eq!(plain["filename"], "dummy.pdf");
         assert!(plain["size_bytes"].as_u64().unwrap_or(0) > 0);
-        assert!(plain["analysis"].is_object(), "{plain}");
+        assert_eq!(plain["page_count"], 1);
+        assert_eq!(plain["encrypted"], false);
         assert_eq!(protected["filename"], "dummy-encrypted.pdf");
-        assert!(!protected["encryption"].is_null(), "{protected}");
+        assert_eq!(protected["encrypted"], true);
     }
 
     #[test]

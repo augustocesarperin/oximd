@@ -42,7 +42,7 @@ pub fn cache_store_markdown(cache_dir: &Path, key: &str, markdown: &str) -> io::
     drop_oldest(cache_dir, MAX_CACHE_BYTES)
 }
 
-pub fn cache_store_folder<E: From<io::Error>>(
+pub(crate) fn cache_store_folder<E: From<io::Error>>(
     cache_dir: &Path,
     key: &str,
     fill: impl FnOnce(&Path) -> Result<(), E>,
@@ -64,7 +64,7 @@ pub fn cache_clear_all(cache_dir: &Path) -> io::Result<()> {
         .fold(Ok(()), Result::and)
 }
 
-pub fn hash_file_full(path: &Path) -> io::Result<String> {
+pub(crate) fn hash_file_full(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = fs::File::open(path)?;
     let mut buffer = vec![0; HASH_BUFFER_BYTES];
@@ -80,12 +80,6 @@ pub fn hash_file_full(path: &Path) -> io::Result<String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub fn file_hash_prefix_from_path(path: &str) -> io::Result<String> {
-    let mut hash = hash_file_full(Path::new(path))?;
-    hash.truncate(16);
-    Ok(hash)
 }
 
 fn entry_path(cache_dir: &Path, key: &str) -> PathBuf {
@@ -216,10 +210,6 @@ mod tests {
         assert_eq!(
             hash_file_full(&file).unwrap(),
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-        );
-        assert_eq!(
-            file_hash_prefix_from_path(&file.to_string_lossy()).unwrap(),
-            "2cf24dba5fb0a30e"
         );
         fs::remove_dir_all(dir).unwrap();
     }

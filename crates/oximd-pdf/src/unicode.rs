@@ -340,15 +340,6 @@ fn plain_text(glyph: String) -> String {
     expanded
 }
 
-#[cfg(test)]
-pub(crate) fn resolve_show_string(fonts: &FontMaps, font: &str, raw: &[u8]) -> String {
-    fonts
-        .glyphs(font, raw)
-        .into_iter()
-        .map(|(_, glyph)| glyph)
-        .collect()
-}
-
 fn fallback_glyphs(raw: &[u8]) -> Vec<(u32, String)> {
     let base = winansi_base();
     raw.iter()

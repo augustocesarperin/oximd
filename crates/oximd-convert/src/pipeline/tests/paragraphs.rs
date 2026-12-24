@@ -213,8 +213,7 @@ fn numbered_steps_inside_a_paragraph_block_stay_list_items() {
         ],
         Some((72.0, 100.0, 500.0, 180.0)),
     );
-    let markdown =
-        render_document_markdown_records(&[vec![block]], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[vec![block]], &[10.0], &[]);
     assert!(
         markdown.contains("\n3. Find any other headers"),
         "{markdown}"
@@ -236,8 +235,7 @@ fn a_number_that_wraps_mid_sentence_stays_in_its_paragraph() {
         ],
         Some((72.0, 100.0, 500.0, 130.0)),
     );
-    let markdown =
-        render_document_markdown_records(&[vec![block]], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[vec![block]], &[10.0], &[]);
     assert!(
         markdown.contains("appear in Table 3. They show a clear trend"),
         "{markdown}"
@@ -272,15 +270,8 @@ fn a_numbered_step_cut_by_the_page_break_continues_on_the_next_page() {
         )],
         Some((72.0, 60.0, 500.0, 72.0)),
     );
-    let markdown = render_document_markdown_records(
-        &[vec![first], vec![second]],
-        &[10.0, 10.0],
-        4,
-        1.15,
-        true,
-        false,
-        &[],
-    );
+    let markdown =
+        render_document_markdown_records(&[vec![first], vec![second]], &[10.0, 10.0], &[]);
     assert!(
         markdown.contains(
             "2. Find any cells under that header, which is a table layout step; add any table rows"
@@ -317,7 +308,7 @@ fn an_icon_glyph_beside_a_paragraph_neither_shows_nor_splits_it() {
             0.0,
         ),
     ];
-    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[11.0], &[]);
     assert_eq!(
         markdown.trim(),
         "The default branch is main and you may see another name."
@@ -425,8 +416,8 @@ fn render_document_markdown_records_normalizes_curly_quote_prose_from_realistic_
         ),
     ];
 
-    let markdown = render_document_markdown_records(&[page], &[11.0], 4, 1.15, true, false, &[]);
-    let markdown = finalize(&markdown, true, 45);
+    let markdown = render_document_markdown_records(&[page], &[11.0], &[]);
+    let markdown = finalize(&markdown);
     assert!(
         markdown.contains("Number of pages in the zone's active list."),
         "{markdown}"
@@ -454,7 +445,7 @@ fn adjacent_fragment_assembly_keeps_monospace_spaced_prose_separate() {
     let page = assemble_adjacent_page_fragments(vec![left, right]);
     assert_eq!(page.len(), 2);
 
-    let markdown = render_document_markdown_records(&[page], &[10.0], 4, 1.15, true, false, &[]);
+    let markdown = render_document_markdown_records(&[page], &[10.0], &[]);
     assert!(
         !markdown.contains("```"),
         "monospace prose must not be merged into a fake code fence: {markdown}"
@@ -468,7 +459,7 @@ fn ai_structure_long_list_items_are_not_demoted_to_paragraphs() {
         "- Preserve the meaning of each instruction without repeating the page decorations.",
     ] {
         let lines = vec![text.to_string()];
-        let semantics = classify_test_block(text, &lines, &[12.0], 12.0, 1.15, 2);
+        let semantics = classify_test_block(text, &lines, &[12.0], 12.0, 2);
         assert_eq!(semantics.kind, BlockKind::List, "{text}");
     }
 }

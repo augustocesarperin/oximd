@@ -18,23 +18,10 @@ pub(super) fn build_page_text_spacing_audit(page: &[StructuredBlockRecord]) -> T
         })
         .collect();
     let english = reads_as_english(&lines);
-    let mut audit = TextSpacingAudit {
-        line_count: lines.len(),
-        ..TextSpacingAudit::default()
-    };
+    let mut audit = TextSpacingAudit::default();
     for line in lines {
         add_line_text_spacing_audit(&mut audit, line, english);
     }
-
-    if audit.boundary_count == 0 {
-        audit.confidence = 1.0;
-        return audit;
-    }
-
-    let risky = audit.suspicious_split_count + audit.suspicious_fused_count;
-    let risk_ratio = risky as f64 / audit.boundary_count.max(1) as f64;
-    let penalty = (risk_ratio * 4.5).min(0.55);
-    audit.confidence = (1.0 - penalty).clamp(0.05, 1.0);
     audit
 }
 
@@ -44,7 +31,7 @@ fn should_skip_text_spacing_audit_block(block: &StructuredBlockRecord) -> bool {
             block.role,
             Some(BlockRole::Table | BlockRole::Code | BlockRole::Math)
         )
-        || block_looks_like_code_for_routing(block)
+        || block_reads_as_code(block)
 }
 
 fn should_skip_text_spacing_audit_line(line: &StructuredLineRecord, line_text: &str) -> bool {
@@ -102,14 +89,12 @@ fn add_line_text_spacing_audit(audit: &mut TextSpacingAudit, line_text: &str, en
         let right = pair[1];
         audit.boundary_count += 1;
         let separator = &line_text[left.end..right.start];
-        if separator.chars().any(char::is_whitespace) {
-            audit.inserted_space_count += 1;
-            if english && suspicious_alpha_split_pair(left.text, right.text) {
-                audit.suspicious_split_count += 1;
-                push_spacing_sample(audit, format!("split:'{} {}'", left.text, right.text));
-            }
-        } else {
-            audit.tight_join_count += 1;
+        if english
+            && separator.chars().any(char::is_whitespace)
+            && suspicious_alpha_split_pair(left.text, right.text)
+        {
+            audit.suspicious_split_count += 1;
+            push_spacing_sample(audit, format!("split:'{} {}'", left.text, right.text));
         }
     }
 }

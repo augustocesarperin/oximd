@@ -1,123 +1,46 @@
 {
-  "average_page_confidence": 0.66,
-  "confidence": 0.72,
-  "confidence_is_adjusted": false,
-  "furniture_blocks": 0,
-  "low_confidence_pages": [
-    1
-  ],
   "ocr_recommended": false,
-  "outline_applied": false,
-  "page_router": {
-    "force_page_count": 0,
-    "pages": [
-      {
-        "class": "tabley",
-        "decision": "skip",
-        "page": 1,
-        "reasons": [
-          "tabley_skip_ocr"
-        ],
-        "signals": {
-          "confidence": 0.66,
-          "image_coverage": 0.0,
-          "image_op_count": 0,
-          "needs_ocr_hint": false,
-          "replacement_char_ratio": 0.0,
-          "suspicious_encoding": false,
-          "suspicious_tables": true,
-          "text_chars": 220,
-          "text_density": 22.0
-        }
-      }
-    ],
-    "redo_like_count": 0,
-    "schema_version": "oximd.page_router.v1",
-    "skip_count": 1
-  },
-  "pages": [
-    {
-      "alpha_ratio": 0.8983957219251337,
-      "classifier": {
-        "image_coverage": 0.0,
-        "image_op_count": 0,
-        "replacement_char_ratio": 0.0
-      },
-      "confidence": 0.66,
-      "needs_ocr": false,
-      "page": 1,
-      "recommendations": [
-        "Inspect the structured JSON/table output for this page.",
-        "Compare table headers and values with the original page, not just the JSON."
-      ],
-      "spacing": {
-        "boundary_count": 2,
-        "confidence": 1.0,
-        "inserted_space_count": 2,
-        "line_count": 1,
-        "suspicious_fused_count": 0,
-        "suspicious_split_count": 0,
-        "tight_join_count": 0
-      },
-      "suspicious_columns": false,
-      "suspicious_encoding": false,
-      "suspicious_math": false,
-      "suspicious_reading_order": false,
-      "suspicious_tables": true,
-      "text_chars": 220,
-      "text_density": 22.0,
-      "warnings": [
-        {
-          "code": "table_signal",
-          "message": "This page contains tabular structure. Markdown and JSON share the same extracted cells.",
-          "page": 1,
-          "severity": "info"
-        },
-        {
-          "code": "table_structure_review",
-          "message": "Check table boundaries, blanks and merged values against the source page.",
-          "page": 1,
-          "severity": "warning"
-        },
-        {
-          "code": "whitespace_sanity",
-          "message": "Whitespace distribution is unusual for prose and may indicate layout fragmentation.",
-          "page": 1,
-          "severity": "info"
-        }
-      ],
-      "whitespace_ratio": 0.15
-    }
-  ],
   "pages_requiring_attention": [
     1
   ],
-  "readiness_score": 0.5099999999999999,
-  "recommendations": [],
-  "struct_tree_used": false,
-  "suspicious_encoding": false,
-  "suspicious_math": false,
-  "suspicious_reading_order": false,
-  "suspicious_tables": true,
-  "table_honesty": {
-    "grid_blocks": 1,
-    "grid_rows": 5,
-    "large_document_scale": false,
-    "md_pipe_rows": 6,
-    "prose_column_demotions": 0,
-    "schema_version": "oximd.table_honesty.v2"
-  },
-  "text_coverage": {
-    "pages_with_loss": [],
-    "precision": 1.0,
-    "recall": 1.0
-  },
   "warnings": [
     {
       "code": "document_tables",
-      "message": "The document contains strong table signals; verify extracted tables against the original pages.",
-      "page": null,
-      "severity": "info"
+      "severity": "info",
+      "message": "The document has many tables. Compare them with the original.",
+      "page": null
+    }
+  ],
+  "outline_applied": false,
+  "struct_tree_used": false,
+  "text_coverage": {
+    "recall": 1.0,
+    "precision": 1.0,
+    "pages_with_loss": []
+  },
+  "pages": [
+    {
+      "page": 1,
+      "text_chars": 220,
+      "needs_ocr": false,
+      "garbled_text": false,
+      "suspicious_encoding": false,
+      "suspicious_reading_order": false,
+      "suspicious_tables": true,
+      "suspicious_math": false,
+      "spacing": {
+        "boundary_count": 2,
+        "suspicious_split_count": 0,
+        "suspicious_fused_count": 0
+      },
+      "warnings": [
+        {
+          "code": "table_structure_review",
+          "severity": "warning",
+          "message": "Compare the borders, blanks and values of the table with the original.",
+          "page": 1
+        }
+      ]
     }
   ]
 }

@@ -1,17 +1,16 @@
 use super::*;
 
 #[test]
-fn a_mode_sets_how_much_is_repaired_and_how_much_is_tidied() {
-    let of = |mode| {
-        let options = Options::of(mode);
-        (options.profile, options.content_mode)
+fn only_the_clean_mode_and_the_retrieval_files_tidy_the_text() {
+    let tidies = |mode, ai_rag| {
+        let options = Options {
+            ai_rag,
+            ..Options::of(mode)
+        };
+        options.tidies_the_text()
     };
-    assert_eq!(
-        of(Mode::Standard),
-        (Profile::Quality, ContentMode::Preserve)
-    );
-    assert_eq!(of(Mode::Clean), (Profile::Quality, ContentMode::Smart));
-    assert_eq!(of(Mode::Fast), (Profile::Fast, ContentMode::Preserve));
+    assert!(!tidies(Mode::Standard, false) && !tidies(Mode::Fast, false));
+    assert!(tidies(Mode::Clean, false) && tidies(Mode::Standard, true));
     assert_eq!(Options::of(Mode::default()), Options::default());
 }
 
@@ -32,43 +31,26 @@ fn an_unknown_choice_is_answered_with_the_known_ones() {
 }
 
 #[test]
-fn only_llm_leaves_out_contents_pages_and_only_preserve_leaves_the_text_untidied() {
-    let what_it_does = |mode: ContentMode| (mode.tidies_the_text(), mode.keeps_contents_pages());
-    assert_eq!(what_it_does(ContentMode::Preserve), (false, true));
-    assert_eq!(what_it_does(ContentMode::Smart), (true, true));
-    assert_eq!(what_it_does(ContentMode::Llm), (true, false));
-}
-
-#[test]
-fn cache_key_changes_with_exports() {
+fn the_cache_key_changes_with_every_option() {
     let base = Options::default();
-    let mut variant = base.clone();
-    variant.export_json = true;
-    assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
-    let mut audit_variant = base.clone();
-    audit_variant.export_audit = true;
-    assert_ne!(
-        base.cache_key().unwrap(),
-        audit_variant.cache_key().unwrap()
-    );
-}
-
-#[test]
-fn cache_key_changes_with_chunk_limits() {
-    let base = Options::default();
-    let mut variant = base.clone();
-    variant.chunk_max_chars += 256;
-    variant.chunk_max_tokens += 64;
-    assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
-}
-
-#[test]
-fn cache_key_changes_with_tesseract_language_options() {
-    let base = Options::default();
-    let mut variant = base.clone();
-    variant.ocr_language = Some("chi_sim+eng".to_string());
-    variant.tesseract_data_dir = Some("D:\\tessdata".to_string());
-    assert_ne!(base.cache_key().unwrap(), variant.cache_key().unwrap());
+    let variants = [
+        Options::of(Mode::Clean),
+        Options {
+            export_json: true,
+            ..base.clone()
+        },
+        Options {
+            chunk_max_tokens: base.chunk_max_tokens + 64,
+            ..base.clone()
+        },
+        Options {
+            ocr_language: Some("chi_sim+eng".to_string()),
+            ..base.clone()
+        },
+    ];
+    for variant in variants {
+        assert_ne!(base.cache_key(), variant.cache_key(), "{variant:?}");
+    }
 }
 
 #[test]

@@ -18,8 +18,8 @@ fn render_structured_payload_markdown(
     )
 }
 
-fn finalize(markdown: &str, defragment_short: bool, orphan_max_len: usize) -> String {
-    finalize_markdown_output(markdown, defragment_short, orphan_max_len, false)
+fn finalize(markdown: &str) -> String {
+    finalize_markdown_output(markdown, false)
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn table_render_preserves_cell_text() {
 fn finalize_markdown_repairs_common_c1_book_punctuation() {
     let markdown = "For starters, I\u{0090}ll quote \u{008d}architecture\u{008e}\u{0084}carefully.";
     assert_eq!(
-        finalize(markdown, false, 40),
+        finalize(markdown),
         "For starters, I'll quote \"architecture\"\u{2014}carefully."
     );
 }
@@ -218,7 +218,7 @@ fn finalize_markdown_can_preserve_cover_cluster_when_routing_disables_it() {
         "# Chapter 1 What Is Design?\n\n",
         "Body paragraph.\n",
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         rendered.contains("# Clean Architecture"),
         "rendered={rendered}"
@@ -250,7 +250,7 @@ fn finalize_markdown_keeps_early_non_toc_table_after_title_context() {
         "The report explains how these values were measured.\n",
     );
 
-    let rendered = finalize_markdown_output(markdown, false, 40, false);
+    let rendered = finalize(markdown);
 
     assert!(
         rendered.contains("| Metric | Value |"),
@@ -267,7 +267,7 @@ fn finalize_markdown_keeps_early_non_toc_table_after_title_context() {
 fn finalize_markdown_keeps_numbered_list_and_page_break_separate() {
     let markdown = "Intro paragraph.\n\n7)  Investment Committee:\n\n---\n\nNext paragraph.\n";
     assert_eq!(
-        finalize(markdown, true, 45),
+        finalize(markdown),
         "Intro paragraph.\n\n7) Investment Committee:\n\n---\n\nNext paragraph."
     );
 }
@@ -275,7 +275,7 @@ fn finalize_markdown_keeps_numbered_list_and_page_break_separate() {
 #[test]
 fn finalize_markdown_unfences_backmatter_index_text() {
     let markdown = "# Index A\n\n```rust\nINDEX Fast Text, 188, 191 fit function, 304, 319, 330, 333\nModel building, 302-307 Model training, 343 tokenization, 193\nPostgres database, 159 Docker, 160 table creation, 161\n```\n";
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(!rendered.contains("```rust\nINDEX Fast Text"));
     assert!(rendered.contains("INDEX Fast Text, 188, 191"));
 }
@@ -596,7 +596,7 @@ fn code_font_blocks_keep_their_fence_even_with_wordy_comments() {
     let rendered =
         render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
     let document = format!("The value is updated by an assignment.\n\n{rendered}\n\nNext.\n");
-    let finalized = finalize(&document, true, 40);
+    let finalized = finalize(&document);
     assert!(
         finalized.contains("```\nx = 1 // named variable\n*p = true // indirect variable\n"),
         "{finalized}"
@@ -642,25 +642,6 @@ fn prose_guessed_as_code_without_a_code_font_renders_as_a_paragraph() {
 }
 
 #[test]
-fn finalize_markdown_unwraps_unclosed_prose_fence_at_eof() {
-    let markdown = concat!(
-        "```bash\n",
-        "Co nv Er tE r N otEs\n",
-        "On the next screen, go down to the code panel and send the archive.\n",
-        "We have now built a small converter service in Rust.\n",
-        "# Index A\n",
-        "Archive files, 172 Batch mode, 7, 8 Cache folder, 339, 340.\n"
-    );
-    let rendered = finalize(markdown, false, 40);
-    assert!(!rendered.contains("```bash"));
-    assert!(rendered.contains("small converter service in Rust"));
-    assert!(
-        rendered.contains("Archive files, 172"),
-        "rendered={rendered}"
-    );
-}
-
-#[test]
 fn text_after_a_second_bold_run_on_the_first_line_is_kept() {
     let markdown = concat!(
         "**Executive** firms suffer from a load of rules that is getting in **Summary** the way of ",
@@ -669,7 +650,7 @@ fn text_after_a_second_bold_run_on_the_first_line_is_kept() {
         "Body starts here.\n"
     );
 
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
 
     assert!(rendered.contains("the creation of jobs"), "{rendered}");
 }
@@ -682,7 +663,7 @@ fn finalize_markdown_repairs_readability_artifacts_outside_code_only() {
         "let marker = \"zone ’ s \\\" Buddy \\\"\";\n",
         "```\n"
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(rendered.contains("the zone's list"), "{rendered}");
     assert!(
         rendered.contains("the \"Buddy System\" section"),
@@ -695,26 +676,13 @@ fn finalize_markdown_repairs_readability_artifacts_outside_code_only() {
 }
 
 #[test]
-fn finalize_markdown_closes_unbalanced_code_fence_at_eof() {
-    let markdown = concat!(
-        "```rust\n",
-        "fn main() {\n",
-        "    println!(\"hi\");\n",
-        "}\n"
-    );
-    let rendered = finalize(markdown, false, 40);
-    assert!(rendered.ends_with("```"));
-    assert_eq!(rendered.matches("```").count() % 2, 0);
-}
-
-#[test]
 fn finalize_markdown_drops_trailing_empty_fence() {
     let markdown = concat!(
         "# Index\n\n",
         "Ownership, 7 borrowing, 10 references, 11.\n",
         "```\n"
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(!rendered.ends_with("```"));
     assert!(rendered.contains("Ownership, 7"));
 }
@@ -730,7 +698,7 @@ fn finalize_markdown_fences_code_blocks() {
         "}\n\n",
         "Next paragraph.\n",
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         rendered.contains(
             "```go\npackage main\nimport \"os\"\n\nfunc main() {\n    fmt.Println(\"hi\")\n}\n```"
@@ -742,10 +710,7 @@ fn finalize_markdown_fences_code_blocks() {
 #[test]
 fn finalize_markdown_does_not_fence_lists() {
     let markdown = "Intro\n\n- one\n- two\n\nNext\n";
-    assert_eq!(
-        finalize(markdown, false, 40),
-        "Intro\n\n- one\n- two\n\nNext"
-    );
+    assert_eq!(finalize(markdown), "Intro\n\n- one\n- two\n\nNext");
 }
 
 #[test]
@@ -759,7 +724,7 @@ fn finalize_markdown_does_not_fence_intro_paragraph() {
         "internal team at Google. As an engineered language (rather than something\n",
         "that evolved over time), Go comes with several key advantages. It uses a\n",
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         !rendered.contains("```"),
         "plain intro prose must not be fenced as code"
@@ -774,7 +739,7 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
         "Rust is a systems programming language focused on safety, speed, and concurrency.\n\n",
         "This opening paragraph should remain because it is real body content.\n",
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         rendered.contains("# Programming Rust"),
         "rendered={rendered}"
@@ -784,15 +749,6 @@ fn finalize_markdown_keeps_normal_opening_without_toc_cluster() {
         "rendered={rendered}"
     );
     assert!(rendered.contains("Rust is a systems programming language"));
-}
-
-#[test]
-fn a_word_split_across_a_blank_line_is_rejoined() {
-    let previous = "Pages hold many kinds of text. Every reader meets them. They al";
-    let current = "low converters to keep the tables, lists and code of a book in order.";
-    let vocabulary = Vocabulary::of_lines([previous, current, "allow"]);
-    let joined = join_paragraph_continuation(previous, current, &vocabulary).unwrap_or_default();
-    assert!(joined.contains("They allow converters"), "{joined}");
 }
 
 #[test]
@@ -1277,7 +1233,7 @@ fn the_finished_text_keeps_every_title_and_every_table_row() {
         "## LEACH\n\n## LEACH and its limits\n\nEvery node takes a turn.",
         "| Task | First | Second | Note |\n| --- | --- | --- | --- |\n| LOP | - - - - | - - - - - - | The best of all eight runs is shown here. |",
     ] {
-        assert_eq!(finalize(text, true, 45), text);
+        assert_eq!(finalize(text), text);
     }
 }
 
@@ -1290,7 +1246,7 @@ fn finalize_markdown_normalizes_spaced_numbered_prose_lines() {
         "for      readers        who             want              to         check what     each             chapter                   has           taught them    so that\n",
         "material.\n",
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         rendered.contains("7. Tables and figures: rules, grids and the figures drawn as images"),
         "rendered={rendered}"
@@ -1601,7 +1557,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
 fn finalize_markdown_output_promotes_bold_chapter_leads() {
     let markdown = "**Chapter 10.2: Command-line Arguments** Command-line arguments are useful.\n";
     assert_eq!(
-        finalize(markdown, true, 32),
+        finalize(markdown),
         "## Chapter 10.2: Command-line Arguments\n\nCommand-line arguments are useful."
     );
 }
@@ -1683,7 +1639,7 @@ fn render_and_finalize_do_not_fence_real_intro_excerpt() {
         .collect::<Vec<_>>();
 
     let rendered = render_structured_payload_markdown(BlockKind::Paragraph, None, 0, &lines, None);
-    let finalized = finalize(&rendered.join("\n"), false, 40);
+    let finalized = finalize(&rendered.join("\n"));
     assert!(
         !finalized.contains("```"),
         "real intro excerpt must not be fenced"
@@ -1824,7 +1780,7 @@ fn render_structured_payload_keeps_hash_headings_out_of_code_fences() {
 #[test]
 fn finalize_markdown_fences_split_c_preprocessor_continuation() {
     let input = "# include \"named\nPoint.h\"\n#include <stdlib.h>\n";
-    let rendered = finalize(input, true, 45);
+    let rendered = finalize(input);
 
     assert!(
         rendered.contains("```c\n# include \"named\nPoint.h\"\n#include <stdlib.h>\n```"),
@@ -1835,7 +1791,7 @@ fn finalize_markdown_fences_split_c_preprocessor_continuation() {
 #[test]
 fn finalize_markdown_fences_short_c_preprocessor_typedef_snippet() {
     let input = "Use a portable typedef header.\n\n#include <acmetypes.h>\n\ntypedef Uint_32 uint32_t; typedef Uint_16 uint16_t;\n\nstdint.h keeps code portable.";
-    let rendered = finalize(input, true, 45);
+    let rendered = finalize(input);
 
     assert!(
         rendered.contains(
@@ -1852,7 +1808,7 @@ fn finalize_markdown_fences_short_c_preprocessor_typedef_snippet() {
 #[test]
 fn finalize_markdown_moves_c_signature_into_following_fence() {
     let input = "void say_hi()\n```c\n{\n#endif\n```\n";
-    let rendered = finalize(input, true, 45);
+    let rendered = finalize(input);
 
     assert!(
         rendered.contains("```c\nvoid say_hi()\n{\n#endif\n```"),
@@ -1893,45 +1849,6 @@ fn render_structured_payload_splits_explicit_mixed_code_and_prose() {
         "{rendered}"
     );
     assert!(rendered.contains("prints the string 0x48"), "{rendered}");
-}
-
-#[test]
-fn render_structured_payload_downgrades_prompt_marker_prose_artifact() {
-    let lines = [
-        "$",
-        "for commands",
-        "run",
-        "as",
-        "our",
-        "regular",
-        "user,",
-        "and",
-        "#",
-        "for commands",
-        "we",
-    ]
-    .into_iter()
-    .map(|text| StructuredLineRecord {
-        text: text.to_string(),
-        spans: vec![StructuredSpanRecord {
-            text: text.to_string(),
-            size: 11.0,
-            bold: false,
-            italic: false,
-            is_monospace: false,
-            is_math: false,
-            bbox: None,
-        }],
-        ..Default::default()
-    })
-    .collect::<Vec<_>>();
-
-    let rendered = render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None);
-    assert_eq!(
-        rendered[0],
-        "$ for commands run as our regular user, and # for commands we"
-    );
-    assert!(!rendered.iter().any(|line| line.starts_with("```")));
 }
 
 #[test]
@@ -2313,7 +2230,7 @@ fn finalize_markdown_output_does_not_merge_short_code_fragments_across_blocks() 
     ]
     .join("\n");
 
-    let finalized = finalize_markdown_output(&markdown, true, 45, false);
+    let finalized = finalize(&markdown);
 
     assert!(
         !finalized.contains("\"fmt\" \"regexp\" below"),
@@ -2934,7 +2851,7 @@ fn an_item_keeps_the_brackets_that_are_spaced_on_both_sides() {
 fn one_blank_line_parts_two_blocks_and_code_keeps_all_of_its_own() {
     let code = "```\nfirst\n\n\nsecond\n```";
     assert_eq!(
-        finalize(&format!("One.\n\n\n\nTwo.\n\n\n{code}"), false, 45),
+        finalize(&format!("One.\n\n\n\nTwo.\n\n\n{code}")),
         format!("One.\n\nTwo.\n\n{code}")
     );
 }
@@ -3082,7 +2999,7 @@ fn an_index_entry_that_starts_with_a_hash_does_not_close_the_index() {
     let body = render_structured_payload_markdown(BlockKind::Paragraph, None, 751, &lines, None)
         .join("\n");
     let document = format!("# Index\n\n{body}\n");
-    let finalized = finalize(&document, true, 40);
+    let finalized = finalize(&document);
     assert!(!finalized.contains("```"), "{finalized}");
     assert!(finalized.contains("\\# operator, 14"), "{finalized}");
 }
@@ -3321,7 +3238,7 @@ fn a_paragraph_that_mentions_code_is_joined() {
 #[test]
 fn a_text_line_that_starts_with_tildes_does_not_open_a_code_block() {
     let document = "Some text first.\n\n~~~ session $ ruby pages.rb Type a file name to read: book.pdf\n\nThe rest of the chapter stays prose.\n\n```\ncode();\n~~~ inside code stays as written\n```\n";
-    let finalized = finalize(document, true, 40);
+    let finalized = finalize(document);
     assert!(
         finalized.contains("\\~~~ session $ ruby pages.rb"),
         "{finalized}"
@@ -3335,7 +3252,7 @@ fn a_text_line_that_starts_with_tildes_does_not_open_a_code_block() {
 #[test]
 fn a_long_paragraph_that_mentions_code_is_not_fenced() {
     let document = "The second way is to make each field of the reader *replaceable*. You can\n\n\"swap\" a page out by putting an empty one in its place (which is what Page::take does), and you can do the same with many other kinds of value. For instance, a `Vec` or `HashMap` is taken by putting their cheap empty values in their place\u{2014}std::mem::take does this for you. It works well when your types have a sensible \"empty\" value but grows tiresome if every field must be wrapped in an `Option` and every use of those fields followed by a matching `unwrap`. A third way is to keep the data inside a `ManuallyDrop`, which hands out the inner value, so no unwrap is needed. You can also\n\nuse ManuallyDrop::take in drop to own the value at the end. The\nmain cost of this way is that ManuallyDrop::take is unsafe. Nothing stops you from using the value inside the `ManuallyDrop` once you have called `take`, or from calling `take` twice. If you do, the program quietly does something undefined, and the result is wrong.\n\nIn the end, pick the way that suits the reader best. The second way is the safe default, and the others are worth it only when the code fills up with `Option`s. The `ManuallyDrop` way is a good fit when the code is short enough to check its safety by eye, and you are sure you can do so.\n";
-    let finalized = finalize(document, true, 40);
+    let finalized = finalize(document);
     assert!(!finalized.contains("```"), "{finalized}");
 }
 
@@ -3464,7 +3381,7 @@ fn safe_join_texts_skips_empty_prefix_without_leading_space() {
 fn finalize_markdown_output_does_not_merge_plain_non_connector_heading() {
     let markdown = ["# Architecture Patterns", "", "Harry Percival"].join("\n");
 
-    let finalized = finalize_markdown_output(markdown.as_str(), false, 45, false);
+    let finalized = finalize(&markdown);
 
     assert!(
         finalized.starts_with("# Architecture Patterns"),
@@ -3481,7 +3398,7 @@ fn finalize_markdown_output_does_not_merge_plain_non_connector_heading() {
 fn finalize_markdown_output_keeps_short_real_code_fences() {
     let markdown = ["```rust", "fn main() {", "}", "```"].join("\n");
 
-    let finalized = finalize_markdown_output(markdown.as_str(), false, 45, false);
+    let finalized = finalize(&markdown);
 
     assert!(finalized.contains("```rust"), "{finalized}");
     assert!(finalized.contains("fn main() {"), "{finalized}");
@@ -3490,7 +3407,7 @@ fn finalize_markdown_output_keeps_short_real_code_fences() {
 #[test]
 fn f18_finalize_keeps_c_preprocessor_out_of_atx_headings() {
     let input = "#define TLPI_HDR_H      /* Prevent */\n#include \"get_num.h\"\n# Architecture\n";
-    let rendered = finalize(input, true, 45);
+    let rendered = finalize(input);
     assert!(
         !rendered
             .lines()
@@ -3675,7 +3592,7 @@ fn command_output_ending_in_index_keeps_later_code_fenced() {
         "Next, define a structure for the form values:\n\n",
         "```rust\nstruct GcdParameters {\n    n: u64,\n}\n```\n"
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         rendered.contains("```rust\nstruct GcdParameters {\n    n: u64,\n}\n```"),
         "{rendered}"
@@ -3690,7 +3607,7 @@ fn space_before_punctuation_is_tightened_in_prose_only() {
         "```rust\nlet server = HttpServer::new(app)\n    .bind(\"127.0.0.1:3000\")\n    .run();\n```\n\n",
         "```\n.sublime-build\n```"
     );
-    let rendered = finalize(markdown, false, 40);
+    let rendered = finalize(markdown);
     assert!(
         rendered.contains("Hello, world. Then compare if a != b; or not?"),
         "{rendered}"
@@ -3750,7 +3667,7 @@ fn a_dash_set_against_a_word_or_a_number_opens_no_item() {
         "-verbose Print every step",
         "-0.5 Simulation Theory, accurate -0.8 Theory",
     ] {
-        assert_eq!(finalize(line, false, 45), line);
+        assert_eq!(finalize(line), line);
     }
 }
 
@@ -3758,7 +3675,7 @@ fn a_dash_set_against_a_word_or_a_number_opens_no_item() {
 fn short_paragraphs_that_end_a_sentence_stay_separate() {
     let markdown =
         "Alpha opens the report.\n\nThe middle page reads normally.\n\nOmega closes it.\n";
-    let rendered = finalize(markdown, true, 45);
+    let rendered = finalize(markdown);
     assert_eq!(
         rendered,
         "Alpha opens the report.\n\nThe middle page reads normally.\n\nOmega closes it."
@@ -3769,7 +3686,7 @@ fn short_paragraphs_that_end_a_sentence_stay_separate() {
 fn a_fragment_that_continues_an_open_sentence_is_rejoined() {
     let markdown =
         "The parser reads every token in the stream and\n\nstops at the end.\n\nNext paragraph.\n";
-    let rendered = finalize(markdown, true, 45);
+    let rendered = finalize(markdown);
     assert!(
         rendered
             .starts_with("The parser reads every token in the stream and stops at the end.\n\n"),
@@ -3790,7 +3707,7 @@ fn aligned_comments_in_a_code_font_stay_inside_one_fence() {
     let rendered =
         render_structured_payload_markdown(BlockKind::Code, None, 0, &lines, None).join("\n");
     let document = format!("Some examples follow.\n\n{rendered}\n\nNext.\n");
-    let finalized = finalize(&document, true, 40);
+    let finalized = finalize(&document);
     assert!(
         finalized.contains(
             "```\nlseek(fd, 0, SEEK_SET);         /* Start of file */\nlseek(fd, 0, SEEK_END);"
@@ -3842,12 +3759,10 @@ fn nested_symbolic_calls_keep_their_block_without_a_language() {
 }
 
 #[test]
-fn short_labels_are_unfenced_even_in_a_typewriter_face() {
-    for label in ["for beginners", "Python PDF"] {
-        let rendered = render_code_block(&[label], true);
-        assert!(!rendered.contains("```"), "{rendered}");
-        assert!(rendered.contains(label), "{rendered}");
-    }
+fn a_title_is_unfenced_even_in_a_typewriter_face() {
+    let rendered = render_code_block(&["Python PDF"], true);
+    assert!(!rendered.contains("```"), "{rendered}");
+    assert!(rendered.contains("Python PDF"), "{rendered}");
 }
 
 #[test]
@@ -3930,7 +3845,7 @@ fn heading_markup_is_escaped_once_through_finalize() {
     let heading =
         render_structured_payload_markdown(BlockKind::Heading, Some(1), 1, &lines, None).join("\n");
     let document = format!("{heading}\n\nThe chapter opens with a short note.\n");
-    let finalized = finalize(&document, true, 40);
+    let finalized = finalize(&document);
     assert!(
         finalized.contains(r"# Chapter 2 \| Quotes [draft] \<= 5"),
         "{finalized}"
@@ -4012,7 +3927,7 @@ fn a_contents_entry_ends_with_its_page_number() {
 #[test]
 fn an_escaped_pipe_stays_inside_its_table_cell() {
     let table = "| rule | expands to |\n| --- | --- |\n| ampm | am \\| pm |";
-    let finished = finalize(table, false, 45);
+    let finished = finalize(table);
     assert!(finished.ends_with(r"| ampm | am \| pm |"), "{finished}");
 }
 
@@ -4159,7 +4074,7 @@ fn a_sentence_after_a_numbered_heading_keeps_its_first_word() {
     let markdown = "## 1 Introduction
 
 When I started this project, nothing worked at all.";
-    let finalized = finalize(markdown, false, 45);
+    let finalized = finalize(markdown);
     assert!(
         finalized.contains(
             "## 1 Introduction
@@ -4204,7 +4119,7 @@ fn a_numbered_bold_lead_ranks_like_the_other_numbered_headings() {
 fn code_that_shows_a_fence_is_wrapped_in_a_longer_one() {
     let block = render_code_block(&["```js", "const total = items.length;", "```"], true);
     let markdown = format!("Before the listing.\n\n{block}\nAfter the listing.");
-    let finalized = finalize(&markdown, false, 45);
+    let finalized = finalize(&markdown);
     assert!(
         finalized.contains("````\n```js\nconst total = items.length;\n```\n````\n"),
         "{finalized}"

@@ -18,5 +18,4 @@ pic-scale = { version = "0.7.12", default-features = false, features = ["avx", "
 png = "0.18.1"
 rayon.workspace = true
 oximd-pdf.workspace = true
-oximd-cache.workspace = true
 oximd-core.workspace = true

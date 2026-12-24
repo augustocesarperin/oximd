@@ -210,95 +210,6 @@ fn splits_into_bullets(ch: char, line: &str) -> bool {
     }
 }
 
-pub(super) fn rebuild_structured_line_text_from_spans(
-    line: &StructuredLineRecord,
-    kind: BlockKind,
-) -> Option<String> {
-    if line.has_exact_positioned_text() {
-        return None;
-    }
-    if matches!(kind, BlockKind::Code | BlockKind::Table | BlockKind::Math) || line.spans.len() < 2
-    {
-        return None;
-    }
-    if line.spans.iter().any(|span| span.is_monospace) {
-        return None;
-    }
-
-    let rebuilt = join_structured_line_spans_for_text(line.spans.as_slice());
-    let rebuilt = squeeze_spaces(rebuilt.as_str());
-    let current = squeeze_spaces(line.text.as_str());
-    if rebuilt.is_empty() || rebuilt == current {
-        return None;
-    }
-    if !span_rebuilt_line_preserves_text_sequence(current.as_str(), rebuilt.as_str()) {
-        return None;
-    }
-    if rebuilt.split_whitespace().count() < current.split_whitespace().count() {
-        return None;
-    }
-    if rebuilt
-        .chars()
-        .filter(|ch| ch.is_ascii_alphabetic())
-        .count()
-        < 6
-    {
-        return None;
-    }
-
-    Some(rebuilt)
-}
-
-fn join_structured_line_spans_for_text(spans: &[StructuredSpanRecord]) -> String {
-    let mut out = String::new();
-    for span in spans {
-        let text = span.text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        if out.is_empty() {
-            out.push_str(text);
-            continue;
-        }
-        if should_insert_space_between_structured_span_text(out.as_str(), text) {
-            out.push(' ');
-        }
-        out.push_str(text);
-    }
-    out
-}
-
-pub(super) fn should_insert_space_between_structured_span_text(
-    previous: &str,
-    current: &str,
-) -> bool {
-    let Some(prev) = previous.chars().rev().find(|ch| !ch.is_whitespace()) else {
-        return false;
-    };
-    let Some(next) = current.chars().find(|ch| !ch.is_whitespace()) else {
-        return false;
-    };
-
-    if matches!(
-        next,
-        ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '`' | '’'
-    ) {
-        return false;
-    }
-    if matches!(prev, '(' | '[' | '{' | '\'' | '"' | '`' | '‘') {
-        return false;
-    }
-    true
-}
-
-fn span_rebuilt_line_preserves_text_sequence(current: &str, rebuilt: &str) -> bool {
-    compact_non_whitespace(current) == compact_non_whitespace(rebuilt)
-}
-
-pub(super) fn compact_non_whitespace(text: &str) -> String {
-    text.chars().filter(|ch| !ch.is_whitespace()).collect()
-}
-
 fn starts_with_declaration(line: &str) -> bool {
     const KEYWORDS: [&str; 14] = [
         "def",
@@ -334,7 +245,6 @@ pub(super) fn markdown_line_looks_like_code(line: &str) -> bool {
     let lower = trimmed.to_lowercase();
     let word_count = trimmed.split_whitespace().count();
     starts_with_declaration(trimmed)
-        || (lower.starts_with("go func") && trimmed.contains('('))
         || markdown_control_keyword_line_looks_like_code(trimmed, lower.as_str())
         || trimmed.ends_with(';')
         || trimmed.contains("=>")
@@ -427,79 +337,22 @@ pub(super) fn markdown_table_cell_looks_numeric_like(cell: &str) -> bool {
     saw_digit
 }
 
+const COMMON_WORDS: [&str; 56] = [
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "how",
+    "in", "into", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when",
+    "where", "which", "with", "you", "ao", "aos", "com", "como", "da", "das", "de", "do", "dos",
+    "e", "em", "na", "nas", "no", "nos", "o", "os", "ou", "para", "por", "que", "se", "um", "uma",
+];
+
+pub(super) fn is_common_word(word: &str) -> bool {
+    COMMON_WORDS.contains(&word)
+}
+
 pub(super) fn cell_has_common_prose_stopword(cell: &str) -> bool {
     cell.split(|ch: char| !ch.is_alphabetic())
         .map(str::to_lowercase)
         .filter(|word| word.chars().count() > 1)
-        .any(|word| is_portuguese_stopword(word.as_str()) || is_english_stopword(word.as_str()))
-}
-
-pub(super) fn is_portuguese_stopword(word: &str) -> bool {
-    matches!(
-        word,
-        "a" | "o"
-            | "e"
-            | "de"
-            | "do"
-            | "da"
-            | "dos"
-            | "das"
-            | "em"
-            | "para"
-            | "por"
-            | "que"
-            | "se"
-            | "um"
-            | "uma"
-            | "os"
-            | "as"
-            | "com"
-            | "como"
-            | "ou"
-            | "ao"
-            | "aos"
-            | "no"
-            | "na"
-            | "nos"
-            | "nas"
-    )
-}
-
-pub(super) fn is_english_stopword(word: &str) -> bool {
-    matches!(
-        word,
-        "a" | "an"
-            | "and"
-            | "are"
-            | "as"
-            | "at"
-            | "be"
-            | "but"
-            | "by"
-            | "for"
-            | "from"
-            | "has"
-            | "have"
-            | "how"
-            | "in"
-            | "into"
-            | "is"
-            | "it"
-            | "of"
-            | "on"
-            | "or"
-            | "that"
-            | "the"
-            | "this"
-            | "to"
-            | "was"
-            | "what"
-            | "when"
-            | "where"
-            | "which"
-            | "with"
-            | "you"
-    )
+        .any(|word| is_common_word(&word))
 }
 
 #[cfg(test)]

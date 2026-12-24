@@ -9,9 +9,7 @@
 use oximd_core::{BlockRole, NoTitle, is_page_reference, number_blocks};
 use oximd_layout::{Flow, Mark, TextLine, line_flow};
 
-use super::block_semantics::{
-    average_positive_line_size, have_bold_letters, may_be_led_by_a_title,
-};
+use super::block_semantics::{have_bold_letters, may_be_led_by_a_title, median_line_size};
 use super::code_in_sentences::holds_a_drawn_rule;
 use super::line_shapes::text_line;
 use super::list_items::mark_items;
@@ -224,8 +222,7 @@ fn parted(
 
 fn parts_of_a_text(parts: &[StructuredBlockRecord]) -> Vec<bool> {
     let is_set_alike = |pair: &[StructuredBlockRecord]| {
-        let [size, other] =
-            [0, 1].map(|part| average_positive_line_size(&pair[part].line_sizes, 0.0));
+        let [size, other] = [0, 1].map(|part| median_line_size(&pair[part].line_sizes, 0.0));
         (size - other).abs() <= SAME_SIZE * size
             && have_bold_letters(&pair[0].lines) == have_bold_letters(&pair[1].lines)
     };

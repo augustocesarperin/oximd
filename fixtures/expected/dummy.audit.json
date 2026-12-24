@@ -1,91 +1,30 @@
 {
-  "average_page_confidence": 0.86,
-  "confidence": 0.86,
-  "confidence_is_adjusted": false,
-  "furniture_blocks": 0,
-  "low_confidence_pages": [],
   "ocr_recommended": false,
+  "pages_requiring_attention": [],
+  "warnings": [],
   "outline_applied": true,
-  "page_router": {
-    "force_page_count": 0,
-    "pages": [
-      {
-        "class": "native_clean",
-        "decision": "skip",
-        "page": 1,
-        "reasons": [
-          "native_clean"
-        ],
-        "signals": {
-          "confidence": 0.86,
-          "image_coverage": 0.0,
-          "image_op_count": 0,
-          "needs_ocr_hint": false,
-          "replacement_char_ratio": 0.0,
-          "suspicious_encoding": false,
-          "suspicious_tables": false,
-          "text_chars": 14,
-          "text_density": 0.8695652173913043
-        }
-      }
-    ],
-    "redo_like_count": 0,
-    "schema_version": "oximd.page_router.v1",
-    "skip_count": 1
+  "struct_tree_used": false,
+  "text_coverage": {
+    "recall": 1.0,
+    "precision": 1.0,
+    "pages_with_loss": []
   },
   "pages": [
     {
-      "alpha_ratio": 1.0,
-      "classifier": {
-        "image_coverage": 0.0,
-        "image_op_count": 0,
-        "replacement_char_ratio": 0.0
-      },
-      "confidence": 0.86,
-      "needs_ocr": false,
       "page": 1,
-      "recommendations": [],
-      "spacing": {
-        "boundary_count": 2,
-        "confidence": 1.0,
-        "inserted_space_count": 2,
-        "line_count": 1,
-        "suspicious_fused_count": 0,
-        "suspicious_split_count": 0,
-        "tight_join_count": 0
-      },
-      "suspicious_columns": false,
+      "text_chars": 14,
+      "needs_ocr": false,
+      "garbled_text": false,
       "suspicious_encoding": false,
-      "suspicious_math": false,
       "suspicious_reading_order": false,
       "suspicious_tables": false,
-      "text_chars": 14,
-      "text_density": 0.8695652173913043,
-      "warnings": [],
-      "whitespace_ratio": 0.14285714285714285
+      "suspicious_math": false,
+      "spacing": {
+        "boundary_count": 2,
+        "suspicious_split_count": 0,
+        "suspicious_fused_count": 0
+      },
+      "warnings": []
     }
-  ],
-  "pages_requiring_attention": [],
-  "readiness_score": 0.86,
-  "recommendations": [],
-  "reliable_page_confidence": 0.86,
-  "struct_tree_used": false,
-  "suspicious_encoding": false,
-  "suspicious_math": false,
-  "suspicious_reading_order": false,
-  "suspicious_tables": false,
-  "table_honesty": {
-    "grid_blocks": 0,
-    "grid_rows": 0,
-    "large_document_scale": false,
-    "md_pipe_rows": 0,
-    "prose_column_demotions": 0,
-    "schema_version": "oximd.table_honesty.v2"
-  },
-  "text_coverage": {
-    "pages_with_loss": [],
-    "precision": 1.0,
-    "recall": 1.0
-  },
-  "warnings": []
+  ]
 }

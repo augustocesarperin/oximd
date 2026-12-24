@@ -7,6 +7,7 @@ OxiMD needs Rust 1.94 or later.
 ```bash
 cargo build --release -p oximd
 cargo test --workspace
+cargo run -p oximd-bench -- --output-dir target/bench    # converts crates/oximd-bench/corpus.toml
 ```
 
 Before you push, run what the lint job runs:
@@ -50,9 +51,8 @@ for known flaws.
 ## Style
 
 - Idiomatic Rust: names that explain themselves, small functions, no dead code, no `unsafe`.
-- No `//` comments in code, except a citation of the PDF specification (ISO 32000) or a label in
-  a data table; a short `///` line may say what an item is for. If code needs a comment, rename
-  or split it.
+- A comment gives a reason or a limit that the code cannot show, such as a rule of the PDF
+  specification. If code needs a comment to say what it does, rename or split it.
 - No Python or other scripting files in the tree, apart from the few lines that pip and npm need to
   start the programs (`packaging/`).
 

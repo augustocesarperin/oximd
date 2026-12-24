@@ -88,7 +88,7 @@ fn holds_only_remarks(block: &StructuredBlockRecord) -> bool {
 }
 
 fn stand_together(block: &StructuredBlockRecord, other: &StructuredBlockRecord) -> bool {
-    let size = average_positive_line_size(&block.line_sizes, 0.0);
+    let size = median_line_size(&block.line_sizes, 0.0);
     blocks_are_near(block, other)
         && block
             .bbox
@@ -455,7 +455,7 @@ fn judge_lines(
 }
 
 fn pre_repair_line_sources(block: &StructuredBlockRecord) -> Vec<PreRepairLineSource<'_>> {
-    let fallback_size = average_positive_line_size(block.line_sizes.as_slice(), 11.0);
+    let fallback_size = median_line_size(block.line_sizes.as_slice(), 11.0);
     if block.lines.len() > 1 {
         let aligned = block.lines.len() == block.raw_lines.len();
         return block

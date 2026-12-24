@@ -475,7 +475,7 @@ alert(1);
 }
 
 #[test]
-fn page_breaks_keep_each_half_of_a_sentence_on_its_own_page() {
+fn a_marked_page_takes_nothing_from_a_sentence_that_runs_onto_it() {
     use crate::test_pdf::{Font, pdf_of_pages, text};
     let pdf = pdf_of_pages(&[
         vec![
@@ -508,15 +508,14 @@ fn page_breaks_keep_each_half_of_a_sentence_on_its_own_page() {
     let md = markdown_of_pdf(
         &pdf,
         Options {
-            insert_page_breaks: true,
+            mark_pages: true,
             ..Options::default()
         },
     );
-    let (first, second) = md.split_once("---").unwrap();
-    assert!(first.trim_end().ends_with("depends on the"), "{md}");
-    assert!(second.trim_start().starts_with("material used"), "{md}");
-    let joined = markdown_of_pdf(&pdf, Options::default());
-    assert!(joined.contains("depends on the material used"), "{joined}");
+    let (first, second) = md.split_once("<!-- page 2 -->").unwrap();
+    assert!(first.starts_with("<!-- page 1 -->"), "{md}");
+    assert!(first.contains("depends on the material used"), "{md}");
+    assert!(second.trim_start().starts_with("Let us see"), "{md}");
 }
 
 #[test]

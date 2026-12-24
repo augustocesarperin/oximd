@@ -30,7 +30,7 @@ oximd-pdf                                                     oximd-cache
 | `oximd-convert` | The pipeline, document routing, the audit, OCR routing, EPUB and HTML |
 | `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
 | `oximd-structured` | Structured JSON and retrieval chunks with their embed gate |
-| `oximd-cache` | Markdown-only conversion cache, keyed to the file, the options and the build |
+| `oximd-cache` | Cache of conversions, keyed to the file, the options and the build |
 
 Programs call `oximd-convert` only; they never reach into the native engine.
 
@@ -163,6 +163,25 @@ page upright and turns the lines into placed words. From there `lay_out_read_pag
 through the same columns, tables and page edges as the text of any other PDF. Tesseract takes the
 place of `oximd-ocr` for languages its models have no letters for.
 
+## MCP server
+
+`oximd-mcp` answers from Markdown. `library.rs` lists the texts of a folder, and turns any other
+document into a copy with pictures and page marks that the cache keeps. `document.rs` parts a text
+into sections by its titles and into blocks by its blank lines, and knows the line and the page of
+each.
+
+`search.rs` reads every text for each question, with no index to build or to go stale: 500 books
+take about three seconds. It ranks the sections with BM25. A word in the title counts three times,
+two words of the question that stand side by side in the text count once more, and a long section is
+weighed in parts. Contents and indexes are left out, and a folder gives two places of a document at
+most.
+
+`places.rs` turns what the AI names (a title, a number, a label, a page or a line) into a stretch of
+the text. The captions of a document keep one side of their figures, so the clear cases show where
+to look for the others; the picture between a caption and the next one is never given to the wrong
+one. `reading.rs` writes the answer within the size that the AI programs show whole, and
+`pictures.rs` sends the pictures in a size that a model reads.
+
 ## Where to fix what
 
 | Symptom | Look in |
@@ -179,4 +198,5 @@ place of `oximd-ocr` for languages its models have no letters for.
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
 | Figures missing, cut short or cut too wide | `oximd-convert/src/pipeline/drawn_figures.rs`, `drawn_figures/without_caption.rs`, `oximd-document/src/page_cutter.rs` |
 | Chunks | `oximd-structured/src/chunks.rs` |
+| Places, sections and figures of the MCP server | `oximd-mcp/src/` (`search.rs`, `places.rs`, `reading.rs`) |
 | Audit figures | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

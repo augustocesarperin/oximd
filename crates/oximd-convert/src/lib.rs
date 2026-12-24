@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use oximd_cache::cache_store_folder;
 pub use oximd_cache::{cache_clear_all, cache_get_markdown, cache_key, cache_store_markdown};
 pub use oximd_core::Error;
 use oximd_core::{
@@ -24,6 +25,7 @@ mod test_pdf;
 pub use pipeline::{audit_path, inspect_layout_path, time_conversion_phases};
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
+const COPY_NAME: &str = "text.md";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrBackendStatus {
@@ -129,6 +131,26 @@ pub fn read_path(
 
 pub fn read_request(request: &ReadRequest) -> Result<String, Error> {
     guarded(|| pipeline::read_path(request))
+}
+
+pub fn converted_copy(input: &Path, cache_dir: &Path, options: Options) -> Result<PathBuf, Error> {
+    let build = build_fingerprint().unwrap_or(env!("CARGO_PKG_VERSION"));
+    let options_hash = format!("{build}:{}", options.cache_key()?);
+    let key = cache_key(input, &options_hash).map_err(|error| Error::opening(input, error))?;
+    let folder = cache_store_folder(cache_dir, &key, |folder| {
+        let text = folder.join(COPY_NAME);
+        if text.is_file() {
+            return Ok(());
+        }
+        convert_path(
+            &input.to_string_lossy(),
+            &text.to_string_lossy(),
+            None,
+            options,
+        )
+        .map(drop)
+    })?;
+    Ok(folder.join(COPY_NAME))
 }
 
 pub fn inspect_path(

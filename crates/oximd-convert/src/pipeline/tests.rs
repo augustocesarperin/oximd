@@ -34,7 +34,7 @@ fn render_document_markdown_records(
     max_heading_levels: usize,
     heading_size_ratio: f64,
     caps_to_headings: bool,
-    insert_page_breaks: bool,
+    mark_pages: bool,
     pdf_outline: &[oximd_pdf::PdfOutlineEntry],
 ) -> String {
     let plan = structured_plan_from_records(
@@ -48,7 +48,7 @@ fn render_document_markdown_records(
     render_planned_markdown(
         pages,
         &plan,
-        &PageAssembly::new(pages, &plan, insert_page_breaks, &[]),
+        &PageAssembly::new(pages, &plan, mark_pages, &[]),
     )
 }
 

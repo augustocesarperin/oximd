@@ -372,7 +372,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0usize;
-    let is_page_break = |line: &str| line.trim() == "---";
+    let is_rule = |line: &str| line.trim() == "---";
 
     while i < lines.len() {
         let line = lines[i];
@@ -384,7 +384,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
             && !trimmed.is_empty()
             && trimmed.chars().count() <= max_len
             && !trimmed.starts_with('#')
-            && !is_page_break(trimmed)
+            && !is_rule(trimmed)
             && !is_list_line_text(trimmed)
             && !starts_with_list_marker(trimmed)
             && !starts_display_formula(trimmed)
@@ -419,7 +419,7 @@ pub(crate) fn defragment_orphans_text(text: &str, max_len: usize) -> String {
                             current.chars().next(),
                             Some('"') | Some('\'') | Some('“') | Some('‘')
                         )
-                        || is_page_break(current)
+                        || is_rule(current)
                         || is_list_line_text(current)
                         || starts_with_list_marker(current)
                         || looks_like_heading_line(probe.as_str()))

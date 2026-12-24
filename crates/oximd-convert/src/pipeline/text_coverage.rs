@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use oximd_core::{
     AuditSeverity, AuditWarning, BlockKind, CodeFences, DocumentAudit, LeftOutLine, LeftOutReason,
-    StructuredPageRecord, TextCoverageAudit,
+    StructuredPageRecord, TextCoverageAudit, marked_page,
 };
 use regex::Regex;
 
@@ -52,7 +52,7 @@ fn markdown_words(markdown: &str) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
     let mut fences = CodeFences::default();
     for line in markdown.lines() {
-        if fences.classify(line).is_delimiter() {
+        if fences.classify(line).is_delimiter() || marked_page(line).is_some() {
             continue;
         }
         let without_targets = LINK_TARGET_RE.replace_all(line, "]");

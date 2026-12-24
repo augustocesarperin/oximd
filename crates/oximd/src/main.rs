@@ -93,9 +93,9 @@ struct Args {
     remove_headers_footers: bool,
     #[arg(long, hide = true)]
     no_remove_headers_footers: bool,
-    /// Mark where each page starts
+    /// Mark in the Markdown where each page starts, as <!-- page 12 -->
     #[arg(long)]
-    insert_page_breaks: bool,
+    mark_pages: bool,
     /// Save the figures and pictures next to the Markdown and link them
     #[arg(long)]
     export_images: bool,
@@ -320,7 +320,7 @@ fn build_cli_options(args: &Args) -> Options {
     options.heading_size_ratio = args.heading_size_ratio;
     options.orphan_max_len = args.orphan_max_len;
     options.remove_headers_footers = args.remove_headers_footers && !args.no_remove_headers_footers;
-    options.insert_page_breaks = args.insert_page_breaks;
+    options.mark_pages = args.mark_pages;
     options.chunk_max_chars = args.chunk_max_chars;
     options.chunk_max_tokens = args.chunk_max_tokens;
     options.chunk_merge_peers = !args.no_chunk_merge_peers;

@@ -9,6 +9,7 @@ mod geometry;
 mod left_out;
 mod math_alphabet;
 mod options;
+mod page_marks;
 mod process;
 mod roman_numerals;
 mod sizes;
@@ -29,13 +30,14 @@ pub use options::{
     ContentMode, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode,
     Options, Profile, UnknownChoice,
 };
+pub use page_marks::{marked_page, page_mark};
 pub use process::{full_path, run_bounded};
 pub use roman_numerals::roman_numeral_value;
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
     Division, has_caption_label, has_table_caption_label, is_back_matter_title, is_contents_title,
-    is_front_matter_title, is_index_title, opening_division, opens_a_caption,
-    opens_a_figure_caption, opens_a_numbered_caption,
+    is_front_matter_title, is_index_title, is_short_for_a_division, opening_division,
+    opens_a_caption, opens_a_figure_caption, opens_a_numbered_caption, plain_letters,
 };
 pub use timings::{PhaseTiming, phase_timings_are_shown, show_phase_timings};
 pub use typography::{
@@ -1040,7 +1042,7 @@ pub struct LayoutInspectMetadata {
     pub preview_only: bool,
     pub caps_to_headings: bool,
     pub remove_headers_footers: bool,
-    pub insert_page_breaks: bool,
+    pub mark_pages: bool,
     pub audit: DocumentAudit,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_routing: Vec<PageRoutingProfileOut>,

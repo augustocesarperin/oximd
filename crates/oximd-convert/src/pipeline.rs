@@ -22,6 +22,7 @@ mod navigation_pages;
 mod ocr_routing;
 mod outline_hierarchy;
 mod page_furniture;
+mod page_marks;
 mod page_router;
 mod paragraphs;
 mod private_glyphs;
@@ -74,6 +75,7 @@ use self::markdown_finalization::*;
 use self::math::{annotate_math_document_records, contains_explicit_latex, math_density};
 use self::ocr_routing::{compile_with_ocr_on_every_page, compile_with_ocr_where_text_is_missing};
 use self::page_furniture::looks_page_edge_marker_block;
+use self::page_marks::{put_page_marks_in, take_page_marks_out};
 use self::quality_notice::{
     prepend_extraction_quality_notice, strict_embed_error, strict_quality_error,
 };
@@ -709,7 +711,7 @@ fn compile_prepared_document_outputs(
     let assembly = PageAssembly::new(
         &processed,
         &plan,
-        options.insert_page_breaks,
+        options.mark_pages,
         &prepared.exported_images,
     );
     let markdown = render_planned_markdown(&processed, &plan, &assembly);
@@ -856,12 +858,7 @@ pub fn inspect_layout_path(
     let page_routing = classify_page_routing_records(&prepared.transformed, &audit);
     let structured = compile_structured_document_records(StructuredCompileRequest {
         pages: prepared.transformed.as_slice(),
-        assembly: &PageAssembly::new(
-            &prepared.transformed,
-            &plan,
-            options.insert_page_breaks,
-            &[],
-        ),
+        assembly: &PageAssembly::new(&prepared.transformed, &plan, options.mark_pages, &[]),
         page_body_sizes: prepared.body_sizes.as_slice(),
         header: prepared.header.as_deref(),
         footer: prepared.footer.as_deref(),
@@ -949,7 +946,7 @@ pub fn inspect_layout_path(
             preview_only: structured.metadata.preview_only,
             caps_to_headings: options.caps_to_headings,
             remove_headers_footers: options.remove_headers_footers,
-            insert_page_breaks: options.insert_page_breaks,
+            mark_pages: options.mark_pages,
             audit,
             page_routing,
         },
@@ -1010,6 +1007,14 @@ fn compile_pdf_document_outputs_from_path_to_files(
 }
 
 fn finalize_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> String {
+    if !options.mark_pages {
+        return clean_pdf_markdown(markdown, options);
+    }
+    let (bare, pages) = take_page_marks_out(markdown);
+    put_page_marks_in(&clean_pdf_markdown(&bare, options), &pages)
+}
+
+fn clean_pdf_markdown(markdown: &str, options: &oximd_core::Options) -> String {
     let phase = Instant::now();
     let finalized = finalize_markdown_output(
         markdown,

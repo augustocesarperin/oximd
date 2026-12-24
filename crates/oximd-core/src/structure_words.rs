@@ -129,6 +129,15 @@ pub fn opening_division(text: &str) -> Option<Division> {
     (lettered || is_number(label)).then_some(division)
 }
 
+pub fn is_short_for_a_division(name: &str) -> bool {
+    let name = plain_letters(name);
+    name.len() > 1
+        && ENGLISH_DIVISIONS
+            .iter()
+            .chain(&NUMBERED_DIVISIONS)
+            .any(|(word, _)| word.starts_with(&name))
+}
+
 /// A label with an explicit separator names the caption itself, not a
 /// reference such as "Figure 2 shows ...".
 pub fn has_caption_label(text: &str) -> bool {
@@ -153,7 +162,7 @@ pub fn has_caption_label(text: &str) -> bool {
     if !is_number(label) && !roman {
         return false;
     }
-    let name = folded(name);
+    let name = plain_letters(name);
     ENGLISH_CAPTIONS.contains(&name.as_str()) || NUMBERED_CAPTIONS.contains(&name.as_str())
 }
 
@@ -201,24 +210,25 @@ fn name_before_a_number(text: &str) -> Option<String> {
             && words
                 .next()
                 .is_some_and(|word| word.starts_with(char::is_lowercase));
-    (label.contains(|ch: char| ch.is_ascii_digit()) && !goes_on_as_a_sentence).then(|| folded(name))
+    (label.contains(|ch: char| ch.is_ascii_digit()) && !goes_on_as_a_sentence)
+        .then(|| plain_letters(name))
 }
 
 pub fn is_contents_title(text: &str) -> bool {
-    CONTENTS_TITLES.contains(&folded(text).as_str())
+    CONTENTS_TITLES.contains(&plain_letters(text).as_str())
 }
 
 pub fn is_front_matter_title(text: &str) -> bool {
-    FRONT_MATTER_TITLES.contains(&folded(text).as_str())
+    FRONT_MATTER_TITLES.contains(&plain_letters(text).as_str())
 }
 
 pub fn is_back_matter_title(text: &str) -> bool {
-    let name = folded(text);
+    let name = plain_letters(text);
     BACK_MATTER_TITLES.contains(&name.as_str()) || INDEX_TITLES.contains(&name.as_str())
 }
 
 pub fn is_index_title(text: &str) -> bool {
-    INDEX_TITLES.contains(&folded(text).as_str())
+    INDEX_TITLES.contains(&plain_letters(text).as_str())
 }
 
 fn opening_word(text: &str) -> Option<(String, &str)> {
@@ -229,7 +239,7 @@ fn opening_word(text: &str) -> Option<(String, &str)> {
         .trim_end_matches(['.', ':', ')', '-', '–', '—']);
     name.chars()
         .all(char::is_alphabetic)
-        .then(|| (folded(name), label))
+        .then(|| (plain_letters(name), label))
 }
 
 fn is_number(label: &str) -> bool {
@@ -237,7 +247,7 @@ fn is_number(label: &str) -> bool {
         && label.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
 }
 
-fn folded(text: &str) -> String {
+pub fn plain_letters(text: &str) -> String {
     text.chars()
         .map(unstyled_char)
         .filter(|ch| ch.is_alphanumeric())

@@ -402,10 +402,10 @@ fn convert_one_writes_ai_rag_chunk_payload() {
 }
 
 #[test]
-fn options_cache_hash_changes_when_page_breaks_toggle() {
+fn options_cache_hash_changes_when_page_marks_toggle() {
     let base = Options::default();
     let mut variant = base.clone();
-    variant.insert_page_breaks = true;
+    variant.mark_pages = true;
 
     assert_ne!(
         options_cache_hash(&base, build_fingerprint()).expect("base hash"),
@@ -487,7 +487,7 @@ fn a_cached_conversion_is_served_until_the_options_change() {
     convert_one(&input, &output, &options, &args, &cache).expect("cached");
     let served = fs::read_to_string(&output).expect("served");
     let mut paged = options.clone();
-    paged.insert_page_breaks = true;
+    paged.mark_pages = true;
     convert_one(&input, &output, &paged, &args, &cache).expect("other options");
     let reconverted = fs::read_to_string(&output).expect("reconverted");
     let uncached = Args {
@@ -564,7 +564,7 @@ fn the_cache_key_names_the_build_that_made_the_entry() {
         hash,
         options_cache_hash(
             &Options {
-                insert_page_breaks: true,
+                mark_pages: true,
                 ..options.clone()
             },
             build_fingerprint()

@@ -42,6 +42,20 @@ pub fn cache_store_markdown(cache_dir: &Path, key: &str, markdown: &str) -> io::
     drop_oldest(cache_dir, MAX_CACHE_BYTES)
 }
 
+pub fn cache_store_folder<E: From<io::Error>>(
+    cache_dir: &Path,
+    key: &str,
+    fill: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<PathBuf, E> {
+    let folder = cache_dir.join(format!("{key}.md.files"));
+    fs::create_dir_all(&folder)?;
+    fill(&folder).inspect_err(|_| {
+        let _ = remove(&folder);
+    })?;
+    drop_oldest(cache_dir, MAX_CACHE_BYTES)?;
+    Ok(folder)
+}
+
 pub fn cache_clear_all(cache_dir: &Path) -> io::Result<()> {
     let entries = entries(cache_dir)?.into_iter().map(|entry| entry.path());
     entries
@@ -113,11 +127,16 @@ fn drop_oldest(cache_dir: &Path, max_bytes: u64) -> io::Result<()> {
         .into_iter()
         .filter_map(|entry| {
             let about = entry.metadata().ok()?;
-            Some((about.modified().ok()?, about.len(), entry.path()))
+            Some((
+                about.modified().ok()?,
+                bytes_in(&entry.path()),
+                entry.path(),
+            ))
         })
         .collect();
     files.sort();
     let mut size: u64 = files.iter().map(|(_, bytes, _)| bytes).sum();
+    files.pop();
     for (_, bytes, path) in files {
         if size <= max_bytes {
             break;
@@ -129,8 +148,20 @@ fn drop_oldest(cache_dir: &Path, max_bytes: u64) -> io::Result<()> {
     Ok(())
 }
 
+fn bytes_in(path: &Path) -> u64 {
+    match fs::read_dir(path) {
+        Ok(folder) => folder.flatten().map(|file| bytes_in(&file.path())).sum(),
+        Err(_) => fs::metadata(path).map_or(0, |about| about.len()),
+    }
+}
+
 fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+    let removed = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match removed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
@@ -254,6 +285,38 @@ mod tests {
             names_in(&dir),
             ["a", "c"].map(|key| format!("{}.md.gz", key.repeat(64)))
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_an_entry_like_any_other() {
+        let dir = scratch_dir("folder");
+        let key = "a".repeat(64);
+        let book = |folder: &Path| -> io::Result<()> {
+            fs::create_dir_all(folder.join("text_assets"))?;
+            fs::write(folder.join("text_assets/saw.png"), [0; 300])?;
+            fs::write(folder.join("text.md"), "# Saw")
+        };
+        let kept = cache_store_folder(&dir, &key, book).unwrap();
+        assert_eq!(fs::read_to_string(kept.join("text.md")).unwrap(), "# Saw");
+        assert_eq!(bytes_in(&kept), 305);
+
+        drop_oldest(&dir, 100).unwrap();
+        assert!(kept.is_dir(), "the newest entry stays, however large");
+        let newer = entry_path(&dir, &"b".repeat(64));
+        fs::write(&newer, [0; 9]).unwrap();
+        let file = fs::File::options().write(true).open(newer).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        file.set_modified(later).unwrap();
+        drop_oldest(&dir, 100).unwrap();
+        assert!(!kept.exists());
+
+        cache_store_folder(&dir, &key, book).unwrap();
+        cache_clear_all(&dir).unwrap();
+        assert!(names_in(&dir).is_empty());
+        let failure = cache_store_folder(&dir, &key, |_| Err(io::Error::other("damaged")));
+        assert_eq!(failure.unwrap_err().to_string(), "damaged");
+        assert!(names_in(&dir).is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

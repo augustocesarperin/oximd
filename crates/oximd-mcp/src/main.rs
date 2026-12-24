@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -8,18 +8,30 @@ use oximd_convert::{Error, conversion_request, convert_request, inspect_path, re
 use oximd_core::{ContentMode, DocumentInfo, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 use serde_json::{Value, json};
 
+mod document;
+mod library;
+mod pictures;
+mod places;
+mod reading;
+mod search;
 mod window;
+use document::Document;
+use library::Library;
+use search::{Findings, Hit};
 use window::WindowedText;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const DEFAULT_READ_CHARS: usize = 60_000;
+const DEFAULT_READ_CHARS: usize = 36_000;
 const MAX_READ_CHARS: usize = 400_000;
+const CLAUDE_CODE_MAX_ANSWER_CHARS: usize = 500_000;
 static LAST_READ: Mutex<Option<(ReadKey, Arc<WindowedText>)>> = Mutex::new(None);
 const DEFAULT_SAMPLE_PAGES: usize = 5;
 const INFO_SAMPLE_PAGES: usize = 3;
+const DEFAULT_HITS: usize = 6;
+const MAX_HITS: usize = 20;
 
 #[derive(Debug)]
 struct RpcError {
@@ -68,12 +80,13 @@ impl From<Error> for ToolFailure {
 }
 
 fn main() -> io::Result<()> {
-    serve(io::stdin().lock(), io::stdout())
+    let library = Library::new(std::env::args_os().nth(1).map(PathBuf::from));
+    serve(io::stdin().lock(), io::stdout(), &library)
 }
 
-fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+fn serve(input: impl BufRead, mut output: impl Write, library: &Library) -> io::Result<()> {
     for line in input.split(b'\n') {
-        if let Some(response) = respond(&line?) {
+        if let Some(response) = respond(&line?, library) {
             writeln!(output, "{response}")?;
             output.flush()?;
         }
@@ -81,12 +94,12 @@ fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     Ok(())
 }
 
-fn respond(line: &[u8]) -> Option<Value> {
+fn respond(line: &[u8], library: &Library) -> Option<Value> {
     if line.trim_ascii().is_empty() {
         return None;
     }
     match serde_json::from_slice::<Value>(line) {
-        Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request)))
+        Ok(request) => panic::catch_unwind(AssertUnwindSafe(|| handle_request(&request, library)))
             .unwrap_or_else(|_| {
                 request.get("id").cloned().map(|id| {
                     RpcError::new(
@@ -102,7 +115,7 @@ fn respond(line: &[u8]) -> Option<Value> {
     }
 }
 
-fn handle_request(request: &Value) -> Option<Value> {
+fn handle_request(request: &Value, library: &Library) -> Option<Value> {
     let id = request.get("id").cloned()?;
     let method = request
         .get("method")
@@ -114,9 +127,10 @@ fn handle_request(request: &Value) -> Option<Value> {
             "protocolVersion": negotiated_version(params),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "oximd", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": instructions(library),
         })),
-        "tools/list" => Ok(list_tools()),
-        "tools/call" => call_tool(params),
+        "tools/list" => Ok(list_tools(library)),
+        "tools/call" => call_tool(params, library),
         "ping" => Ok(json!({})),
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
@@ -139,7 +153,38 @@ fn negotiated_version(params: &Value) -> &'static str {
         .unwrap_or(PROTOCOL_VERSIONS[0])
 }
 
-fn list_tools() -> Value {
+fn instructions(library: &Library) -> String {
+    let library = library.folder().map_or_else(String::new, |folder| {
+        format!(
+            " The user keeps a library in {}: search_documents without a path searches all of it.",
+            folder.display()
+        )
+    });
+    format!(
+        "OxiMD reads PDF, EPUB, HTML and Markdown documents. To answer a question from one or many \
+         of them, call search_documents with a few words the text itself would use, more than once with \
+         other words if needed, then read_section for the whole section with its figures. \
+         read_pdf is for reading a document from start to end.{library} Say in your answer which \
+         document, section and page each fact comes from, and do not claim to have read what you did \
+         not open."
+    )
+}
+
+fn list_tools(library: &Library) -> Value {
+    let searched = library.folder().map_or_else(
+        || "Absolute path to a document (PDF, EPUB, HTML or Markdown) or to a folder of Markdown documents".to_owned(),
+        |folder| {
+            format!(
+                "Absolute path to a document (PDF, EPUB, HTML or Markdown) or to a folder of Markdown documents; {} when left out",
+                folder.display()
+            )
+        },
+    );
+    let needed_to_search: &[&str] = if library.folder().is_some() {
+        &["query"]
+    } else {
+        &["path", "query"]
+    };
     let path =
         json!({ "type": "string", "description": "Absolute path to the PDF, EPUB or HTML file" });
     let pdf_path = json!({ "type": "string", "description": "Absolute path to the PDF file" });
@@ -163,8 +208,33 @@ fn list_tools() -> Value {
     json!({
         "tools": [
             {
+                "name": "search_documents",
+                "description": "Find where one document, or a folder of them, speaks of something. Gives the best places, each with its line, page and titles and the paragraph that fits. Matches words, not meaning: use the words and the language of the text, and search again with other words when the first ones miss. A PDF, EPUB or HTML file is converted once and kept; in a folder only Markdown is searched.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": searched },
+                        "query": { "type": "string", "description": "Two to six words that the text itself would use" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": MAX_HITS, "default": DEFAULT_HITS, "description": "Most places to return" },
+                    },
+                    "required": needed_to_search,
+                },
+            },
+            {
+                "name": "read_section",
+                "description": "Read one part of a document with its figures as images: a section by its title or number (\"3.5\"), a figure, table or listing by its label (\"Figure 5-2\"), \"page 213\", or \"line 8412\" as search_documents gives it. Without a section it lists the titles of the document.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Absolute path to the PDF, EPUB, HTML or Markdown document" },
+                        "section": { "type": "string", "description": "Title, number, label, page or line" },
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
                 "name": "read_pdf",
-                "description": "Read a PDF, EPUB or HTML document and return it as Markdown. Long documents come in windows of max_chars characters cut at a paragraph; the text ends with the offset to pass for the next window.",
+                "description": "Read a PDF, EPUB, HTML or Markdown document from start to end as Markdown, without its pictures. Long documents come in windows of max_chars characters cut at a paragraph; the text ends with the offset to pass for the next window. <!-- page 12 --> stands where page 12 of a PDF starts.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -179,6 +249,7 @@ fn list_tools() -> Value {
                     },
                     "required": ["path"],
                 },
+                "_meta": { "anthropic/maxResultSizeChars": CLAUDE_CODE_MAX_ANSWER_CHARS },
             },
             {
                 "name": "analyze_pdf",
@@ -199,13 +270,14 @@ fn list_tools() -> Value {
             },
             {
                 "name": "convert_pdf",
-                "description": "Convert a PDF, EPUB or HTML document to Markdown. ai_rag also writes structured JSON, retrieval chunks and an audit.",
+                "description": "Convert a PDF, EPUB or HTML document to a Markdown file. ai_rag also writes structured JSON, retrieval chunks and an audit.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": path,
                         "output": { "type": "string", "description": "Output .md path; defaults to the input path with .md" },
                         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing output file" },
+                        "export_images": { "type": "boolean", "default": false, "description": "Also save the figures in name_assets and link them" },
                         "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json" },
                         "content_mode": { "type": "string", "enum": ContentMode::NAMES, "description": "ai_rag defaults to llm, which omits detected PDF contents and index pages. Use smart to retain them." },
                         "password": password,
@@ -230,13 +302,15 @@ fn list_tools() -> Value {
     })
 }
 
-fn call_tool(params: &Value) -> Result<Value, RpcError> {
+fn call_tool(params: &Value, library: &Library) -> Result<Value, RpcError> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let args = params.get("arguments").unwrap_or(&Value::Null);
     let outcome = match name {
+        "search_documents" => search_tool(args, library),
+        "read_section" => section_tool(args, library),
         "read_pdf" => read_tool(args),
         "analyze_pdf" => analyze_tool(args),
         "convert_pdf" => convert_tool(args),
@@ -256,6 +330,90 @@ fn call_tool(params: &Value) -> Result<Value, RpcError> {
             "isError": true,
         })),
     }
+}
+
+fn search_tool(args: &Value, library: &Library) -> Result<Value, ToolFailure> {
+    let query = string_arg(args, "query")
+        .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "query is required"))?;
+    let limit = usize_arg(args, "limit")
+        .unwrap_or(DEFAULT_HITS)
+        .clamp(1, MAX_HITS);
+    let path = match (library.folder(), string_arg(args, "path")) {
+        (Some(folder), None) => folder,
+        _ => Path::new(existing_path(args)?),
+    };
+    let is_a_folder = path.is_dir();
+    let shelf = if is_a_folder {
+        library::shelf(path)?
+    } else {
+        library::Shelf {
+            texts: vec![library.markdown_of(path)?],
+            not_converted: 0,
+        }
+    };
+    let read = |text: &PathBuf| library::read_text(text).ok().map(Document::new);
+    let findings = search::search(&shelf.texts, read, query, limit);
+    let mut answer = vec![summary_of(&findings, path, &shelf)];
+    if findings.hits.is_empty() && !is_a_folder {
+        let document = Document::new(library::read_text(&shelf.texts[0])?);
+        answer.push(reading::contents_of(&document));
+    }
+    answer.extend(findings.hits.iter().zip(1..).map(|(hit, number)| {
+        let document = is_a_folder.then(|| format!("{}, ", hit.path.display()));
+        format!("{number}. {}{}", document.unwrap_or_default(), told(hit))
+    }));
+    Ok(text_result(answer.join("\n\n")))
+}
+
+fn summary_of(findings: &Findings, path: &Path, shelf: &library::Shelf) -> String {
+    let where_to = path.display();
+    let mut summary = if findings.hits.is_empty() {
+        format!("Nothing found in {where_to}.")
+    } else {
+        format!(
+            "Best places in {where_to}. Read one with read_section: its document and \"line N\"."
+        )
+    };
+    if !findings.nowhere.is_empty() {
+        let words = findings.nowhere.join(", ");
+        summary.push_str(&format!(" Found nowhere: {words}."));
+    }
+    if shelf.not_converted > 0 {
+        summary.push_str(&format!(
+            " Not searched, for they have no Markdown beside them: {} PDF, EPUB or HTML files; convert_pdf with export_images writes it.",
+            shelf.not_converted
+        ));
+    }
+    summary
+}
+
+fn told(hit: &Hit) -> String {
+    let page = hit
+        .page
+        .map_or_else(String::new, |page| format!("Page {page}: "));
+    let pictures = match hit.pictures {
+        0 => String::new(),
+        1 => ", 1 picture".to_owned(),
+        count => format!(", {count} pictures"),
+    };
+    format!(
+        "line {}: {} ({} tokens{pictures})\n{page}{}",
+        hit.line, hit.titles, hit.tokens, hit.passage
+    )
+}
+
+fn section_tool(args: &Value, library: &Library) -> Result<Value, ToolFailure> {
+    let path = existing_path(args)?;
+    let text = library.markdown_of(Path::new(path))?;
+    let document = Document::new(library::read_text(&text)?);
+    let folder = text.parent().unwrap_or(Path::new("."));
+    let address = string_arg(args, "section").unwrap_or_default();
+    let answer = reading::read(&document, folder, path, address);
+    let mut content = vec![json!({ "type": "text", "text": answer.text })];
+    content.extend(answer.pictures.into_iter().map(
+        |picture| json!({ "type": "image", "data": picture.base64, "mimeType": picture.mime }),
+    ));
+    Ok(json!({ "content": content, "isError": false }))
 }
 
 fn read_tool(args: &Value) -> Result<Value, ToolFailure> {
@@ -284,8 +442,14 @@ fn remembered_read(
     offset: usize,
 ) -> Result<Arc<WindowedText>, Error> {
     let info = std::fs::metadata(path)?;
-    let read =
-        || read_path(path, password, options.clone()).map(|text| Arc::new(WindowedText::new(text)));
+    let read = || {
+        let text = if library::is_markdown(Path::new(path)) {
+            library::read_text(Path::new(path))
+        } else {
+            read_path(path, password, options.clone())
+        };
+        text.map(|text| Arc::new(WindowedText::new(text)))
+    };
     let Some(modified) = info
         .modified()
         .ok()
@@ -376,15 +540,16 @@ fn analyze_tool(args: &Value) -> Result<Value, ToolFailure> {
             usize::try_from(pages).unwrap_or(usize::MAX)
         });
     let info = inspect_path(path, password(args), sample_pages)?;
-    let mut result = text_result(summarize_audit(&info));
-    result["structuredContent"] = serde_json::to_value(&info)
-        .map_err(|err| RpcError::new(RpcError::INTERNAL, err.to_string()))?;
-    Ok(result)
+    Ok(text_result(summarize_audit(&info)))
 }
 
 fn info_tool(args: &Value) -> Result<Value, ToolFailure> {
     let path = existing_path(args)?;
-    let info = inspect_path(path, password(args), INFO_SAMPLE_PAGES)?;
+    let mut info = inspect_path(path, password(args), INFO_SAMPLE_PAGES)?;
+    if let Some(analysis) = info.analysis.as_mut() {
+        analysis.audit = None;
+        analysis.page_routing.clear();
+    }
     let payload = serde_json::to_string_pretty(&info)
         .map_err(|err| RpcError::new(RpcError::INTERNAL, err.to_string()))?;
     Ok(text_result(payload))
@@ -402,6 +567,10 @@ fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
 
 fn export_options(args: &Value) -> Result<Options, RpcError> {
     let mut options = conversion_options(args)?;
+    options.export_images = args
+        .get("export_images")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if args.get("ai_rag").and_then(Value::as_bool).unwrap_or(false) {
         options.export_json = true;
         options.export_chunks = true;
@@ -415,6 +584,7 @@ fn export_options(args: &Value) -> Result<Options, RpcError> {
 
 fn conversion_options(args: &Value) -> Result<Options, RpcError> {
     let mut options = Options::of(choice_arg(args, "mode")?.unwrap_or(Mode::Clean));
+    options.mark_pages = true;
     options.ocr_mode = choice_arg(args, "ocr_mode")?.unwrap_or_default();
     options.ocr_backend = choice_arg(args, "ocr_backend")?.unwrap_or_default();
     options.ocr_language = string_arg(args, "ocr_lang")
@@ -517,6 +687,11 @@ fn summarize_audit(info: &DocumentInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn library() -> Library {
+        let cache = format!("oximd_mcp_cache_{}", std::process::id());
+        Library::with_cache(None, std::env::temp_dir().join(cache))
+    }
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -529,6 +704,37 @@ mod tests {
             .join(name)
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn pdf_of(pages: usize) -> Vec<u8> {
+        let content = "BT /F1 11 Tf 72 700 Td (The meeting takes place on Tuesday.) Tj ET";
+        let kids: String = (5..pages + 5).map(|page| format!("{page} 0 R ")).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!(
+                "<< /Type /Pages /Kids [{kids}] /Count {pages} /MediaBox [0 0 612 792] \
+                 /Resources << /Font << /F1 3 0 R >> >> >>"
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ];
+        let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>";
+        objects.resize(pages + 4, page.to_owned());
+        let mut pdf = "%PDF-1.7\n".to_owned();
+        let mut entries = String::new();
+        for (number, object) in (1..).zip(&objects) {
+            entries.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{number} 0 obj\n{object}\nendobj\n"));
+        }
+        let (size, start) = (objects.len() + 1, pdf.len());
+        pdf.push_str(&format!(
+            "xref\n0 {size}\n0000000000 65535 f \n{entries}trailer\n\
+             << /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        ));
+        pdf.into_bytes()
     }
 
     fn temp_output(prefix: &str) -> PathBuf {
@@ -549,7 +755,7 @@ mod tests {
             "method": "initialize",
             "params": {}
         });
-        let response = handle_request(&request).expect("response");
+        let response = handle_request(&request, &library()).expect("response");
         assert_eq!(response["result"]["serverInfo"]["name"], "oximd");
         assert_eq!(response["result"]["protocolVersion"], "2025-06-18");
     }
@@ -561,7 +767,8 @@ mod tests {
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": { "protocolVersion": version }
             });
-            handle_request(&request).expect("response")["result"]["protocolVersion"].clone()
+            handle_request(&request, &library()).expect("response")["result"]["protocolVersion"]
+                .clone()
         };
         assert_eq!(ask("2024-11-05"), "2024-11-05");
         assert_eq!(ask("1999-01-01"), "2025-06-18");
@@ -678,7 +885,7 @@ mod tests {
             "method": "tools/list",
             "params": {}
         });
-        let response = handle_request(&request).expect("response");
+        let response = handle_request(&request, &library()).expect("response");
         let names: Vec<&str> = response["result"]["tools"]
             .as_array()
             .expect("tools")
@@ -692,6 +899,20 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_shows_the_longest_window_whole() {
+        let tools = list_tools(&library());
+        let read = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "read_pdf")
+            .unwrap();
+        let shown = read["_meta"]["anthropic/maxResultSizeChars"].as_u64();
+        let window = WindowedText::new("word ".repeat(MAX_READ_CHARS)).window(0, MAX_READ_CHARS);
+        assert!(shown.is_some_and(|most| window.len() as u64 <= most));
+    }
+
+    #[test]
     fn analyze_tool_returns_confidence_summary() {
         let args = json!({
             "path": fixture_path("dummy.pdf"),
@@ -701,10 +922,19 @@ mod tests {
         let text = response["content"][0]["text"].as_str().unwrap_or_default();
         assert!(text.contains("Confidence:"), "{text}");
         assert!(text.contains("Recommended processing:"));
-        assert_eq!(
-            response["structuredContent"]["analysis"]["audit"]["pages"][0]["page"].as_u64(),
-            Some(1)
-        );
+    }
+
+    #[test]
+    fn answers_about_a_long_document_leave_out_the_records_of_its_pages() {
+        let file = temp_output("oximd_mcp_long").with_extension("pdf");
+        fs::write(&file, pdf_of(300)).unwrap();
+        let args = json!({ "path": file });
+        let report = analyze_tool(&args).unwrap().to_string();
+        let facts = info_tool(&args).unwrap().to_string();
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        assert!(report.contains("Confidence:") && facts.contains("page_count"));
+        assert!(report.len() < 5_000, "{}", report.len());
+        assert!(facts.len() < 5_000, "{}", facts.len());
     }
 
     #[test]
@@ -731,10 +961,118 @@ mod tests {
         let _ = output.parent().map(fs::remove_dir_all);
     }
 
+    fn text_of(answer: &Value) -> &str {
+        answer["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+    }
+
+    fn call_a_tool(library: &Library, name: &str, arguments: Value) -> Value {
+        let params = json!({ "name": name, "arguments": arguments });
+        let request =
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        handle_request(&request, library).expect("response")
+    }
+
+    #[test]
+    fn a_folder_is_searched_and_the_place_it_gives_is_read() {
+        let folder = temp_output("shelf").with_extension("");
+        fs::create_dir_all(folder.join("saws/saws_assets")).expect("folders");
+        let saws = folder.join("saws/saws.md");
+        fs::write(&saws, "# Saws\n\nIntro.\n\n## Teeth\n\nFile the teeth.\n").expect("text");
+        for ignored in [".hidden.md", "saws/saws_assets/note.md", "saws/saws.pdf"] {
+            fs::write(folder.join(ignored), "# Teeth\n\nFile the teeth.\n").expect("file");
+        }
+        for noted in ["glue.epub", "glue.epub.md"] {
+            fs::write(folder.join(noted), "It dries.").expect("file");
+        }
+        fs::write(folder.join("drills.pdf"), "").expect("source");
+        let cache = folder.join("cache");
+        let library = Library::with_cache(Some(folder.clone()), cache);
+
+        let answer = call_a_tool(
+            &library,
+            "search_documents",
+            json!({ "query": "teeth jigs" }),
+        );
+        let expected = format!(
+            "Best places in {}. Read one with read_section: its document and \"line N\". \
+             Found nowhere: jigs. Not searched, for they have no Markdown beside them: 1 PDF, \
+             EPUB or HTML files; convert_pdf with export_images writes it.\n\n\
+             1. {}, line 5: Saws > Teeth (7 tokens)\nFile the teeth.",
+            folder.display(),
+            saws.display()
+        );
+        assert_eq!(text_of(&answer), expected);
+
+        let arguments = json!({ "path": saws, "section": "line 5" });
+        let answer = call_a_tool(&library, "read_section", arguments);
+        assert!(text_of(&answer).ends_with("Saws > Teeth\n\n## Teeth\n\nFile the teeth."));
+        let answer = call_a_tool(&library, "read_pdf", json!({ "path": saws }));
+        assert!(text_of(&answer).starts_with("# Saws\n\nIntro."));
+        let arguments = json!({ "path": folder.join("glue.epub.md"), "query": "teeth" });
+        let answer = call_a_tool(&library, "search_documents", arguments);
+        assert!(text_of(&answer).contains("Found nowhere: teeth.\n\nIt dries."));
+        fs::remove_dir_all(folder).expect("clean");
+    }
+
+    #[test]
+    fn a_pdf_is_searched_by_page_in_a_copy_that_is_made_once() {
+        let folder = temp_output("copy").with_extension("");
+        fs::create_dir_all(&folder).expect("folder");
+        let pdf = folder.join("meetings.pdf");
+        fs::write(&pdf, pdf_of(3)).expect("pdf");
+        let library = Library::with_cache(None, folder.join("cache"));
+        let search = json!({ "path": pdf, "query": "meeting Tuesday" });
+        let answer = call_a_tool(&library, "search_documents", search.clone());
+        assert!(text_of(&answer).contains("Page 1: The meeting takes place on Tuesday."));
+        let copies = || {
+            let entries = fs::read_dir(folder.join("cache")).expect("cache").flatten();
+            entries.map(|entry| entry.path()).collect::<Vec<_>>()
+        };
+        let made = copies();
+        assert_eq!(made.len(), 1);
+        fs::write(
+            made[0].join("text.md"),
+            "# Kept\n\nThe meeting was moved.\n",
+        )
+        .expect("text");
+        let answer = call_a_tool(&library, "search_documents", search);
+        assert!(text_of(&answer).contains("The meeting was moved."));
+        assert_eq!(copies(), made);
+        let answer = call_a_tool(&library, "read_section", json!({ "path": pdf }));
+        let heading = format!("{}, line 1\nKept\n\n# Kept", pdf.display());
+        assert!(text_of(&answer).starts_with(&heading), "{answer}");
+        fs::remove_dir_all(folder).expect("clean");
+    }
+
+    #[test]
+    fn the_library_is_named_to_the_client_and_needs_no_path() {
+        let search = |library: &Library| {
+            let tools = list_tools(library)["tools"].as_array().cloned();
+            tools
+                .into_iter()
+                .flatten()
+                .find(|tool| tool["name"] == "search_documents")
+                .expect("search_documents")
+        };
+        let set = Library::with_cache(Some("/books".into()), PathBuf::new());
+        assert!(instructions(&set).contains("/books"));
+        assert!(!instructions(&library()).contains("library"));
+        assert_eq!(search(&set)["inputSchema"]["required"], json!(["query"]));
+        assert_eq!(
+            search(&library())["inputSchema"]["required"],
+            json!(["path", "query"])
+        );
+        let without_a_path = json!({ "query": "teeth" });
+        let answer = call_a_tool(&library(), "search_documents", without_a_path);
+        assert_eq!(answer["error"]["message"], "path is required");
+    }
+
     #[test]
     fn notifications_get_no_response() {
         let request = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        assert!(handle_request(&request).is_none());
+        assert!(handle_request(&request, &library()).is_none());
     }
 
     #[test]
@@ -745,7 +1083,7 @@ mod tests {
             "method": "tools/call",
             "params": { "name": "read_pdf", "arguments": { "path": "/no/such/file.pdf" } },
         });
-        let response = handle_request(&request).expect("response");
+        let response = handle_request(&request, &library()).expect("response");
         assert_eq!(response["result"]["isError"], true);
     }
 
@@ -760,13 +1098,16 @@ mod tests {
                 "arguments": { "path": fixture_path("dummy.pdf"), "ocr_backend": "rust" },
             },
         });
-        let response = handle_request(&request).expect("response");
+        let response = handle_request(&request, &library()).expect("response");
         assert_eq!(response["error"]["code"], RpcError::INVALID_PARAMS);
     }
 
     fn call(id: u64, method: &str, params: Value) -> Value {
-        handle_request(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
-            .expect("response")
+        handle_request(
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+            &library(),
+        )
+        .expect("response")
     }
 
     fn info_of(arguments: Value) -> Value {
@@ -832,20 +1173,20 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_json_gets_a_parse_error_and_a_blank_line_nothing() {
-        let response = respond(b"{not json").expect("response");
+        let response = respond(b"{not json", &library()).expect("response");
 
         assert_eq!(response["error"]["code"], RpcError::PARSE);
         assert_eq!(response["id"], Value::Null);
-        assert!(respond(b"   ").is_none());
+        assert!(respond(b"   ", &library()).is_none());
         assert_eq!(
-            respond(br#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#).expect("ping")["id"],
+            respond(br#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#, &library()).expect("ping")["id"],
             5
         );
     }
 
     fn answers_to(input: &[u8]) -> Vec<Value> {
         let mut output = Vec::new();
-        serve(input, &mut output).expect("served");
+        serve(input, &mut output, &library()).expect("served");
         output
             .lines()
             .map(|line| serde_json::from_str(&line.expect("text")).expect("json"))
@@ -878,13 +1219,17 @@ mod tests {
         }
         let input = io::BufReader::new(LostTerminal { failed: false });
 
-        assert!(serve(input, Vec::new()).is_err());
+        assert!(serve(input, Vec::new(), &library()).is_err());
     }
 
     #[test]
     fn every_advertised_ocr_backend_is_accepted() {
-        let tools = list_tools();
-        let backends = tools["tools"][0]["inputSchema"]["properties"]["ocr_backend"]["enum"]
+        let tools = list_tools(&library());
+        let read_pdf = tools["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == "read_pdf"))
+            .expect("read_pdf");
+        let backends = read_pdf["inputSchema"]["properties"]["ocr_backend"]["enum"]
             .as_array()
             .expect("backends")
             .clone();

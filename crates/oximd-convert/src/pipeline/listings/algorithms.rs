@@ -73,7 +73,7 @@ pub(in crate::pipeline) fn group_typeset_algorithms(page: &mut StructuredPageRec
     }
     let eligible = |b: &StructuredBlockRecord| {
         b.table_grid.is_none()
-            && matches!(b.semantic_role.as_deref(), None | Some("paragraph"))
+            && matches!(b.role, None | Some(BlockRole::Paragraph))
             && b.lines.len() == b.raw_lines.len()
             && !b.lines.is_empty()
     };
@@ -115,7 +115,7 @@ pub(in crate::pipeline) fn group_typeset_algorithms(page: &mut StructuredPageRec
             line.math_tex = None;
             line.text = format!("{:width$}{}", "", line.text.trim(), width = depth * 2);
         }
-        listing.semantic_role = Some("code".into());
+        listing.role = Some(BlockRole::Code);
         start += 1;
     }
 }

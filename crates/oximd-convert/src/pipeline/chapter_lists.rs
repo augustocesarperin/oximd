@@ -80,7 +80,7 @@ fn is_one_plain_line(block: &StructuredBlockRecord) -> bool {
     block.lines.len() == 1
         && block.raw_lines.len() == 1
         && block.table_grid.is_none()
-        && block.semantic_role.is_none()
+        && block.role.is_none()
         && !block.lines[0].spans.iter().any(|span| span.bold)
 }
 

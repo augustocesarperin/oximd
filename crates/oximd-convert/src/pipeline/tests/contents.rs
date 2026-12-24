@@ -411,10 +411,7 @@ fn smart_pre_render_preserves_book_front_matter_before_body_start() {
             ),
         ],
     ];
-    let processed = apply_structured_pre_render_processors(
-        &pages,
-        should_preserve_book_context_for_content_mode("smart"),
-    );
+    let processed = apply_structured_pre_render_processors(&pages, true);
     let text = processed
         .iter()
         .flatten()
@@ -426,13 +423,6 @@ fn smart_pre_render_preserves_book_front_matter_before_body_start() {
     assert!(text.contains("Harry Percival"), "{text}");
     assert!(text.contains("About the book"), "{text}");
     assert!(text.contains("real body prose begins here"), "{text}");
-}
-
-#[test]
-fn only_the_modes_that_tidy_the_text_make_it_compact() {
-    assert!(compact_markdown("llm"));
-    assert!(compact_markdown("smart"));
-    assert!(!compact_markdown("preserve"));
 }
 
 #[test]

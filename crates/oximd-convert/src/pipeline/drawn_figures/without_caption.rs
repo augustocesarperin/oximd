@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use super::*;
-use oximd_core::{Mark, MarkKind};
+use oximd_core::{Mark, MarkKind, PlacedImage};
 
 const REACH: f64 = 14.0;
 const MIN_WIDTH: f64 = 100.0;
@@ -11,6 +11,7 @@ const MIN_PARTS: usize = 3;
 const MIN_PICTURE: f64 = 12.0;
 const MIN_LABELS: usize = 2;
 const PAGES_WITH_FURNITURE: usize = 3;
+const MIN_TIMES_A_PAGE_OF_A_PART: usize = 2;
 
 type Place = [i64; 4];
 
@@ -19,31 +20,38 @@ fn place((left, top, right, bottom): Bbox) -> Place {
 }
 
 pub(super) fn furniture(signals: &[PageSignals]) -> HashSet<Place> {
-    let marks = signals
-        .iter()
-        .map(|signal| signal.marks.iter().map(|mark| place(mark.bbox)).collect());
-    let objects = signals
-        .iter()
-        .map(|signal| signal.images.iter().map(|image| image.object).collect());
-    let objects = on_several_pages(objects);
-    let pictures = signals
-        .iter()
-        .flat_map(|signal| &signal.images)
-        .filter(|image| objects.contains(&image.object))
-        .map(|image| place(image.bbox));
-    on_several_pages(marks)
+    let places = |signal: &PageSignals| signal.marks.iter().map(|mark| place(mark.bbox)).collect();
+    let objects = |signal: &PageSignals| signal.images.iter().map(|image| image.object).collect();
+    let pictures = || signals.iter().flat_map(|signal| &signal.images);
+    let times = count(pictures().map(|image| image.object));
+    let pages = count_pages(signals, objects);
+    let is_furniture = |image: &&PlacedImage| {
+        let pages = pages[&image.object];
+        pages >= PAGES_WITH_FURNITURE && times[&image.object] < MIN_TIMES_A_PAGE_OF_A_PART * pages
+    };
+    let repeated_marks = count_pages(signals, places)
         .into_iter()
-        .chain(pictures)
-        .collect()
+        .filter(|&(_, pages)| pages >= PAGES_WITH_FURNITURE)
+        .map(|(place, _)| place);
+    let repeated_pictures = pictures()
+        .filter(is_furniture)
+        .map(|image| place(image.bbox));
+    repeated_marks.chain(repeated_pictures).collect()
 }
 
-fn on_several_pages<T: Eq + Hash>(pages: impl Iterator<Item = HashSet<T>>) -> HashSet<T> {
-    let mut count: HashMap<T, usize> = HashMap::new();
-    for item in pages.flatten() {
-        *count.entry(item).or_default() += 1;
+fn count_pages<T: Eq + Hash>(
+    signals: &[PageSignals],
+    shown_on: impl Fn(&PageSignals) -> HashSet<T>,
+) -> HashMap<T, usize> {
+    count(signals.iter().flat_map(shown_on))
+}
+
+fn count<T: Eq + Hash>(items: impl Iterator<Item = T>) -> HashMap<T, usize> {
+    let mut times = HashMap::new();
+    for item in items {
+        *times.entry(item).or_default() += 1;
     }
-    count.retain(|_, pages| *pages >= PAGES_WITH_FURNITURE);
-    count.into_keys().collect()
+    times
 }
 
 pub(super) fn find(around: &Surroundings, marks: &[Mark], furniture: &HashSet<Place>) -> Vec<Bbox> {
@@ -211,6 +219,51 @@ mod tests {
         let icon = [0.0, 4.0, 8.0].map(|left| (480.0 + left, 105.0, 484.0 + left, 109.0));
 
         assert!(figures(code, page(&[(100.0, 100.0, 500.0, 180.0)], &icon)).is_empty());
+    }
+
+    fn drawing_with_a_picture_of_every_page(at: &[Bbox]) -> Vec<Bbox> {
+        let pages = [0.0, 30.0, 60.0].map(|drop| {
+            let lower = |b: Bbox| (b.0, b.1 + drop, b.2, b.3 + drop);
+            let boxes = [(100.0, 140.0, 200.0, 200.0), (300.0, 140.0, 400.0, 200.0)];
+            let arrows = [150.0, 165.0, 180.0].map(|top| (200.0, top, 300.0, top + 6.0));
+            let mut signal = page(&boxes.map(lower), &arrows.map(lower));
+            for bbox in at.iter().copied().map(lower) {
+                signal.marks.push(Mark {
+                    bbox,
+                    kind: MarkKind::Picture,
+                });
+                signal.images.push(PlacedImage {
+                    object: (7, 0),
+                    bbox,
+                    upright: true,
+                });
+            }
+            let text = vec![
+                block(lower((110.0, 150.0, 150.0, 160.0)), "Client"),
+                block(lower((310.0, 150.0, 350.0, 160.0)), "Server"),
+            ];
+            (text, signal)
+        });
+        let (text, mut signals): (Vec<_>, Vec<_>) = pages.into_iter().unzip();
+        Drawings::find(&text, &signals).cut_from_pages(&mut signals);
+        signals.swap_remove(0).composite_figures
+    }
+
+    #[test]
+    fn a_picture_shown_again_and_again_on_a_page_is_a_part_of_its_drawing() {
+        let screens = [(140.0, 110.0, 160.0, 130.0), (340.0, 110.0, 360.0, 130.0)];
+        assert_eq!(
+            drawing_with_a_picture_of_every_page(&screens),
+            [(97.0, 107.0, 403.0, 203.0)]
+        );
+    }
+
+    #[test]
+    fn a_picture_shown_once_on_each_page_is_no_part_of_the_drawing_under_it() {
+        assert_eq!(
+            drawing_with_a_picture_of_every_page(&[(140.0, 110.0, 160.0, 130.0)]),
+            [(97.0, 137.0, 403.0, 203.0)]
+        );
     }
 
     #[test]

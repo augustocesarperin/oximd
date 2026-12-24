@@ -12,7 +12,7 @@ fn page_furniture_is_not_merged_into_its_neighbour() {
             0.0,
         );
         block.line_sizes = vec![6.5];
-        block.semantic_role = Some("furniture".to_string());
+        block.role = Some(BlockRole::Furniture);
         block
     };
     let page = vec![
@@ -27,7 +27,7 @@ fn page_furniture_is_not_merged_into_its_neighbour() {
     assert!(
         assembled
             .iter()
-            .all(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .all(|block| block.role == Some(BlockRole::Furniture))
     );
 }
 
@@ -94,12 +94,9 @@ fn a_running_head_seen_once_is_furniture_where_running_heads_sit() {
 
     super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
 
-    let heads: Vec<Option<&str>> = pages
-        .iter()
-        .map(|page| page[0].semantic_role.as_deref())
-        .collect();
-    assert_eq!(heads, [Some("furniture"); 6]);
-    assert_eq!(pages[1][2].semantic_role, None);
+    let heads: Vec<_> = pages.iter().map(|page| page[0].role).collect();
+    assert_eq!(heads, [Some(BlockRole::Furniture); 6]);
+    assert_eq!(pages[1][2].role, None);
 }
 
 #[test]
@@ -137,8 +134,8 @@ fn a_line_in_the_running_head_slot_that_runs_on_into_the_text_below_stays() {
 
     super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
 
-    assert_eq!(pages[1][0].semantic_role.as_deref(), Some("furniture"));
-    assert_eq!(pages[3][0].semantic_role, None);
+    assert_eq!(pages[1][0].role, Some(BlockRole::Furniture));
+    assert_eq!(pages[3][0].role, None);
 }
 
 #[test]
@@ -162,8 +159,8 @@ fn a_running_head_just_under_a_line_above_a_large_title_is_furniture() {
 
     super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
 
-    assert_eq!(pages[0][0].semantic_role.as_deref(), Some("furniture"));
-    assert_eq!(pages[0][1].semantic_role, None);
+    assert_eq!(pages[0][0].role, Some(BlockRole::Furniture));
+    assert_eq!(pages[0][1].role, None);
 }
 
 #[test]
@@ -190,7 +187,7 @@ fn a_heading_repeated_at_a_few_page_tops_makes_no_running_head_slot() {
     let kept = pages
         .iter()
         .filter(|page| page[0].text.starts_with("Filtering"))
-        .all(|page| page[0].semantic_role.is_none());
+        .all(|page| page[0].role.is_none());
     assert!(kept);
 }
 
@@ -383,7 +380,7 @@ fn numeric_graph_labels_are_not_running_page_numbers() {
                 vec![("1 3 5 1 3 5", 10., false)],
                 Some((130., 60., 420., 72.)),
             );
-            labels.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.into());
+            labels.role = Some(BlockRole::FigureText);
             let body = multiline_block(
                 1,
                 vec![("Discussion of the network and its edges.", 10., false)],
@@ -400,10 +397,7 @@ fn numeric_graph_labels_are_not_running_page_numbers() {
     crate::pipeline::page_furniture::mark_standalone_page_number_blocks(&mut pages);
     let pages = crate::pipeline::page_furniture::remove_repeated_page_furniture(pages);
     for page in pages {
-        assert_eq!(
-            page[0].semantic_role.as_deref(),
-            Some(oximd_core::FIGURE_TEXT_ROLE)
-        );
-        assert_eq!(page[2].semantic_role.as_deref(), Some("furniture"));
+        assert_eq!(page[0].role, Some(BlockRole::FigureText));
+        assert_eq!(page[2].role, Some(BlockRole::Furniture));
     }
 }

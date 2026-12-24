@@ -249,7 +249,7 @@ fn a_document_read_with_ocr_is_to_be_reviewed_not_read_again() {
         text_coverage: None,
     };
     let options = Options {
-        ocr_mode: "auto".to_string(),
+        ocr_mode: OcrMode::Auto,
         ..Options::default()
     };
 
@@ -582,11 +582,7 @@ fn a_clean_document_full_of_tables_is_not_sent_to_ocr() {
             .iter()
             .any(|warning| warning.code == "needs_ocr")
     );
-    let options = Options {
-        ocr_mode: "auto".to_string(),
-        ..Options::default()
-    };
-    assert!(ocr_routing::auto_ocr_page_indexes(&pages, &audit, Vec::new(), &options).is_empty());
+    assert!(ocr_routing::unreadable_pages(&audit).is_empty());
 }
 
 #[test]
@@ -616,16 +612,9 @@ fn a_scanned_cover_does_not_keep_the_pages_with_broken_words_from_ocr() {
     signals[0].image_count = 1;
     signals[0].image_coverage = 0.95;
     let audit = build_document_audit_records_with_images(&pages, &[11.0; 12], &signals);
-    let options = Options {
-        ocr_mode: "auto".to_string(),
-        ..Options::default()
-    };
 
     assert!(audit.ocr_recommended, "{:?}", audit.warnings);
-    assert_eq!(
-        ocr_routing::auto_ocr_page_indexes(&pages, &audit, Vec::new(), &options),
-        [0, 1, 2, 3, 4]
-    );
+    assert_eq!(ocr_routing::unreadable_pages(&audit), [0, 1, 2, 3, 4]);
 }
 
 #[test]
@@ -791,17 +780,17 @@ fn leaving_out_the_index_on_purpose_does_not_lower_the_audit() {
         )
     });
     let pages: Vec<StructuredPageRecord> = prose.chain(index).collect();
-    let compiled = |content_mode: &str| {
+    let compiled = |content_mode| {
         let options = Options {
-            content_mode: content_mode.to_string(),
+            content_mode,
             ..Options::default()
         };
         let outputs = compile_records(pages.clone(), &options, false).expect("compiled");
         (outputs.markdown, outputs.audit.expect("audit"))
     };
 
-    let (smart_markdown, smart) = compiled("smart");
-    let (llm_markdown, llm) = compiled("llm");
+    let (smart_markdown, smart) = compiled(ContentMode::Smart);
+    let (llm_markdown, llm) = compiled(ContentMode::Llm);
 
     assert!(
         smart_markdown.contains("anchor point, 9"),
@@ -941,7 +930,7 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
     assert!(
         notice.contains("--ocr auto") && notice.contains("pages 1") && notice.ends_with("body")
     );
-    options.ocr_mode = "auto".into();
+    options.ocr_mode = OcrMode::Auto;
     assert!(!prepend_extraction_quality_notice("body", &audit, &options).contains("--ocr auto"));
     assert!(check("Table II. Costs", 60.0, 220.0, None).has_unread_table());
     assert!(!check("Figure 3: Costs", 60.0, 110.0, None).has_unread_table());
@@ -958,7 +947,7 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
         0.0,
     );
     assert!(!check(title, 60.0, 110.0, Some(data.clone())).has_unread_table());
-    data.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.into());
+    data.role = Some(BlockRole::FigureText);
     assert!(check(title, 60.0, 110.0, Some(data.clone())).has_unread_table());
     data.table_grid = Some(vec![
         vec!["Team".into(), "Cost".into()],
@@ -991,7 +980,7 @@ fn only_code_on_pages_accepted_from_ocr_requires_symbol_review() {
         vec![PageSignals::default(), scan.clone(), scan],
         Vec::new(),
         &Options {
-            ocr_mode: "auto".into(),
+            ocr_mode: OcrMode::Auto,
             ..Default::default()
         },
         false,
@@ -1078,7 +1067,7 @@ fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
         extraction_error: Some("bad stream".into()),
         ..PageSignals::default()
     };
-    let output = |signals: Vec<PageSignals>, mode: &str| {
+    let output = |signals: Vec<PageSignals>, mode| {
         let mut audit = build_document_audit_records_with_images(
             &vec![Vec::new(); signals.len()],
             &vec![11.; signals.len()],
@@ -1086,7 +1075,7 @@ fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
         );
         finish_document_audit(&mut audit, &Vec::new(), false, mode);
         let options = Options {
-            ocr_mode: mode.into(),
+            ocr_mode: mode,
             strict_quality: true,
             ..Options::default()
         };
@@ -1099,15 +1088,15 @@ fn no_text_distinguishes_a_scan_from_an_unreadable_pdf() {
         assert_eq!(error.contains("--ocr auto"), md.contains("--ocr auto"));
         (md, audit)
     };
-    let (md, _) = output(vec![scan.clone()], "off");
+    let (md, _) = output(vec![scan.clone()], OcrMode::Off);
     assert!(md.contains("--ocr auto"));
-    let (md, _) = output(vec![scan.clone()], "auto");
+    let (md, _) = output(vec![scan.clone()], OcrMode::Auto);
     assert!(!md.contains("--ocr auto"));
-    let (md, _) = output(vec![PageSignals::default()], "off");
+    let (md, _) = output(vec![PageSignals::default()], OcrMode::Off);
     assert!(!md.contains("OCR") && !md.contains("--ocr"));
     let (md, audit) = output(
         vec![scan.clone(), unreadable.clone(), unreadable, scan],
-        "off",
+        OcrMode::Off,
     );
     assert!(md.contains("2 pages") && !md.contains("--ocr"));
     assert!(!audit.ocr_recommended);

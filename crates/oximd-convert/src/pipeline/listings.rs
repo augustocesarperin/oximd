@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use oximd_core::{
-    Bbox, BlockKind, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
-    number_blocks,
+    Bbox, BlockKind, BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord,
+    bbox_union, number_blocks,
 };
 
 mod algorithms;
@@ -131,7 +131,7 @@ impl ListingRhythm {
 }
 
 fn is_listing(block: &StructuredBlockRecord) -> bool {
-    block.table_grid.is_none() && block.semantic_role.as_deref() == Some("code")
+    block.table_grid.is_none() && block.role == Some(BlockRole::Code)
 }
 
 fn source_path(line: &StructuredLineRecord) -> bool {
@@ -174,7 +174,7 @@ pub(super) fn separate_source_paths(page: &mut StructuredPageRecord) {
             page.insert(i + 1, tail);
             updated = true;
         }
-        page[i].semantic_role = Some("listing_source".into());
+        page[i].role = Some(BlockRole::ListingSource);
     }
     if updated {
         number_blocks(page);
@@ -259,7 +259,7 @@ fn numbered_line(line: &StructuredLineRecord) -> Option<NumberedLine<'_>> {
 fn numbered_closers(above: &StructuredBlockRecord, below: &StructuredBlockRecord) -> usize {
     if !is_listing(above)
         || below.table_grid.is_some()
-        || !matches!(below.semantic_role.as_deref(), None | Some("paragraph"))
+        || !matches!(below.role, None | Some(BlockRole::Paragraph))
         || below.lines.len() != below.raw_lines.len()
     {
         return 0;
@@ -373,7 +373,7 @@ pub(super) fn join_scanned_code(page: StructuredPageRecord) -> StructuredPageRec
                 append_lines(&mut first, next, 0);
             }
             first.text = first.raw_lines.join("\n");
-            first.semantic_role = Some("code".into());
+            first.role = Some(BlockRole::Code);
         }
         first.index = result.len();
         result.push(first);
@@ -561,9 +561,9 @@ fn usual_left_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::StructuredSpanRecord;
+    use oximd_core::{MathKind, StructuredSpanRecord};
 
-    fn block(role: &str, lines: &[(f64, f64, &str)]) -> StructuredBlockRecord {
+    fn block(role: BlockRole, lines: &[(f64, f64, &str)]) -> StructuredBlockRecord {
         let records: Vec<StructuredLineRecord> = lines
             .iter()
             .map(|&(left, baseline, text)| StructuredLineRecord {
@@ -573,7 +573,7 @@ mod tests {
                     size: 10.0,
                     bold: false,
                     italic: false,
-                    is_monospace: role == "code",
+                    is_monospace: role == BlockRole::Code,
                     is_math: false,
                     bbox: Some((
                         left,
@@ -595,7 +595,7 @@ mod tests {
                 .filter_map(|line| line.spans[0].bbox)
                 .reduce(bbox_union),
             lines: records,
-            semantic_role: Some(role.to_string()),
+            role: Some(role),
             ..Default::default()
         }
     }
@@ -603,11 +603,11 @@ mod tests {
     fn two_routines(gap: f64) -> Vec<StructuredBlockRecord> {
         vec![
             block(
-                "code",
+                BlockRole::Code,
                 &[(72.0, 100.0, "read();"), (72.0, 112.0, "sort();")],
             ),
             block(
-                "code",
+                BlockRole::Code,
                 &[
                     (72.0, 112.0 + gap, "print();"),
                     (72.0, 124.0 + gap, "stop();"),
@@ -626,9 +626,12 @@ mod tests {
             (95., 76., "6 }", false),
             (20., 92., "6 }", false),
         ] {
-            let code = block("code", &[(20., 50., "4 run() {"), (20., 62., "5 step();")]);
+            let code = block(
+                BlockRole::Code,
+                &[(20., 50., "4 run() {"), (20., 62., "5 step();")],
+            );
             let body = block(
-                "paragraph",
+                BlockRole::Paragraph,
                 &[
                     (left, baseline, tail),
                     (left, baseline + 12., "New paragraph."),
@@ -652,20 +655,26 @@ mod tests {
     fn a_scanned_function_ends_at_its_matching_brace() {
         let mut page = vec![
             block(
-                "paragraph",
+                BlockRole::Paragraph,
                 &[(20., 10., "while (active) {"), (40., 20., "if (more) {")],
             ),
-            block("paragraph", &[(60., 30., "++index;")]),
-            block("paragraph", &[(40., 40., "}"), (40., 50., "consume();")]),
-            block("paragraph", &[(20., 60., "}")]),
-            block("paragraph", &[(20., 70., "Now consider the next example.")]),
+            block(BlockRole::Paragraph, &[(60., 30., "++index;")]),
+            block(
+                BlockRole::Paragraph,
+                &[(40., 40., "}"), (40., 50., "consume();")],
+            ),
+            block(BlockRole::Paragraph, &[(20., 60., "}")]),
+            block(
+                BlockRole::Paragraph,
+                &[(20., 70., "Now consider the next example.")],
+            ),
         ];
         let joined = join_scanned_code(page.clone());
         assert_eq!(joined.len(), 2);
         assert!(is_listing(&joined[0]) && joined[0].lines_in_step());
         assert_eq!(joined[0].lines.len(), 6);
         page[1] = block(
-            "paragraph",
+            BlockRole::Paragraph,
             &[(20., 30., "A paragraph interrupts this listing.")],
         );
         assert_eq!(join_scanned_code(page).len(), 5);
@@ -673,9 +682,12 @@ mod tests {
 
     #[test]
     fn successive_closers_stop_at_the_first_line_of_prose() {
-        let code = block("code", &[(20., 50., "4 loop {"), (20., 62., "5 step();")]);
+        let code = block(
+            BlockRole::Code,
+            &[(20., 50., "4 loop {"), (20., 62., "5 step();")],
+        );
         let body = block(
-            "paragraph",
+            BlockRole::Paragraph,
             &[
                 (20., 76., "6 }"),
                 (20., 88., "7 >"),
@@ -692,7 +704,7 @@ mod tests {
     #[test]
     fn aligned_equations_with_arrows_do_not_become_a_listing() {
         let mut equations = block(
-            "paragraph",
+            BlockRole::Paragraph,
             &[
                 (12., 50., "Mappings"),
                 (25., 62., "A ← B"),
@@ -700,7 +712,7 @@ mod tests {
                 (25., 86., "A ← C"),
             ],
         );
-        equations.lines[1].math_kind = Some("display".into());
+        equations.lines[1].math_kind = Some(MathKind::Display);
         let mut page = vec![equations];
         let original = page.clone();
         group_typeset_algorithms(&mut page);
@@ -710,7 +722,7 @@ mod tests {
     #[test]
     fn nested_typeset_steps_survive_as_one_listing_in_every_output() {
         let mut algorithm = block(
-            "paragraph",
+            BlockRole::Paragraph,
             &[
                 (12., 50., "Visit"),
                 (25., 62., "x ← root"),
@@ -725,7 +737,7 @@ mod tests {
             algorithm.lines[i].spans[0].bold = true;
         }
         let tail = algorithm.split_off_lines(4);
-        let caption = block("paragraph", &[(12., 161., "Figure 2: Traversal.")]);
+        let caption = block(BlockRole::Paragraph, &[(12., 161., "Figure 2: Traversal.")]);
         let opts = oximd_core::Options {
             export_json: true,
             export_chunks: true,
@@ -781,7 +793,7 @@ mod tests {
     #[test]
     fn the_next_line_of_a_listing_belongs_to_it_in_any_size() {
         for (gap, blocks) in [(12.0, 1), (24.0, 3)] {
-            let mut cut = block("code", &[(72.0, 112.0 + gap, "--snip--")]);
+            let mut cut = block(BlockRole::Code, &[(72.0, 112.0 + gap, "--snip--")]);
             cut.lines[0].spans[0].size = 8.0;
             let mut page = two_routines(2.0 * gap);
             page.insert(1, cut);
@@ -793,7 +805,7 @@ mod tests {
 
     #[test]
     fn a_name_in_another_size_over_a_listing_is_no_line_of_it() {
-        let mut name = block("code", &[(72.0, 75.0, "settings.toml")]);
+        let mut name = block(BlockRole::Code, &[(72.0, 75.0, "settings.toml")]);
         name.lines[0].spans[0].size = 11.0;
         let mut page = two_routines(12.0);
         page.insert(0, name);
@@ -807,7 +819,7 @@ mod tests {
     #[test]
     fn a_note_in_the_margin_does_not_split_the_listing_it_stands_beside() {
         let mut page = two_routines(12.0);
-        page.insert(1, block("paragraph", &[(20.0, 112.0, "Beware")]));
+        page.insert(1, block(BlockRole::Paragraph, &[(20.0, 112.0, "Beware")]));
         let mut pages = vec![page];
         rejoin_listings_split_at_blank_lines(&mut pages);
         let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
@@ -816,15 +828,23 @@ mod tests {
 
     #[test]
     fn a_listing_goes_on_over_the_page_at_its_own_indent() {
-        let prose = |left: f64| block("paragraph", &[(left, 60.0, "The routine is short.")]);
+        let prose = |left: f64| {
+            block(
+                BlockRole::Paragraph,
+                &[(left, 60.0, "The routine is short.")],
+            )
+        };
         let pages = vec![
             vec![
                 prose(50.0),
-                block("code", &[(50.0, 700.0, "while (busy) {")]),
-                block("furniture", &[(50.0, 760.0, "12")]),
+                block(BlockRole::Code, &[(50.0, 700.0, "while (busy) {")]),
+                block(BlockRole::Furniture, &[(50.0, 760.0, "12")]),
             ],
             vec![
-                block("code", &[(104.0, 80.0, "work();"), (80.0, 92.0, "}")]),
+                block(
+                    BlockRole::Code,
+                    &[(104.0, 80.0, "work();"), (80.0, 92.0, "}")],
+                ),
                 prose(80.0),
             ],
         ];
@@ -849,7 +869,7 @@ mod tests {
 
     #[test]
     fn a_label_that_keeps_the_box_of_the_listing_it_was_split_from_still_stands_beside_it() {
-        let mut label = block("paragraph", &[(20.0, 112.0, "Beware")]);
+        let mut label = block(BlockRole::Paragraph, &[(20.0, 112.0, "Beware")]);
         label.bbox = Some((20.0, 90.0, 200.0, 112.0));
         let mut page = two_routines(12.0);
         page.insert(1, label);

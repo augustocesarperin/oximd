@@ -137,7 +137,7 @@ pub(super) fn grouped_rows(
                 bbox: Some(bbox),
                 score: grid_support(&cells),
                 cells,
-                table_type: "rule_bounded",
+                table_type: TableType::RuleBounded,
             });
         }
         return aligned_bands(bbox, bands, header, size);
@@ -198,7 +198,7 @@ pub(super) fn grouped_rows(
         bbox: Some(bbox),
         score: grid_support(&cells),
         cells,
-        table_type: "rule_bounded",
+        table_type: TableType::RuleBounded,
     })
 }
 
@@ -380,7 +380,7 @@ fn aligned_bands<'p>(
         bbox: Some(bbox),
         score: grid_support(&cells),
         cells,
-        table_type: "rule_bounded",
+        table_type: TableType::RuleBounded,
     })
 }
 
@@ -495,6 +495,6 @@ pub(super) fn band_table(
         pieces,
         page_pieces,
         MAX_BAND_MEAN_CELL_WORDS,
-        "rule_bounded",
+        TableType::RuleBounded,
     )
 }

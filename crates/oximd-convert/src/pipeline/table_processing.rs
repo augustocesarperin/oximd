@@ -1,5 +1,5 @@
 use super::*;
-use oximd_core::median;
+use oximd_core::{TableType, median};
 
 const TABLE_TEXT_SIZE: f64 = 10.0;
 
@@ -39,7 +39,7 @@ pub(super) fn apply_basic_table_heuristics_to_page(
     for block in &mut page {
         if let Some(grid) = detect_line_table_grid(block, writes_in_monospace) {
             block.table_grid = Some(grid);
-            block.table_type = Some("gap".to_string());
+            block.table_type = Some(TableType::Gap);
             block.table_score = block.table_score.max(0.58);
         }
     }
@@ -985,9 +985,9 @@ fn demote_table_block_to_paragraph(block: &mut StructuredBlockRecord, lines: Vec
     *block = StructuredBlockRecord {
         index: block.index,
         bbox: block.bbox,
-        semantic_role: Some("paragraph".to_string()),
+        role: Some(BlockRole::Paragraph),
         left_out: block.left_out,
-        is_no_title: block.is_no_title,
+        no_title: block.no_title,
         ..StructuredBlockRecord::of_plain_lines(lines, size)
     };
 }

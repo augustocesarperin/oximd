@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use lopdf::{Document, Object, ObjectId};
+use oximd_core::BlockRole;
 
 use crate::objects::{dict_at, i64_at, name_at};
 
@@ -36,14 +37,16 @@ impl TagRole {
     fn opens_block_inside(self, parent: Option<Self>) -> bool {
         self != Self::Code || matches!(parent, None | Some(Self::ListItem))
     }
+}
 
-    pub fn semantic_role(self) -> String {
-        match self {
-            Self::Heading(level) => format!("heading:{level}"),
-            Self::Paragraph | Self::ListItem => "paragraph".to_string(),
-            Self::Code => "code".to_string(),
-            Self::TableCell => "table_cell".to_string(),
-            Self::Caption => "caption".to_string(),
+impl From<TagRole> for BlockRole {
+    fn from(role: TagRole) -> Self {
+        match role {
+            TagRole::Heading(level) => Self::Heading(level),
+            TagRole::Paragraph | TagRole::ListItem => Self::Paragraph,
+            TagRole::Code => Self::Code,
+            TagRole::TableCell => Self::TableCell,
+            TagRole::Caption => Self::Caption,
         }
     }
 }

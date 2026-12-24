@@ -53,8 +53,8 @@ fn ocr_of_external_html_assets_is_not_keyed_by_the_html_alone() {
     let mut options = Options::default();
     let html = Path::new("chapter.xhtml");
     assert!(cache_allowed(html, &args, &options));
-    for mode in ["glyphs", "auto", "force"] {
-        options.ocr_mode = mode.into();
+    for mode in [OcrMode::Glyphs, OcrMode::Auto, OcrMode::Force] {
+        options.ocr_mode = mode;
         assert!(!cache_allowed(html, &args, &options));
         assert!(cache_allowed(Path::new("book.epub"), &args, &options));
     }
@@ -74,15 +74,15 @@ fn an_unidentified_build_cannot_reuse_other_builds_markdown() {
 fn changing_external_ocr_models_cannot_leave_stale_markdown() {
     let args = base_args();
     let mut options = Options {
-        ocr_backend: "tesseract".into(),
-        ocr_mode: "auto".into(),
+        ocr_backend: OcrBackend::Tesseract,
+        ocr_mode: OcrMode::Auto,
         ..Options::default()
     };
     assert!(!cache_allowed(Path::new("book.pdf"), &args, &options));
-    options.ocr_mode = "off".into();
+    options.ocr_mode = OcrMode::Off;
     assert!(cache_allowed(Path::new("book.pdf"), &args, &options));
-    options.ocr_mode = "auto".into();
-    options.ocr_backend = "auto".into();
+    options.ocr_mode = OcrMode::Auto;
+    options.ocr_backend = OcrBackend::Auto;
     options.ocr_language = Some("por+eng".into());
     assert!(cache_allowed(Path::new("book.pdf"), &args, &options));
     options.ocr_language = Some("jpn".into());
@@ -108,7 +108,7 @@ fn strict_gates_judge_markup_by_its_own_text() {
     args.export_audit = true;
     args.strict_quality = true;
     args.strict_embed = true;
-    let options = build_cli_options(&args).unwrap();
+    let options = build_cli_options(&args);
     let convert = |input: &Path| {
         let output = input.with_extension("md");
         let result = convert_one(input, &output, &options, &args, &dir.join("cache"));
@@ -162,18 +162,18 @@ fn format_batch_failure_summary_groups_failure_kinds() {
 #[test]
 fn mode_builds_clean_profile() {
     let args = Args {
-        ocr: "auto".to_string(),
-        mode: Some("clean".to_string()),
+        ocr: OcrMode::Auto,
+        mode: Mode::Clean,
         ..base_args()
     };
-    let options = build_cli_options(&args).expect("options");
-    assert_eq!(options.profile, "quality");
-    assert_eq!(options.content_mode, "smart");
+    let options = build_cli_options(&args);
+    assert_eq!(options.profile, Profile::Quality);
+    assert_eq!(options.content_mode, ContentMode::Smart);
 }
 
 #[test]
 fn the_older_no_options_turn_their_repair_off() {
-    let defaults = build_cli_options(&base_args()).expect("options");
+    let defaults = build_cli_options(&base_args());
     assert!(defaults.caps_to_headings && defaults.defragment_short);
     assert!(defaults.remove_headers_footers);
     let args = Args::try_parse_from([
@@ -184,7 +184,7 @@ fn the_older_no_options_turn_their_repair_off() {
         "dummy.pdf",
     ])
     .expect("args");
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
     assert!(!options.caps_to_headings);
     assert!(!options.defragment_short);
     assert!(!options.remove_headers_footers);
@@ -193,13 +193,13 @@ fn the_older_no_options_turn_their_repair_off() {
 #[test]
 fn build_cli_options_applies_chunk_limits() {
     let args = Args {
-        ocr: "auto".to_string(),
+        ocr: OcrMode::Auto,
         export_chunks: true,
         chunk_max_chars: 1024,
         chunk_max_tokens: 256,
         ..base_args()
     };
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
     assert_eq!(options.chunk_max_chars, 1024);
     assert_eq!(options.chunk_max_tokens, 256);
 }
@@ -207,25 +207,24 @@ fn build_cli_options_applies_chunk_limits() {
 #[test]
 fn build_cli_options_applies_tesseract_language_options() {
     let args = Args {
-        ocr: "force".to_string(),
-        ocr_backend: "tesseract".to_string(),
+        ocr: OcrMode::Force,
+        ocr_backend: OcrBackend::Tesseract,
         ocr_language: Some(" chi_sim+eng ".to_string()),
         tesseract_data_dir: Some(" D:\\tessdata ".to_string()),
         ..base_args()
     };
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
     assert_eq!(options.ocr_language.as_deref(), Some("chi_sim+eng"));
     assert_eq!(options.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
 }
 
 #[test]
 fn an_unknown_mode_names_the_valid_choices() {
-    let mut args = base_args();
-    args.mode = Some("xyz".to_string());
+    let err = Args::try_parse_from(["oximd", "--mode", "xyz"])
+        .expect_err("unknown mode")
+        .to_string();
 
-    let err = build_cli_options(&args).expect_err("unknown mode");
-
-    assert!(err.contains("invalid mode 'xyz'"), "{err}");
+    assert!(err.contains("'xyz'"), "{err}");
     assert!(err.contains("clean"), "{err}");
 }
 
@@ -252,17 +251,17 @@ fn batch_outputs_of_documents_sharing_a_name_do_not_collide() {
 #[test]
 fn build_cli_options_ai_rag_enables_text_sidecars_without_images() {
     let args = Args {
-        ocr: "auto".to_string(),
+        ocr: OcrMode::Auto,
         ai_rag: true,
         ..base_args()
     };
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
     assert!(options.ai_rag);
     assert!(!options.export_images);
     assert!(options.export_json);
     assert!(options.export_chunks);
     assert!(options.export_audit);
-    assert_eq!(options.content_mode, "llm");
+    assert_eq!(options.content_mode, ContentMode::Llm);
 }
 
 #[test]
@@ -270,9 +269,9 @@ fn rag_chunks_write_only_markdown_and_retrieval_data_by_default() {
     let input = fixture_path("dummy.pdf");
     let dir = temp_output_dir("oximd_cli_rag_chunks");
     let args = Args::try_parse_from(["oximd", "--rag-chunks", "--no-cache"]).unwrap();
-    let options = build_cli_options(&args).unwrap();
+    let options = build_cli_options(&args);
     assert!(options.ai_rag && options.export_chunks);
-    assert_eq!(options.content_mode, "llm");
+    assert_eq!(options.content_mode, ContentMode::Llm);
     let output = dir.join("dummy.md");
     convert_one(&input, &output, &options, &args, &dir.join("cache")).unwrap();
     assert!(output.exists());
@@ -288,9 +287,9 @@ fn rag_chunks_write_only_markdown_and_retrieval_data_by_default() {
         "smart",
     ])
     .unwrap();
-    let options = build_cli_options(&extra).unwrap();
+    let options = build_cli_options(&extra);
     assert!(options.export_audit && !options.export_json);
-    assert_eq!(options.content_mode, "smart");
+    assert_eq!(options.content_mode, ContentMode::Smart);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -301,7 +300,7 @@ fn build_cli_options_ai_rag_preserves_explicit_image_export() {
         ai_rag: true,
         ..base_args()
     };
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
     assert!(options.ai_rag);
     assert!(options.export_images);
     assert!(options.export_json);
@@ -431,7 +430,7 @@ fn args_parse_layout_inspect_mode() {
 #[test]
 fn glyph_only_ocr_is_selectable() {
     let args = Args::try_parse_from(["oximd", "--ocr", "glyphs", "book.pdf"]).unwrap();
-    assert_eq!(args.ocr, "glyphs");
+    assert_eq!(args.ocr, OcrMode::Glyphs);
 }
 
 #[test]
@@ -468,7 +467,7 @@ fn args_parse_tesseract_language_options() {
         "dummy.pdf",
     ])
     .expect("args");
-    assert_eq!(parsed.ocr_backend, "tesseract");
+    assert_eq!(parsed.ocr_backend, OcrBackend::Tesseract);
     assert_eq!(parsed.ocr_language.as_deref(), Some("chi_sim+eng"));
     assert_eq!(parsed.tesseract_data_dir.as_deref(), Some("D:\\tessdata"));
 }
@@ -480,7 +479,7 @@ fn a_cached_conversion_is_served_until_the_options_change() {
     let cache = dir.join("cache");
     let output = dir.join("dummy.md");
     let args = base_args();
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
     let hash = options_cache_hash(&options, build_fingerprint()).expect("hash");
     let key = cache_key(&input, &hash).expect("key");
     cache_store_markdown(&cache, &key, "from the cache\n").expect("store");
@@ -514,7 +513,7 @@ fn a_batch_with_a_broken_file_fails_but_converts_the_rest() {
         no_cache: true,
         ..base_args()
     };
-    let options = build_cli_options(&args).expect("options");
+    let options = build_cli_options(&args);
 
     let with_broken = run_batch(&dir, None, &options, &args).expect("batch");
     let good = fs::read_to_string(dir.join("good.md")).unwrap_or_default();
@@ -554,7 +553,7 @@ fn a_missing_input_is_reported_as_not_found() {
 
 #[test]
 fn the_cache_key_names_the_build_that_made_the_entry() {
-    let options = build_cli_options(&base_args()).expect("options");
+    let options = build_cli_options(&base_args());
     let hash = options_cache_hash(&options, build_fingerprint()).expect("hash");
 
     assert!(

@@ -1,13 +1,5 @@
 use super::*;
 
-pub(super) fn compact_markdown(content_mode: &str) -> bool {
-    matches!(content_mode.trim(), "smart" | "llm")
-}
-
-pub(super) fn should_preserve_book_context_for_content_mode(content_mode: &str) -> bool {
-    matches!(content_mode.trim(), "preserve" | "smart")
-}
-
 pub(super) fn prepare_render_pages(
     pages: &mut [StructuredPageRecord],
     signals: &[oximd_core::PageSignals],
@@ -120,7 +112,7 @@ fn rebuild_structured_toc_page(
     let mut passthrough_blocks: Vec<StructuredBlockRecord> = Vec::new();
 
     for block in page {
-        if block.semantic_role.as_deref() == Some("furniture") {
+        if block.role == Some(BlockRole::Furniture) {
             passthrough_blocks.push(block.clone());
             continue;
         }

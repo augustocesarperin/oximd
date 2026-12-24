@@ -9,7 +9,8 @@ use std::path::Path;
 use super::block_semantics::BlockSemantics;
 use crate::extraction::ocr::{OcrOptions, on_threads, read_image};
 use oximd_core::{
-    BlockKind, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord, number_blocks,
+    BlockKind, BlockRole, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord,
+    number_blocks,
 };
 use oximd_pdf::{ReadPage, ReadText, lay_out_read_page};
 
@@ -19,8 +20,6 @@ const MIN_OCR_IMAGE_AREA: f64 = 7200.0;
 const MIN_IMAGE_WORDS: usize = 6;
 const MAX_NATIVE_WORDS_OVER_IMAGE: usize = 3;
 const MAX_REPEATED_WORD_SHARE: f64 = 0.35;
-
-pub(super) use oximd_core::FIGURE_TEXT_ROLE;
 
 pub(super) fn read_text_in_page_images(
     pages: &mut [StructuredPageRecord],
@@ -109,9 +108,7 @@ pub(super) fn read_text_in_page_images(
         page.splice(
             at..at,
             blocks.into_iter().map(|mut block| {
-                block
-                    .semantic_role
-                    .get_or_insert_with(|| FIGURE_TEXT_ROLE.to_string());
+                block.role.get_or_insert(BlockRole::FigureText);
                 block
             }),
         );
@@ -130,7 +127,7 @@ fn follows(block: &StructuredBlockRecord, (left, top, right, _): Bbox) -> bool {
 }
 
 pub(super) fn is_figure_text(block: &StructuredBlockRecord) -> bool {
-    block.semantic_role.as_deref() == Some(FIGURE_TEXT_ROLE)
+    block.role == Some(BlockRole::FigureText)
 }
 
 pub(super) fn keep_figure_text_out_of_headings(

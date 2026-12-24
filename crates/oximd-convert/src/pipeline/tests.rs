@@ -13,8 +13,8 @@ mod tables;
 use std::path::Path;
 
 use oximd_core::{
-    LeftOutReason, Options, StructuredBlockOut, StructuredBlockRecord, StructuredLineOut,
-    StructuredLineRecord, StructuredPageOut, StructuredSpanRecord,
+    LeftOutReason, MathKind, NoTitle, Options, StructuredBlockOut, StructuredBlockRecord,
+    StructuredLineOut, StructuredLineRecord, StructuredPageOut, StructuredSpanRecord, TableType,
 };
 
 use super::*;

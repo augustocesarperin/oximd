@@ -41,8 +41,8 @@ pub(super) fn build_page_text_spacing_audit(page: &[StructuredBlockRecord]) -> T
 fn should_skip_text_spacing_audit_block(block: &StructuredBlockRecord) -> bool {
     block.table_grid.is_some()
         || matches!(
-            block.semantic_role.as_deref(),
-            Some("table" | "code" | "math")
+            block.role,
+            Some(BlockRole::Table | BlockRole::Code | BlockRole::Math)
         )
         || block_looks_like_code_for_routing(block)
 }

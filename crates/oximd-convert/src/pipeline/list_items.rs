@@ -4,15 +4,13 @@
 //! the same left edge opens the same way and no other text stands there in between, both are items,
 //! and so is what opens further in under an item with a sign or a number of its own.
 
-use oximd_core::{StructuredBlockRecord, is_item_sign, is_list_marker_glyph};
+use oximd_core::{BlockRole, StructuredBlockRecord, is_item_sign, is_list_marker_glyph};
 
 use super::line_shapes::{item_number, text_line, without_an_icon};
 use super::paragraphs::is_open_to_change;
 
-pub(super) const LIST_ROLE: &str = "list";
-
 pub(super) fn is_an_item(block: &StructuredBlockRecord) -> bool {
-    block.semantic_role.as_deref() == Some(LIST_ROLE)
+    block.role == Some(BlockRole::List)
 }
 
 const SAME_EDGE_EM: f64 = 0.6;
@@ -130,7 +128,7 @@ pub(super) fn mark_items(page: &mut [StructuredBlockRecord]) {
         is_item[block] |= place.under.is_some_and(|above| is_item[above]);
     }
     for (block, _) in page.iter_mut().zip(is_item).filter(|(_, is_item)| *is_item) {
-        block.semantic_role = Some(LIST_ROLE.to_owned());
+        block.role = Some(BlockRole::List);
     }
 }
 

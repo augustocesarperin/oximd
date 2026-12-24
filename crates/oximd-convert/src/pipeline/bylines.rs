@@ -1,18 +1,8 @@
 use super::footnote_links::{is_raised_label, is_raised_mark};
 use oximd_core::{
-    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union, number_blocks,
+    BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    number_blocks,
 };
-
-const BYLINE: &str = "byline";
-const AFFILIATION: &str = "affiliation";
-
-pub(super) fn role(block: &StructuredBlockRecord) -> Option<&'static str> {
-    match block.semantic_role.as_deref()? {
-        BYLINE => Some(BYLINE),
-        AFFILIATION => Some(AFFILIATION),
-        _ => None,
-    }
-}
 
 /// Match raised numbers on the names to the labels above the contact address.
 /// A solitary exponent or note in body text is not a byline.
@@ -22,7 +12,7 @@ pub(super) fn separate_affiliations(page: &mut StructuredPageRecord) {
     }
     let Some((contact, row)) = page.iter().enumerate().find_map(|(index, block)| {
         if block.table_grid.is_some()
-            || matches!(block.semantic_role.as_deref(), Some("code" | "math"))
+            || matches!(block.role, Some(BlockRole::Code | BlockRole::Math))
         {
             return None;
         }
@@ -65,7 +55,7 @@ pub(super) fn separate_affiliations(page: &mut StructuredPageRecord) {
                 block.table_grid.is_none() && block.lines.len() == block.raw_lines.len()
             })
         {
-            normalize_numbers(byline, BYLINE);
+            normalize_numbers(byline, BlockRole::Byline);
             for index in (author + 1..before).rev() {
                 let starts: Vec<_> = page[index]
                     .lines
@@ -75,10 +65,10 @@ pub(super) fn separate_affiliations(page: &mut StructuredPageRecord) {
                     .collect();
                 for at in starts.into_iter().rev() {
                     if at == 0 {
-                        normalize_numbers(&mut page[index], AFFILIATION);
+                        normalize_numbers(&mut page[index], BlockRole::Affiliation);
                     } else {
                         let mut tail = page[index].split_off_lines(at);
-                        normalize_numbers(&mut tail, AFFILIATION);
+                        normalize_numbers(&mut tail, BlockRole::Affiliation);
                         page.insert(index + 1, tail);
                     }
                 }
@@ -162,7 +152,7 @@ fn affiliations(block: &StructuredBlockRecord) -> Option<Vec<StructuredBlockReco
         }
     }
     for group in &mut groups {
-        group.semantic_role = Some(BYLINE.into());
+        group.role = Some(BlockRole::Byline);
         group.text = group.raw_lines.join("\n");
     }
     Some(groups)
@@ -200,13 +190,13 @@ fn label(line: &StructuredLineRecord) -> Option<&str> {
     .then_some(number)
 }
 
-fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
-    block.semantic_role = Some(role.to_string());
+fn normalize_numbers(block: &mut StructuredBlockRecord, role: BlockRole) {
+    block.role = Some(role);
     for (line, raw) in block.lines.iter_mut().zip(&mut block.raw_lines) {
         if !line.has_exact_positioned_text() {
             continue;
         }
-        let positions = if role == BYLINE {
+        let positions = if role == BlockRole::Byline {
             marks(line).collect::<Vec<_>>()
         } else if label(line).is_some() {
             vec![0]
@@ -214,7 +204,7 @@ fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
             continue;
         };
         for at in positions {
-            if role == BYLINE
+            if role == BlockRole::Byline
                 && let Some(next) = line.spans.get_mut(at + 1)
                 && next
                     .text
@@ -230,7 +220,7 @@ fn normalize_numbers(block: &mut StructuredBlockRecord, role: &str) {
                 .map(super::math::superscript_digit)
                 .collect();
         }
-        if role == BYLINE {
+        if role == BlockRole::Byline {
             for span in &mut line.spans {
                 span.bold = false;
             }

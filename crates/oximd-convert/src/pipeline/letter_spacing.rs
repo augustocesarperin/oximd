@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use oximd_core::{
-    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
+    BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord,
+    StructuredSpanRecord,
 };
 use oximd_markdown::Vocabulary;
 
@@ -34,8 +35,8 @@ fn may_hold_spaced_letters(block: &StructuredBlockRecord) -> bool {
     };
     block.table_grid.is_none()
         && !matches!(
-            block.semantic_role.as_deref(),
-            Some("code" | "math" | "table")
+            block.role,
+            Some(BlockRole::Code | BlockRole::Math | BlockRole::Table)
         )
         && block
             .raw_lines

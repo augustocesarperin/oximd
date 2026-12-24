@@ -16,7 +16,7 @@ pub(in crate::pipeline) struct BlockSemantics {
     pub(in crate::pipeline) heading_level: Option<usize>,
     pub(in crate::pipeline) heading_text: Option<String>,
     pub(in crate::pipeline) heading_line_count: usize,
-    pub(in crate::pipeline) heading_source: Option<&'static str>,
+    pub(in crate::pipeline) heading_source: Option<HeadingSource>,
 }
 
 impl BlockSemantics {
@@ -31,7 +31,7 @@ impl BlockSemantics {
         level: usize,
         text: String,
         line_count: usize,
-        source: &'static str,
+        source: HeadingSource,
     ) -> Self {
         Self {
             kind: BlockKind::Heading,
@@ -50,7 +50,7 @@ pub(super) fn separate_caption_lines(page: &mut StructuredPageRecord) {
         if block.lines.len() < 2
             || block.raw_lines.len() != block.lines.len()
             || block.table_grid.is_some()
-            || !matches!(block.semantic_role.as_deref(), None | Some("paragraph"))
+            || !matches!(block.role, None | Some(BlockRole::Paragraph))
             || !oximd_core::has_caption_label(&block.text)
         {
             continue;
@@ -101,7 +101,7 @@ fn finishes_caption(caption: &StructuredBlockRecord, last: &StructuredBlockRecor
         || last.raw_lines.len() != 1
         || last.text.trim().is_empty()
         || last.table_grid.is_some()
-        || !matches!(last.semantic_role.as_deref(), None | Some("paragraph"))
+        || !matches!(last.role, None | Some(BlockRole::Paragraph))
         || is_table_footnote_candidate(&last.text)
         || oximd_core::has_caption_label(&last.text)
     {
@@ -684,7 +684,7 @@ mod tests {
             heading_level: Some(2),
             heading_text: Some(text.to_string()),
             heading_line_count: 1,
-            heading_source: Some("style"),
+            heading_source: Some(HeadingSource::Style),
         };
         let titles = [
             "AutoEncoder 0.735",
@@ -754,7 +754,7 @@ mod tests {
             heading_level: Some(1),
             heading_text: None,
             heading_line_count: 1,
-            heading_source: Some("style"),
+            heading_source: Some(HeadingSource::Style),
         };
         let mut semantics = vec![vec![
             heading(),
@@ -794,7 +794,7 @@ mod tests {
             heading_level: Some(1),
             heading_text: Some("JANE ROE AND JOHN DOE".to_string()),
             heading_line_count: 1,
-            heading_source: Some("style"),
+            heading_source: Some(HeadingSource::Style),
         };
         let mut semantics = vec![vec![paragraph(), byline, paragraph()]];
 
@@ -814,7 +814,7 @@ mod tests {
     fn a_title_the_page_broke_over_two_blocks_reads_whole() {
         let text = [BODY; 4].join(" ");
         let mut stamp = styled(&["arXiv:0000.0000v1 [gr-qc] 1 Jan 2000"], false, 20.0);
-        stamp.semantic_role = Some("furniture".to_string());
+        stamp.role = Some(BlockRole::Furniture);
         let pages = vec![vec![
             styled(&["Testing Gravity in the Strong Field with"], true, 14.0),
             stamp,
@@ -1176,7 +1176,7 @@ mod tests {
                 .any(|line| line.starts_with("int dup3")),
             "{split:?}"
         );
-        assert_eq!(split[0].semantic_role.as_deref(), Some("code"), "{split:?}");
+        assert_eq!(split[0].role, Some(BlockRole::Code), "{split:?}");
     }
 
     #[test]

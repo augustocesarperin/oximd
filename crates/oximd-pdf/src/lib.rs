@@ -22,9 +22,9 @@ mod tests;
 #[cfg(test)]
 pub(crate) use extract::extract_document_bundle;
 pub use extract::{
-    ExtractedDocument, ExtractedPage, PAGE_EDGE_ROLE, PageExtractSignals, ReadPage, ReadText,
-    TextTurn, extract_document, lay_out_read_page, mark_page_edges, page_body_size,
-    probe_page_signals, reads_as_a_sentence, sample_needs_ocr,
+    ExtractedDocument, ExtractedPage, PageExtractSignals, ReadPage, ReadText, TextTurn,
+    extract_document, lay_out_read_page, mark_page_edges, page_body_size, probe_page_signals,
+    reads_as_a_sentence, sample_needs_ocr,
 };
 pub use outline::PdfOutlineEntry;
 pub use stream::{DecodedStream, decode_stream};

@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -57,14 +56,6 @@ pub fn full_path(path: &Path) -> String {
         .into_owned()
 }
 
-pub fn path_operand(path: &str) -> OsString {
-    if path.starts_with('-') {
-        Path::new(".").join(path).into_os_string()
-    } else {
-        OsString::from(path)
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -87,11 +78,5 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, b"out");
         assert_eq!(output.stderr, b"err");
-    }
-
-    #[test]
-    fn a_path_that_looks_like_an_option_is_passed_as_a_file() {
-        assert_eq!(path_operand("-upw.pdf"), OsString::from("./-upw.pdf"));
-        assert_eq!(path_operand("book.pdf"), OsString::from("book.pdf"));
     }
 }

@@ -4,15 +4,20 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 use std::time::Instant;
 
 use clap::Parser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use oximd_convert::{
     Error, OcrEnvironmentStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
     cache_store_markdown, convert_path, default_cache_dir, inspect_layout_path,
     inspect_ocr_environment, inspect_path, markdown_output_paths,
 };
-use oximd_core::{DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Options, build_options};
+use oximd_core::{
+    ContentMode, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode,
+    Options, Profile, UnknownChoice,
+};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -44,11 +49,11 @@ struct Args {
     #[arg(short, long)]
     verbose: bool,
     /// OCR off, only suspect glyphs, missing text (auto), or every page (force)
-    #[arg(long, default_value = "off", value_parser = ["off", "glyphs", "auto", "force"])]
-    ocr: String,
+    #[arg(long, default_value_t, value_parser = one_of::<OcrMode>(OcrMode::NAMES))]
+    ocr: OcrMode,
     /// OCR engine; tesseract needs the tesseract command on PATH
-    #[arg(long = "ocr-backend", default_value = "auto", value_parser = ["auto", "tesseract"])]
-    ocr_backend: String,
+    #[arg(long = "ocr-backend", default_value_t, value_parser = one_of::<OcrBackend>(OcrBackend::NAMES))]
+    ocr_backend: OcrBackend,
     /// Tesseract languages, such as eng+por
     #[arg(long = "ocr-lang", alias = "ocr-language")]
     ocr_language: Option<String>,
@@ -56,14 +61,14 @@ struct Args {
     #[arg(long = "tessdata-dir", alias = "tesseract-data-dir")]
     tesseract_data_dir: Option<String>,
     /// Output preset: standard, clean (alias ai) or fast
-    #[arg(long)]
-    mode: Option<String>,
+    #[arg(long, default_value_t)]
+    mode: Mode,
     /// fast skips the slower repairs; quality runs all of them
-    #[arg(long, value_parser = ["fast", "quality"])]
-    profile: Option<String>,
+    #[arg(long, value_parser = one_of::<Profile>(Profile::NAMES))]
+    profile: Option<Profile>,
     /// preserve keeps the text as extracted, smart tidies it, llm also leaves out contents and index pages
-    #[arg(long = "content-mode", value_parser = ["preserve", "smart", "llm"])]
-    content_mode: Option<String>,
+    #[arg(long = "content-mode", value_parser = one_of::<ContentMode>(ContentMode::NAMES))]
+    content_mode: Option<ContentMode>,
     /// Convert only the first three pages
     #[arg(long)]
     preview_only: bool,
@@ -151,6 +156,13 @@ struct Args {
 const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
 const AUDIT_SAMPLE_PAGES: usize = 5;
 
+fn one_of<T>(names: &'static [&'static str]) -> impl TypedValueParser<Value = T>
+where
+    T: FromStr<Err = UnknownChoice> + Clone + Send + Sync + 'static,
+{
+    PossibleValuesParser::new(names).try_map(|name| name.parse())
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
@@ -214,7 +226,7 @@ fn run() -> Result<ExitCode, String> {
             "{folder} is a folder: add --batch to convert every document in it"
         ));
     }
-    let options = build_cli_options(&args)?;
+    let options = build_cli_options(&args);
     let password = args.password.as_deref();
     if args.layout_inspect {
         report_each(&input, args.batch, |path| {
@@ -291,14 +303,11 @@ fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, Stri
     Ok(documents)
 }
 
-fn build_cli_options(args: &Args) -> Result<Options, String> {
-    let mut options = build_options(
-        args.mode.as_deref(),
-        Some(&args.ocr),
-        Some(&args.ocr_backend),
-        args.profile.as_deref(),
-        args.content_mode.as_deref(),
-    )?;
+fn build_cli_options(args: &Args) -> Options {
+    let mut options = Options::of(args.mode);
+    options.ocr_mode = args.ocr;
+    options.ocr_backend = args.ocr_backend;
+    options.profile = args.profile.unwrap_or(options.profile);
     options.export_images = args.export_images;
     options.export_json = args.export_json || args.ai_rag;
     options.ai_rag = args.ai_rag || args.rag_chunks;
@@ -319,10 +328,11 @@ fn build_cli_options(args: &Args) -> Result<Options, String> {
     options.strict_quality = args.strict_quality;
     options.quality_notice = args.quality_notice;
     options.strict_embed = args.strict_embed;
-    if options.ai_rag && args.content_mode.is_none() {
-        options.content_mode = "llm".to_string();
+    if options.ai_rag {
+        options.content_mode = ContentMode::Llm;
     }
-    Ok(options)
+    options.content_mode = args.content_mode.unwrap_or(options.content_mode);
+    options
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -403,7 +413,7 @@ fn cache_allowed(input: &Path, args: &Args, options: &Options) -> bool {
     if args.no_cache || needs_side_outputs || protected || external_ocr {
         return false;
     }
-    options.ocr_mode == "off"
+    options.ocr_mode == OcrMode::Off
         || !oximd_convert::extraction::html::file_looks_like_html(&input.to_string_lossy())
 }
 

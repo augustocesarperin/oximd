@@ -1,6 +1,6 @@
 use super::audit::{has_blocking_ocr_need, page_has_blocking_low_confidence};
 use oximd_core::{
-    DocumentAudit, EPUB_MISSING_CHAPTER, IMAGE_TABLE_UNREAD, OCR_CODE_REVIEW, PageAudit,
+    DocumentAudit, EPUB_MISSING_CHAPTER, IMAGE_TABLE_UNREAD, OCR_CODE_REVIEW, OcrMode, PageAudit,
     audit_average_page_confidence, audit_confidence_adjustment_reason, audit_low_confidence_pages,
 };
 
@@ -26,7 +26,7 @@ pub(super) fn strict_quality_error(
 
     let pages = summarize_attention_pages(audit.pages_requiring_attention.as_slice())
         .unwrap_or_else(|| "none".to_string());
-    let action = if has_blocking_ocr_need(audit) && options.ocr_mode.eq_ignore_ascii_case("off") {
+    let action = if has_blocking_ocr_need(audit) && options.ocr_mode == OcrMode::Off {
         rerun_with_ocr()
     } else if has_blocking_ocr_need(audit) {
         "review the OCR output and the flagged pages before publishing or indexing this Markdown"
@@ -119,7 +119,7 @@ pub(super) fn prepend_extraction_quality_notice(
     };
     if audit.has_unread_table() {
         let pages = affected_pages(IMAGE_TABLE_UNREAD);
-        let action = if options.ocr_mode.eq_ignore_ascii_case("off") {
+        let action = if options.ocr_mode == OcrMode::Off {
             "try --ocr auto or check the original for missing values"
         } else {
             "check the original for missing values"
@@ -159,7 +159,7 @@ pub(super) fn prepend_extraction_quality_notice(
     } else {
         "This Markdown may contain layout, spacing, table, or reading-order errors."
     };
-    let recommended_action = if needs_ocr && options.ocr_mode.eq_ignore_ascii_case("off") {
+    let recommended_action = if needs_ocr && options.ocr_mode == OcrMode::Off {
         rerun_with_ocr()
     } else if needs_ocr {
         format!(

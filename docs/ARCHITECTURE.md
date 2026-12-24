@@ -39,12 +39,12 @@ Programs call `oximd-convert` only; they never reach into the native engine.
 Pages travel between stages as `StructuredPageRecord`, a list of `StructuredBlockRecord`
 (`oximd-core`). A block holds its `text`, its `raw_lines`, one `StructuredLineRecord` per line
 with styled `StructuredSpanRecord`s (font size, bold, italic, monospace, math, box), its box, an
-optional table grid and an optional semantic role. No line holds a line break, and when the
-lines and raw lines are aligned, `text == raw_lines.join("\n")` and each raw line equals its
-line's text without the spaces around it, which a line keeps for indentation. Every repair that
-edits text keeps these three views in step (`StructuredBlockRecord::lines_in_step`), and debug
-builds check it after each stage of the pipeline. A table is the exception: its text and raw
-lines hold the rows of its grid.
+optional table grid and, once a stage knows it, a `BlockRole` (heading, code, caption and so on).
+No line holds a line break, and when the lines and raw lines are aligned,
+`text == raw_lines.join("\n")` and each raw line equals its line's text without the spaces around
+it, which a line keeps for indentation. Every repair that edits text keeps these three views in
+step (`StructuredBlockRecord::lines_in_step`), and debug builds check it after each stage of the
+pipeline. A table is the exception: its text and raw lines hold the rows of its grid.
 
 ## 1. Extraction (`oximd-pdf`)
 
@@ -53,8 +53,10 @@ Adobe Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of
 the standard 14 metrics and the tables of the Symbol, Wingdings, Webdings, Zapf Dingbats and
 MathTime fonts. A composite font that lost its map is read by the other fonts of its name in the
 file (`unicode/relatives.rs`). Glyphs become spans, spans become lines by baseline, lines become
-blocks by leading and indentation. Print turned by a quarter never enters those lines: it is read
-apart, as blocks of figure text or as print of the margin (`extract/turned.rs`).
+blocks by leading and indentation. A line of which the clip shows nothing, as the page behind a
+cropped figure, is left out; one it cuts through is read whole. Print turned by a quarter never
+enters those lines: it is read apart, as blocks of figure text or as print of the margin
+(`extract/turned.rs`).
 
 The lines are built inside the columns of the page (`extract/gutters.rs`). A gutter is a clear
 stretch between words, followed from row to row (`gutters/follow.rs`) until a line of text or a
@@ -129,15 +131,18 @@ In order:
 ## Figures
 
 `pipeline/drawn_figures.rs` finds the drawing each figure caption names, above it, below it or at its
-side: the lines, boxes, pictures and labels up to the next text. No label in it is taken for a title.
+side: the lines, boxes, pictures and labels up to the next text. No label in it is taken for a title,
+and a sentence that starts above the drawing goes on past its labels and its caption.
 
 With `--export-images`, the drawings without a caption are found too: they show themselves by their
-arrows and curves, or by small pictures among their labels (`drawn_figures/without_caption.rs`).
-`oximd-document/src/page_cutter.rs` cuts all these figures out of the drawn page, and so the pictures
-that the page shows otherwise than the file holds them: turned, with clear parts or in the inks of a
-printer. The others come from the file: a JPEG as it is, the rest no larger than a screen shows them
-(`saved_picture.rs`). Two kinds are left out: a small picture on three pages or more, which decorates
-them, and one with less ink than a letter, which is the dust of a scanner or an empty box.
+arrows and curves, or by small pictures among their labels (`drawn_figures/without_caption.rs`). A
+picture that three pages or more show about once each decorates them and is no part of a drawing; one
+that a page shows again and again is. `oximd-document/src/page_cutter.rs` cuts all these figures out of
+the drawn page, and so the pictures that the page shows otherwise than the file holds them: turned,
+with clear parts or in the inks of a printer. The others come from the file: a JPEG as it is, the
+rest no larger than a screen shows them (`saved_picture.rs`). Two kinds are left out: a small picture
+on three pages or more, which decorates them, and one with less ink than a letter, which is the dust
+of a scanner or an empty box.
 
 ## EPUB and HTML
 

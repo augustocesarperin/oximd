@@ -67,7 +67,7 @@ pub(super) fn extend_with_header_above(table: &mut NativeTable, rows: &[Vec<&Tex
     if bbox.1 - bottom > size * MAX_ALIGNED_ROW_GAP_EM || !alone {
         return;
     }
-    if table.table_type != "ruled" {
+    if table.table_type != TableType::Ruled {
         let overhang = size * MAX_HEADER_OVERHANG_EM;
         let (left, right) = row.iter().fold((bbox.0, bbox.2), |(left, right), piece| {
             (left.min(piece.bbox.0), right.max(piece.bbox.2))

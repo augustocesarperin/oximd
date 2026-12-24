@@ -1,10 +1,11 @@
 use std::io::{self, BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use oximd_convert::{Error, conversion_request, convert_request, inspect_path, read_path};
-use oximd_core::{DocumentInfo, Options, build_options};
+use oximd_core::{ContentMode, DocumentInfo, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 use serde_json::{Value, json};
 
 mod window;
@@ -145,11 +146,12 @@ fn list_tools() -> Value {
     let password = json!({ "type": "string", "description": "Password for encrypted PDFs" });
     let ocr_mode = json!({
         "type": "string",
-        "enum": ["off", "glyphs", "auto", "force"],
-        "default": "off",
+        "enum": OcrMode::NAMES,
+        "default": OcrMode::default(),
         "description": "glyphs checks suspect glyphs with the built-in reader; auto also reads pages without text and large pictures; force reads every page",
     });
-    let ocr_backend = json!({ "type": "string", "enum": ["auto", "tesseract"], "default": "auto" });
+    let ocr_backend =
+        json!({ "type": "string", "enum": OcrBackend::NAMES, "default": OcrBackend::default() });
     let ocr_lang =
         json!({ "type": "string", "description": "Tesseract languages, such as eng or eng+por" });
     let mode = json!({
@@ -205,7 +207,7 @@ fn list_tools() -> Value {
                         "output": { "type": "string", "description": "Output .md path; defaults to the input path with .md" },
                         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing output file" },
                         "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json" },
-                        "content_mode": { "type": "string", "enum": ["preserve", "smart", "llm"], "description": "ai_rag defaults to llm, which omits detected PDF contents and index pages. Use smart to retain them." },
+                        "content_mode": { "type": "string", "enum": ContentMode::NAMES, "description": "ai_rag defaults to llm, which omits detected PDF contents and index pages. Use smart to retain them." },
                         "password": password,
                         "mode": mode,
                         "ocr_mode": ocr_mode,
@@ -405,29 +407,16 @@ fn export_options(args: &Value) -> Result<Options, RpcError> {
         options.export_chunks = true;
         options.export_audit = true;
         options.ai_rag = true;
-        options.content_mode = "llm".into();
+        options.content_mode = ContentMode::Llm;
     }
-    if let Some(value) = args.get("content_mode") {
-        let Some(mode @ ("preserve" | "smart" | "llm")) = value.as_str() else {
-            return Err(RpcError::new(
-                RpcError::INVALID_PARAMS,
-                "content_mode must be preserve, smart or llm",
-            ));
-        };
-        options.content_mode = mode.into();
-    }
+    options.content_mode = choice_arg(args, "content_mode")?.unwrap_or(options.content_mode);
     Ok(options)
 }
 
 fn conversion_options(args: &Value) -> Result<Options, RpcError> {
-    let mut options = build_options(
-        Some(string_arg(args, "mode").unwrap_or("ai")),
-        string_arg(args, "ocr_mode"),
-        string_arg(args, "ocr_backend"),
-        None,
-        None,
-    )
-    .map_err(|message| RpcError::new(RpcError::INVALID_PARAMS, message))?;
+    let mut options = Options::of(choice_arg(args, "mode")?.unwrap_or(Mode::Clean));
+    options.ocr_mode = choice_arg(args, "ocr_mode")?.unwrap_or_default();
+    options.ocr_backend = choice_arg(args, "ocr_backend")?.unwrap_or_default();
     options.ocr_language = string_arg(args, "ocr_lang")
         .map(str::trim)
         .filter(|lang| !lang.is_empty())
@@ -443,6 +432,23 @@ fn usize_arg(args: &Value, key: &str) -> Option<usize> {
 
 fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
+}
+
+fn choice_arg<T: FromStr<Err = UnknownChoice>>(
+    args: &Value,
+    key: &str,
+) -> Result<Option<T>, RpcError> {
+    string_arg(args, key)
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| {
+            name.parse().map_err(|err| {
+                RpcError::new(
+                    RpcError::INVALID_PARAMS,
+                    format!("invalid {key} '{name}' ({err})"),
+                )
+            })
+        })
+        .transpose()
 }
 
 fn password(args: &Value) -> Option<&str> {
@@ -608,12 +614,12 @@ mod tests {
     #[test]
     fn retrieval_uses_the_cli_content_policy_unless_overridden() {
         let mode = |args| export_options(&args).unwrap().content_mode;
-        assert_eq!(mode(json!({})), "smart");
-        assert_eq!(mode(json!({"mode":"standard"})), "preserve");
-        assert_eq!(mode(json!({"ai_rag":true})), "llm");
+        assert_eq!(mode(json!({})), ContentMode::Smart);
+        assert_eq!(mode(json!({"mode":"standard"})), ContentMode::Preserve);
+        assert_eq!(mode(json!({"ai_rag":true})), ContentMode::Llm);
         assert_eq!(
             mode(json!({"ai_rag":true, "content_mode":"smart"})),
-            "smart"
+            ContentMode::Smart
         );
         assert!(export_options(&json!({"content_mode":"typo"})).is_err());
     }

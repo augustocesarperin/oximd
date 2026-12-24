@@ -1,10 +1,9 @@
 use oximd_core::{
-    StructuredBlockRecord, StructuredSpanRecord, trim_closing_marks, weighted_median,
+    BlockRole, StructuredBlockRecord, StructuredSpanRecord, trim_closing_marks, weighted_median,
 };
 
 use crate::ruled_tables::Bbox;
 
-pub const PAGE_EDGE_ROLE: &str = "page_edge";
 const BAND_SHARE: f64 = 0.1;
 const GAP_EM: f64 = 1.0;
 const MAX_CHARS: usize = 200;
@@ -40,9 +39,7 @@ pub fn mark_page_edges(blocks: &mut [StructuredBlockRecord], sheet: Bbox) {
         return;
     }
     for at in edges {
-        blocks[at]
-            .semantic_role
-            .get_or_insert_with(|| PAGE_EDGE_ROLE.to_string());
+        blocks[at].role.get_or_insert(BlockRole::PageEdge);
     }
 }
 
@@ -145,10 +142,7 @@ mod tests {
 
     fn marked(mut blocks: Vec<StructuredBlockRecord>) -> Vec<bool> {
         mark_page_edges(&mut blocks, SHEET);
-        blocks
-            .iter()
-            .map(|block| block.semantic_role.is_some())
-            .collect()
+        blocks.iter().map(|block| block.role.is_some()).collect()
     }
 
     #[test]

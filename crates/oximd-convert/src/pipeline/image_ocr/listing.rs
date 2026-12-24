@@ -1,6 +1,6 @@
 use super::{ReadPage, ReadText, StructuredBlockRecord};
 use image::RgbImage;
-use oximd_core::{Bbox, StructuredLineRecord, StructuredSpanRecord, bbox_union};
+use oximd_core::{Bbox, BlockRole, StructuredLineRecord, StructuredSpanRecord, bbox_union};
 use oximd_pdf::TextTurn;
 
 pub(super) struct Numbered {
@@ -251,7 +251,7 @@ fn read_indented_mark(pixels: &RgbImage, left: f64, y: f64, pitch: f64) -> Optio
 
 pub(super) fn code_block(page: ReadPage) -> StructuredBlockRecord {
     let mut block = StructuredBlockRecord {
-        semantic_role: Some("code".into()),
+        role: Some(BlockRole::Code),
         ..Default::default()
     };
     for row in page.texts {
@@ -335,7 +335,7 @@ mod tests {
         page.texts.reverse();
         let listing = read(&page, None).expect("numbered source");
         let block = code_block(listing);
-        assert_eq!(block.semantic_role.as_deref(), Some("code"));
+        assert_eq!(block.role, Some(BlockRole::Code));
         assert_eq!(
             block.raw_lines,
             [

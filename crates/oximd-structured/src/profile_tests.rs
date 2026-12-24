@@ -1,5 +1,5 @@
 use super::build_document_profile_from_structured_records;
-use oximd_core::StructuredBlockRecord;
+use oximd_core::{BlockRole, StructuredBlockRecord};
 
 #[test]
 fn profile_builder_picks_body_and_heading_sizes() {
@@ -79,7 +79,7 @@ fn page_furniture_ranks_no_heading_level() {
             .map(|(glyph, title)| {
                 let mut blocks = page((title, 28.0));
                 blocks.push(StructuredBlockRecord {
-                    semantic_role: Some("furniture".to_string()),
+                    role: Some(BlockRole::Furniture),
                     ..sized_block(glyph, 236.0)
                 });
                 blocks

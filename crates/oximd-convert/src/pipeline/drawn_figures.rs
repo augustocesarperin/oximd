@@ -1,11 +1,13 @@
 mod without_caption;
 
+use std::slice;
+
 use oximd_core::{
-    Bbox, DIAGRAM_LABELS_ROLE, FIGURE_TEXT_ROLE, PageSignals, StructuredBlockRecord,
-    StructuredLineRecord, StructuredPageRecord, bbox_contains, bbox_intersection, bbox_union,
-    median, opens_a_figure_caption, opens_a_numbered_caption,
+    Bbox, BlockRole, NoTitle, PageSignals, StructuredBlockRecord, StructuredLineRecord,
+    StructuredPageRecord, bbox_contains, bbox_intersection, bbox_union, median,
+    opens_a_figure_caption, opens_a_numbered_caption, trim_closing_marks,
 };
-use oximd_pdf::{PAGE_EDGE_ROLE, page_body_size};
+use oximd_pdf::page_body_size;
 
 use super::page_furniture::is_a_running_line;
 
@@ -18,7 +20,9 @@ const MAX_RULE_THICKNESS: f64 = 3.0;
 const FRAME_SLACK: f64 = 4.0;
 const PROSE_WORDS: usize = 10;
 const PROSE_WORDS_IN_A_LINE: usize = 6;
+const WORDS_IN_A_LINE_OF_TEXT: usize = 3;
 const MIN_PROSE_SIZE: f64 = 0.85;
+const MIN_TEXT_SIZE: f64 = 0.95;
 const ENTRIES_OF_A_LIST: usize = 3;
 const REACH_OF_THE_ENTRIES_EM: f64 = 4.0;
 const MAX_WORD_GAP_EM: f64 = 1.5;
@@ -33,14 +37,16 @@ struct Neighbours {
 }
 
 pub(super) struct Drawings {
+    body_size: f64,
     pages: Vec<Surroundings>,
     with_caption: Vec<Vec<Bbox>>,
 }
 
 impl Drawings {
     pub(super) fn find(pages: &[StructuredPageRecord], signals: &[PageSignals]) -> Self {
-        let body_size = median(pages.iter().filter_map(|page| page_body_size(page)));
-        let min_prose_size = MIN_PROSE_SIZE * body_size.unwrap_or_default();
+        let body_size =
+            median(pages.iter().filter_map(|page| page_body_size(page))).unwrap_or_default();
+        let min_prose_size = MIN_PROSE_SIZE * body_size;
         let pages: Vec<Surroundings> = pages
             .iter()
             .zip(signals)
@@ -56,19 +62,46 @@ impl Drawings {
             .map(|captions| drawings_named_by(captions, captions_stand_below))
             .collect();
         Self {
+            body_size,
             pages,
             with_caption,
         }
     }
 
     pub(super) fn keep_labels_out_of_titles(&self, pages: &mut [StructuredPageRecord]) {
-        for (page, drawings) in pages.iter_mut().zip(&self.with_caption) {
-            for block in page {
-                block.is_no_title |= block.bbox.is_some_and(|bbox| {
-                    drawings.iter().any(|&drawing| bbox_contains(drawing, bbox))
-                });
+        for ((page, around), drawings) in pages.iter_mut().zip(&self.pages).zip(&self.with_caption)
+        {
+            if drawings.is_empty() {
+                continue;
+            }
+            let words: Vec<Bbox> = page
+                .iter()
+                .flat_map(|block| &block.lines)
+                .flat_map(Print::of_line)
+                .map(|print| print.bbox)
+                .collect();
+            for &drawing in drawings {
+                let drawn = around.drawn_between(&words, drawing);
+                for block in page.iter_mut() {
+                    let Some(bbox) = block.bbox.filter(|&bbox| bbox_contains(drawing, bbox)) else {
+                        continue;
+                    };
+                    let is_no_part_of_it =
+                        drawn.is_none_or(|drawn| self.is_apart_from(drawn, bbox, block));
+                    block.no_title = Some(if is_no_part_of_it && is_running_text(block) {
+                        NoTitle::PartOfAText
+                    } else {
+                        NoTitle::DrawingLabel
+                    });
+                }
             }
         }
+    }
+
+    fn is_apart_from(&self, drawn: Bbox, bbox: Bbox, block: &StructuredBlockRecord) -> bool {
+        let is_level_with_it = overlap(drawn, (drawn.0, bbox.1, drawn.2, bbox.3));
+        let size = page_body_size(slice::from_ref(block)).unwrap_or_default();
+        !is_level_with_it || !overlap(drawn, bbox) && size >= MIN_TEXT_SIZE * self.body_size
     }
 
     pub(super) fn cut_from_pages(self, signals: &mut [PageSignals]) {
@@ -316,8 +349,10 @@ impl Surroundings {
             self.text.push(bbox);
             self.labels.extend(rest.iter().map(Label::of));
         }
-        let role = block.semantic_role.as_deref();
-        let is_drawn = matches!(role, Some(FIGURE_TEXT_ROLE | DIAGRAM_LABELS_ROLE));
+        let is_drawn = matches!(
+            block.role,
+            Some(BlockRole::FigureText | BlockRole::DiagramLabels)
+        );
         let is_text_of_a_drawing = is_drawn || block.table_grid.is_some();
         let is_a_caption = opens_a_numbered_caption(&block.text);
         for print in Print::of_lines(above) {
@@ -330,7 +365,8 @@ impl Surroundings {
                     bbox: ink,
                     across_the_sheet,
                 });
-            } else if role == Some(PAGE_EDGE_ROLE) && !print.labels_a_mark(&self.marks, self.sheet)
+            } else if block.role == Some(BlockRole::PageEdge)
+                && !print.labels_a_mark(&self.marks, self.sheet)
             {
                 self.text.push(across_the_sheet);
             } else if is_a_caption || is_prose {
@@ -517,6 +553,20 @@ impl Surroundings {
             && sides().any(|mark| mark.2 >= text.2 - MAX_OVERHANG)
     }
 
+    fn drawn_between(&self, words: &[Bbox], figure: Bbox) -> Option<Bbox> {
+        let underlines = |mark: Bbox| {
+            mark.3 - mark.1 <= MAX_RULE_THICKNESS
+                && words
+                    .iter()
+                    .any(|&words| bbox_contains(with_margin(words), mark))
+        };
+        self.marks
+            .iter()
+            .copied()
+            .filter(|&mark| bbox_contains(figure, mark) && !underlines(mark))
+            .reduce(bbox_union)
+    }
+
     fn is_one_picture(&self, signal: &PageSignals, figure: Bbox) -> bool {
         let mut pictures = signal
             .images
@@ -551,6 +601,15 @@ fn count_lowercase_words(text: &str) -> usize {
     text.split_whitespace()
         .filter(|word| word.contains(|ch: char| ch.is_alphabetic() && !ch.is_uppercase()))
         .count()
+}
+
+fn is_running_text(block: &StructuredBlockRecord) -> bool {
+    let ends_a_sentence = trim_closing_marks(&block.text).ends_with(['.', '!', '?']);
+    Print::of_lines(&block.lines).iter().any(|print| {
+        let goes_on =
+            print.words >= PROSE_WORDS && print.words >= WORDS_IN_A_LINE_OF_TEXT * print.lines;
+        goes_on || ends_a_sentence && print.words > 1
+    })
 }
 
 fn with_margin(b: Bbox) -> Bbox {
@@ -655,22 +714,49 @@ mod tests {
     }
 
     #[test]
-    fn the_names_in_a_drawing_are_no_titles() {
+    fn neither_the_names_in_a_drawing_nor_the_text_close_to_it_are_titles() {
+        let set_in = |size: f64, bbox: Bbox, text: &str| {
+            let mut set = StructuredBlockRecord {
+                line_sizes: vec![size],
+                raw_lines: vec![text.into()],
+                ..block(bbox, text)
+            };
+            set.lines[0].spans[0].size = size;
+            set
+        };
         let mut pages = [vec![
-            block((100.0, 60.0, 500.0, 70.0), "3.2 The layers of a system"),
-            block((150.0, 155.0, 220.0, 165.0), "Kernel"),
-            block((100.0, 200.0, 250.0, 210.0), "Figure 4-1: Layers"),
+            set_in(
+                10.0,
+                (100.0, 60.0, 500.0, 70.0),
+                "3.2 The layers of a system",
+            ),
+            set_in(10.0, (150.0, 122.0, 290.0, 132.0), "as the drawing shows."),
+            set_in(9.0, (150.0, 155.0, 220.0, 165.0), "Kernel"),
+            set_in(10.0, (150.0, 166.0, 220.0, 176.0), "It never sleeps."),
+            set_in(9.0, (302.0, 135.0, 380.0, 145.0), "Two layers."),
+            set_in(10.0, (302.0, 155.0, 380.0, 165.0), "They share the memory."),
+            set_in(9.0, (100.0, 200.0, 250.0, 210.0), "Figure 4-1: Layers"),
         ]];
+        let line_under_a_word = (170.0, 131.0, 200.0, 131.5);
+        let frame = (140.0, 134.0, 300.0, 180.0);
 
-        Drawings::find(&pages, &[drawn(&[(140.0, 134.0, 300.0, 180.0)])])
+        Drawings::find(&pages, &[drawn(&[line_under_a_word, frame])])
             .keep_labels_out_of_titles(&mut pages);
 
         assert_eq!(
             pages[0]
                 .iter()
-                .map(|block| block.is_no_title)
+                .map(|block| block.no_title)
                 .collect::<Vec<_>>(),
-            [false, true, false]
+            [
+                None,
+                Some(NoTitle::PartOfAText),
+                Some(NoTitle::DrawingLabel),
+                Some(NoTitle::DrawingLabel),
+                Some(NoTitle::DrawingLabel),
+                Some(NoTitle::PartOfAText),
+                None
+            ]
         );
     }
 
@@ -779,7 +865,7 @@ mod tests {
     #[test]
     fn a_running_head_does_not_narrow_the_figure_under_it() {
         let head = StructuredBlockRecord {
-            semantic_role: Some(PAGE_EDGE_ROLE.into()),
+            role: Some(BlockRole::PageEdge),
             ..block((60.0, 30.0, 180.0, 40.0), "Chapter 3")
         };
         let page = vec![

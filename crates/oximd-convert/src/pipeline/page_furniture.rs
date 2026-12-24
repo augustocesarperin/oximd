@@ -355,7 +355,7 @@ fn set_page_numbers_apart(
         if let Some(at) = blocks.iter().position(closes_with_it) {
             let text = &mut blocks[at];
             let mut number = text.split_off_lines(text.lines.len() - 1);
-            text.semantic_role = number.semantic_role.take();
+            text.role = number.role.take();
             blocks.insert(at + 1, number);
         }
     }
@@ -543,14 +543,12 @@ fn steady_height(seen: &[&Sighting], min_pages: usize) -> Option<FurnitureReach>
 }
 
 pub(super) fn settle_page_edges(pages: &mut [StructuredPageRecord], remove: bool) {
-    let is_edge = |block: &StructuredBlockRecord| {
-        block.semantic_role.as_deref() == Some(oximd_pdf::PAGE_EDGE_ROLE)
-    };
+    let is_edge = |block: &StructuredBlockRecord| block.role == Some(BlockRole::PageEdge);
     let text_reaches: Vec<(f64, f64)> = pages
         .iter()
         .map(|page| {
             page.iter()
-                .filter(|block| block.semantic_role.is_none())
+                .filter(|block| block.role.is_none())
                 .filter_map(|block| block.bbox)
                 .fold((f64::MAX, f64::MIN), |(top, bottom), bbox| {
                     (top.min(bbox.1), bottom.max(bbox.3))
@@ -566,7 +564,7 @@ pub(super) fn settle_page_edges(pages: &mut [StructuredPageRecord], remove: bool
             let reached = |&&(first, last): &&(f64, f64)| first < bottom && last > top;
             text_reaches.iter().filter(reached).count() <= exceptions
         });
-        block.semantic_role = None;
+        block.role = None;
         if remove && in_margin {
             block.leave_out(LeftOutReason::Margin);
         }
@@ -608,8 +606,7 @@ pub(super) fn leave_out_detached_scripts(pages: &mut [StructuredPageRecord]) -> 
             continue;
         };
         for at in 0..page.len() {
-            if !is_text_of_its_page(&page[at]) || page[at].semantic_role.as_deref() == Some("code")
-            {
+            if !is_text_of_its_page(&page[at]) || page[at].role == Some(BlockRole::Code) {
                 continue;
             }
             if is_a_detached_script(page, at, &geometry) {
@@ -667,7 +664,7 @@ fn script_lines(block: &StructuredBlockRecord, text_size: f64) -> Vec<usize> {
 }
 
 fn is_text_of_its_page(block: &StructuredBlockRecord) -> bool {
-    block.semantic_role.as_deref() != Some("furniture")
+    block.role != Some(BlockRole::Furniture)
         && !super::image_ocr::is_figure_text(block)
         && block.table_grid.is_none()
 }
@@ -988,7 +985,7 @@ mod running_head_tests {
     fn roles(pages: &[StructuredPageRecord]) -> Vec<bool> {
         pages
             .iter()
-            .map(|page| page[0].semantic_role.as_deref() == Some("furniture"))
+            .map(|page| page[0].role == Some(BlockRole::Furniture))
             .collect()
     }
 
@@ -1003,7 +1000,7 @@ mod running_head_tests {
     #[test]
     fn a_line_alone_where_other_pages_have_text_is_not_a_page_edge() {
         let edge = |text: &str, top: f64| StructuredBlockRecord {
-            semantic_role: Some(oximd_pdf::PAGE_EDGE_ROLE.to_string()),
+            role: Some(BlockRole::PageEdge),
             ..line_block(text, top, 9.0, false)
         };
         let mut pages = vec![page(edge("We get:", 120.0)), page(edge("42", 40.0))];
@@ -1017,7 +1014,7 @@ mod running_head_tests {
         assert_eq!(roles(&pages), [false, true]);
         assert_eq!(roles(&alone), [true]);
         assert_eq!(reasons(&alone), [Some(LeftOutReason::Margin)]);
-        assert_eq!(kept[0][0].semantic_role, None);
+        assert_eq!(kept[0][0].role, None);
     }
 
     #[test]
@@ -1049,7 +1046,7 @@ mod running_head_tests {
             .iter()
             .flatten()
             .filter(|block| block.text.starts_with("Chapter"))
-            .map(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .map(|block| block.role == Some(BlockRole::Furniture))
             .collect();
         assert_eq!(marked, [false; 3]);
     }
@@ -1083,7 +1080,7 @@ mod running_head_tests {
         assert!(
             titles
                 .iter()
-                .all(|block| block.semantic_role.as_deref() != Some("furniture"))
+                .all(|block| block.role != Some(BlockRole::Furniture))
         );
     }
 
@@ -1145,7 +1142,7 @@ mod running_head_tests {
         mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
         let furniture: Vec<&str> = page
             .iter()
-            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .filter(|block| block.role == Some(BlockRole::Furniture))
             .map(|block| block.text.as_str())
             .collect();
         assert_eq!(furniture, vec!["14"]);
@@ -1172,7 +1169,7 @@ mod running_head_tests {
         let mut page = body_page();
         for text in ["1", "0 0 0"] {
             let mut script = line_block(text, 320.0, 7.0, false);
-            script.semantic_role = Some("footnote".to_string());
+            script.role = Some(BlockRole::Footnote);
             page.push(script);
         }
         page.push(line_block("2024", 480.0, 10.0, false));
@@ -1189,10 +1186,10 @@ mod running_head_tests {
         for (text, size, role) in [
             ("19", 10.0, None),
             ("2", 8.1, None),
-            ("13", 8.0, Some("code")),
+            ("13", 8.0, Some(BlockRole::Code)),
         ] {
             let mut number = line_block(text, 320.0, size, false);
-            number.semantic_role = role.map(str::to_string);
+            number.role = role;
             page.push(number);
         }
         mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
@@ -1214,7 +1211,7 @@ mod running_head_tests {
         mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
         let furniture: Vec<&str> = page
             .iter()
-            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .filter(|block| block.role == Some(BlockRole::Furniture))
             .map(|block| block.text.as_str())
             .collect();
         assert_eq!(furniture, vec!["v"]);
@@ -1244,7 +1241,7 @@ mod running_head_tests {
         let furniture: Vec<&str> = pages
             .iter()
             .flatten()
-            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .filter(|block| block.role == Some(BlockRole::Furniture))
             .map(|block| block.text.as_str())
             .collect();
         assert!(furniture.is_empty(), "{furniture:?}");
@@ -1271,7 +1268,7 @@ mod running_head_tests {
         mark_standalone_page_number_blocks(std::slice::from_mut(&mut page));
         let furniture: Vec<&str> = page
             .iter()
-            .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+            .filter(|block| block.role == Some(BlockRole::Furniture))
             .map(|block| block.text.as_str())
             .collect();
         assert_eq!(furniture, vec!["X", "xi"]);
@@ -1364,7 +1361,7 @@ mod running_head_tests {
         mark_repeated_page_furniture(&mut pages);
         assert!(roles(&pages).iter().all(|marked| *marked));
         assert_eq!(reasons(&pages)[5], Some(LeftOutReason::NumberedEdge));
-        assert_eq!(pages[5][1].semantic_role, None);
+        assert_eq!(pages[5][1].role, None);
     }
 
     fn page_of_its_own(index: usize, head: StructuredBlockRecord) -> StructuredPageRecord {
@@ -1768,7 +1765,7 @@ mod running_head_tests {
         assert!(
             pages
                 .iter()
-                .all(|page| page.last().unwrap().semantic_role.as_deref() == Some("furniture"))
+                .all(|page| page.last().unwrap().role == Some(BlockRole::Furniture))
         );
     }
 

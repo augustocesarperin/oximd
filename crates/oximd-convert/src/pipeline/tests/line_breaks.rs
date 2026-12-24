@@ -418,15 +418,13 @@ fn both_parts_of_a_tagged_paragraph_keep_its_tag() {
             full("goes on"),
         ],
     ]);
-    page[1].semantic_role = Some("paragraph".into());
+    page[1].role = Some(BlockRole::Paragraph);
 
     let settled = settle_paragraphs(vec![page]).remove(0);
 
-    let roles: Vec<Option<&str>> = settled
-        .iter()
-        .map(|block| block.semantic_role.as_deref())
-        .collect();
-    assert_eq!(roles, [None, Some("paragraph"), Some("paragraph")]);
+    let roles: Vec<_> = settled.iter().map(|block| block.role).collect();
+    let paragraph = Some(BlockRole::Paragraph);
+    assert_eq!(roles, [None, paragraph, paragraph]);
 }
 
 fn items_among(texts: &[(usize, &str)]) -> Vec<bool> {
@@ -439,7 +437,7 @@ fn items_among(texts: &[(usize, &str)]) -> Vec<bool> {
     let page = settle_paragraphs(vec![page_of(&blocks)]).remove(0);
     page[1..]
         .iter()
-        .map(|block| block.semantic_role.as_deref() == Some("list"))
+        .map(|block| block.role == Some(BlockRole::List))
         .collect()
 }
 
@@ -507,7 +505,7 @@ fn numbered_titles_over_paragraphs_with_an_indent_are_no_items() {
     let page = settle_paragraphs(vec![page_of(&blocks)]).remove(0);
 
     assert_eq!(page.len(), 6);
-    assert!(page.iter().all(|block| block.semantic_role.is_none()));
+    assert!(page.iter().all(|block| block.role.is_none()));
 }
 
 #[test]
@@ -520,5 +518,5 @@ fn a_dash_where_paragraphs_open_is_one_of_a_dialogue() {
 
     let page = settle_paragraphs(vec![page_of(&blocks)]).remove(0);
 
-    assert!(page.iter().all(|block| block.semantic_role.is_none()));
+    assert!(page.iter().all(|block| block.role.is_none()));
 }

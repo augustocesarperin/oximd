@@ -80,7 +80,7 @@ pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
                 pieces,
                 page_pieces,
                 MAX_ALIGNED_MEAN_CELL_WORDS,
-                "aligned",
+                TableType::Aligned,
             )
             .filter(|table| is_labelled(&table.cells) && !is_book_index(&table.cells))
             .map(|table| NativeTable {

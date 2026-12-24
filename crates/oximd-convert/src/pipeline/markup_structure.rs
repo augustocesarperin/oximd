@@ -1,7 +1,8 @@
 use oximd_core::{
-    AuditSeverity, AuditWarning, BlockKind, DocumentAudit, PageAudit, PageClassifierSignals,
-    StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredMetadataOut,
-    StructuredPageOut, StructuredTableOut, compute_readiness_score,
+    AuditSeverity, AuditWarning, BlockKind, DocumentAudit, HeadingSource, PageAudit,
+    PageClassifierSignals, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut,
+    StructuredMetadataOut, StructuredPageOut, StructuredTableOut, TableType,
+    compute_readiness_score,
 };
 
 use oximd_document::detect_encoding_issues;
@@ -39,9 +40,9 @@ pub(super) fn structured_document_from_blocks(
             page_count: 1,
             header: None,
             footer: None,
-            profile: options.profile.clone(),
-            ocr_mode: options.ocr_mode.clone(),
-            ocr_backend: options.ocr_backend.clone(),
+            profile: options.profile,
+            ocr_mode: options.ocr_mode,
+            ocr_backend: options.ocr_backend,
             preview_only: false,
             audit: Some(audit),
             table_of_contents: build_document_outline_from_structured_pages(&pages),
@@ -189,7 +190,7 @@ fn append_blocks(
                 let mut record = block(index, BlockKind::Heading, vec![text], sections);
                 record.heading_level = Some(level);
                 record.heading_line_count = 1;
-                record.heading_source = Some("markup".to_string());
+                record.heading_source = Some(HeadingSource::Markup);
                 record
             }
             Block::Code { text, .. } => block(index, BlockKind::Code, lines(&text), sections),
@@ -198,7 +199,7 @@ fn append_blocks(
                 let mut record = block(index, BlockKind::Table, rows, sections);
                 record.table = Some(StructuredTableOut {
                     grid,
-                    table_type: Some("markdown".to_string()),
+                    table_type: Some(TableType::Markdown),
                     score: 1.0,
                 });
                 record
@@ -376,14 +377,14 @@ mod tests {
         assert_eq!(document.metadata.table_of_contents.len(), 3);
     }
 
+    fn chunks_of(document: &StructuredDocumentOut) -> serde_json::Value {
+        let options = oximd_structured::ChunkOptions::default();
+        serde_json::to_value(oximd_structured::build_chunks(document, &options)).unwrap()
+    }
+
     fn embed_gate_of(markdown: &str) -> serde_json::Value {
         let document = from_html(markdown);
-        let chunks = oximd_structured::export_chunks_json(
-            &document,
-            &oximd_structured::ChunkOptions::default(),
-        )
-        .unwrap();
-        let chunks: serde_json::Value = serde_json::from_str(&chunks).unwrap();
+        let chunks = chunks_of(&document);
         chunks["embed_gate"].clone()
     }
 
@@ -422,12 +423,7 @@ mod tests {
     #[test]
     fn markup_chunks_follow_the_sections_of_the_book() {
         let document = from_html(BOOK);
-        let chunks = oximd_structured::export_chunks_json(
-            &document,
-            &oximd_structured::ChunkOptions::default(),
-        )
-        .unwrap();
-        let chunks: serde_json::Value = serde_json::from_str(&chunks).unwrap();
+        let chunks = chunks_of(&document);
         let paths: Vec<String> = chunks["chunks"]
             .as_array()
             .unwrap()

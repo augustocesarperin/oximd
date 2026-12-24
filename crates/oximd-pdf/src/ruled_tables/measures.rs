@@ -69,7 +69,7 @@ pub(super) fn grouped(
         bbox: Some(bbox),
         score: grid_support(&cells),
         cells,
-        table_type: "rule_bounded",
+        table_type: TableType::RuleBounded,
     })
 }
 

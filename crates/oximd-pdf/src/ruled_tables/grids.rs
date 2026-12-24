@@ -304,7 +304,7 @@ pub(super) fn grid_table(
             score: grid_support(&joined)
                 * (1.0 - placed.crossing as f64 / placed.count.max(1) as f64),
             cells: joined,
-            table_type: "ruled",
+            table_type: TableType::Ruled,
         },
     )
 }

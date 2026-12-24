@@ -156,7 +156,7 @@ fn headed_table(
         bbox: Some((bar.0, top, bar.2, extent.3.max(bar.3) + TEXT_MARGIN)),
         cells: without_empty_columns(rows.iter().map(cells_of).collect()),
         score: HEADED_TABLE_SCORE,
-        table_type: "headed",
+        table_type: TableType::Headed,
     })
 }
 

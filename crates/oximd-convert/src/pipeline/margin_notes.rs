@@ -74,7 +74,7 @@ fn notes_beside_text(page: &StructuredPageRecord, frame: TextFrame) -> Vec<Note>
             continue;
         }
         if let Some(bbox) = block.bbox.filter(|bbox| frame.leaves_out(*bbox)) {
-            if block.semantic_role.is_none() {
+            if block.role.is_none() {
                 parts.push(NotePart {
                     side: if frame.is_left_of_text(bbox) {
                         Side::Left

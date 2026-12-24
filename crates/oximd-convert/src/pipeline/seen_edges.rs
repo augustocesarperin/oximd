@@ -1,9 +1,9 @@
 use std::sync::OnceLock;
 
-use oximd_core::{Bbox, PageSignals, StructuredBlockRecord};
+use oximd_core::{Bbox, BlockRole, PageSignals, StructuredBlockRecord};
 use oximd_document::PageImages;
 use oximd_ocr::{Region, RegionFinder, RegionKind};
-use oximd_pdf::{PAGE_EDGE_ROLE, page_body_size, reads_as_a_sentence};
+use oximd_pdf::{page_body_size, reads_as_a_sentence};
 
 use crate::extraction::ocr::on_threads;
 
@@ -114,7 +114,7 @@ fn mark_edges_seen(
     let marked = matching_edges(page, sheet, title, |block| seen_whole(block, edges));
     for (block, mark) in page.iter_mut().zip(marked) {
         if mark {
-            block.semantic_role = Some(PAGE_EDGE_ROLE.to_string());
+            block.role = Some(BlockRole::PageEdge);
         }
     }
 }
@@ -142,7 +142,7 @@ fn pages_to_inspect(
             let Some(bbox) = block.bbox else { continue };
             if possible {
                 edges.push(bbox);
-            } else if block.semantic_role.is_none() {
+            } else if block.role.is_none() {
                 top = top.min(bbox.1);
                 bottom = bottom.max(bbox.3);
             }
@@ -198,7 +198,7 @@ fn title_size(page: &[StructuredBlockRecord]) -> Option<f64> {
 }
 
 fn is_text(block: &StructuredBlockRecord) -> bool {
-    block.semantic_role.is_none() && !block.text.trim().is_empty()
+    block.role.is_none() && !block.text.trim().is_empty()
 }
 
 fn stands_at_an_edge(
@@ -260,7 +260,7 @@ mod tests {
 
     fn roles(page: &[StructuredBlockRecord]) -> Vec<bool> {
         page.iter()
-            .map(|block| block.semantic_role.as_deref() == Some(PAGE_EDGE_ROLE))
+            .map(|block| block.role == Some(BlockRole::PageEdge))
             .collect()
     }
 

@@ -1,4 +1,6 @@
-use oximd_core::{Bbox, PageSignals, StructuredPageRecord, ends_with_page_reference};
+use oximd_core::{
+    Bbox, BlockRole, PageSignals, StructuredPageRecord, TableType, ends_with_page_reference,
+};
 use oximd_pdf::PdfOutlineEntry;
 
 use super::structural_toc::{
@@ -47,8 +49,8 @@ pub(super) fn take_navigation_pages(
         if page.iter().any(|block| {
             block.table_grid.is_some()
                 || matches!(
-                    block.semantic_role.as_deref(),
-                    Some("table" | "code" | "math" | "caption")
+                    block.role,
+                    Some(BlockRole::Table | BlockRole::Code | BlockRole::Math | BlockRole::Caption)
                 )
         }) {
             continue;
@@ -104,12 +106,12 @@ fn linked_navigation(
     let mut numbered = 0;
     let mut previous = 0;
     for block in page {
-        if matches!(block.semantic_role.as_deref(), Some("math" | "caption"))
+        if matches!(block.role, Some(BlockRole::Math | BlockRole::Caption))
             || (block.lines.is_empty() && !block.text.trim().is_empty())
             || block.table_grid.as_ref().is_some_and(|grid| {
                 index
                     || grid.len() != block.lines.len()
-                    || block.table_type.as_deref() != Some("spatial")
+                    || block.table_type != Some(TableType::Spatial)
             })
         {
             return false;

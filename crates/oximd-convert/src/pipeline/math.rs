@@ -1,6 +1,8 @@
 use super::document_routing::block_looks_like_code_for_routing;
 use super::table_processing::looks_table_like_numeric_row;
-use oximd_core::{StructuredBlockRecord, StructuredDocumentRecord, number_blocks};
+use oximd_core::{
+    BlockRole, MathKind, StructuredBlockRecord, StructuredDocumentRecord, number_blocks,
+};
 use oximd_document::detect_math_signal;
 use oximd_markdown::code_line_signals;
 use rayon::prelude::*;
@@ -165,7 +167,7 @@ pub(super) fn annotate_math_document_records(
             super::listings::separate_clauses(&mut page);
             for block in &mut page {
                 if block.table_grid.is_some()
-                    || block.semantic_role.as_deref() == Some("code")
+                    || block.role == Some(BlockRole::Code)
                     || oximd_markdown::is_email_line(&block.text)
                 {
                     continue;
@@ -173,7 +175,7 @@ pub(super) fn annotate_math_document_records(
                 if is_display_math_block(block) {
                     for line in &mut block.lines {
                         if let Some(tex) = oximd_markdown::display_tex(line) {
-                            line.math_kind = Some("display".to_string());
+                            line.math_kind = Some(MathKind::Display);
                             line.math_tex = Some(tex);
                         }
                     }
@@ -185,7 +187,7 @@ pub(super) fn annotate_math_document_records(
                         .then(|| oximd_markdown::display_tex(line))
                         .flatten()
                     {
-                        line.math_kind = Some("display".to_string());
+                        line.math_kind = Some(MathKind::Display);
                         line.math_tex = Some(tex);
                     }
                 }
@@ -204,14 +206,14 @@ pub(super) fn annotate_math_document_records(
                     }
                     let line_mono_ratio = oximd_markdown::line_monospace_ratio(line);
                     let kind = if line_mono_ratio < 0.6 && is_delimited_display_math(raw) {
-                        Some("display")
+                        Some(MathKind::Display)
                     } else if code_like {
                         None
                     } else {
                         math_kind_of_line(raw, line_mono_ratio)
                     };
                     if let Some(kind) = kind {
-                        line.math_kind = Some(kind.to_string());
+                        line.math_kind = Some(kind);
                         line.math_tex = Some(raw.to_string());
                     }
                 }
@@ -265,7 +267,7 @@ fn joined_tex(
         || [a, tag, b].iter().any(|part| {
             part.lines.len() != 1
                 || part.table_grid.is_some()
-                || part.semantic_role.is_some()
+                || part.role.is_some()
                 || part.lines[0].text != part.text
         })
     {
@@ -289,7 +291,7 @@ fn joined_tex(
     for (i, part) in [a, b].iter().enumerate() {
         let line = &part.lines[0];
         let body = line.math_tex.as_deref()?;
-        if line.math_kind.as_deref() != Some("display") || body.contains("\\tag") {
+        if line.math_kind != Some(MathKind::Display) || body.contains("\\tag") {
             return None;
         }
         for ch in part.text.chars() {
@@ -391,14 +393,14 @@ const DISPLAY_MAX_LINES: usize = 3;
 const DISPLAY_MIN_CHARS: usize = 4;
 const DISPLAY_MIN_MATH_SHARE: f64 = 0.6;
 
-fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<&'static str> {
+fn math_kind_of_line(raw: &str, line_mono_ratio: f64) -> Option<MathKind> {
     let code = code_line_signals(raw, line_mono_ratio);
     if code.is_code || code.is_strong || looks_table_like_numeric_row(raw) {
         None
     } else if is_display_candidate(raw) {
-        Some("display")
+        Some(MathKind::Display)
     } else if contains_explicit_latex(raw) || looks_math_heavy_inline(raw) {
-        Some("inline")
+        Some(MathKind::Inline)
     } else {
         None
     }
@@ -410,9 +412,9 @@ mod dollar_tests {
 
     #[test]
     fn mathematical_steps_do_not_turn_an_explicit_listing_into_an_equation() {
-        use oximd_core::{StructuredBlockRecord, StructuredLineRecord};
+        use oximd_core::{BlockRole, StructuredBlockRecord, StructuredLineRecord};
         let mut block = StructuredBlockRecord {
-            semantic_role: Some("code".into()),
+            role: Some(BlockRole::Code),
             ..Default::default()
         };
         for text in [

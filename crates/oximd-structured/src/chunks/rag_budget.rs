@@ -53,7 +53,7 @@ pub(super) fn rag_chunks(chunks: &[AiChunkOut], max_tokens: usize) -> Vec<AiRagC
                 dense_token_estimate,
                 answer_text: answer,
                 dense_text,
-                heading_source: chunk.heading_source.clone(),
+                heading_source: chunk.heading_source,
                 region: chunk.region.clone(),
                 bbox: chunk.bbox.clone(),
                 page_bboxes: chunk.page_bboxes.clone(),

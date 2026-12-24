@@ -1,5 +1,26 @@
 use super::*;
 
+const SAME_LINE_MAX_GAP_EM: f64 = 1.0;
+const SAME_LINE_MAX_RISE_EM: f64 = 0.5;
+
+pub(super) fn drop_hidden_lines(spans: &mut Vec<TextSpanOut>) {
+    let goes_on = |before: &TextSpanOut, next: &TextSpanOut| {
+        let (across, up) = (next.x - before.end_x, next.y - before.end_y);
+        let (gap, rise) = match next.sideways {
+            Some(_) => (up, across),
+            None => (across, up),
+        };
+        gap.abs() <= next.size * SAME_LINE_MAX_GAP_EM
+            && rise.abs() <= next.size * SAME_LINE_MAX_RISE_EM
+    };
+    let shows: Vec<bool> = spans
+        .chunk_by(goes_on)
+        .flat_map(|line| std::iter::repeat_n(line.iter().any(|span| !span.clipped), line.len()))
+        .collect();
+    let mut shows = shows.into_iter();
+    spans.retain(|_| shows.next().unwrap_or(true));
+}
+
 pub(super) fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {
     let keep: Vec<bool> = {
         let mut cells: rustc_hash::FxHashMap<(&str, i64, i64), Vec<usize>> =

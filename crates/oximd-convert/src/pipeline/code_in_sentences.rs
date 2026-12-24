@@ -7,8 +7,8 @@
 use std::ops::RangeInclusive;
 
 use oximd_core::{
-    Bbox, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union, median,
-    starts_with_list_marker, trim_closing_marks,
+    Bbox, BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, bbox_union,
+    median, starts_with_list_marker, trim_closing_marks,
 };
 
 use super::{AdjacentFragmentMergeKind, table_processing::merge_adjacent_plain_blocks};
@@ -301,8 +301,7 @@ impl ProseLayout {
 
     fn goes_on_in(&self, above: &StructuredBlockRecord, block: &StructuredBlockRecord) -> bool {
         let running_text = |block: &StructuredBlockRecord| {
-            block.table_grid.is_none()
-                && matches!(block.semantic_role.as_deref(), None | Some("paragraph"))
+            block.table_grid.is_none() && matches!(block.role, None | Some(BlockRole::Paragraph))
         };
         running_text(above) && running_text(block) && {
             let paragraph: Vec<_> = above.lines.iter().collect();

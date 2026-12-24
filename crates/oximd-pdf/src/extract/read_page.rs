@@ -57,6 +57,7 @@ pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
             family: 0,
             unmapped_subset: None,
             invisible: false,
+            clipped: false,
             mcid: None,
             seq,
         })

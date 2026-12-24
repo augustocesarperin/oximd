@@ -68,6 +68,6 @@ impl PageText {
 
 fn is_text_of_the_page(block: &StructuredBlockRecord) -> bool {
     block.left_out.is_none()
-        && block.semantic_role.as_deref() != Some(oximd_pdf::PAGE_EDGE_ROLE)
+        && block.role != Some(BlockRole::PageEdge)
         && (has_words(&block.text) || block.table_grid.is_some())
 }

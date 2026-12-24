@@ -6,9 +6,9 @@ use super::table_processing::{block_lines, looks_sticky_numeric_cell};
 use super::text_normalization::squeeze_spaces;
 use super::text_spacing_audit::build_page_text_spacing_audit;
 use oximd_core::{
-    AuditSeverity, AuditSummary, AuditWarning, DocumentAudit, Error, PageAudit,
-    PageClassifierSignals, StructuredBlockRecord, StructuredPageRecord, body_size_at,
-    classify_pages_from_audits, compute_readiness_score,
+    AuditSeverity, AuditSummary, AuditWarning, BlockRole, DocumentAudit, Error, MathKind, OcrMode,
+    PageAudit, PageClassifierSignals, StructuredBlockRecord, StructuredPageRecord, TableType,
+    body_size_at, classify_pages_from_audits, compute_readiness_score,
 };
 use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
@@ -106,14 +106,16 @@ fn table_risk_profile(page: &[StructuredBlockRecord]) -> (bool, bool) {
                 .unwrap_or(true);
             let blank_body_cells = grid_has_blank_body_cells(grid.as_slice());
             let inferred_from_alignment = matches!(
-                block.table_type.as_deref(),
-                Some("position" | "spatial" | "gap" | "aligned")
+                block.table_type,
+                Some(TableType::Spatial | TableType::Gap | TableType::Aligned)
             );
             let numeric_review_needed =
                 inferred_from_alignment && position_table_needs_numeric_review(grid.as_slice());
 
-            let weak_grid = matches!(block.table_type.as_deref(), Some("ruled" | "rule_bounded"))
-                && block.table_score < 1.0;
+            let weak_grid = matches!(
+                block.table_type,
+                Some(TableType::Ruled | TableType::RuleBounded)
+            ) && block.table_score < 1.0;
             if inconsistent_shape || blank_body_cells || numeric_review_needed || weak_grid {
                 high_risk_table = true;
             }
@@ -393,7 +395,7 @@ pub(super) fn build_document_audit_records_with_images(
     let furniture_blocks = pages
         .iter()
         .flatten()
-        .filter(|block| block.semantic_role.as_deref() == Some("furniture"))
+        .filter(|block| block.role == Some(BlockRole::Furniture))
         .count();
 
     let mut audit = DocumentAudit {
@@ -702,7 +704,7 @@ fn page_needs_ocr(
 fn page_is_math_dense(page: &StructuredPageRecord, text: &str, has_tables: bool) -> bool {
     let lines = || page.iter().flat_map(|block| block.lines.iter());
     let display = lines()
-        .filter(|line| line.math_kind.as_deref() == Some("display"))
+        .filter(|line| line.math_kind == Some(MathKind::Display))
         .count();
     let explicit = lines()
         .filter(|line| is_explicit_math_line(line.text.as_str()))
@@ -949,7 +951,7 @@ pub(super) fn attach_table_honesty_audit(
     });
 }
 
-pub(super) fn flag_empty_pdf(audit: &mut DocumentAudit, ocr_mode: &str) {
+pub(super) fn flag_empty_pdf(audit: &mut DocumentAudit, ocr_mode: OcrMode) {
     if audit.pages.is_empty() || audit.pages.iter().any(|p| p.text_chars > 0) {
         return;
     }
@@ -962,7 +964,7 @@ pub(super) fn flag_empty_pdf(audit: &mut DocumentAudit, ocr_mode: &str) {
                 .any(|w| w.code == oximd_core::PAGE_EXTRACTION_FAILED)
         })
         .count();
-    let read = matches!(ocr_mode, "auto" | "force" | "tesseract");
+    let read = ocr_mode.reads_pages();
     let scan = audit.pages.iter().any(|page| page.needs_ocr);
     audit.ocr_recommended = scan && !read && failed == 0;
     let message = if failed > 0 {

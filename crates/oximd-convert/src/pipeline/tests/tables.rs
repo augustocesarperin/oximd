@@ -36,7 +36,7 @@ fn line_detected_tables_are_marked_with_table_semantic_role() {
         .find(|block| block.table_grid.is_some())
         .expect("line table should be detected");
 
-    assert_eq!(table.semantic_role.as_deref(), Some("table"));
+    assert_eq!(table.role, Some(BlockRole::Table));
     assert!(table.table_score > 0.0);
 }
 
@@ -222,7 +222,7 @@ fn clean_gap_table_stays_high_confidence_without_noise_warning() {
         ]),
         0.50,
     );
-    table.table_type = Some("gap".to_string());
+    table.table_type = Some(TableType::Gap);
     let page = vec![
         record_block(
             0,
@@ -260,13 +260,13 @@ fn audit_flags_math_dense_pages_for_review() {
             StructuredLineRecord {
                 text: "$$\\int_0^1 x^2 dx = 1/3$$".to_string(),
                 spans: Vec::new(),
-                math_kind: Some("display".to_string()),
+                math_kind: Some(MathKind::Display),
                 math_tex: Some("$$\\int_0^1 x^2 dx = 1/3$$".to_string()),
             },
             StructuredLineRecord {
                 text: "E = mc^2".to_string(),
                 spans: Vec::new(),
-                math_kind: Some("inline".to_string()),
+                math_kind: Some(MathKind::Inline),
                 math_tex: Some("E = mc^2".to_string()),
             },
         ],
@@ -306,7 +306,7 @@ fn audit_treats_positioned_numeric_tables_as_table_review_not_math() {
         ]),
         0.82,
     );
-    table.table_type = Some("position".to_string());
+    table.table_type = Some(TableType::Spatial);
     let page = vec![
         record_block(
             0,
@@ -346,7 +346,7 @@ fn audit_treats_gap_numeric_tables_as_table_review_not_math() {
         ]),
         0.62,
     );
-    table.table_type = Some("gap".to_string());
+    table.table_type = Some(TableType::Gap);
     let page = vec![
         record_block(
             0,

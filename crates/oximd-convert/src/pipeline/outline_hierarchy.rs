@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    BlockKind, StructuredBlockRecord, StructuredPageRecord, bbox_union, is_bullet_glyph,
-    number_blocks,
+    BlockKind, BlockRole, HeadingSource, StructuredBlockRecord, StructuredPageRecord, bbox_union,
+    is_bullet_glyph, number_blocks,
 };
 use oximd_pdf::PdfOutlineEntry;
 
@@ -215,9 +215,7 @@ fn label_of_title(title: &str) -> Option<(&str, &str)> {
 }
 
 fn may_be_part_of_a_title(block: &StructuredBlockRecord) -> bool {
-    block.table_grid.is_none()
-        && block.semantic_role.is_none()
-        && block.raw_lines.len() <= MAX_TITLE_LINES
+    block.table_grid.is_none() && block.role.is_none() && block.raw_lines.len() <= MAX_TITLE_LINES
 }
 
 fn append_title(label: &mut StructuredBlockRecord, title: StructuredBlockRecord, separator: &str) {
@@ -360,7 +358,7 @@ pub(super) fn apply_pdf_outline_heading_levels(
             entry.level.clamp(1, 6),
             printed_title(&block.text, &entry.title),
             block.raw_lines.len().max(1),
-            "outline",
+            HeadingSource::Outline,
         );
         applied += 1;
     }
@@ -400,7 +398,7 @@ fn printed_title(text: &str, bookmark: &str) -> String {
 }
 
 fn is_furniture(block: &StructuredBlockRecord) -> bool {
-    block.semantic_role.as_deref() == Some("furniture")
+    block.role == Some(BlockRole::Furniture)
 }
 
 fn block_title_keys(block: &StructuredBlockRecord) -> Vec<String> {
@@ -430,7 +428,7 @@ pub(super) fn late_demote_unanchored_prose_headings(
         }
         for (block, block_semantics) in blocks.iter().zip(semantics.iter_mut()) {
             if block_semantics.kind != BlockKind::Heading
-                || block_semantics.heading_source != Some("style")
+                || block_semantics.heading_source != Some(HeadingSource::Style)
             {
                 continue;
             }
@@ -465,7 +463,7 @@ pub(super) fn late_demote_numbering_covered_by_bookmarks(
     for (blocks, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         let anchored: HashSet<String> = semantics
             .iter()
-            .filter(|item| item.heading_source == Some("outline"))
+            .filter(|item| item.heading_source == Some(HeadingSource::Outline))
             .filter_map(|item| item.heading_text.as_deref().map(heading_key))
             .collect();
         if anchored.is_empty() {
@@ -473,7 +471,7 @@ pub(super) fn late_demote_numbering_covered_by_bookmarks(
         }
         for (block, item) in blocks.iter().zip(semantics.iter_mut()) {
             if item.kind == BlockKind::Heading
-                && item.heading_source == Some("numbering")
+                && item.heading_source == Some(HeadingSource::Numbering)
                 && anchored.contains(&heading_key(&block.text))
             {
                 demote(item);
@@ -546,7 +544,7 @@ mod tests {
             0
         );
         second.bbox = Some((40., 62., 155., 72.));
-        second.semantic_role = Some("code".into());
+        second.role = Some(BlockRole::Code);
         assert_eq!(
             join_labels_to_outline_titles(&mut [vec![first, second]], &outline),
             0
@@ -744,7 +742,7 @@ rows() and cells()",
     #[test]
     fn a_bookmark_names_the_heading_and_not_the_running_head_above_it() {
         let mut running_head = block("Case Study");
-        running_head.semantic_role = Some("furniture".to_string());
+        running_head.role = Some(BlockRole::Furniture);
         let pages = vec![vec![
             running_head,
             block("The aim of a page layout."),
@@ -798,7 +796,7 @@ rows() and cells()",
         assert_eq!(semantics[0][1].heading_level, Some(2));
 
         let mut running_head = block("935 Moving Things");
-        running_head.semantic_role = Some("furniture".to_string());
+        running_head.role = Some(BlockRole::Furniture);
         let pages = vec![vec![running_head, block("A.4 Moving Things")]];
         let mut semantics = vec![vec![paragraph(), paragraph()]];
         apply_pdf_outline_heading_levels(&pages, &mut semantics, &outline);
@@ -841,7 +839,7 @@ rows() and cells()",
     #[test]
     fn a_bookmarked_heading_taken_for_a_running_head_is_still_the_heading() {
         let mut heading = block("Conclusion");
-        heading.semantic_role = Some("furniture".to_string());
+        heading.role = Some(BlockRole::Furniture);
         let pages = vec![vec![heading, block("A good layout leaves room to grow.")]];
         let mut furniture = paragraph();
         furniture.kind = BlockKind::Furniture;

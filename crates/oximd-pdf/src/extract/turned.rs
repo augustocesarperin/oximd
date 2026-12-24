@@ -1,5 +1,5 @@
 use super::*;
-use oximd_core::{Bbox, StructuredBlockRecord};
+use oximd_core::{Bbox, BlockRole, StructuredBlockRecord};
 
 const TURNED_TEXT_GAP_EM: f64 = 2.0;
 const TURNED_LINE_PITCH_EM: f64 = 1.8;
@@ -30,7 +30,7 @@ pub(super) fn turned_blocks(
             let mut blocks = builder.finish();
             for block in &mut blocks {
                 turn_back(block, direction, page_top);
-                block.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.to_string());
+                block.role = Some(BlockRole::FigureText);
             }
             blocks
         })

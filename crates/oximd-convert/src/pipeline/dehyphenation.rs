@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use oximd_core::{
-    StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord, StructuredSpanRecord,
-    bbox_union,
+    BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord,
+    StructuredSpanRecord, bbox_union,
 };
 use oximd_markdown::{HYPHENS, Vocabulary, hyphen_hangs_before};
 
@@ -21,9 +21,9 @@ pub(super) fn vocabulary_of(pages: &[StructuredPageRecord]) -> Vocabulary {
 }
 
 fn holds_words(block: &StructuredBlockRecord) -> bool {
-    match block.semantic_role.as_deref() {
-        Some("code") => false,
-        Some("math") => block.lines.iter().any(is_formula),
+    match block.role {
+        Some(BlockRole::Code) => false,
+        Some(BlockRole::Math) => block.lines.iter().any(is_formula),
         _ => true,
     }
 }
@@ -64,7 +64,7 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
     let mut joined = 0;
     for block in pages.iter_mut().flatten() {
         if !holds_words(block) {
-            if block.semantic_role.as_deref() == Some("code")
+            if block.role == Some(BlockRole::Code)
                 && block
                     .lines
                     .iter()
@@ -81,7 +81,7 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
             }
             continue;
         }
-        if block.semantic_role.as_deref() == Some("table") {
+        if block.role == Some(BlockRole::Table) {
             continue;
         }
         let mut index = 1;
@@ -382,6 +382,7 @@ fn move_code_end_up(block: &mut StructuredBlockRecord, index: usize, token: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oximd_core::MathKind;
 
     fn span(text: &str) -> StructuredSpanRecord {
         StructuredSpanRecord {
@@ -441,7 +442,7 @@ mod tests {
             "3: y ← next-",
             "4: return y",
         ]);
-        algorithm.semantic_role = Some("code".into());
+        algorithm.role = Some(BlockRole::Code);
         let mut pages = vec![vec![paragraph(&["Use a preprocessor."]), algorithm]];
         assert_eq!(join_line_end_hyphens(&mut pages), 1);
         let block = &pages[0][1];
@@ -482,14 +483,17 @@ mod tests {
         }
     }
 
-    fn block_of(lines: Vec<StructuredLineRecord>, role: Option<&str>) -> StructuredBlockRecord {
+    fn block_of(
+        lines: Vec<StructuredLineRecord>,
+        role: Option<BlockRole>,
+    ) -> StructuredBlockRecord {
         let raw_lines: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
         StructuredBlockRecord {
             text: raw_lines.join("\n"),
             line_sizes: vec![10.0; lines.len()],
             raw_lines,
             lines,
-            semantic_role: role.map(str::to_string),
+            role,
             ..Default::default()
         }
     }
@@ -498,7 +502,7 @@ mod tests {
     fn an_identifier_split_at_the_line_end_is_joined_when_the_book_spells_it_whole() {
         let listing = block_of(
             vec![mixed_line(vec![code_span("go printSum(&a, &b)")])],
-            Some("code"),
+            Some(BlockRole::Code),
         );
         let prose = block_of(
             vec![
@@ -528,7 +532,7 @@ mod tests {
     fn the_whole_code_token_moves_up_with_the_rest_of_the_identifier() {
         let listing = block_of(
             vec![mixed_line(vec![code_span("import gettext")])],
-            Some("code"),
+            Some(BlockRole::Code),
         );
         let prose = block_of(
             vec![
@@ -866,9 +870,9 @@ mod tests {
             "x = y-",
             "z",
         ]);
-        block.semantic_role = Some("math".into());
+        block.role = Some(BlockRole::Math);
         for line in [0, 1, 4, 5] {
-            block.lines[line].math_kind = Some("display".into());
+            block.lines[line].math_kind = Some(MathKind::Display);
             block.lines[line].math_tex = Some(block.lines[line].text.clone());
         }
         assert_eq!(
@@ -890,7 +894,7 @@ mod tests {
             ["The pre-\nColumbian era began.\nUTF-\n8 text, sent by e-\nmail."]
         );
         let mut code = paragraph(&["let total = count -", "offset;"]);
-        code.semantic_role = Some("code".to_string());
+        code.role = Some(BlockRole::Code);
         assert_eq!(joined_text(vec![code])[0], "let total = count -\noffset;");
         assert_eq!(
             joined_text(vec![paragraph(&["It calls std::han-", "dler on failure."])]),

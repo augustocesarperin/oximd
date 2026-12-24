@@ -8,7 +8,7 @@ use super::{
     STRUCT_PRICE_RE, STRUCT_URLISH_RE, URL_RE, line_has_hard_code_signal_for_reflow,
 };
 use oximd_core::{
-    StructuredLineRecord, StructuredSpanRecord, is_item_sign, is_list_marker_glyph,
+    MathKind, StructuredLineRecord, StructuredSpanRecord, is_item_sign, is_list_marker_glyph,
     needs_space_between, starts_with_list_marker,
 };
 
@@ -724,8 +724,7 @@ fn math_line(line: &StructuredLineRecord) -> Option<String> {
     let math_spans = line.spans.iter().any(|span| span.is_math);
     let kind = line
         .math_kind
-        .as_deref()
-        .filter(|kind| *kind == "display" || !math_spans)?;
+        .filter(|&kind| kind == MathKind::Display || !math_spans)?;
     let tex = line
         .math_tex
         .as_deref()
@@ -733,7 +732,7 @@ fn math_line(line: &StructuredLineRecord) -> Option<String> {
         .unwrap_or_default()
         .trim()
         .to_string();
-    if kind == "display" {
+    if kind == MathKind::Display {
         if tex.starts_with("$$") && tex.ends_with("$$") {
             return Some(tex);
         }

@@ -2,7 +2,7 @@ use std::fs::OpenOptions;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use lopdf::{Document, Object, Stream, dictionary};
-use oximd_core::Error;
+use oximd_core::{BlockRole, Error};
 
 static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
@@ -953,15 +953,13 @@ fn a_giant_glyph_drawn_behind_a_title_is_page_furniture() {
     let pages = extract_stream(
         b"BT /F2 36 Tf 112 516 Td (What Is Layout) Tj ET BT /F1 150 Tf 231 463 Td (1) Tj ET BT /F2 36 Tf 83 480 Td (and Struc) Tj (ture?) Tj ET",
     );
-    let blocks: Vec<String> = pages
+    let blocks: Vec<_> = pages
         .into_iter()
         .flatten()
-        .map(|block| format!("{:?} {:?}", block.text, block.semantic_role))
+        .map(|block| (block.text, block.role))
         .collect();
     assert!(
-        blocks
-            .iter()
-            .any(|block| block == "\"1\" Some(\"furniture\")"),
+        blocks.contains(&("1".to_string(), Some(BlockRole::Furniture))),
         "{blocks:?}"
     );
 }
@@ -1006,15 +1004,15 @@ fn an_invisible_ocr_word_of_an_odd_size_keeps_its_place_in_the_text() {
     let pages = extract_stream(
         b"BT 3 Tr /F1 3 Tf 100 500 Td (technical show but for) Tj ET BT 3 Tr /F1 8 Tf 110 500 Td (sake) Tj ET",
     );
-    let blocks: Vec<String> = pages
+    let blocks: Vec<_> = pages
         .into_iter()
         .flatten()
-        .map(|block| format!("{:?} {:?}", block.text, block.semantic_role))
+        .map(|block| (block.text, block.role))
         .collect();
     assert!(
         blocks
             .iter()
-            .any(|block| block.contains("sake") && block.ends_with("None")),
+            .any(|(text, role)| text.contains("sake") && role.is_none()),
         "{blocks:?}"
     );
 }
@@ -1540,12 +1538,12 @@ fn sideways_text_in_the_margin_is_page_furniture() {
         .iter()
         .find(|block| block.text.contains("arXiv"))
         .expect("stamp block");
-    assert_eq!(stamp.semantic_role.as_deref(), Some("furniture"));
+    assert_eq!(stamp.role, Some(BlockRole::Furniture));
     let body = pages[0]
         .iter()
         .find(|block| block.text.contains("body text"))
         .expect("body block");
-    assert_eq!(body.semantic_role, None);
+    assert_eq!(body.role, None);
 }
 
 fn turned_lines(matrix: &str, origins: [(i64, i64); 3]) -> Vec<String> {
@@ -1587,7 +1585,7 @@ fn a_page_set_entirely_sideways_keeps_its_text() {
     assert!(
         pages[0]
             .iter()
-            .all(|block| block.semantic_role.as_deref() != Some("furniture")),
+            .all(|block| block.role != Some(BlockRole::Furniture)),
         "{:?}",
         pages[0]
     );
@@ -3621,6 +3619,92 @@ fn a_mark_reaches_only_as_far_as_the_clip_lets_it_show() {
 }
 
 #[test]
+fn letters_that_the_clip_hides_are_not_text_of_the_page() {
+    let page = text_of(extract_stream(
+        b"q 100 600 200 40 re W n \
+          BT /F1 10 Tf 110 610 Td (Shown) Tj 0 -60 Td (Cropped away) Tj ET Q \
+          BT /F1 10 Tf 110 480 Td (After) Tj ET",
+    ));
+    assert_eq!(page, "Shown\nAfter");
+}
+
+#[test]
+fn a_line_is_read_whole_when_the_clip_shows_any_of_it() {
+    for (clip, shown, expected) in [
+        ("112 613 2 2", "(.) Tj", "."),
+        (
+            "100 616 300 9",
+            "(Only the tops show) Tj",
+            "Only the tops show",
+        ),
+        (
+            "100 600 60 40",
+            "[(A line that) 0 ( the edge) 0 ( cuts off)] TJ",
+            "A line that the edge cuts off",
+        ),
+        (
+            "170 600 300 40",
+            "[(A line that) 0 ( starts) 0 ( outside)] TJ",
+            "A line that starts outside",
+        ),
+        (
+            "100 600 15 40",
+            "(a) Tj /F1 6 Tf 4 Ts (2) Tj /F1 10 Tf 0 Ts ( and more) Tj",
+            "a2 and more",
+        ),
+        (
+            "90 600 40 40",
+            "0 1 -1 0 110 610 Tm [(A turned) 0 ( line)] TJ",
+            "A turned line",
+        ),
+    ] {
+        let stream = format!("q {clip} re W n BT /F1 10 Tf 110 610 Td {shown} ET Q");
+        assert_eq!(text_of(extract_stream(stream.as_bytes())), expected);
+    }
+}
+
+#[test]
+fn a_clip_of_curves_reaches_as_far_as_they_bend() {
+    for lens in [
+        "130 660 170 660 200 600 c 170 540 130 540 100 600 c",
+        "150 680 200 600 v 150 520 100 600 y",
+    ] {
+        let stream = format!(
+            "q 100 600 m {lens} W n BT /F1 10 Tf 130 620 Td (In a lens) Tj \
+             0 30 Td (Over the lens) Tj ET Q"
+        );
+        assert_eq!(text_of(extract_stream(stream.as_bytes())), "In a lens");
+    }
+}
+
+#[test]
+fn a_hidden_text_layer_is_read_whatever_the_clip() {
+    let page = text_of(extract_stream(
+        b"q 0 0 1 1 re W n BT /F1 10 Tf 3 Tr 110 610 Td (Words of a scan) Tj ET Q",
+    ));
+    assert_eq!(page, "Words of a scan");
+}
+
+#[test]
+fn a_form_shows_only_what_its_box_holds() {
+    let pages = extract_page_with_resources(
+        |doc| {
+            let cropped = Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => rect([0, 0, 300, 100]),
+                    "Resources" => dictionary! { "Font" => dictionary! { "F9" => helvetica() } },
+                },
+                b"BT /F9 10 Tf 10 50 Td (Inside) Tj 0 200 Td (Outside) Tj ET".to_vec(),
+            );
+            dictionary! { "XObject" => dictionary! { "Crop" => doc.add_object(cropped) } }
+        },
+        b"q 1 0 0 1 50 400 cm /Crop Do Q",
+    );
+    assert_eq!(text_of(pages), "Inside");
+}
+
+#[test]
 fn an_arrow_and_a_circle_are_oblique_and_a_box_with_round_corners_is_not() {
     use oximd_core::MarkKind::{Oblique, Straight};
 
@@ -3650,7 +3734,7 @@ fn plot_labels_are_not_recreated_outside_the_crop() {
     assert!(
         pages[0]
             .iter()
-            .all(|b| b.semantic_role.as_deref() != Some("figure_text"))
+            .all(|b| b.role != Some(BlockRole::FigureText))
     );
     let text = text_of(pages);
     assert!(!text.contains("Control"));
@@ -3669,7 +3753,7 @@ fn a_plots_axes_keep_their_ticks_and_do_not_interrupt_the_body() {
     let blocks = &pages[0];
     let plot = blocks
         .iter()
-        .position(|b| b.semantic_role.as_deref() == Some("figure_text"))
+        .position(|b| b.role == Some(BlockRole::FigureText))
         .expect("plot labels");
     assert!(
         blocks[plot].text.contains("Time: 10¹, 10², 10³"),
@@ -3692,7 +3776,7 @@ fn form_xobject_uses_its_own_fonts_and_matrix() {
     let form = Stream::new(
         dictionary! {
             "Type" => "XObject", "Subtype" => "Form",
-            "BBox" => rect([0, 0, 300, 100]),
+            "BBox" => rect([0, 0, 300, 800]),
             "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 100.into(), 0.into()],
             "Resources" => dictionary! { "Font" => dictionary! { "F9" => helvetica() } },
         },
@@ -4404,7 +4488,7 @@ fn numbered_proportional_code_is_identified_by_the_nested_body() {
           -10 -10 Td (}) Tj -10 -10 Td (}) Tj ET"
     );
     assert_eq!(page[0].len(), 1);
-    assert_eq!(page[0][0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(page[0][0].role, Some(BlockRole::Code));
     assert_eq!(
         page[0][0].raw_lines,
         ["module Test {", "scope {", "use pkg.part;", "}", "}"]
@@ -4420,7 +4504,7 @@ fn small_sequential_numbers_beside_prose_do_not_imply_code() {
     assert!(
         page[0]
             .iter()
-            .all(|block| block.semantic_role.as_deref() != Some("code"))
+            .all(|block| block.role != Some(BlockRole::Code))
     );
     assert!(text_of(page).contains("2 The second term."));
 }
@@ -4436,7 +4520,7 @@ fn numbered_code_keeps_its_columns_when_a_space_moves_the_pen() {
         0 -18 Td 0 Tw (This is the explanation.) Tj ET",
     );
     let listing = &page[0][0];
-    assert_eq!(listing.semantic_role.as_deref(), Some("code"));
+    assert_eq!(listing.role, Some(BlockRole::Code));
     assert_eq!(
         listing.raw_lines,
         ["1 run() {", "2   start;", "3   work;", "4   end;", "5 }"]
@@ -4450,11 +4534,7 @@ fn aligned_numbers_and_wide_spaces_do_not_make_prose_code() {
         b"BT /F1 10 Tf 40 700 Td 12 Tw (1) Tj ( North) Tj \
         0 -12 Td (2) Tj ( East) Tj 0 -12 Td (3) Tj ( West) Tj ET",
     );
-    assert!(
-        page[0]
-            .iter()
-            .all(|b| b.semantic_role.as_deref() != Some("code"))
-    );
+    assert!(page[0].iter().all(|b| b.role != Some(BlockRole::Code)));
 }
 
 #[test]
@@ -4463,11 +4543,7 @@ fn aligned_fixed_width_data_has_no_nested_code_columns() {
         b"BT /F3 10 Tf 40 700 Td 12 Tw (1) Tj ( North) Tj \
         0 -12 Td (2) Tj 13 Tw ( East) Tj 0 -12 Td (3) Tj 12 Tw ( West) Tj ET",
     );
-    assert!(
-        page[0]
-            .iter()
-            .all(|b| b.semantic_role.as_deref() != Some("code"))
-    );
+    assert!(page[0].iter().all(|b| b.role != Some(BlockRole::Code)));
 }
 
 #[test]
@@ -4480,7 +4556,7 @@ fn a_typeset_algorithm_keeps_its_gutter_scripts_and_nested_body() {
           /F1 10 Tf -10 -12 Td (z := x) Tj 0 -12 Td (Ordinary prose.) Tj ET",
     );
     let block = &pages[0][0];
-    assert_eq!(block.semantic_role.as_deref(), Some("code"));
+    assert_eq!(block.role, Some(BlockRole::Code));
     assert_eq!(
         block.raw_lines,
         [
@@ -4502,11 +4578,7 @@ fn numbered_prose_with_a_nested_item_is_not_an_algorithm() {
           BT /F1 10 Tf 53 700 Td (Examples.) Tj 12 -12 Td (A := B.) Tj \
           0 -12 Td (Discussion.) Tj -12 -12 Td (Conclusion.) Tj ET",
     );
-    assert!(
-        pages[0]
-            .iter()
-            .all(|b| b.semantic_role.as_deref() != Some("code"))
-    );
+    assert!(pages[0].iter().all(|b| b.role != Some(BlockRole::Code)));
 }
 
 #[test]
@@ -4530,7 +4602,7 @@ fn a_numbered_listing_uses_the_gutter_to_recover_logical_lines() {
             "print(sum_values(2, 3))",
         ]
     );
-    assert_eq!(page[0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(page[0].role, Some(BlockRole::Code));
     assert_eq!(page[0].lines[1].spans[0].bbox.unwrap().0, 84.0);
     assert_eq!(page[1].text, "The output is five.");
 }
@@ -4549,7 +4621,7 @@ fn line_numbers_as_large_as_the_code_leave_it_and_its_blank_lines_stay() {
         page[0].raw_lines,
         ["fn total() {", "let count = 0;", "", "count", "}"]
     );
-    assert_eq!(page[0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(page[0].role, Some(BlockRole::Code));
     assert_eq!(page[1].text, "The total is zero.");
 }
 
@@ -4661,7 +4733,7 @@ fn a_listing_of_one_line_loses_its_number_too() {
             "Then run it once.",
         ]
     );
-    assert_eq!(pages[0][1].semantic_role.as_deref(), Some("code"));
+    assert_eq!(pages[0][1].role, Some(BlockRole::Code));
 }
 
 #[test]
@@ -4676,7 +4748,7 @@ fn the_end_of_a_listing_on_top_of_the_next_page_loses_its_numbers() {
         .find(|block| block.text.contains("the_report"))
         .expect("the listing");
     assert_eq!(listing.text, "close the_report;\n}");
-    assert_eq!(listing.semantic_role.as_deref(), Some("code"));
+    assert_eq!(listing.role, Some(BlockRole::Code));
 
     let paragraph = "BT /F1 10 Tf 40 760 Td (Rows of the table are told) Tj \
                      0 -12 Td (by their number, and each) Tj 0 -12 Td (has a value.) Tj ET";
@@ -4923,18 +4995,18 @@ fn tagged_elements_split_blocks_and_carry_their_role_through_the_role_map() {
     });
     doc.trailer.set("Root", catalog);
 
-    let blocks: Vec<(String, Option<String>)> = extract_saved(doc, 1)
+    let blocks: Vec<_> = extract_saved(doc, 1)
         .into_iter()
         .flatten()
-        .map(|block| (block.text, block.semantic_role))
+        .map(|block| (block.text, block.role))
         .collect();
     assert_eq!(
         blocks,
         vec![
-            ("Getting started".to_string(), Some("heading:1".to_string())),
+            ("Getting started".to_string(), Some(BlockRole::Heading(1))),
             (
                 "Install the tool and run it once.".to_string(),
-                Some("paragraph".to_string())
+                Some(BlockRole::Paragraph)
             ),
         ]
     );

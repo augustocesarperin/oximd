@@ -1,62 +1,42 @@
 use super::*;
 
 #[test]
-fn mode_aliases_choose_the_same_defaults() {
-    let options = |mode| build_options(Some(mode), None, None, None, None);
-    assert_eq!(options(" AI "), options("clean"));
-    assert_eq!(options("default"), options("standard"));
-    assert_eq!(options(""), options("standard"));
+fn a_mode_sets_how_much_is_repaired_and_how_much_is_tidied() {
+    let of = |mode| {
+        let options = Options::of(mode);
+        (options.profile, options.content_mode)
+    };
     assert_eq!(
-        options("turbo").unwrap_err(),
-        "invalid mode 'turbo' (choose from: standard, clean, ai, fast)"
+        of(Mode::Standard),
+        (Profile::Quality, ContentMode::Preserve)
     );
+    assert_eq!(of(Mode::Clean), (Profile::Quality, ContentMode::Smart));
+    assert_eq!(of(Mode::Fast), (Profile::Fast, ContentMode::Preserve));
+    assert_eq!(Options::of(Mode::default()), Options::default());
 }
 
 #[test]
-fn build_options_uses_mode_defaults() {
-    let options = build_options(Some("fast"), None, None, None, None).expect("options");
-    assert_eq!(options.profile, "fast");
-    assert_eq!(options.content_mode, "preserve");
-    assert_eq!(options.ocr_mode, "off");
-    assert_eq!(options.ocr_backend, "auto");
-    assert_eq!(options.chunk_max_chars, DEFAULT_CHUNK_MAX_CHARS);
-    assert_eq!(options.chunk_max_tokens, DEFAULT_CHUNK_MAX_TOKENS);
+fn a_choice_is_read_and_written_by_its_name() {
+    for &mode in OcrMode::ALL {
+        assert_eq!(mode.as_str().parse(), Ok(mode));
+        assert_eq!(serde_json::to_string(&mode).unwrap(), format!("\"{mode}\""));
+    }
+    assert_eq!(" Force ".parse(), Ok(OcrMode::Force));
+    assert_eq!(" AI ".parse(), Ok(Mode::Clean));
 }
 
 #[test]
-fn build_options_normalizes_ocr_inputs() {
-    let options =
-        build_options(None, Some(" Force "), Some(" TESSERACT "), None, None).expect("options");
-    assert_eq!(options.ocr_mode, "force");
-    assert_eq!(options.ocr_backend, "tesseract");
+fn an_unknown_choice_is_answered_with_the_known_ones() {
+    let error = "legacy_ocr".parse::<OcrBackend>().unwrap_err();
+    assert_eq!(error.to_string(), "choose from: auto, tesseract");
 }
 
 #[test]
-fn build_options_rejects_unavailable_ocr_backend() {
-    let err = build_options(None, None, Some("rust"), None, None)
-        .expect_err("unavailable backend should fail");
-    assert!(err.contains("invalid ocr_backend 'rust'"));
-}
-
-#[test]
-fn build_options_rejects_invalid_ocr_mode() {
-    let err = build_options(None, Some("weird"), None, None, None)
-        .expect_err("invalid ocr_mode should fail");
-    assert!(err.contains("invalid ocr_mode 'weird'"));
-}
-
-#[test]
-fn build_options_rejects_invalid_ocr_backend() {
-    let err = build_options(None, None, Some("custom"), None, None)
-        .expect_err("invalid ocr_backend should fail");
-    assert!(err.contains("invalid ocr_backend 'custom'"));
-}
-
-#[test]
-fn build_options_rejects_removed_legacy_ocr_backend() {
-    let err = build_options(None, None, Some("legacy_ocr"), None, None)
-        .expect_err("removed backend should fail");
-    assert!(err.contains("invalid ocr_backend 'legacy_ocr'"));
+fn only_llm_leaves_out_contents_pages_and_only_preserve_leaves_the_text_untidied() {
+    let what_it_does = |mode: ContentMode| (mode.tidies_the_text(), mode.keeps_contents_pages());
+    assert_eq!(what_it_does(ContentMode::Preserve), (false, true));
+    assert_eq!(what_it_does(ContentMode::Smart), (true, true));
+    assert_eq!(what_it_does(ContentMode::Llm), (true, false));
 }
 
 #[test]

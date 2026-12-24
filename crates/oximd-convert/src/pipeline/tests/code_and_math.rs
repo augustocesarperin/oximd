@@ -95,7 +95,7 @@ fn a_short_block_that_is_mostly_math_becomes_display_math() {
     );
     let annotated = annotate_math_document_records(vec![vec![equation, prose]]);
     let line = &annotated[0][0].lines[0];
-    assert_eq!(line.math_kind.as_deref(), Some("display"));
+    assert_eq!(line.math_kind, Some(MathKind::Display));
     assert_eq!(line.math_tex.as_deref(), Some("F(x)=x^{2}"));
     assert_eq!(annotated[0][1].lines[0].math_kind, None);
 }
@@ -140,11 +140,11 @@ fn block_of_lines(lines: &[&[(&str, f64, bool)]]) -> StructuredBlockRecord {
     }
 }
 
-fn math_kinds(block: StructuredBlockRecord) -> Vec<Option<String>> {
+fn math_kinds(block: StructuredBlockRecord) -> Vec<Option<MathKind>> {
     annotate_math_document_records(vec![vec![block]])[0][0]
         .lines
         .iter()
-        .map(|line| line.math_kind.clone())
+        .map(|line| line.math_kind)
         .collect()
 }
 
@@ -173,11 +173,7 @@ fn a_formula_set_in_from_both_sides_of_its_paragraph_is_displayed() {
                 false,
             )],
         ]));
-        assert_eq!(
-            kinds,
-            [None, Some("display".to_string()), None],
-            "{formula:?}"
-        );
+        assert_eq!(kinds, [None, Some(MathKind::Display), None], "{formula:?}");
     }
 }
 
@@ -198,7 +194,7 @@ fn a_formula_at_the_margin_of_its_paragraph_stays_in_the_sentence() {
             (".", 145.0, false),
         ],
     ]));
-    assert_ne!(kinds[1].as_deref(), Some("display"));
+    assert_ne!(kinds[1], Some(MathKind::Display));
 }
 
 #[test]
@@ -312,14 +308,14 @@ fn a_lone_line_set_in_the_code_font_is_code() {
         pages[0]
             .iter()
             .find(|block| block.text == text)
-            .and_then(|block| block.semantic_role.clone())
+            .and_then(|block| block.role)
     };
-    assert_eq!(role_of("use serde::Deserialize;").as_deref(), Some("code"));
+    assert_eq!(role_of("use serde::Deserialize;"), Some(BlockRole::Code));
     assert_ne!(
-        role_of("Then declare the input type:").as_deref(),
-        Some("code")
+        role_of("Then declare the input type:"),
+        Some(BlockRole::Code)
     );
-    assert_ne!(role_of(prose).as_deref(), Some("code"));
+    assert_ne!(role_of(prose), Some(BlockRole::Code));
 }
 
 #[test]
@@ -371,10 +367,10 @@ fn a_sentence_quoting_code_between_two_listings_is_not_code() {
         pages[0]
             .iter()
             .find(|block| block.text == text)
-            .and_then(|block| block.semantic_role.clone())
+            .and_then(|block| block.role)
     };
-    assert_ne!(role_of(sentence).as_deref(), Some("code"));
-    assert_eq!(role_of(&output.join("\n")).as_deref(), Some("code"));
+    assert_ne!(role_of(sentence), Some(BlockRole::Code));
+    assert_eq!(role_of(&output.join("\n")), Some(BlockRole::Code));
 }
 
 #[test]
@@ -415,8 +411,8 @@ fn a_row_that_opens_with_code_between_two_listings_stays_code() {
     let role = pages[0]
         .iter()
         .find(|block| block.text == row)
-        .and_then(|block| block.semantic_role.clone());
-    assert_eq!(role.as_deref(), Some("code"));
+        .and_then(|block| block.role);
+    assert_eq!(role, Some(BlockRole::Code));
 }
 
 #[test]
@@ -454,7 +450,7 @@ fn console_output_set_in_the_code_font_stays_one_listing() {
         .filter(|block| block.text.contains("cargo run") || block.text.contains("Downloaded"))
         .collect();
     assert_eq!(listings.len(), 1, "{listings:?}");
-    assert_eq!(listings[0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(listings[0].role, Some(BlockRole::Code));
     assert!(
         listings[0]
             .text
@@ -479,7 +475,7 @@ fn prose_lines_with_inline_code_stay_in_their_paragraph() {
     ];
     let pages = annotate_pre_repair_semantic_roles(vec![vec![block_from_lines(0, lines)]]);
     assert_eq!(pages[0].len(), 1);
-    assert_ne!(pages[0][0].semantic_role.as_deref(), Some("code"));
+    assert_ne!(pages[0][0].role, Some(BlockRole::Code));
 }
 
 #[test]
@@ -519,30 +515,34 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
         }],
         ..Default::default()
     };
-    let block = |index: usize, texts: &[&str], role: &str| StructuredBlockRecord {
+    let block = |index: usize, texts: &[&str], role| StructuredBlockRecord {
         index,
         text: texts.join("\n"),
         raw_lines: texts.iter().map(|text| text.to_string()).collect(),
         line_sizes: vec![10.5; texts.len()],
         lines: texts.iter().map(|text| line(text)).collect(),
-        semantic_role: Some(role.to_string()),
+        role: Some(role),
         ..Default::default()
     };
     let page = vec![
         block(
             0,
             &["To mark a snippet, wrap it in backticks like this:"],
-            "paragraph",
+            BlockRole::Paragraph,
         ),
-        block(1, &["```python"], "paragraph"),
-        block(2, &["print(total)"], "paragraph"),
-        block(3, &["```"], "paragraph"),
-        block(4, &["Later the build runs these commands:"], "paragraph"),
-        block(5, &["$ make build", "$ make install"], "code"),
+        block(1, &["```python"], BlockRole::Paragraph),
+        block(2, &["print(total)"], BlockRole::Paragraph),
+        block(3, &["```"], BlockRole::Paragraph),
+        block(
+            4,
+            &["Later the build runs these commands:"],
+            BlockRole::Paragraph,
+        ),
+        block(5, &["$ make build", "$ make install"], BlockRole::Code),
         block(
             6,
             &["Both commands must succeed before release."],
-            "paragraph",
+            BlockRole::Paragraph,
         ),
     ];
 
@@ -633,7 +633,7 @@ fn a_paragraph_with_one_word_in_a_code_font_is_no_code_in_a_document_without_lis
     );
     let page = &annotate_pre_repair_semantic_roles(vec![vec![block]])[0];
     assert_eq!(page.len(), 1, "{page:?}");
-    assert_ne!(page[0].semantic_role.as_deref(), Some("code"));
+    assert_ne!(page[0].role, Some(BlockRole::Code));
 }
 
 fn fences_of_a_listing_under_prose(
@@ -886,7 +886,7 @@ fn a_numbered_listing_with_its_semicolons_set_apart_is_code() {
     ];
     let lines = listing.map(|line| styled_line(&[(line, true)])).to_vec();
     let pages = annotate_pre_repair_semantic_roles(vec![vec![block_from_lines(0, lines)]]);
-    assert_eq!(pages[0][0].semantic_role.as_deref(), Some("code"));
+    assert_eq!(pages[0][0].role, Some(BlockRole::Code));
 }
 
 #[test]

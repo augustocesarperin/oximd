@@ -1959,7 +1959,7 @@ fn a_number_next_to_display_math_stays_beside_it() {
         styled_line(&[("2", false)]),
         StructuredLineRecord {
             text: "x = y".to_string(),
-            math_kind: Some("display".to_string()),
+            math_kind: Some(MathKind::Display),
             math_tex: Some("x = y".to_string()),
             ..Default::default()
         },
@@ -1999,7 +1999,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 is_math: false,
                 bbox: None,
             }],
-            math_kind: Some("display".to_string()),
+            math_kind: Some(MathKind::Display),
             math_tex: Some("$$\\int_0^1 x^2 dx = 1/3$$".to_string()),
         },
         StructuredLineRecord {
@@ -2559,7 +2559,7 @@ fn a_line_marked_as_inline_math_still_wraps_its_math_spans() {
         ("\u{03BB}", 10.0, true, 100.0),
         (". Then it holds.", 10.0, false, 100.0),
     ]);
-    line.math_kind = Some("inline".to_string());
+    line.math_kind = Some(MathKind::Inline);
     line.math_tex = Some(line.text.clone());
     assert_eq!(
         render_structured_line_record(&line),
@@ -2709,7 +2709,7 @@ fn a_formula_is_written_compactly_but_keeps_its_words_apart() {
 fn a_display_formula_is_written_on_one_line_between_its_delimiters() {
     let line = StructuredLineRecord {
         text: "x = 1".to_string(),
-        math_kind: Some("display".to_string()),
+        math_kind: Some(MathKind::Display),
         math_tex: Some("x=1".to_string()),
         ..Default::default()
     };

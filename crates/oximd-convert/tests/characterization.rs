@@ -40,8 +40,7 @@ fn samples_convert_as_recorded() {
     for &(name, password) in SAMPLES {
         let input = fixtures().join(format!("{name}.pdf"));
         let output = scratch.join(format!("{name}.md"));
-        let mut options =
-            oximd_core::build_options(Some("clean"), None, None, None, None).expect("options");
+        let mut options = oximd_core::Options::of(oximd_core::Mode::Clean);
         options.export_json = true;
         options.export_chunks = true;
         options.export_audit = true;

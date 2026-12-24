@@ -1,6 +1,7 @@
 use super::{SCRIPT_MAX_SIZE_RATIO, TextSpanOut, screen_down_bbox};
 use oximd_core::{
-    StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, bbox_union, number_blocks,
+    BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredSpanRecord, bbox_union,
+    number_blocks,
 };
 
 pub(super) const MAX_LABELS: usize = 256;
@@ -259,14 +260,11 @@ pub(super) fn detach(
             }],
             text,
             bbox,
-            semantic_role: Some(
-                if plot.panel {
-                    oximd_core::DIAGRAM_LABELS_ROLE
-                } else {
-                    oximd_core::FIGURE_TEXT_ROLE
-                }
-                .into(),
-            ),
+            role: Some(if plot.panel {
+                BlockRole::DiagramLabels
+            } else {
+                BlockRole::FigureText
+            }),
             ..Default::default()
         });
         spans.drain(start..start + plot.count);

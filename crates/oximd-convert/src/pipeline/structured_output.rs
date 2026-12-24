@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
-    Bbox, BlockKind, DEFAULT_BODY_SIZE, DocumentAudit, Error, StructuredBlockOut,
-    StructuredBlockRecord, StructuredDocumentOut, StructuredLineOut, StructuredLineRecord,
-    StructuredMetadataOut, StructuredOutlineEntryOut, StructuredPageOut, StructuredPageRecord,
-    StructuredSpanOut, StructuredSpanRecord, StructuredTableOut, body_size_at,
-    compute_readiness_score, weighted_median,
+    Bbox, BlockKind, BlockRole, DEFAULT_BODY_SIZE, DocumentAudit, Error, HeadingSource, MathKind,
+    NoTitle, OcrMode, StructuredBlockOut, StructuredBlockRecord, StructuredDocumentOut,
+    StructuredLineOut, StructuredLineRecord, StructuredMetadataOut, StructuredOutlineEntryOut,
+    StructuredPageOut, StructuredPageRecord, StructuredSpanOut, StructuredSpanRecord,
+    StructuredTableOut, body_size_at, compute_readiness_score, opens_a_figure_caption,
+    weighted_median,
 };
 use oximd_document::ExportedImage;
 use oximd_markdown::{Vocabulary, render_structured_payload_markdown};
@@ -72,7 +73,7 @@ pub(super) struct PlannedBlock {
     pub(super) section_path: Vec<String>,
     pub(super) section_title: Option<String>,
     pub(super) section_level: Option<usize>,
-    pub(super) heading_source: Option<&'static str>,
+    pub(super) heading_source: Option<HeadingSource>,
 }
 
 pub(super) type DocumentPlan = Vec<Vec<PlannedBlock>>;
@@ -268,7 +269,7 @@ fn settle_document_semantics(
     image_ocr::keep_figure_text_out_of_headings(pages, all_page_semantics);
     if let Some((page, kinds)) = pages.first().zip(all_page_semantics.first_mut()) {
         for (block, kind) in page.iter().zip(kinds) {
-            if super::bylines::role(block).is_some() {
+            if matches!(block.role, Some(BlockRole::Byline | BlockRole::Affiliation)) {
                 *kind = BlockSemantics::default();
             }
         }
@@ -279,7 +280,7 @@ fn settle_document_semantics(
         annotate_table_related_semantics(page, page_semantics.as_mut_slice());
         annotate_code_related_semantics(page, page_semantics.as_mut_slice(), code_font_known);
         for (block, kind) in page.iter().zip(page_semantics.iter_mut()) {
-            if block.semantic_role.as_deref() == Some("listing_source") {
+            if block.role == Some(BlockRole::ListingSource) {
                 *kind = BlockSemantics::of_kind(BlockKind::Caption);
             }
         }
@@ -351,7 +352,7 @@ fn make_a_contents_title(block: &StructuredBlockRecord, semantics: &mut BlockSem
     if structured_block_is_toc_heading(block) {
         let title = squeeze_spaces(&block.text);
         if !looks_like_false_heading_payload(&title) {
-            *semantics = BlockSemantics::heading(2, title, 1, "style");
+            *semantics = BlockSemantics::heading(2, title, 1, HeadingSource::Style);
         }
     }
 }
@@ -422,7 +423,7 @@ pub(super) fn build_structured_block_output_records(
         bbox: bbox_out(block.bbox),
         table: block.table_grid.as_ref().map(|grid| StructuredTableOut {
             grid: grid.clone(),
-            table_type: block.table_type.clone(),
+            table_type: block.table_type,
             score: block.table_score,
         }),
         section_path: if section_path.is_empty() {
@@ -432,15 +433,34 @@ pub(super) fn build_structured_block_output_records(
         },
         section_title: section_title.clone(),
         section_level: *section_level,
-        semantic_role: Some(
-            super::bylines::role(block)
-                .or_else(|| image_ocr::is_figure_text(block).then_some(image_ocr::FIGURE_TEXT_ROLE))
-                .unwrap_or(kind.as_str())
-                .to_string(),
-        ),
-        heading_source: heading_source.map(str::to_string),
+        semantic_role: Some(semantic_role(block, *kind).to_string()),
+        heading_source: *heading_source,
         region: Some(region),
     })
+}
+
+const FIGURE_TEXT: &str = "figure_text";
+
+fn semantic_role(block: &StructuredBlockRecord, kind: BlockKind) -> &'static str {
+    match block.role {
+        Some(BlockRole::Byline) => "byline",
+        Some(BlockRole::Affiliation) => "affiliation",
+        _ if is_in_a_figure(block, kind) => FIGURE_TEXT,
+        _ => kind.as_str(),
+    }
+}
+
+fn is_in_a_figure(block: &StructuredBlockRecord, kind: BlockKind) -> bool {
+    let is_a_label = block.no_title == Some(NoTitle::DrawingLabel)
+        && matches!(
+            kind,
+            BlockKind::Paragraph
+                | BlockKind::List
+                | BlockKind::Code
+                | BlockKind::Table
+                | BlockKind::Math
+        );
+    is_a_label || image_ocr::is_figure_text(block)
 }
 
 fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOut {
@@ -457,7 +477,7 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
                 bbox: bbox_out(span.bbox),
             })
             .collect(),
-        math_kind: line.math_kind.clone(),
+        math_kind: line.math_kind,
         math_tex: line.math_tex.clone(),
     };
     if let Some(rebuilt) = rebuild_structured_output_line_text(&output, kind) {
@@ -471,7 +491,7 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
         && line.has_exact_positioned_text()
         && let Some(tex) = oximd_markdown::inline_tex(line).filter(|s| s.contains("\\frac{"))
     {
-        output.math_kind = Some("inline".into());
+        output.math_kind = Some(MathKind::Inline);
         output.math_tex = Some(tex);
     }
     output.spans = style_runs(std::mem::take(&mut output.spans).into_iter());
@@ -575,9 +595,6 @@ pub(super) fn build_document_outline_from_structured_pages(
             if block.kind != BlockKind::Heading {
                 continue;
             }
-            if block.region.as_deref() == Some("furniture") {
-                continue;
-            }
             let heading_level = block
                 .heading_level
                 .or(block.section_level)
@@ -647,9 +664,9 @@ pub(super) fn compile_structured_document_records(
             page_count: page_outputs.len(),
             header: header.map(str::to_string),
             footer: footer.map(str::to_string),
-            profile: options.profile.clone(),
-            ocr_mode: options.ocr_mode.clone(),
-            ocr_backend: options.ocr_backend.clone(),
+            profile: options.profile,
+            ocr_mode: options.ocr_mode,
+            ocr_backend: options.ocr_backend,
             preview_only: options.preview_only,
             audit: Some(audit),
             table_of_contents: build_document_outline_from_structured_pages(&page_outputs),
@@ -724,7 +741,7 @@ pub(super) fn finish_document_audit(
     audit: &mut DocumentAudit,
     plan: &DocumentPlan,
     outline_applied: bool,
-    ocr_mode: &str,
+    ocr_mode: OcrMode,
 ) {
     audit.furniture_blocks = plan
         .iter()
@@ -732,13 +749,10 @@ pub(super) fn finish_document_audit(
         .filter(|block| block.kind == BlockKind::Furniture)
         .count();
     audit.outline_applied = outline_applied;
-    let mode = ocr_mode.to_ascii_lowercase();
-    if matches!(mode.as_str(), "off" | "skip" | "glyphs")
-        && page_router_force_unresolved(audit, false)
-    {
+    if !ocr_mode.reads_pages() && page_router_force_unresolved(audit, false) {
         append_force_page_unresolved_reasons(audit);
     }
-    super::audit::flag_empty_pdf(audit, &mode);
+    super::audit::flag_empty_pdf(audit, ocr_mode);
     super::normalize_document_audit_confidence(audit);
     audit.readiness_score = compute_readiness_score(audit);
 }
@@ -802,7 +816,8 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
     };
     RenderedBlock {
         kind: reading_kind,
-        figure_text: block.semantic_role.as_deref() == Some(image_ocr::FIGURE_TEXT_ROLE),
+        figure_text: block.semantic_role.as_deref() == Some(FIGURE_TEXT),
+        opens_a_caption: opens_a_figure_caption(&block.text),
         source: None,
         bbox: match block.bbox.as_deref() {
             Some(&[x0, y0, x1, y1]) => Some((x0, y0, x1, y1)),
@@ -905,7 +920,8 @@ fn render_page_blocks(
         let render_lines = reconciled_lines.as_deref().unwrap_or(render_lines);
         rendered.push(RenderedBlock {
             kind: plan_item.kind,
-            figure_text: image_ocr::is_figure_text(block),
+            figure_text: is_in_a_figure(block, plan_item.kind),
+            opens_a_caption: opens_a_figure_caption(&block.text),
             source: Some(item_index),
             bbox: block.bbox,
             type_sizes: type_sizes(block.lines.iter().map(placed_record_spans)),
@@ -1159,6 +1175,7 @@ fn structured_images(
 struct RenderedBlock {
     kind: BlockKind,
     figure_text: bool,
+    opens_a_caption: bool,
     source: Option<usize>,
     bbox: Option<Bbox>,
     type_sizes: Option<(f64, f64)>,
@@ -1222,6 +1239,7 @@ impl RenderedBlock {
         Self {
             kind: BlockKind::Paragraph,
             figure_text: false,
+            opens_a_caption: false,
             source: None,
             bbox: Some(image.bbox),
             type_sizes: None,
@@ -1266,6 +1284,16 @@ impl RenderedBlock {
         note < body
             && words.nth(1).is_some()
             && (note < body * NOTE_MAX_SIZE_RATIO || self.is_rights_notice())
+    }
+
+    fn is_in_other_type_than(&self, text: &Self) -> bool {
+        let is_below = |(_, largest): (f64, f64), (smallest, _): (f64, f64)| {
+            largest < smallest * (1.0 - SAME_SIZE_TOLERANCE)
+        };
+        matches!(
+            (self.type_sizes, text.type_sizes),
+            (Some(own), Some(other)) if is_below(own, other) || is_below(other, own)
+        )
     }
 
     fn is_an_item_smaller_than(&self, text: &Self) -> bool {
@@ -1507,6 +1535,13 @@ fn join_with_sources(
         {
             continue;
         }
+        let follows_a_caption = slot.checked_sub(1).is_some_and(|above| {
+            let (above_page, at) = positions[above];
+            above_page == page && pages[page][at].kind == BlockKind::Caption
+        });
+        let is_of_a_caption = |block: &RenderedBlock, earlier: &RenderedBlock| {
+            block.opens_a_caption || follows_a_caption && block.is_in_other_type_than(earlier)
+        };
         let margin_line = at_page_edge && block.is_single_short_line();
         let still_waiting: Vec<(usize, usize)> = waiting
             .iter()
@@ -1514,7 +1549,11 @@ fn join_with_sources(
             .filter(|&(from, at)| {
                 let earlier = &pages[from][at];
                 let cut_note = page > from && earlier.is_a_note_to(block);
-                page <= from + 1 && (margin_line || cut_note || block.is_a_note_to(earlier))
+                page <= from + 1
+                    && (margin_line
+                        || cut_note
+                        || is_of_a_caption(block, earlier)
+                        || block.is_a_note_to(earlier))
             })
             .collect();
         if let Some(opening) = block.opening_line() {
@@ -1530,6 +1569,7 @@ fn join_with_sources(
                             .iter()
                             .any(|listing| listing.is_a_listing_between(earlier, block));
                     !leads_to_a_listing
+                        && !is_of_a_caption(block, earlier)
                         && !block.is_a_note_to(earlier)
                         && !earlier.is_a_note_to(block)
                         && !earlier.is_an_item_smaller_than(block)
@@ -1597,6 +1637,7 @@ mod tests {
         RenderedBlock {
             kind,
             figure_text: false,
+            opens_a_caption: false,
             source: None,
             bbox: None,
             type_sizes: None,
@@ -1741,7 +1782,7 @@ mod tests {
                     ..Default::default()
                 })
                 .collect(),
-            semantic_role: Some(oximd_core::FIGURE_TEXT_ROLE.into()),
+            role: Some(BlockRole::FigureText),
             ..Default::default()
         }];
         let plan = vec![paragraph_plan()];
@@ -1757,14 +1798,14 @@ mod tests {
             rendered(&page),
             ["```text", lines[0], lines[1], lines[2], "```"]
         );
-        page[0].semantic_role = None;
+        page[0].role = None;
         assert!(!rendered(&page).iter().any(|line| line.starts_with("```")));
     }
 
     #[test]
     fn figure_labels_keep_their_role_in_search_and_export() {
         let label = StructuredBlockRecord {
-            semantic_role: Some(oximd_core::FIGURE_TEXT_ROLE.into()),
+            role: Some(BlockRole::FigureText),
             text: "Temperature: 10, 20, 30".into(),
             ..Default::default()
         };
@@ -1826,6 +1867,44 @@ mod tests {
             text: String::new(),
             blocks,
         }
+    }
+
+    #[test]
+    fn a_sentence_goes_on_past_the_labels_of_a_drawing() {
+        let whole = "The sender puts a segment into the network and waits for an answer.";
+        let (start, end) = whole.split_at(whole.find("and").unwrap());
+        let page: StructuredPageRecord = [
+            (start.trim_end(), None),
+            ("RTT", Some(NoTitle::DrawingLabel)),
+            (end, None),
+        ]
+        .into_iter()
+        .map(|(text, no_title)| StructuredBlockRecord {
+            no_title,
+            ..StructuredBlockRecord::of_plain_lines(vec![text.to_owned()], 10.0)
+        })
+        .collect();
+        let plan = vec![paragraph_plan(), paragraph_plan(), paragraph_plan()];
+        let blocks = page
+            .iter()
+            .zip(&plan)
+            .map(|(block, plan)| {
+                build_structured_block_output_records(0, block, plan, &[]).unwrap()
+            })
+            .collect();
+
+        let mut rendered = [render_page_blocks(
+            &page,
+            Some(&plan),
+            &ListingTurn::default(),
+            false,
+        )];
+        join_paragraph_continuations(&mut rendered, false);
+        let mut json = [out_page(1, blocks)];
+        join_structured_continuations(&mut json, false);
+
+        assert_eq!(markdown(&rendered), [whole, "RTT"]);
+        assert_eq!(json[0].blocks[0].text, whole);
     }
 
     #[test]
@@ -2033,6 +2112,37 @@ mod tests {
                 "The cache keeps the most recent entries in memory until more rows need their \
                  place, and then it drops the oldest.",
                 "3 An entry is a row and its key, kept side by side.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sentence_goes_on_past_all_of_a_caption() {
+        let caption = RenderedBlock {
+            kind: BlockKind::Caption,
+            ..sized("*Figure 3 The time between the*", 10.0)
+        };
+        let whole_caption = RenderedBlock {
+            opens_a_caption: true,
+            ..sized("**Figure 4** The time of an answer.", 10.0)
+        };
+        let mut pages = vec![vec![
+            sized("When the sender puts a segment into the network,", 11.0),
+            whole_caption,
+            caption,
+            sized("first segment and its answer.", 10.0),
+            sized("it waits for an answer.", 11.0),
+        ]];
+
+        join_paragraph_continuations(&mut pages, false);
+
+        assert_eq!(
+            markdown(&pages),
+            [
+                "When the sender puts a segment into the network, it waits for an answer.",
+                "**Figure 4** The time of an answer.",
+                "*Figure 3 The time between the*",
+                "first segment and its answer.",
             ]
         );
     }

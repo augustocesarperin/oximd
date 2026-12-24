@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 mod block_kind;
+mod block_role;
 mod chunk_kind;
 mod code_fences;
 mod error;
 mod geometry;
 mod left_out;
 mod math_alphabet;
+mod options;
 mod process;
 mod roman_numerals;
 mod sizes;
@@ -15,6 +16,7 @@ mod structure_words;
 mod timings;
 mod typography;
 pub use block_kind::BlockKind;
+pub use block_role::{BlockRole, NoTitle};
 pub use chunk_kind::ChunkKind;
 pub use code_fences::{
     CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing, is_numbered_algorithm,
@@ -23,7 +25,11 @@ pub use error::Error;
 pub use geometry::{Bbox, bbox_intersection, bbox_union};
 pub use left_out::{LeftOutLine, LeftOutReason};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
-pub use process::{full_path, path_operand, run_bounded};
+pub use options::{
+    ContentMode, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode,
+    Options, Profile, UnknownChoice,
+};
+pub use process::{full_path, run_bounded};
 pub use roman_numerals::roman_numeral_value;
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
@@ -55,9 +61,6 @@ pub const LARGE_DOCUMENT_PAGE_THRESHOLD: usize = 500;
 pub fn is_large_document(page_count: usize) -> bool {
     page_count >= LARGE_DOCUMENT_PAGE_THRESHOLD
 }
-
-pub const DEFAULT_CHUNK_MAX_CHARS: usize = 3_200;
-pub const DEFAULT_CHUNK_MAX_TOKENS: usize = 700;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PdfAnalysis {
@@ -447,49 +450,6 @@ pub struct ReadRequest {
     pub options: Options,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Options {
-    pub ocr_mode: String,
-    pub ocr_backend: String,
-    #[serde(default)]
-    pub ocr_language: Option<String>,
-    #[serde(default)]
-    pub tesseract_data_dir: Option<String>,
-    pub profile: String,
-    pub content_mode: String,
-    pub preview_only: bool,
-    pub caps_to_headings: bool,
-    pub defragment_short: bool,
-    pub heading_size_ratio: f64,
-    pub orphan_max_len: usize,
-    pub remove_headers_footers: bool,
-    pub insert_page_breaks: bool,
-    pub export_images: bool,
-    pub export_json: bool,
-    pub export_chunks: bool,
-    #[serde(default)]
-    pub export_audit: bool,
-    #[serde(default)]
-    pub strict_quality: bool,
-    #[serde(default)]
-    pub quality_notice: bool,
-    pub chunk_max_chars: usize,
-    pub chunk_max_tokens: usize,
-    #[serde(default = "default_chunk_merge_peers")]
-    pub chunk_merge_peers: bool,
-    #[serde(default)]
-    pub ai_rag: bool,
-    #[serde(default)]
-    pub strict_embed: bool,
-}
-
-fn default_chunk_merge_peers() -> bool {
-    true
-}
-
-pub const DIAGRAM_LABELS_ROLE: &str = "diagram_labels";
-pub const FIGURE_TEXT_ROLE: &str = "figure_text";
-
 pub fn bbox_contains(a: Bbox, b: Bbox) -> bool {
     a.0 <= b.0 && a.1 <= b.1 && a.2 >= b.2 && a.3 >= b.3
 }
@@ -516,11 +476,18 @@ pub struct StructuredSpanRecord {
     pub bbox: Option<Bbox>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MathKind {
+    Inline,
+    Display,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StructuredLineRecord {
     pub text: String,
     pub spans: Vec<StructuredSpanRecord>,
-    pub math_kind: Option<String>,
+    pub math_kind: Option<MathKind>,
     pub math_tex: Option<String>,
 }
 
@@ -557,6 +524,18 @@ impl StructuredLineRecord {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableType {
+    Ruled,
+    RuleBounded,
+    Headed,
+    Aligned,
+    Spatial,
+    Gap,
+    Markdown,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StructuredBlockRecord {
     pub index: usize,
@@ -566,13 +545,13 @@ pub struct StructuredBlockRecord {
     pub lines: Vec<StructuredLineRecord>,
     pub bbox: Option<Bbox>,
     pub table_grid: Option<Vec<Vec<String>>>,
-    pub table_type: Option<String>,
+    pub table_type: Option<TableType>,
     pub table_score: f64,
-    pub semantic_role: Option<String>,
+    pub role: Option<BlockRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<LeftOutReason>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_no_title: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_title: Option<NoTitle>,
 }
 
 impl StructuredBlockRecord {
@@ -605,7 +584,7 @@ impl StructuredBlockRecord {
     }
 
     pub fn leave_out(&mut self, reason: LeftOutReason) {
-        self.semantic_role = Some("furniture".to_string());
+        self.role = Some(BlockRole::Furniture);
         self.left_out = Some(reason);
     }
 
@@ -616,9 +595,9 @@ impl StructuredBlockRecord {
             line_sizes: self.line_sizes.split_off(at.min(self.line_sizes.len())),
             lines: self.lines.split_off(at.min(self.lines.len())),
             bbox: self.bbox,
-            semantic_role: self.semantic_role.take(),
+            role: self.role.take(),
             left_out: self.left_out.take(),
-            is_no_title: self.is_no_title,
+            no_title: self.no_title,
             ..Default::default()
         };
         for part in [&mut *self, &mut tail] {
@@ -676,7 +655,7 @@ pub struct StructuredLineOut {
     pub text: String,
     pub spans: Vec<StructuredSpanOut>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub math_kind: Option<String>,
+    pub math_kind: Option<MathKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub math_tex: Option<String>,
 }
@@ -685,7 +664,7 @@ pub struct StructuredLineOut {
 pub struct StructuredTableOut {
     pub grid: Vec<Vec<String>>,
     #[serde(rename = "type")]
-    pub table_type: Option<String>,
+    pub table_type: Option<TableType>,
     pub score: f64,
 }
 
@@ -693,6 +672,19 @@ pub struct StructuredTableOut {
 pub struct ContinuationSource {
     pub page: usize,
     pub block_id: String,
+}
+
+/// What told that a block is a heading, the least certain first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadingSource {
+    Fallback,
+    Style,
+    Title,
+    Numbering,
+    Markup,
+    Tag,
+    Outline,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -721,7 +713,7 @@ pub struct StructuredBlockOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heading_source: Option<String>,
+    pub heading_source: Option<HeadingSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
 }
@@ -786,9 +778,9 @@ pub struct StructuredMetadataOut {
     pub header: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<String>,
-    pub profile: String,
-    pub ocr_mode: String,
-    pub ocr_backend: String,
+    pub profile: Profile,
+    pub ocr_mode: OcrMode,
+    pub ocr_backend: OcrBackend,
     pub preview_only: bool,
     #[serde(
         default,
@@ -894,7 +886,7 @@ pub struct AiChunkOut {
     pub full_text: String,
     pub token_estimate: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heading_source: Option<String>,
+    pub heading_source: Option<HeadingSource>,
     #[serde(default = "default_chunk_region")]
     pub region: String,
     #[serde(
@@ -942,9 +934,9 @@ pub struct AiRagSourceOut {
     pub page_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<String>,
-    pub profile: String,
-    pub ocr_mode: String,
-    pub ocr_backend: String,
+    pub profile: Profile,
+    pub ocr_mode: OcrMode,
+    pub ocr_backend: OcrBackend,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -978,7 +970,7 @@ pub struct AiRagChunkOut {
     pub answer_token_estimate: usize,
     pub dense_token_estimate: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heading_source: Option<String>,
+    pub heading_source: Option<HeadingSource>,
     #[serde(default = "default_chunk_region")]
     pub region: String,
     #[serde(
@@ -1041,10 +1033,10 @@ pub struct LayoutInspectMetadata {
     pub page_count: usize,
     pub header: Option<String>,
     pub footer: Option<String>,
-    pub profile: String,
-    pub ocr_mode: String,
-    pub ocr_backend: String,
-    pub content_mode: String,
+    pub profile: Profile,
+    pub ocr_mode: OcrMode,
+    pub ocr_backend: OcrBackend,
+    pub content_mode: ContentMode,
     pub preview_only: bool,
     pub caps_to_headings: bool,
     pub remove_headers_footers: bool,
@@ -1060,100 +1052,6 @@ pub struct LayoutInspectDocument {
     pub filename: String,
     pub metadata: LayoutInspectMetadata,
     pub pages: Vec<LayoutInspectPage>,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            ocr_mode: "off".to_string(),
-            ocr_backend: "auto".to_string(),
-            ocr_language: None,
-            tesseract_data_dir: None,
-            profile: "quality".to_string(),
-            content_mode: "preserve".to_string(),
-            preview_only: false,
-            caps_to_headings: true,
-            defragment_short: true,
-            heading_size_ratio: 1.15,
-            orphan_max_len: 45,
-            remove_headers_footers: true,
-            insert_page_breaks: false,
-            export_images: false,
-            export_json: false,
-            export_chunks: false,
-            export_audit: false,
-            strict_quality: false,
-            quality_notice: false,
-            chunk_max_chars: DEFAULT_CHUNK_MAX_CHARS,
-            chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
-            chunk_merge_peers: true,
-            ai_rag: false,
-            strict_embed: false,
-        }
-    }
-}
-
-impl Options {
-    pub fn cache_key(&self) -> Result<String, String> {
-        let encoded = serde_json::to_vec(self).map_err(|err| err.to_string())?;
-        let digest = Sha256::digest(&encoded);
-        Ok(digest[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect())
-    }
-}
-
-fn mode_defaults(mode: Option<&str>) -> Option<(&'static str, &'static str)> {
-    match mode
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "" | "standard" | "faithful" | "normal" | "default" => Some(("quality", "preserve")),
-        "clean" | "ai" => Some(("quality", "smart")),
-        "fast" => Some(("fast", "preserve")),
-        _ => None,
-    }
-}
-
-fn choice(value: Option<&str>, default: &str, allowed: &[&str]) -> Option<String> {
-    let value = value.unwrap_or_default().trim().to_ascii_lowercase();
-    let value = if value.is_empty() {
-        default.to_string()
-    } else {
-        value
-    };
-    allowed.contains(&value.as_str()).then_some(value)
-}
-
-pub fn build_options(
-    mode: Option<&str>,
-    ocr_mode: Option<&str>,
-    ocr_backend: Option<&str>,
-    profile: Option<&str>,
-    content_mode: Option<&str>,
-) -> Result<Options, String> {
-    let invalid = |name: &str, value: Option<&str>, choices: &str| {
-        format!(
-            "invalid {name} '{}' (choose from: {choices})",
-            value.unwrap_or_default()
-        )
-    };
-    let (default_profile, default_content_mode) =
-        mode_defaults(mode).ok_or_else(|| invalid("mode", mode, "standard, clean, ai, fast"))?;
-    let ocr_mode = choice(ocr_mode, "off", &["off", "glyphs", "auto", "force"])
-        .ok_or_else(|| invalid("ocr_mode", ocr_mode, "off, glyphs, auto, force"))?;
-    let ocr_backend = choice(ocr_backend, "auto", &["auto", "tesseract"])
-        .ok_or_else(|| invalid("ocr_backend", ocr_backend, "auto, tesseract"))?;
-    Ok(Options {
-        ocr_mode,
-        ocr_backend,
-        profile: profile.unwrap_or(default_profile).to_string(),
-        content_mode: content_mode.unwrap_or(default_content_mode).to_string(),
-        ..Options::default()
-    })
 }
 
 #[cfg(test)]

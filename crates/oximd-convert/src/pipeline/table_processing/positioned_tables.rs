@@ -243,7 +243,7 @@ pub(in crate::pipeline) fn normalize_structural_table_metadata_for_page_in_place
             .as_ref()
             .is_some_and(|grid| !grid.is_empty())
         {
-            block.semantic_role = Some("table".to_string());
+            block.role = Some(BlockRole::Table);
             if block.table_score <= 0.0 {
                 block.table_score = 0.5;
             }

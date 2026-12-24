@@ -225,7 +225,7 @@ pub(in crate::pipeline) fn normalize_page_semantics_for_document_context(
 ) {
     for (block, semantics) in page.iter().zip(page_semantics.iter_mut()) {
         if semantics.kind == BlockKind::Caption
-            && block.semantic_role.is_none()
+            && block.role.is_none()
             && numbered_run_in(block, scale.page_body_size)
         {
             *semantics = BlockSemantics::default();

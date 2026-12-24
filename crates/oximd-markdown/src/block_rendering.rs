@@ -97,7 +97,7 @@ fn render_payload_lines(
     if kind != BlockKind::Heading
         && lines
             .iter()
-            .any(|line| line.math_kind.as_deref() == Some("display"))
+            .any(|line| line.math_kind == Some(MathKind::Display))
     {
         return render_mixed_math_block(lines);
     }
@@ -202,7 +202,7 @@ fn render_box_drawing_mixed_block(lines: &[StructuredLineRecord]) -> Option<Vec<
     lines.iter().filter(may_be_a_table_row).nth(1)?;
     if lines
         .iter()
-        .any(|line| line.math_kind.as_deref() == Some("display"))
+        .any(|line| line.math_kind == Some(MathKind::Display))
     {
         return None;
     }
@@ -290,7 +290,7 @@ fn render_mixed_math_block(lines: &[StructuredLineRecord]) -> Vec<String> {
         if rendered.trim().is_empty() {
             continue;
         }
-        if line.math_kind.as_deref() == Some("display") {
+        if line.math_kind == Some(MathKind::Display) {
             if !paragraph_buffer.is_empty() {
                 let para = normalize_rendered_lines_text(&paragraph_buffer, BlockKind::Paragraph);
                 if !para.trim().is_empty() {

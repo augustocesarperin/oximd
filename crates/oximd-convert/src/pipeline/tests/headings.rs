@@ -36,7 +36,7 @@ fn a_display_title_repeated_on_the_title_page_is_not_a_program() {
         for span in block.lines.iter_mut().flat_map(|line| &mut line.spans) {
             span.size = size;
         }
-        block.semantic_role = Some("code".into());
+        block.role = Some(BlockRole::Code);
         block
     };
     let cover = vec![
@@ -458,8 +458,9 @@ fn titles_set_alike_rank_alike_with_numbered_ones_between_them() {
         ("2.1 Coal", 2),
         ("Appendices", 1),
     ];
-    let titles =
-        titles.map(|(text, level)| BlockSemantics::heading(level, text.to_string(), 1, "style"));
+    let titles = titles.map(|(text, level)| {
+        BlockSemantics::heading(level, text.to_string(), 1, HeadingSource::Style)
+    });
     let mut pages = [titles.to_vec()];
 
     normalize_document_heading_levels(&mut pages, &[PageDocumentContext::default()]);
@@ -707,7 +708,7 @@ fn numbered_gnu_project_heading_kept_with_numbering_source() {
     let semantics = classify_test_block(text, &[String::from(text)], &[14.0], 11.0, 1.15, 49);
     assert_eq!(semantics.kind, BlockKind::Heading);
     assert_eq!(semantics.heading_level, Some(3));
-    assert_eq!(semantics.heading_source, Some("numbering"));
+    assert_eq!(semantics.heading_source, Some(HeadingSource::Numbering));
 }
 
 fn with_code(mut block: StructuredBlockRecord, parts: &[(&str, bool)]) -> StructuredBlockRecord {
@@ -843,9 +844,9 @@ fn a_small_label_in_the_margin_does_not_title_the_text_beside_it() {
 
 #[test]
 fn a_label_in_the_margin_of_page_after_page_is_left_out_beside_a_drawing_too() {
-    let page = |label: &str, is_no_title: bool| {
+    let page = |label: &str, no_title: Option<NoTitle>| {
         let mut label = set_lines(2, &[label], 5.5, true, (133.0, 140.0, 163.0));
-        label.is_no_title = is_no_title;
+        label.no_title = no_title;
         vec![
             set_lines(0, &["Points"], 16.0, true, (178.0, 60.0, 420.0)),
             set_lines(1, &RUNNING_TEXT, 10.0, false, (178.0, 90.0, 536.0)),
@@ -855,11 +856,11 @@ fn a_label_in_the_margin_of_page_after_page_is_left_out_beside_a_drawing_too() {
         ]
     };
     let pages = [
-        page("Key Points", false),
-        page("Key Points", false),
-        page("Key Points", true),
-        page("Key Points", false),
-        page("Old Server", true),
+        page("Key Points", None),
+        page("Key Points", None),
+        page("Key Points", Some(NoTitle::DrawingLabel)),
+        page("Key Points", None),
+        page("Old Server", Some(NoTitle::DrawingLabel)),
     ];
 
     let plan = structured_plan_from_records(&pages, &[10.0; 5], 4, 1.15, true, &[]);

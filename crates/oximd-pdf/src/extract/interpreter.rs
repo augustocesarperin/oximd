@@ -11,6 +11,8 @@ pub(super) const SLANT_MIN_COSINE: f64 = 0.15;
 pub(super) const ACCENT_MAX_RISE_EM: f64 = 0.5;
 pub(super) const OVERLAY_MAX_SHIFT_EM: f64 = 0.3;
 const BULLET_TOLERANCE_EM: f64 = 0.1;
+const LETTER_BOTTOM_EM: f64 = -0.2;
+const LETTER_TOP_EM: f64 = 0.8;
 pub(super) const NEGATION_SLASH: char = '\u{338}';
 pub(super) const MAPS_TO: char = '\u{21A6}';
 pub(super) const HOOKED_ARROW: char = '\u{21AA}';
@@ -254,6 +256,7 @@ pub(super) struct Interpreter<'a> {
     pub(super) marks: Vec<Mark>,
     clip: Option<Bbox>,
     path_clips: bool,
+    path_bends: Option<Bbox>,
 }
 
 pub(super) struct GraphicsState {
@@ -324,6 +327,7 @@ impl<'a> Interpreter<'a> {
             marks: Vec::new(),
             clip: None,
             path_clips: false,
+            path_bends: None,
         }
     }
 
@@ -498,14 +502,9 @@ impl<'a> Interpreter<'a> {
         match op.operator.as_str() {
             "m" => at(0).into_iter().for_each(|p| self.paths.move_to(p)),
             "l" => at(0).into_iter().for_each(|p| self.paths.line_to(p)),
-            "c" => {
-                self.curves += 1;
-                at(4).into_iter().for_each(|p| self.paths.curve_to(p));
-            }
-            "v" | "y" => {
-                self.curves += 1;
-                at(2).into_iter().for_each(|p| self.paths.curve_to(p));
-            }
+            "c" => self.bend_path([at(0), at(2), at(4)]),
+            "v" => self.bend_path([self.paths.last_point(), at(0), at(2)]),
+            "y" => self.bend_path([at(0), at(2), at(2)]),
             "h" => self.paths.close(),
             "re" if numbers.len() >= 4 => {
                 let (x, y, w, h) = (numbers[0], numbers[1], numbers[2], numbers[3]);
@@ -515,6 +514,18 @@ impl<'a> Interpreter<'a> {
             }
             _ => {}
         }
+    }
+
+    fn bend_path(&mut self, points: [Option<(f64, f64)>; 3]) {
+        self.curves += 1;
+        let [Some(leaving), Some(arriving), Some(end)] = points else {
+            return;
+        };
+        if let Some(start) = self.paths.last_point() {
+            let bend = curve_extent([start, leaving, arriving, end]);
+            self.path_bends = self.path_bends.into_iter().chain([bend]).reduce(bbox_union);
+        }
+        self.paths.curve_to(end);
     }
 
     pub(super) fn text_is_slanted(&self) -> bool {
@@ -681,6 +692,7 @@ impl<'a> Interpreter<'a> {
         let layout = self.lay_out_glyphs(font, glyphs);
         let start_matrix = self.text_matrix;
         self.text_matrix = translate_x(start_matrix, layout.advance);
+        let clipped = self.clip_hides(font, start_matrix, layout.last_glyph_end);
         let has_replacement = actual_text.is_some();
         let mut text = actual_text.unwrap_or_else(|| join_signs_drawn_over(layout.text));
         if text.is_empty() {
@@ -754,9 +766,20 @@ impl<'a> Interpreter<'a> {
                 style.unmapped_subset
             },
             invisible: self.draws_invisibly(),
+            clipped,
             mcid: self.current_mcid(),
             seq,
         });
+    }
+
+    fn clip_hides(&self, font: &str, start: [f64; 6], length: f64) -> bool {
+        let Some(clip) = self.clip.filter(|_| !self.draws_invisibly()) else {
+            return false;
+        };
+        let em = self.text.font_size * self.fonts.em_scale(font);
+        let [bottom, top] = [LETTER_BOTTOM_EM, LETTER_TOP_EM].map(|at| self.text.rise + em * at);
+        box_under(multiply_matrix(self.ctm, start), [0.0, bottom, length, top])
+            .is_some_and(|letters| bbox_intersection(letters, clip).is_none())
     }
 
     pub(super) fn draws_invisibly(&self) -> bool {
@@ -860,6 +883,7 @@ impl<'a> Interpreter<'a> {
 
     fn end_path(&mut self, paints: bool) {
         let path = self.paths.extent();
+        let bends = self.path_bends.take();
         let kind = if self.paths.take_oblique() {
             MarkKind::Oblique
         } else {
@@ -869,10 +893,14 @@ impl<'a> Interpreter<'a> {
             self.mark(path, kind);
         }
         if std::mem::take(&mut self.path_clips)
-            && let Some(path) = path
+            && let Some(area) = path.into_iter().chain(bends).reduce(bbox_union)
         {
-            self.clip = Some(self.shown(path).unwrap_or_default());
+            self.narrow_clip(area);
         }
+    }
+
+    fn narrow_clip(&mut self, area: Bbox) {
+        self.clip = Some(self.shown(area).unwrap_or_default());
     }
 
     fn shown(&self, bbox: Bbox) -> Option<Bbox> {
@@ -915,20 +943,8 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    fn transformed_box(&self, [left, bottom, right, top]: [f64; 4]) -> Option<Bbox> {
-        let corners = [(left, bottom), (right, bottom), (left, top), (right, top)]
-            .map(|(x, y)| transform_point(self.ctm, x, y));
-        if corners
-            .iter()
-            .any(|(x, y)| !x.is_finite() || !y.is_finite())
-        {
-            return None;
-        }
-        let bbox = corners.iter().fold(
-            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-            |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
-        );
-        Some(bbox)
+    fn transformed_box(&self, area: [f64; 4]) -> Option<Bbox> {
+        box_under(self.ctm, area)
     }
 
     fn draw_object(&mut self, operands: &[Object]) {
@@ -978,9 +994,13 @@ impl<'a> Interpreter<'a> {
         if let Some(matrix) = numbers_at(self.doc, &stream.dict, b"Matrix") {
             self.ctm = multiply_matrix(self.ctm, matrix);
         }
-        let region = (self.form_depth == 1 && self.vector_forms.len() < MAX_PLACED_IMAGES)
-            .then(|| self.transformed_box(numbers_at(self.doc, &stream.dict, b"BBox")?))
-            .flatten();
+        let bounds =
+            numbers_at(self.doc, &stream.dict, b"BBox").and_then(|area| self.transformed_box(area));
+        if let Some(bounds) = bounds {
+            self.narrow_clip(bounds);
+        }
+        let region =
+            bounds.filter(|_| self.form_depth == 1 && self.vector_forms.len() < MAX_PLACED_IMAGES);
         let graphics = self.paths.edge_count() + self.curves;
         let images = self.images_drawn;
         let start = self.spans.len();
@@ -1031,6 +1051,22 @@ impl<'a> Interpreter<'a> {
             _ => None,
         }
     }
+}
+
+fn box_under(matrix: [f64; 6], [left, bottom, right, top]: [f64; 4]) -> Option<Bbox> {
+    let corners = [(left, bottom), (right, bottom), (left, top), (right, top)]
+        .map(|(x, y)| transform_point(matrix, x, y));
+    if corners
+        .iter()
+        .any(|(x, y)| !x.is_finite() || !y.is_finite())
+    {
+        return None;
+    }
+    let bbox = corners.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+    );
+    Some(bbox)
 }
 
 fn first_number(op: &Operation) -> Option<f64> {

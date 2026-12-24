@@ -362,18 +362,18 @@ impl BlockBuilder<'_> {
             return;
         };
         let raw_lines: Vec<String> = lines.iter().map(|line| line.record.text.clone()).collect();
-        let semantic_role = lines
+        let role = lines
             .first()
             .and_then(|line| line.element)
             .filter(|element| lines.iter().all(|line| line.element == Some(*element)))
-            .map(|element| element.role.semantic_role());
+            .map(|element| element.role.into());
         let block = oximd_core::StructuredBlockRecord {
             text: raw_lines.join("\n"),
             line_sizes: lines.iter().map(|line| line.size).collect(),
             raw_lines,
             lines: lines.into_iter().map(|line| line.record).collect(),
             bbox: Some(bbox),
-            semantic_role,
+            role,
             ..Default::default()
         };
         self.blocks.push(block);

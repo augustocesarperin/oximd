@@ -11,10 +11,11 @@ use self::chunks::*;
 pub use self::chunks::{build_chunks, table_text_from_grid};
 use oximd_core::{
     AI_CHUNKS_SCHEMA_VERSION, AI_RAG_SCHEMA_VERSION, AiChunkDocumentOut, AiChunkOut, AiRagChunkOut,
-    AiRagDocumentOut, AiRagSourceOut, BlockKind, ChunkKind, ChunkQualityOut, DEFAULT_BODY_SIZE,
-    DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, DocumentAstNode, EMBED_READY_THRESHOLD,
-    EMBED_REFUSE_THRESHOLD, EmbedGateOut, STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut,
-    StructuredDocumentOut, StructuredMetadataOut, StructuredPageOut, StructuredPageRecord, median,
+    AiRagDocumentOut, AiRagSourceOut, BlockKind, BlockRole, ChunkKind, ChunkQualityOut,
+    DEFAULT_BODY_SIZE, DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_MAX_TOKENS, DocumentAstNode,
+    EMBED_READY_THRESHOLD, EMBED_REFUSE_THRESHOLD, EmbedGateOut, HeadingSource, MathKind,
+    STRUCTURED_DOCUMENT_SCHEMA_VERSION, StructuredBlockOut, StructuredDocumentOut,
+    StructuredMetadataOut, StructuredPageOut, StructuredPageRecord, median,
 };
 use oximd_markdown::render_markdown_table;
 use regex::Regex;
@@ -80,13 +81,6 @@ impl ChunkExport {
     }
 }
 
-pub fn export_chunks_json(
-    document: &StructuredDocumentOut,
-    options: &ChunkOptions,
-) -> serde_json::Result<String> {
-    serde_json::to_string(&build_chunks(document, options))
-}
-
 const SAME_STYLE_SIZE_RATIO: f64 = 1.05;
 const PAGES_PER_RECURRENCE: usize = 300;
 
@@ -118,7 +112,7 @@ pub fn build_document_profile_from_structured_records(
         .iter()
         .enumerate()
         .flat_map(|(page, blocks)| blocks.iter().map(move |block| (page, block)))
-        .filter(|(_, block)| block.semantic_role.as_deref() != Some("furniture"))
+        .filter(|(_, block)| block.role != Some(BlockRole::Furniture))
         .flat_map(|(page, block)| {
             block
                 .raw_lines

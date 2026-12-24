@@ -14,7 +14,7 @@ use crate::bidi::{in_reading_order, reads_right_to_left};
 use crate::content_stream;
 use crate::objects::{as_f64, dict_at, i64_at, inherited, name_at, numbers_at, resolve};
 use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
-use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece};
+use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece, curve_extent};
 use crate::stream::decode_stream;
 use crate::structure::{PageTags, TagRole, TaggedElement, document_tags};
 use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources};
@@ -39,7 +39,7 @@ mod wrapped_links;
 pub(crate) use blocks::WordGaps;
 #[cfg(test)]
 pub(crate) use interpreter::{clean_glyph_text, without_textless_marks};
-pub use page_edges::{PAGE_EDGE_ROLE, mark_page_edges, page_body_size, reads_as_a_sentence};
+pub use page_edges::{mark_page_edges, page_body_size, reads_as_a_sentence};
 pub use read_page::{ReadPage, ReadText, TextTurn, lay_out_read_page};
 
 use blocks::*;
@@ -502,6 +502,7 @@ fn interpret_page<'a>(
     {
         return Err("could not decode the PDF page content stream".into());
     }
+    drop_hidden_lines(&mut interpreter.spans);
     Ok((interpreter, page.inline_images))
 }
 
@@ -533,6 +534,7 @@ struct TextSpanOut {
     family: u64,
     unmapped_subset: Option<lopdf::ObjectId>,
     invisible: bool,
+    clipped: bool,
     mcid: Option<u32>,
     seq: usize,
 }

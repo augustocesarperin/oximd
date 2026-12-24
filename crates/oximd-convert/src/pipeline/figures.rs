@@ -1,5 +1,5 @@
 use oximd_core::{
-    Bbox, FIGURE_TEXT_ROLE, PageSignals, StructuredBlockRecord, StructuredLineRecord,
+    Bbox, BlockRole, PageSignals, StructuredBlockRecord, StructuredLineRecord,
     StructuredPageRecord, StructuredSpanRecord, bbox_union, has_caption_label,
 };
 
@@ -166,7 +166,7 @@ fn chart(page: &mut StructuredPageRecord, b: Bbox) -> Option<Bbox> {
         block.lines.truncate(j);
         block.lines.push(row);
         block.text = block.raw_lines.join("\n");
-        block.semantic_role = Some(FIGURE_TEXT_ROLE.into());
+        block.role = Some(BlockRole::FigureText);
     }
     Some((area.0 - 3., area.1 - 3., area.2 + 3., area.3 + 3.))
 }
@@ -175,7 +175,7 @@ fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
     let Some(sheet) = signal.sheet else { return };
     let mut groups = Vec::<(Bbox, Bbox, usize)>::new();
     for block in page.iter() {
-        if block.semantic_role.as_deref() != Some(oximd_core::DIAGRAM_LABELS_ROLE) {
+        if block.role != Some(BlockRole::DiagramLabels) {
             continue;
         }
         let Some(b) = block.bbox else { continue };
@@ -193,8 +193,7 @@ fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
         let overlaps = |a: Bbox| a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1;
         if signal.images.iter().any(|im| overlaps(im.bbox))
             || page.iter().any(|block| {
-                block.bbox.is_some_and(overlaps)
-                    && block.semantic_role.as_deref() != Some(oximd_core::DIAGRAM_LABELS_ROLE)
+                block.bbox.is_some_and(overlaps) && block.role != Some(BlockRole::DiagramLabels)
             })
         {
             continue;
@@ -216,7 +215,7 @@ fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
             })
         {
             b = bbox_union(b, labels.bbox.unwrap());
-            labels.semantic_role = Some(oximd_core::DIAGRAM_LABELS_ROLE.into());
+            labels.role = Some(BlockRole::DiagramLabels);
         }
         let crop = (
             (b.0 - 4.).max(sheet.0),
@@ -238,13 +237,13 @@ pub(super) fn settle_labels(
     for (i, page) in pages.iter_mut().enumerate() {
         if !page
             .iter()
-            .any(|b| b.semantic_role.as_deref() == Some(oximd_core::DIAGRAM_LABELS_ROLE))
+            .any(|b| b.role == Some(BlockRole::DiagramLabels))
         {
             continue;
         }
         let mut index = 0;
         page.retain_mut(|block| {
-            if block.semantic_role.as_deref() == Some(oximd_core::DIAGRAM_LABELS_ROLE) {
+            if block.role == Some(BlockRole::DiagramLabels) {
                 if let (Some(b), Some(images)) = (block.bbox, exports.get(i))
                     && images.iter().any(|im| {
                         oximd_core::bbox_contains(im.bbox, b)
@@ -255,7 +254,7 @@ pub(super) fn settle_labels(
                 {
                     return false;
                 }
-                block.semantic_role = Some(FIGURE_TEXT_ROLE.to_owned());
+                block.role = Some(BlockRole::FigureText);
             }
             block.index = index;
             index += 1;
@@ -423,13 +422,13 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
             else {
                 continue;
             };
-            for block in page.iter_mut().filter(|b| b.semantic_role.is_none()) {
+            for block in page.iter_mut().filter(|b| b.role.is_none()) {
                 if block.bbox == Some(cap) && has_caption_label(&block.text) {
-                    block.semantic_role = Some("caption".into());
+                    block.role = Some(BlockRole::Caption);
                 } else if block.bbox.is_some_and(|b| {
                     oximd_core::bbox_contains(region, b) || oximd_core::bbox_contains(graph, b)
                 }) {
-                    block.semantic_role = Some(FIGURE_TEXT_ROLE.into());
+                    block.role = Some(BlockRole::FigureText);
                 }
             }
         }
@@ -454,7 +453,7 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
                 raw_lines: vec![row.text.clone()],
                 line_sizes: vec![row.spans[0].size],
                 lines: vec![row],
-                semantic_role: Some(FIGURE_TEXT_ROLE.into()),
+                role: Some(BlockRole::FigureText),
                 ..Default::default()
             };
         }
@@ -537,7 +536,7 @@ mod tests {
         });
         identify(&mut page, &mut signal);
         assert_eq!(signal.composite_figures, [(30., 37., 250., 158.)]);
-        assert!(page.iter().all(|block| block.semantic_role.is_none()));
+        assert!(page.iter().all(|block| block.role.is_none()));
         signal.composite_figures.clear();
         page.push(StructuredBlockRecord {
             text: "A paragraph across the page".into(),
@@ -591,7 +590,7 @@ mod tests {
         };
         identify(&mut page, &mut signal);
         assert_eq!(signal.composite_figures, [plot]);
-        assert!(page[1].semantic_role.is_none());
+        assert!(page[1].role.is_none());
         page[0].text = "Table 2. Measurements".into();
         signal.composite_figures.clear();
         identify(&mut page, &mut signal);
@@ -603,7 +602,7 @@ mod tests {
         let mut page = vec![
             StructuredBlockRecord {
                 text: "A · B · C · D".into(),
-                semantic_role: Some(oximd_core::DIAGRAM_LABELS_ROLE.into()),
+                role: Some(BlockRole::DiagramLabels),
                 bbox: Some((40., 40., 180., 150.)),
                 ..Default::default()
             },
@@ -661,9 +660,9 @@ mod tests {
         assert!(
             page[..3]
                 .iter()
-                .all(|b| b.semantic_role.as_deref() == Some(FIGURE_TEXT_ROLE))
+                .all(|b| b.role == Some(BlockRole::FigureText))
         );
-        assert!(page[4].semantic_role.is_none());
+        assert!(page[4].role.is_none());
     }
 
     #[test]
@@ -691,7 +690,7 @@ mod tests {
         };
         identify(&mut page, &mut signal);
         assert_eq!(signal.composite_figures, [frame]);
-        assert_eq!(page[0].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
-        assert_eq!(page[1].semantic_role.as_deref(), Some(FIGURE_TEXT_ROLE));
+        assert_eq!(page[0].role, Some(BlockRole::FigureText));
+        assert_eq!(page[1].role, Some(BlockRole::FigureText));
     }
 }

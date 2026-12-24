@@ -1,5 +1,5 @@
 use super::extraction::{block_texts, extract_stream};
-use oximd_core::{FIGURE_TEXT_ROLE, LeftOutReason};
+use oximd_core::{BlockRole, LeftOutReason};
 
 const RIVER: &str = "the river runs along a wide valley where small farms keep their fields green \
      and every village holds a market in spring until first snow closes over pass people stay at \
@@ -181,8 +181,8 @@ fn the_name_of_an_axis_is_text_of_its_figure() {
     let pages = extract_stream(page.as_bytes());
     let name = pages[0].iter().find(|block| block.text == "Flow rate");
     assert_eq!(
-        name.and_then(|block| block.semantic_role.as_deref()),
-        Some(FIGURE_TEXT_ROLE)
+        name.and_then(|block| block.role),
+        Some(BlockRole::FigureText)
     );
 }
 

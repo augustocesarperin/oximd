@@ -1,5 +1,5 @@
 use oximd_core::{
-    Bbox, LeftOutLine, LeftOutReason, StructuredBlockRecord, StructuredDocumentRecord,
+    Bbox, BlockRole, LeftOutLine, LeftOutReason, StructuredBlockRecord, StructuredDocumentRecord,
     StructuredLineRecord, is_bullet_glyph, median,
 };
 use oximd_markdown::is_footer_noise;
@@ -64,10 +64,7 @@ pub fn transform_document(
         for (index, block) in page.iter_mut().enumerate() {
             if block.table_grid.is_some()
                 || block.lines.is_empty()
-                || block
-                    .semantic_role
-                    .as_deref()
-                    .is_some_and(|role| role == "code" || role.starts_with("heading:"))
+                || matches!(block.role, Some(BlockRole::Code | BlockRole::Heading(_)))
             {
                 continue;
             }

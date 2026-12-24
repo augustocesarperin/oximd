@@ -742,7 +742,7 @@ fn spanning_titles_and_centered_dividers_preserve_measurements() {
         &pieces,
         pieces.len(),
         5.,
-        "rule_bounded",
+        TableType::RuleBounded,
     )
     .unwrap();
     assert_eq!(table.cells[0], ["", "Combined / A", "Combined / B", "Mean"]);
@@ -1371,7 +1371,7 @@ fn shaded_stripes_split_by_plain_rows_make_one_table() {
             .map(|row| row.iter().map(|cell| cell.to_string()).collect())
             .collect(),
         score: 0.8,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     };
     let tables = vec![
         stripe(
@@ -1425,7 +1425,7 @@ fn a_row_without_a_label_below_a_labelled_table_stays_out() {
             vec!["North".into(), "4.1%".into(), "20".into()],
         ],
         score: 0.8,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     };
 
     let joined = join_stacked_tables(vec![table], &pieces);
@@ -1452,7 +1452,7 @@ fn a_line_of_words_under_a_column_of_numbers_stays_out_of_the_table() {
             vec!["South".into(), "37".into(), "20".into()],
         ],
         score: 0.8,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     };
     let rows = text_rows(pieces.iter().collect());
 
@@ -1467,7 +1467,7 @@ fn a_table_between_rules_replaces_the_smaller_table_inside_it() {
         bbox: Some(bbox),
         cells: vec![vec!["1".to_string(); columns]; rows],
         score: 0.8,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     };
     let mut tables = vec![table((50.0, 120.0, 300.0, 160.0), 3, 4)];
 
@@ -1668,7 +1668,7 @@ fn words_on_both_sides_of_a_column_gutter_split_into_two_cells() {
             vec!["East".into(), "41".into(), "198".into()],
         ],
         score: 0.8,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     };
     let rows = text_rows(pieces.iter().collect());
 
@@ -1790,7 +1790,7 @@ fn the_first_line_of_a_wrapped_row_below_a_table_stays_out() {
             vec!["South".into(), "4.1%".into(), "Wet".into()],
         ],
         score: 0.8,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     };
     let rows = text_rows(pieces.iter().collect());
 
@@ -1817,7 +1817,7 @@ fn ruled_body(pieces: &mut Vec<TextPiece<'static>>) -> NativeTable {
             vec!["West".into(), "Mild".into(), "Warm".into()],
         ],
         score: 1.0,
-        table_type: "ruled",
+        table_type: TableType::Ruled,
     }
 }
 
@@ -1846,7 +1846,7 @@ fn titles_between_a_caption_and_a_table_without_rules_head_it() {
         220.0,
     );
     let mut table = ruled_body(&mut pieces);
-    table.table_type = "aligned";
+    table.table_type = TableType::Aligned;
 
     let joined = join_stacked_tables(vec![table], &pieces);
 

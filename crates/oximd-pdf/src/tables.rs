@@ -1,4 +1,7 @@
-use oximd_core::{Bbox, StructuredBlockRecord, StructuredLineRecord, bbox_union, number_blocks};
+use oximd_core::{
+    Bbox, BlockRole, StructuredBlockRecord, StructuredLineRecord, TableType, bbox_union,
+    number_blocks,
+};
 use rayon::prelude::*;
 
 const MAX_CELL_BLANK_EM: f64 = 1.25;
@@ -12,7 +15,7 @@ pub struct NativeTable {
     pub bbox: Option<Bbox>,
     pub cells: Vec<Vec<String>>,
     pub score: f64,
-    pub table_type: &'static str,
+    pub table_type: TableType,
 }
 
 struct Cell {
@@ -42,9 +45,7 @@ pub fn extract_tables_from_pages(
 pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable> {
     let mut rows: Vec<Row> = page
         .iter()
-        .filter(|block| {
-            block.table_grid.is_none() && block.semantic_role.as_deref() != Some("code")
-        })
+        .filter(|block| block.table_grid.is_none() && block.role != Some(BlockRole::Code))
         .flat_map(|block| block.lines.iter())
         .filter_map(positioned_row)
         .collect();
@@ -100,7 +101,7 @@ pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable>
                     .reduce(bbox_union),
                 cells,
                 score: numeric_rows as f64 / run.len() as f64,
-                table_type: "spatial",
+                table_type: TableType::Spatial,
             });
             claimed = end;
         }
@@ -331,7 +332,7 @@ pub fn apply_tables_to_page(
     for block in page {
         if block.table_grid.is_some()
             || block.lines.is_empty()
-            || block.semantic_role.as_deref() == Some("code")
+            || block.role == Some(BlockRole::Code)
         {
             out.push(block.clone());
             continue;
@@ -356,9 +357,9 @@ pub fn apply_tables_to_page(
                     raw_lines,
                     bbox: table.bbox,
                     table_grid: Some(table.cells.clone()),
-                    table_type: Some(table.table_type.to_string()),
+                    table_type: Some(table.table_type),
                     table_score: table.score,
-                    semantic_role: Some("table".to_string()),
+                    role: Some(BlockRole::Table),
                     ..Default::default()
                 });
                 index
@@ -384,9 +385,9 @@ fn append_text_run(
     }
     let mut block = StructuredBlockRecord {
         lines: std::mem::take(lines),
-        semantic_role: source.semantic_role.clone(),
+        role: source.role,
         left_out: source.left_out,
-        table_type: source.table_type.clone(),
+        table_type: source.table_type,
         table_score: source.table_score,
         ..Default::default()
     };
@@ -434,7 +435,7 @@ mod tests {
                 vec!["Test".into(), "41".into()],
             ],
             score: 1.,
-            table_type: "rule_bounded",
+            table_type: TableType::RuleBounded,
         }
     }
 
@@ -486,11 +487,11 @@ mod tests {
                 line(21., &[(10., "let n = "), (90., "41;")]),
                 line(33., &[(10., "let m = "), (90., "42;")]),
             ],
-            semantic_role: Some("code".into()),
+            role: Some(BlockRole::Code),
             ..Default::default()
         }];
         let output = apply_tables_to_page(&page, &[table(0., "Item", "Value")]);
-        assert_eq!(output[0].semantic_role.as_deref(), Some("code"));
+        assert_eq!(output[0].role, Some(BlockRole::Code));
         assert_eq!(output[0].text, page[0].text);
         assert!(output[0].table_grid.is_none());
     }

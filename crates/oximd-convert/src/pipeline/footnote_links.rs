@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use oximd_core::{
-    BlockKind, StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord, number_blocks,
+    BlockKind, BlockRole, StructuredBlockRecord, StructuredPageRecord, StructuredSpanRecord,
+    number_blocks,
 };
 
 const MARK_MAX_SIZE_RATIO: f64 = 0.8;
@@ -147,7 +148,7 @@ pub(super) fn reattach_note_labels(page: &mut StructuredPageRecord) {
         if let (Some(a), Some(b)) = (label.bbox, note.bbox) {
             note.bbox = Some(oximd_core::bbox_union(a, b));
         }
-        note.semantic_role = Some("footnote".into());
+        note.role = Some(BlockRole::Footnote);
     }
     number_blocks(page);
 }
@@ -160,8 +161,8 @@ pub(super) fn separate_cited_notes(page: &mut StructuredPageRecord) {
         if block.raw_lines.len() < 2
             || block.table_grid.is_some()
             || matches!(
-                block.semantic_role.as_deref(),
-                Some("code" | "math" | "furniture")
+                block.role,
+                Some(BlockRole::Code | BlockRole::Math | BlockRole::Furniture)
             )
             || note_number(&block.raw_lines[0]).is_none()
         {
@@ -198,10 +199,10 @@ pub(super) fn separate_cited_notes(page: &mut StructuredPageRecord) {
     for (index, starts) in groups.into_iter().rev() {
         for at in starts.into_iter().skip(1).rev() {
             let mut tail = page[index].split_off_lines(at);
-            tail.semantic_role = Some("footnote".into());
+            tail.role = Some(BlockRole::Footnote);
             page.insert(index + 1, tail);
         }
-        page[index].semantic_role = Some("footnote".into());
+        page[index].role = Some(BlockRole::Footnote);
     }
     number_blocks(page);
 }

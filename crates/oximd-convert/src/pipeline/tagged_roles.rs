@@ -1,14 +1,12 @@
-use oximd_core::{BlockKind, StructuredBlockRecord};
+use oximd_core::{BlockKind, BlockRole, HeadingSource, StructuredBlockRecord};
 
 use super::block_semantics::BlockSemantics;
 
 fn tagged_heading_level(block: &StructuredBlockRecord) -> Option<usize> {
-    block
-        .semantic_role
-        .as_deref()?
-        .strip_prefix("heading:")?
-        .parse()
-        .ok()
+    match block.role? {
+        BlockRole::Heading(level) => Some(usize::from(level)),
+        _ => None,
+    }
 }
 
 pub(super) fn apply_tagged_heading_roles(
@@ -25,7 +23,8 @@ pub(super) fn apply_tagged_heading_roles(
     let mut applied = 0;
     for (blocks, semantics) in pages.iter().zip(all_page_semantics.iter_mut()) {
         for (block, block_semantics) in blocks.iter().zip(semantics.iter_mut()) {
-            let anchored_to_bookmark = block_semantics.heading_source == Some("outline");
+            let anchored_to_bookmark =
+                block_semantics.heading_source == Some(HeadingSource::Outline);
             if let Some(level) = tagged_heading_level(block).filter(|_| !anchored_to_bookmark) {
                 let text = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if text.is_empty() {
@@ -35,10 +34,10 @@ pub(super) fn apply_tagged_heading_roles(
                     level.clamp(1, 6),
                     text,
                     block.raw_lines.len().max(1),
-                    "tag",
+                    HeadingSource::Tag,
                 );
                 applied += 1;
-            } else if block.semantic_role.as_deref() == Some("paragraph")
+            } else if block.role == Some(BlockRole::Paragraph)
                 && block_semantics.kind == BlockKind::Heading
                 && !anchored_to_bookmark
             {
@@ -53,7 +52,7 @@ pub(super) fn apply_tagged_heading_roles(
 mod tests {
     use super::*;
 
-    fn block(text: &str, role: Option<&str>) -> StructuredBlockRecord {
+    fn block(text: &str, role: Option<BlockRole>) -> StructuredBlockRecord {
         StructuredBlockRecord {
             index: 0,
             text: text.to_string(),
@@ -61,7 +60,7 @@ mod tests {
             line_sizes: vec![10.0],
             lines: Vec::new(),
             bbox: None,
-            semantic_role: role.map(str::to_string),
+            role,
             ..Default::default()
         }
     }
@@ -72,16 +71,16 @@ mod tests {
             heading_level: level,
             heading_text: level.map(|_| "guess".to_string()),
             heading_line_count: usize::from(level.is_some()),
-            heading_source: level.map(|_| "style"),
+            heading_source: level.map(|_| HeadingSource::Style),
         }
     }
 
     #[test]
     fn tags_name_headings_and_overrule_style_guesses() {
         let pages = vec![vec![
-            block("Getting started", Some("heading:2")),
-            block("Short bold line", Some("paragraph")),
-            block("Body text", Some("paragraph")),
+            block("Getting started", Some(BlockRole::Heading(2))),
+            block("Short bold line", Some(BlockRole::Paragraph)),
+            block("Body text", Some(BlockRole::Paragraph)),
         ]];
         let mut semantics = vec![vec![
             guessed(BlockKind::Paragraph, None),
@@ -96,7 +95,7 @@ mod tests {
             (heading.kind, heading.heading_level),
             (BlockKind::Heading, Some(2))
         );
-        assert_eq!(heading.heading_source, Some("tag"));
+        assert_eq!(heading.heading_source, Some(HeadingSource::Tag));
         assert_eq!(
             (demoted.kind, demoted.heading_level),
             (BlockKind::Paragraph, None)
@@ -106,7 +105,7 @@ mod tests {
 
     #[test]
     fn a_tree_without_heading_tags_leaves_the_guesses_alone() {
-        let pages = vec![vec![block("Short bold line", Some("paragraph"))]];
+        let pages = vec![vec![block("Short bold line", Some(BlockRole::Paragraph))]];
         let mut semantics = vec![vec![guessed(BlockKind::Heading, Some(2))]];
         assert_eq!(apply_tagged_heading_roles(&pages, &mut semantics), 0);
         assert_eq!(semantics[0][0].kind, BlockKind::Heading);

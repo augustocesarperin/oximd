@@ -16,8 +16,7 @@ mod markdown_cleanup;
 
 use std::sync::LazyLock;
 
-use oximd_core::BlockKind;
-use oximd_core::StructuredLineRecord;
+use oximd_core::{BlockKind, MathKind, StructuredLineRecord};
 use oximd_core::{CodeFences, FenceLine, backtick_run, closing_fence, fence_enclosing};
 use oximd_core::{is_full_stop, needs_space_between, starts_with_list_marker, trim_closing_marks};
 use regex::Regex;

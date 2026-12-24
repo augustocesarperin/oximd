@@ -1,7 +1,7 @@
 use image::{GrayImage, imageops};
 use oximd_core::{
-    Bbox, StructuredBlockRecord as Block, StructuredLineRecord as Line, StructuredPageRecord,
-    StructuredSpanRecord as Span, bbox_union, number_blocks,
+    Bbox, BlockRole, StructuredBlockRecord as Block, StructuredLineRecord as Line,
+    StructuredPageRecord, StructuredSpanRecord as Span, bbox_union, number_blocks,
 };
 use oximd_document::PageImage;
 
@@ -237,7 +237,7 @@ fn recover(
     append(block, body);
     append(block, symbol("}", last.bounds, em));
     block.text = block.raw_lines.join("\n");
-    block.semantic_role = Some("code".into());
+    block.role = Some(BlockRole::Code);
     Some(())
 }
 
@@ -296,7 +296,7 @@ pub(super) fn repair<'a>(
             append(prior, line);
         }
         prior.text = prior.raw_lines.join("\n");
-        prior.semantic_role = Some("code".into());
+        prior.role = Some(BlockRole::Code);
     }
     if changed {
         number_blocks(page);

@@ -9,11 +9,10 @@ pub fn convert(data: &[u8], extension: &str) {
     if fs::write(&input, data).is_err() {
         return;
     }
-    let options = oximd_core::build_options(Some("ai"), Some("off"), None, None, None);
     let _ = oximd_convert::convert_path(
         &input.to_string_lossy(),
         &output.to_string_lossy(),
         None,
-        options.expect("valid options"),
+        oximd_core::Options::of(oximd_core::Mode::Clean),
     );
 }

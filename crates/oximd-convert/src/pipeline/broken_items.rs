@@ -97,7 +97,7 @@ fn find_pieces(page: &[StructuredBlockRecord], last_number: &mut u32) -> Pieces 
 
 fn is_plain_text(block: &StructuredBlockRecord) -> bool {
     block.table_grid.is_none()
-        && block.semantic_role.is_none()
+        && block.role.is_none()
         && block.lines.len() == block.raw_lines.len()
         && block.lines.len() == block.line_sizes.len()
         && block.lines.iter().all(|line| line.math_kind.is_none())

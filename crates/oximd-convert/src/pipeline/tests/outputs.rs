@@ -170,7 +170,7 @@ fn exported_code_keeps_its_indent_after_a_page_turn() {
     let listing = |top: f64, lines: &[(&str, f64)]| {
         let bbox = Some((60.0, top, 250.0, top + lines.len() as f64 * 12.0));
         let mut block = monospace_block(0, lines.iter().map(|(text, _)| *text).collect(), bbox);
-        block.semantic_role = Some("code".into());
+        block.role = Some(BlockRole::Code);
         for (at, line) in block.lines.iter_mut().enumerate() {
             let left = lines[at].1;
             let y = top + at as f64 * 12.0;
@@ -210,7 +210,7 @@ fn exported_code_keeps_the_same_indentation_as_markdown() {
         let top = 70.0 + at as f64 * 12.0;
         line.spans[0].bbox = Some((left, top, left + line.text.len() as f64 * 6.0, top + 10.0));
     }
-    block.semantic_role = Some("code".into());
+    block.role = Some(BlockRole::Code);
     let plan = PlannedBlock {
         kind: BlockKind::Code,
         heading_level: None,
@@ -254,7 +254,7 @@ fn forced_ocr_keeps_requested_page_images() {
         output.to_str().unwrap(),
         None,
         Options {
-            ocr_mode: "force".into(),
+            ocr_mode: OcrMode::Force,
             export_images: true,
             ..Options::default()
         },
@@ -294,24 +294,27 @@ fn html_scope_keeps_peer_sections_and_honors_preserve() {
     let dir = dir.path();
     let input = dir.join("full.html");
     let output = dir.join("full.md");
-    let render = |html: &str, mode: &str| {
+    let render = |html: &str, content_mode| {
         fs::write(&input, html).unwrap();
         crate::convert_path(
             input.to_str().unwrap(),
             output.to_str().unwrap(),
             None,
             Options {
-                content_mode: mode.into(),
+                content_mode,
                 ..Options::default()
             },
         )
         .unwrap()
     };
     let main = "<p>Before</p><main>Middle</main><p>After</p>";
-    assert_eq!(render(main, "smart"), "Middle");
-    assert_eq!(render(main, "preserve"), "Before\n\nMiddle\n\nAfter");
+    assert_eq!(render(main, ContentMode::Smart), "Middle");
+    assert_eq!(
+        render(main, ContentMode::Preserve),
+        "Before\n\nMiddle\n\nAfter"
+    );
     let paper = "<section>Intro</section><article>Study</article><section>Data</section>";
-    assert_eq!(render(paper, "llm"), "Intro\n\nStudy\n\nData");
+    assert_eq!(render(paper, ContentMode::Llm), "Intro\n\nStudy\n\nData");
 }
 
 #[test]
@@ -325,23 +328,23 @@ fn compact_spacing_uses_markup_blocks_without_flattening_paragraphs() {
         "<h2>Setup</h2><p>First.</p><p>Second.</p><pre>a\n\n  b</pre><p>Done.</p><h2>Next</h2><p>End.</p>",
     )
     .unwrap();
-    let render = |mode: &str| {
+    let render = |content_mode| {
         crate::convert_path(
             input.to_str().unwrap(),
             output.to_str().unwrap(),
             None,
             Options {
-                content_mode: mode.to_string(),
+                content_mode,
                 ..Options::default()
             },
         )
         .unwrap()
     };
     let compact = "## Setup\nFirst.\n\nSecond.\n```\na\n\n  b\n```\nDone.\n\n## Next\nEnd.";
-    assert_eq!(render("smart"), compact);
-    assert_eq!(render("llm"), compact);
+    assert_eq!(render(ContentMode::Smart), compact);
+    assert_eq!(render(ContentMode::Llm), compact);
     assert_eq!(
-        render("preserve"),
+        render(ContentMode::Preserve),
         "## Setup\n\nFirst.\n\nSecond.\n\n```\na\n\n  b\n```\n\nDone.\n\n## Next\n\nEnd."
     );
 }
@@ -818,7 +821,7 @@ fn a_planned_heading_exports_its_heading_role() {
     let block_out =
         super::super::build_structured_block_output_records(0, &block, &plan_item, &[]).unwrap();
     assert_eq!(block_out.kind, BlockKind::Heading);
-    assert_eq!(block_out.semantic_role, Some("heading".to_string()));
+    assert_eq!(block_out.semantic_role.as_deref(), Some("heading"));
 }
 
 #[test]
@@ -879,7 +882,7 @@ fn structured_output_keeps_block_line_and_span_boundaries_consistent() {
             math_kind: None,
             math_tex: None,
         }],
-        semantic_role: Some("paragraph".to_string()),
+        role: Some(BlockRole::Paragraph),
         ..Default::default()
     };
     let plan = PlannedBlock {

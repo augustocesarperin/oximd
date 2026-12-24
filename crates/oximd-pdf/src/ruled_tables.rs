@@ -1,6 +1,8 @@
 use crate::extract::{SidewaysText, WordGaps};
 use crate::tables::NativeTable;
-use oximd_core::{SCRIPT_MAX_SIZE_RATIO, is_bullet_glyph, opens_a_caption, weighted_median};
+use oximd_core::{
+    SCRIPT_MAX_SIZE_RATIO, TableType, is_bullet_glyph, opens_a_caption, weighted_median,
+};
 
 mod aligned;
 mod bands;
@@ -13,7 +15,7 @@ mod paths;
 mod text;
 mod unruled_rows;
 
-pub(crate) use paths::{PathCollector, Segment};
+pub(crate) use paths::{PathCollector, Segment, curve_extent};
 
 use aligned::*;
 use bands::*;

@@ -251,18 +251,18 @@ pub(in crate::pipeline) fn apply_materialized_semantic_role(
     block: &StructuredBlockRecord,
     semantics: &mut BlockSemantics,
 ) {
-    if block.is_no_title && semantics.kind == BlockKind::Heading {
+    if block.no_title.is_some() && semantics.kind == BlockKind::Heading {
         *semantics = BlockSemantics::default();
     }
-    let kind = match block.semantic_role.as_deref() {
-        Some("furniture") => BlockKind::Furniture,
-        Some("table") if block_has_structural_table(block) => BlockKind::Table,
-        Some("code") => BlockKind::Code,
-        Some("caption") => BlockKind::Caption,
-        Some("footnote") => BlockKind::Footnote,
-        Some("math") => BlockKind::Math,
-        Some(crate::pipeline::list_items::LIST_ROLE) => BlockKind::List,
-        Some(crate::pipeline::image_ocr::FIGURE_TEXT_ROLE) => BlockKind::Paragraph,
+    let kind = match block.role {
+        Some(BlockRole::Furniture) => BlockKind::Furniture,
+        Some(BlockRole::Table) if block_has_structural_table(block) => BlockKind::Table,
+        Some(BlockRole::Code) => BlockKind::Code,
+        Some(BlockRole::Caption) => BlockKind::Caption,
+        Some(BlockRole::Footnote) => BlockKind::Footnote,
+        Some(BlockRole::Math) => BlockKind::Math,
+        Some(BlockRole::List) => BlockKind::List,
+        Some(BlockRole::FigureText) => BlockKind::Paragraph,
         _ => return,
     };
     *semantics = BlockSemantics::of_kind(kind);
@@ -348,26 +348,30 @@ fn annotate_pre_repair_page_semantic_roles(page: &mut StructuredPageRecord, code
 
     for index in 0..page.len() {
         if block_has_structural_table(&page[index]) {
-            page[index].semantic_role = Some("table".to_string());
+            page[index].role = Some(BlockRole::Table);
             continue;
         }
         if block_has_math_semantic_role(&page[index]) {
-            let is_note = page[index].semantic_role.as_deref() == Some("footnote")
+            let is_note = page[index].role == Some(BlockRole::Footnote)
                 || crate::pipeline::footnote_links::starts_with_cited_label(
                     &page[..index],
                     &page[index],
                 );
-            page[index].semantic_role = Some(if is_note { "footnote" } else { "math" }.into());
+            page[index].role = Some(if is_note {
+                BlockRole::Footnote
+            } else {
+                BlockRole::Math
+            });
             continue;
         }
         if code_flags[index] {
-            page[index].semantic_role = Some("code".to_string());
+            page[index].role = Some(BlockRole::Code);
         }
     }
 }
 
 fn block_has_math_semantic_role(block: &StructuredBlockRecord) -> bool {
-    matches!(block.semantic_role.as_deref(), Some("math"))
+    matches!(block.role, Some(BlockRole::Math))
         || block
             .lines
             .iter()
@@ -384,8 +388,8 @@ pub(super) fn split_mixed_code_prose_block(
         || is_an_item_in_code(&block, prose)
         || (block.lines.len() <= 1 && block.raw_lines.len() <= 1 && !block.text.contains('\n'))
         || matches!(
-            block.semantic_role.as_deref(),
-            Some("code" | "table" | "math")
+            block.role,
+            Some(BlockRole::Code | BlockRole::Table | BlockRole::Math)
         )
     {
         return vec![block];
@@ -706,12 +710,9 @@ fn build_pre_repair_split_block(
         .collect();
     let line_sizes: Vec<f64> = sources.iter().map(|source| source.size).collect();
     let text = raw_lines.join("\n");
-    let semantic_role = match role {
-        PreRepairLineRole::Code => Some("code".to_string()),
-        PreRepairLineRole::Prose => original
-            .semantic_role
-            .clone()
-            .or_else(|| Some("paragraph".to_string())),
+    let role = match role {
+        PreRepairLineRole::Code => BlockRole::Code,
+        PreRepairLineRole::Prose => original.role.unwrap_or(BlockRole::Paragraph),
     };
 
     let mut part = StructuredBlockRecord {
@@ -722,7 +723,7 @@ fn build_pre_repair_split_block(
         lines,
         bbox: original.bbox,
         table_score: original.table_score,
-        semantic_role,
+        role: Some(role),
         left_out: original.left_out,
         ..Default::default()
     };

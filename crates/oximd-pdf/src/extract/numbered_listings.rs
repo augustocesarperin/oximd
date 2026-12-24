@@ -1,5 +1,5 @@
 use super::*;
-use oximd_core::bbox_union;
+use oximd_core::{BlockRole, bbox_union};
 
 mod algorithms;
 
@@ -142,7 +142,7 @@ pub(super) fn push_listing(builder: &mut BlockBuilder, rows: &[Row]) -> Option<u
     }
     builder.flush();
     builder.push_block(lines);
-    builder.blocks.last_mut()?.semantic_role = Some("code".into());
+    builder.blocks.last_mut()?.role = Some(BlockRole::Code);
     Some(count)
 }
 
@@ -209,7 +209,7 @@ fn push_spaced_listing(
     }
     builder.flush();
     builder.push_block(lines);
-    builder.blocks.last_mut()?.semantic_role = Some("code".into());
+    builder.blocks.last_mut()?.role = Some(BlockRole::Code);
     Some(count)
 }
 

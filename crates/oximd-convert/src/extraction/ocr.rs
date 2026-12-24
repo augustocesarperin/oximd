@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use image::RgbImage;
-use oximd_core::{Error, StructuredBlockRecord, run_bounded};
+use oximd_core::{Error, OcrBackend, OcrMode, StructuredBlockRecord, run_bounded};
 use oximd_document::PageImages;
 use oximd_ocr::{LineBox, PageReader, ReadLine, ReadWord, find_rules, reads_languages};
 use oximd_pdf::ReadPage;
@@ -28,11 +28,11 @@ const TESSERACT_MIN_CONFIDENCE: f64 = 30.0;
 const CAPITAL_HEIGHT_EM: f32 = 0.72;
 
 pub fn uses_external_reader(options: &oximd_core::Options) -> bool {
-    options.ocr_mode != "off" && !OcrOptions::of(options).built_in_reader_will_do()
+    options.ocr_mode != OcrMode::Off && !OcrOptions::of(options).built_in_reader_will_do()
 }
 
 pub(crate) struct OcrOptions<'a> {
-    pub(crate) backend: &'a str,
+    pub(crate) backend: OcrBackend,
     pub(crate) preview_only: bool,
     pub(crate) language: Option<&'a str>,
     pub(crate) tessdata_dir: Option<&'a str>,
@@ -41,7 +41,7 @@ pub(crate) struct OcrOptions<'a> {
 impl<'a> OcrOptions<'a> {
     pub(crate) fn of(options: &'a oximd_core::Options) -> Self {
         Self {
-            backend: &options.ocr_backend,
+            backend: options.ocr_backend,
             preview_only: options.preview_only,
             language: options.ocr_language.as_deref(),
             tessdata_dir: options.tesseract_data_dir.as_deref(),
@@ -49,7 +49,7 @@ impl<'a> OcrOptions<'a> {
     }
 
     pub(crate) fn built_in_reader_will_do(&self) -> bool {
-        self.backend != "tesseract" && self.language.is_none_or(reads_languages)
+        self.backend == OcrBackend::Auto && self.language.is_none_or(reads_languages)
     }
 }
 
@@ -348,10 +348,10 @@ mod tests {
             .built_in_reader_will_do()
         };
 
-        assert!(will_do("auto", None));
-        assert!(will_do("auto", Some("por+eng")));
-        assert!(!will_do("auto", Some("rus")));
-        assert!(!will_do("tesseract", Some("por")));
+        assert!(will_do(OcrBackend::Auto, None));
+        assert!(will_do(OcrBackend::Auto, Some("por+eng")));
+        assert!(!will_do(OcrBackend::Auto, Some("rus")));
+        assert!(!will_do(OcrBackend::Tesseract, Some("por")));
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub(in crate::pipeline) fn separate_clauses(page: &mut StructuredPageRecord) {
     page.reserve(original.len());
     for mut block in original {
         if block.table_grid.is_some()
-            || !matches!(block.semantic_role.as_deref(), None | Some("paragraph"))
+            || !matches!(block.role, None | Some(BlockRole::Paragraph))
             || block.lines.len() != block.raw_lines.len()
             || !block.text.contains(':')
         {
@@ -33,7 +33,7 @@ pub(in crate::pipeline) fn separate_clauses(page: &mut StructuredPageRecord) {
             block = clauses;
         }
         let tail = (count < block.raw_lines.len()).then(|| block.split_off_lines(count));
-        block.semantic_role = Some("code".into());
+        block.role = Some(BlockRole::Code);
         for (raw, line) in block.raw_lines.iter_mut().zip(&mut block.lines) {
             if raw.contains(":−") {
                 *raw = raw.replace(":−", ":-");
@@ -86,7 +86,7 @@ mod tests {
             false,
         );
         assert!(rendered[0].starts_with("```"));
-        assert_eq!(page[1].semantic_role.as_deref(), Some("code"));
+        assert_eq!(page[1].role, Some(BlockRole::Code));
         assert_eq!(
             page[1].text,
             "walk(A,B) :- step(A,B).\n0.4 :: step(1, 2). 0.1 :: step(2, 3)."

@@ -286,9 +286,9 @@ fn build_ai_rag_document(
         source: AiRagSourceOut {
             page_count: document.metadata.page_count,
             tokenizer: Some(rag_budget::ENCODING.to_string()),
-            profile: document.metadata.profile.clone(),
-            ocr_mode: document.metadata.ocr_mode.clone(),
-            ocr_backend: document.metadata.ocr_backend.clone(),
+            profile: document.metadata.profile,
+            ocr_mode: document.metadata.ocr_mode,
+            ocr_backend: document.metadata.ocr_backend,
             document_confidence: document
                 .metadata
                 .audit
@@ -529,8 +529,6 @@ fn build_table_chunks(
 }
 
 fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
-    let furniture =
-        block.kind == BlockKind::Furniture || block.region.as_deref() == Some("furniture");
     let empty = block.text.trim().is_empty()
         && block
             .table
@@ -538,7 +536,7 @@ fn should_skip_chunk_block(block: &StructuredBlockOut) -> bool {
             .is_none_or(|table| table.grid.is_empty());
     let contents_line =
         block.kind != BlockKind::Code && reads_as_contents_entries(block.text.trim());
-    furniture || empty || contents_line
+    block.kind == BlockKind::Furniture || empty || contents_line
 }
 
 const MIN_LEADER_DOTS: usize = 4;
@@ -811,7 +809,7 @@ fn absorb(host: &mut AiChunkOut, guest: AiChunkOut, guest_side: Side) {
             }
         }
     }
-    host.heading_source = stronger_heading_source(host.heading_source.take(), guest.heading_source);
+    host.heading_source = host.heading_source.max(guest.heading_source);
 }
 
 fn joined(first: &str, second: &str) -> String {
@@ -839,26 +837,6 @@ fn concat_block_ids(mut first: Vec<String>, second: Vec<String>) -> Vec<String> 
         }
     }
     first
-}
-
-fn heading_source_rank(source: &str) -> u8 {
-    match source {
-        "bookmark" => 3,
-        "numbering" => 2,
-        _ => 1,
-    }
-}
-
-fn stronger_heading_source(current: Option<String>, candidate: Option<String>) -> Option<String> {
-    match (current, candidate) {
-        (Some(current), Some(candidate))
-            if heading_source_rank(&candidate) > heading_source_rank(&current) =>
-        {
-            Some(candidate)
-        }
-        (Some(current), _) => Some(current),
-        (None, candidate) => candidate,
-    }
 }
 
 fn attach_sources(document: &StructuredDocumentOut, chunks: &mut [AiChunkOut]) {
@@ -1068,7 +1046,7 @@ struct ChunkBuilder {
     text: String,
     markdown: String,
     size: TextSize,
-    heading_source: Option<String>,
+    heading_source: Option<HeadingSource>,
 }
 
 impl ChunkBuilder {
@@ -1097,7 +1075,7 @@ impl ChunkBuilder {
         chunk.size = TextSize::of(&text);
         chunk.text = text;
         chunk.markdown = markdown;
-        chunk.heading_source = block.heading_source.clone();
+        chunk.heading_source = block.heading_source;
         chunk
     }
 
@@ -1122,8 +1100,7 @@ impl ChunkBuilder {
         self.size = self.size.joined(CHUNK_SEPARATOR, TextSize::of(&piece.text));
         push_joined(&mut self.text, &piece.text);
         push_joined(&mut self.markdown, &piece.markdown);
-        self.heading_source =
-            stronger_heading_source(self.heading_source.take(), block.heading_source.clone());
+        self.heading_source = self.heading_source.max(block.heading_source);
     }
 }
 

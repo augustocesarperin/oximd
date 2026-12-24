@@ -200,16 +200,15 @@ fn math_for_retrieval(block: &StructuredBlockOut) -> String {
         if !text.is_empty() {
             text.push('\n');
         }
-        match (
-            line.math_kind.as_deref(),
-            line.math_tex.as_deref().map(str::trim),
-        ) {
-            (Some("display"), Some(tex)) if !tex.is_empty() && !tex.starts_with('$') => {
+        match (line.math_kind, line.math_tex.as_deref().map(str::trim)) {
+            (Some(MathKind::Display), Some(tex)) if !tex.is_empty() && !tex.starts_with('$') => {
                 text.push_str("$$");
                 text.push_str(tex);
                 text.push_str("$$");
             }
-            (Some("inline"), Some(tex)) if line.text.contains('⁄') && tex.contains("\\frac{") => {
+            (Some(MathKind::Inline), Some(tex))
+                if line.text.contains('⁄') && tex.contains("\\frac{") =>
+            {
                 text.push_str(tex)
             }
             _ => text.push_str(&line.text),

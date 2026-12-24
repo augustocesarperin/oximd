@@ -113,7 +113,7 @@ pub(super) fn table_in(
     pieces: &[TextPiece],
     page_pieces: usize,
     max_mean_words: f64,
-    table_type: &'static str,
+    table_type: TableType,
 ) -> Option<NativeTable> {
     let inside: Vec<&TextPiece> = pieces
         .iter()

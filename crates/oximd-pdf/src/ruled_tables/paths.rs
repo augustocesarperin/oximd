@@ -124,9 +124,13 @@ impl PathCollector {
         self.move_to(end);
     }
 
+    pub(crate) fn last_point(&self) -> Option<Point> {
+        self.subpaths.last()?.points.last().copied()
+    }
+
     fn runs_askew_to(&self, (x, y): Point, min: f64) -> bool {
-        let last = self.subpaths.last().and_then(|path| path.points.last());
-        last.is_some_and(|&(u, v)| (x - u).abs() > min && (y - v).abs() > min)
+        self.last_point()
+            .is_some_and(|(u, v)| (x - u).abs() > min && (y - v).abs() > min)
     }
 
     pub(crate) fn take_oblique(&mut self) -> bool {
@@ -331,6 +335,32 @@ pub(super) fn distance_to_segment((px, py): Point, segment: &Segment) -> f64 {
         0.0
     };
     (px - (ax + t * dx)).hypot(py - (ay + t * dy))
+}
+
+pub(crate) fn curve_extent(points: [Point; 4]) -> Bbox {
+    let (left, right) = curve_reach(points.map(|(x, _)| x));
+    let (bottom, top) = curve_reach(points.map(|(_, y)| y));
+    (left, bottom, right, top)
+}
+
+fn curve_reach([start, leaving, arriving, end]: [f64; 4]) -> (f64, f64) {
+    let at = |t: f64| {
+        let u = 1.0 - t;
+        let ends = u * u * u * start + t * t * t * end;
+        ends + 3.0 * u * t * (u * leaving + t * arriving)
+    };
+    let a = end - start + 3.0 * (leaving - arriving);
+    let b = 2.0 * (start - 2.0 * leaving + arriving);
+    let c = leaving - start;
+    let root = (b * b - 4.0 * a * c).sqrt();
+    let turns = [(-b - root) / (2.0 * a), (root - b) / (2.0 * a), -c / b];
+    turns
+        .into_iter()
+        .filter(|t| (0.0..=1.0).contains(t))
+        .map(at)
+        .fold((start.min(end), start.max(end)), |(low, high), value| {
+            (low.min(value), high.max(value))
+        })
 }
 
 fn extent(subpath: &Subpath) -> Bbox {

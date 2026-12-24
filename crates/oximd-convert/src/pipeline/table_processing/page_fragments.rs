@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use oximd_core::{Bbox, bbox_union};
+use oximd_core::{Bbox, NoTitle, bbox_union};
 use oximd_markdown::{CodeLineSignals, code_line_signals, take_in_notation_beside_code};
 
 use super::*;
@@ -92,9 +92,9 @@ pub(in crate::pipeline) fn classify_adjacent_fragment_merge(
     left: &StructuredBlockRecord,
     right: &StructuredBlockRecord,
 ) -> Option<AdjacentFragmentMergeKind> {
-    let protected = |block: &StructuredBlockRecord| match block.semantic_role.as_deref() {
-        Some("furniture") => true,
-        Some("code") => block
+    let protected = |block: &StructuredBlockRecord| match block.role {
+        Some(BlockRole::Furniture) => true,
+        Some(BlockRole::Code) => block
             .raw_lines
             .first()
             .is_some_and(|s| oximd_markdown::is_logic_clause(s)),
@@ -496,7 +496,11 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
 ) -> StructuredBlockRecord {
     let left_lines = block_lines(left);
     let right_lines = block_lines(right);
-    let is_no_title = left.is_no_title || right.is_no_title;
+    let no_title = if left.no_title == right.no_title {
+        left.no_title
+    } else {
+        Some(NoTitle::PartOfAText)
+    };
     if matches!(kind, AdjacentFragmentMergeKind::Heading)
         && left_lines.len() <= 1
         && right_lines.len() <= 1
@@ -520,7 +524,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         );
         let mut block = rebuild_plain_block_text(left, fused);
         block.line_sizes = vec![size];
-        block.is_no_title = is_no_title;
+        block.no_title = no_title;
         if let Some(bbox) = merged_bbox(left.bbox, right.bbox) {
             block.bbox = Some(bbox);
         }
@@ -550,7 +554,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         lines,
         bbox: merged_bbox(left.bbox, right.bbox),
         table_score: left.table_score.max(right.table_score),
-        is_no_title,
+        no_title,
         ..Default::default()
     }
 }

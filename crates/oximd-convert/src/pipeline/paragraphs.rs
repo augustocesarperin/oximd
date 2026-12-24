@@ -6,7 +6,7 @@
 //! the lines that open something and joined to the one above where its text goes on. Where the lines
 //! leave it open the sentence has a say.
 
-use oximd_core::{is_page_reference, number_blocks};
+use oximd_core::{BlockRole, NoTitle, is_page_reference, number_blocks};
 use oximd_layout::{Flow, Mark, TextLine, line_flow};
 
 use super::block_semantics::{
@@ -91,8 +91,8 @@ fn running_text(block: &StructuredBlockRecord) -> Option<Vec<TextLine>> {
         && block.left_out.is_none()
         && !image_ocr::is_figure_text(block)
         && !matches!(
-            block.semantic_role.as_deref(),
-            Some("math" | "furniture" | "table")
+            block.role,
+            Some(BlockRole::Math | BlockRole::Furniture | BlockRole::Table)
         )
         && block.lines.iter().all(|line| line.math_kind.is_none())
         && !block.raw_lines.iter().any(|line| is_drawn_to_a_rule(line));
@@ -106,7 +106,7 @@ pub(super) fn is_open_to_change(block: &StructuredBlockRecord) -> bool {
     block.table_grid.is_none()
         && block.table_type.is_none()
         && block.raw_lines.len() == block.lines.len()
-        && matches!(block.semantic_role.as_deref(), None | Some("paragraph"))
+        && matches!(block.role, None | Some(BlockRole::Paragraph))
 }
 
 fn settle_page(
@@ -169,9 +169,9 @@ fn goes_on(
 }
 
 fn join(above: &mut StructuredBlockRecord, below: &StructuredBlockRecord) {
-    let role = above.semantic_role.take();
+    let role = above.role.take();
     *above = merge_adjacent_plain_blocks(above, below, AdjacentFragmentMergeKind::Continuation);
-    above.semantic_role = role.filter(|role| below.semantic_role.as_ref() == Some(role));
+    above.role = role.filter(|&role| below.role == Some(role));
 }
 
 /// A block parted before each line that opens something and after each entry of an index. Other
@@ -201,7 +201,7 @@ fn parted(
         return vec![block];
     }
     let is_led_by_a_title = may_be_led_by_a_title(&block);
-    let role = block.semantic_role.clone();
+    let role = block.role;
     let mut parts: Vec<StructuredBlockRecord> = cuts
         .into_iter()
         .rev()
@@ -209,13 +209,15 @@ fn parted(
         .collect();
     parts.push(block);
     for part in &mut parts {
-        part.semantic_role.clone_from(&role);
+        part.role = role;
     }
     parts.reverse();
     let mut is_part_of_a_text = parts_of_a_text(&parts);
     is_part_of_a_text[0] &= !is_led_by_a_title;
     for (part, is_part_of_a_text) in parts.iter_mut().zip(is_part_of_a_text) {
-        part.is_no_title |= is_part_of_a_text;
+        if is_part_of_a_text {
+            part.no_title.get_or_insert(NoTitle::PartOfAText);
+        }
     }
     parts
 }

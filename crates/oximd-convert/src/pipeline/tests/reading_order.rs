@@ -692,10 +692,7 @@ fn pre_render_processors_keep_interleaved_multicolumn_order() {
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
-    let processed = apply_structured_pre_render_processors(
-        prepared.transformed.as_slice(),
-        should_preserve_book_context_for_content_mode(Options::default().content_mode.as_str()),
-    );
+    let processed = apply_structured_pre_render_processors(prepared.transformed.as_slice(), true);
     let text = processed[0]
         .iter()
         .map(|block| block.text.as_str())
@@ -717,10 +714,7 @@ fn post_pre_render_reorder_is_idempotent_for_interleaved_multicolumn_order() {
     )
     .expect("native bundle");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
-    let processed = apply_structured_pre_render_processors(
-        prepared.transformed.as_slice(),
-        should_preserve_book_context_for_content_mode(Options::default().content_mode.as_str()),
-    );
+    let processed = apply_structured_pre_render_processors(prepared.transformed.as_slice(), true);
     let processed = reorder_structured_document_for_reading(processed);
     let text = processed[0]
         .iter()

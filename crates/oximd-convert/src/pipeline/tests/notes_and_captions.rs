@@ -33,12 +33,12 @@ fn detached_note_numbers_survive_page_number_removal() {
     assert_eq!(uncited.len(), 2);
     let mut small_note = note.clone();
     small_note.lines[0].spans[0].size = 7.;
-    small_note.lines[0].math_kind = Some("inline".into());
+    small_note.lines[0].math_kind = Some(MathKind::Inline);
     let mut cited = vec![body.clone(), label.clone(), small_note];
     footnote_links::reattach_note_labels(&mut cited);
     assert_eq!(cited.len(), 2);
     let annotated = annotate_pre_repair_semantic_roles(vec![cited]);
-    assert_eq!(annotated[0][1].semantic_role.as_deref(), Some("footnote"));
+    assert_eq!(annotated[0][1].role, Some(BlockRole::Footnote));
     let mut far = vec![
         body.clone(),
         label.clone(),
@@ -185,7 +185,7 @@ fn two_cited_notes_do_not_interrupt_a_listing_at_a_page_turn() {
         let bbox = (120.0, bottom - 10.0, 370.0, bottom);
         let mut code = monospace_block(at, vec![text], Some(bbox));
         code.lines[0].spans[0].bbox = Some(bbox);
-        code.semantic_role = Some("code".into());
+        code.role = Some(BlockRole::Code);
         code
     };
     let notes = multiline_block(
@@ -689,7 +689,7 @@ fn a_figure_number_in_a_sentence_does_not_continue_a_nearby_listing() {
         ],
     );
     let prepared = annotate_pre_repair_semantic_roles(vec![vec![prose, code]]);
-    assert_ne!(prepared[0][0].semantic_role.as_deref(), Some("code"));
+    assert_ne!(prepared[0][0].role, Some(BlockRole::Code));
 }
 
 #[test]
@@ -888,7 +888,7 @@ fn a_numbered_run_in_continues_past_a_figure_on_the_next_page() {
     .spans;
     example.lines[0].spans[0].bold = true;
     let mut labels = multiline_block(0, vec![("node one node two", 10., false)], None);
-    labels.semantic_role = Some(oximd_core::FIGURE_TEXT_ROLE.into());
+    labels.role = Some(BlockRole::FigureText);
     let caption = multiline_block(1, vec![("Figure 2: A dependency graph.", 10., false)], None);
     let tail = multiline_block(2, vec![("interpreted as a network.", 10., false)], None);
     let md = render_document_markdown_records(

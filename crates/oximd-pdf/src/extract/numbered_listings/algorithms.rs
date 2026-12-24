@@ -119,7 +119,7 @@ pub(super) fn push_algorithm(builder: &mut BlockBuilder, rows: &[Row]) -> Option
     }
     builder.flush();
     builder.push_block(lines);
-    builder.blocks.last_mut()?.semantic_role = Some("code".into());
+    builder.blocks.last_mut()?.role = Some(BlockRole::Code);
     Some(consumed)
 }
 

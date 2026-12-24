@@ -515,6 +515,23 @@ fn squeeze_char_by_char(text: &str) -> String {
 }
 
 #[test]
+fn a_text_joined_with_a_label_of_a_drawing_is_no_label() {
+    let block = |no_title| StructuredBlockRecord {
+        no_title,
+        ..StructuredBlockRecord::of_plain_lines(vec!["Round trip".to_owned()], 10.0)
+    };
+    let joined = |above, below| {
+        let kind = AdjacentFragmentMergeKind::Continuation;
+        merge_adjacent_plain_blocks(&block(above), &block(below), kind).no_title
+    };
+    let label = Some(NoTitle::DrawingLabel);
+
+    assert_eq!(joined(label, label), label);
+    assert_eq!(joined(None, label), Some(NoTitle::PartOfAText));
+    assert_eq!(joined(None, None), None);
+}
+
+#[test]
 fn squeeze_spaces_agrees_with_a_char_by_char_squeeze() {
     let alphabet = [
         ' ', ' ', 'a', 'Z', '7', '.', '\t', '\n', '\r', '\u{0B}', '\u{0C}', '\u{1F}', '\u{7F}',

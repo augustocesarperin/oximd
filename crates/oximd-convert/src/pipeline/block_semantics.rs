@@ -209,6 +209,20 @@ fn are_all_bold<'a>(spans: impl Iterator<Item = &'a StructuredSpanRecord>) -> bo
 
 const HEADING_SIZE_RATIO: f64 = 1.15;
 
+pub(in crate::pipeline) fn block_is_mostly_numeric(block: &StructuredBlockRecord) -> bool {
+    let text = squeeze_spaces(block.text.as_str());
+    if text.is_empty() || text.chars().count() > 16 {
+        return false;
+    }
+    let stripped: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if stripped.is_empty() {
+        return false;
+    }
+    stripped.chars().all(|ch| {
+        ch.is_ascii_digit() || matches!(ch, 'i' | 'v' | 'x' | 'I' | 'V' | 'X' | '.' | ')' | '(')
+    })
+}
+
 pub(in crate::pipeline) struct BlockClassificationInput<'a> {
     pub(in crate::pipeline) text: &'a str,
     pub(in crate::pipeline) raw_lines: &'a [String],
@@ -544,6 +558,7 @@ mod tests {
                     is_monospace: false,
                     is_math: false,
                     bbox: Some((x, 100.0, x + width, 110.0)),
+                    tex: None,
                 };
                 x += width + gap;
                 span
@@ -967,6 +982,7 @@ mod tests {
                         is_monospace: true,
                         is_math: false,
                         bbox: Some((72.0, 100.0, 300.0, 109.0)),
+                        tex: None,
                     })
                     .into_iter()
                     .collect(),

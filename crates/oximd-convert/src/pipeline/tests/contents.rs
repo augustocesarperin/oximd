@@ -722,3 +722,47 @@ fn short_early_pages_keep_their_text() {
         "{markdown:?}"
     );
 }
+
+#[test]
+fn the_text_below_the_contents_on_their_page_stays_text() {
+    let prose = [
+        "In the first of these parts we set up the tools, 24",
+        "and the rest of the book builds on what is made there, so that nothing is read twice.",
+    ];
+    let contents = [
+        ("Contents", 14.0, true),
+        ("1 Introduction . . . . . . . . . 1", 11.0, false),
+        ("2 Getting Started . . . . . . . . 8", 11.0, false),
+        ("2.1 Installing the Tools . . . . . 9", 11.0, false),
+        ("2.2 A First Page . . . . . . . . . 13", 11.0, false),
+        ("3 The Parts of a Page . . . . . . 24", 11.0, false),
+    ];
+    let page = vec![
+        multiline_block(0, contents.to_vec(), Some((40.0, 50.0, 540.0, 140.0))),
+        multiline_block(
+            1,
+            vec![("4 Conclusions 31", 11.0, true)],
+            Some((40.0, 142.0, 540.0, 152.0)),
+        ),
+        multiline_block(
+            2,
+            vec![("Part 1", 11.0, true)],
+            Some((40.0, 154.0, 540.0, 158.0)),
+        ),
+        multiline_block(
+            3,
+            prose.map(|line| (line, 11.0, false)).to_vec(),
+            Some((40.0, 160.0, 540.0, 190.0)),
+        ),
+    ];
+    let processed = apply_structured_pre_render_processors(&[page], true);
+    let texts: Vec<&str> = (processed[0].iter())
+        .map(|block| block.text.as_str())
+        .collect();
+    let [entries, "Part 1", kept] = texts[texts.len() - 3..] else {
+        panic!("{texts:?}");
+    };
+    assert_eq!(kept, prose.join("\n"));
+    assert!(entries.contains("2.1 Installing the Tools") && !entries.contains(". . ."));
+    assert!(entries.ends_with("4 Conclusions 31"), "{entries}");
+}

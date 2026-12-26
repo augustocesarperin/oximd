@@ -24,7 +24,9 @@ use regex::Regex;
 
 use self::block_rendering::*;
 use self::markdown_cleanup::*;
-use code_detection::{has_structural_code_signal, lines_quoting_code};
+use code_detection::{
+    closes_in_text_font, has_structural_code_signal, lines_quoting_code, names_code_in_words,
+};
 use code_fences::{drop_code_fences_in_backmatter_index, fence_code_blocks};
 use heading_repair::{normalize_markdown_heading_lines, promote_bold_heading_leads};
 
@@ -41,12 +43,12 @@ pub use code_language::label_code_fences;
 pub use document::{Block, append_blocks, render_blocks};
 pub(crate) use heading_markdown::*;
 pub use heading_markdown::{holds_a_link_isbn_or_price, may_be_a_numbered_title, may_be_a_title};
-pub use inline_math::{display_tex, math_share};
+pub use inline_math::{display_tex, math_share, opens_with_words};
 pub use markdown_cleanup::join_paragraph_continuation;
 pub use prose_spacing::tidy_prose_spacing;
 pub use table_rendering::render_markdown_table;
 pub(crate) use text_repair::*;
-pub use vocabulary::{CutWord, HYPHENS, Vocabulary, hyphen_hangs_before};
+pub use vocabulary::{CutWord, HYPHENS, Vocabulary, hyphen_hangs_before, opens_a_word};
 
 pub fn code_language_tag(code: &str) -> Option<&'static str> {
     code_language::detect_code_language(code.lines()).map(code_language::CodeLanguage::tag)

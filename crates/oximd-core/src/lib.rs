@@ -8,6 +8,7 @@ mod error;
 mod geometry;
 mod left_out;
 mod math_alphabet;
+mod math_tex;
 mod options;
 mod page_marks;
 mod process;
@@ -26,6 +27,11 @@ pub use error::Error;
 pub use geometry::{Bbox, bbox_intersection, bbox_union};
 pub use left_out::{LeftOutLine, LeftOutReason};
 pub use math_alphabet::{MathAlphabet, math_letter_latex, unstyled_char};
+pub use math_tex::{
+    OPERATOR_NAMES, escaped_text, first_relation, first_sign, is_binary_operator, is_relation,
+    last_sign, letters_shown, raised_digit, tex_accent, tex_of_text, tex_symbol,
+    with_plain_fractions, without_nested_small_fractions,
+};
 pub use options::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 pub use page_marks::{marked_page, page_mark};
 pub use process::{full_path, run_bounded};
@@ -253,6 +259,8 @@ pub struct StructuredSpanRecord {
     pub is_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<Bbox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tex: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,6 +288,24 @@ impl StructuredLineRecord {
                 ..Default::default()
             }],
             ..Default::default()
+        }
+    }
+
+    pub fn open_with(&mut self, mark: &str) {
+        self.text = format!("{mark}{}", self.text.trim_start());
+        let Some(first) = self.spans.first_mut() else {
+            return;
+        };
+        if first.tex.is_some() {
+            let mark = StructuredSpanRecord {
+                text: mark.to_string(),
+                is_math: false,
+                tex: None,
+                ..first.clone()
+            };
+            self.spans.insert(0, mark);
+        } else {
+            first.text = format!("{mark}{}", first.text.trim_start());
         }
     }
 

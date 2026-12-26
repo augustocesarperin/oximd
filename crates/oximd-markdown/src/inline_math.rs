@@ -1,4 +1,7 @@
-use oximd_core::{SCRIPT_MAX_SIZE_RATIO, StructuredLineRecord, StructuredSpanRecord};
+use oximd_core::{
+    SCRIPT_MAX_SIZE_RATIO, StructuredLineRecord, StructuredSpanRecord, escaped_text, raised_digit,
+    tex_of_text, with_plain_fractions,
+};
 
 const SCRIPT_RAISE_MIN_EM: f64 = 0.2;
 const SCRIPT_DROP_MIN_EM: f64 = 0.1;
@@ -49,7 +52,7 @@ pub(crate) fn with_inline_math(line: &StructuredLineRecord) -> Option<Structured
             index += 1;
             continue;
         }
-        let end = closing_brackets(&source, &roles, index, formula_end(&roles, index));
+        let end = closing_brackets(&source, &roles, index, formula_end(&source, &roles, index));
         let run = &source[index..end];
         if !run
             .iter()
@@ -159,6 +162,13 @@ fn with_compared_numbers(spans: &[StructuredSpanRecord]) -> Vec<StructuredSpanRe
 }
 
 fn expects_number(spans: &[StructuredSpanRecord]) -> bool {
+    let ends_in_a_script = |span: &StructuredSpanRecord| {
+        let tex = span.tex.as_deref().unwrap_or_default();
+        tex.trim_end().ends_with('}')
+    };
+    if spans.last().is_some_and(ends_in_a_script) {
+        return false;
+    }
     let formula: Vec<&str> = spans
         .iter()
         .rev()
@@ -212,6 +222,9 @@ fn main_baseline(spans: &[StructuredSpanRecord]) -> Option<(f64, f64)> {
 }
 
 fn role(span: &StructuredSpanRecord, base: Option<(f64, f64)>) -> Role {
+    if span.tex.is_some() {
+        return Role::Math;
+    }
     let text = span.text.trim();
     if let (Some((size, baseline)), Some(bbox)) = (base, span.bbox)
         && !text.is_empty()
@@ -238,10 +251,14 @@ fn role(span: &StructuredSpanRecord, base: Option<(f64, f64)>) -> Role {
     }
 }
 
-fn formula_end(roles: &[Role], start: usize) -> usize {
+fn formula_end(spans: &[StructuredSpanRecord], roles: &[Role], start: usize) -> usize {
     let mut end = start + 1;
     loop {
-        while end < roles.len() && matches!(roles[end], Role::Math | Role::Raised | Role::Lowered) {
+        while end < roles.len()
+            && (roles[end] == Role::Math
+                || matches!(roles[end], Role::Raised | Role::Lowered)
+                    && spans[end - 1].tex.is_none())
+        {
             end += 1;
         }
         let mut next = end;
@@ -317,20 +334,61 @@ pub fn display_tex(line: &StructuredLineRecord) -> Option<String> {
     let base = main_baseline(&line.spans);
     let roles: Vec<Role> = line.spans.iter().map(|span| role(span, base)).collect();
     if line.text.contains('⁄')
-        && line.spans.iter().zip(&roles).any(|(span, role)| {
-            *role == Role::Text
-                && !is_named_operator(span)
-                && span
-                    .text
-                    .chars()
-                    .filter(|c| c.is_alphabetic())
-                    .nth(1)
-                    .is_some()
-        })
+        && line.spans.iter().all(|span| span.tex.is_none())
+        && (0..roles.len()).any(|start| words_from(&line.spans, &roles, start).is_some())
     {
         return None;
     }
     Some(compact_tex(&tagged(formula_body(&line.spans, &roles))))
+}
+
+pub fn opens_with_words(line: &StructuredLineRecord) -> bool {
+    let base = main_baseline(&line.spans);
+    let roles: Vec<Role> = line.spans.iter().map(|span| role(span, base)).collect();
+    let text: String = line
+        .spans
+        .iter()
+        .zip(&roles)
+        .take_while(|(span, role)| {
+            matches!(role, Role::Text | Role::Operator) && !span.is_math && !is_named_operator(span)
+        })
+        .map(|(span, _)| span.text.as_str())
+        .collect();
+    let words = text.trim_start();
+    if text == line.text {
+        holds_a_word(words)
+    } else {
+        words
+            .rsplit_once(char::is_whitespace)
+            .is_some_and(|(before, _)| holds_a_word(before))
+    }
+}
+
+fn words_from(
+    spans: &[StructuredSpanRecord],
+    roles: &[Role],
+    start: usize,
+) -> Option<(usize, String)> {
+    let length = spans[start..]
+        .iter()
+        .zip(&roles[start..])
+        .take_while(|(span, role)| {
+            (**role == Role::Text || span.text.trim().is_empty())
+                && !span.is_math
+                && !is_named_operator(span)
+                && !is_a_styled_letter(span)
+        })
+        .count();
+    let words: String = spans[start..start + length]
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect();
+    holds_a_word(&words).then_some((start + length, words))
+}
+
+fn holds_a_word(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_alphabetic())
+        .any(|word| word.chars().nth(1).is_some())
 }
 
 fn is_named_operator(span: &StructuredSpanRecord) -> bool {
@@ -341,26 +399,83 @@ fn is_named_operator(span: &StructuredSpanRecord) -> bool {
         )
 }
 
+fn is_a_styled_letter(span: &StructuredSpanRecord) -> bool {
+    let mut letters = span.text.trim().chars();
+    (span.bold || span.italic)
+        && letters.next().is_some_and(char::is_alphabetic)
+        && letters.next().is_none()
+}
+
+pub(crate) const WORDS_OPEN: [&str; 3] = ["\\text{", "\\textit{", "\\textbf{"];
+
+fn style_of(spans: &[StructuredSpanRecord]) -> &'static str {
+    let mut written = spans
+        .iter()
+        .filter(|span| span.text.contains(char::is_alphabetic));
+    if written.clone().all(|span| span.bold) {
+        WORDS_OPEN[2]
+    } else if written.all(|span| span.italic) {
+        WORDS_OPEN[1]
+    } else {
+        WORDS_OPEN[0]
+    }
+}
+
 fn compact_tex(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some((at, open)) = WORDS_OPEN
+        .iter()
+        .filter_map(|open| rest.find(open).map(|at| (at, *open)))
+        .min()
+    {
+        let after = &rest[at + open.len()..];
+        let end = end_of_group(after);
+        push_compact(&mut out, &rest[..at]);
+        out.push_str(open);
+        out.push_str(&after[..end]);
+        rest = &after[end..];
+    }
+    push_compact(&mut out, rest);
+    out
+}
+
+fn end_of_group(tex: &str) -> usize {
+    let mut depth = 1;
+    let mut escaped = false;
+    for (at, ch) in tex.char_indices() {
+        match ch {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return at + 1;
+        }
+    }
+    tex.len()
+}
+
+fn push_compact(out: &mut String, body: &str) {
     let mut spaced = false;
     for ch in body.chars() {
         if ch.is_whitespace() {
             spaced = !out.is_empty();
             continue;
         }
-        if spaced && keeps_space_before(&out, ch) {
+        if spaced && keeps_space_before(out, ch) {
             out.push(' ');
         }
         spaced = false;
         out.push(ch);
     }
-    out
 }
 
 fn keeps_space_before(tex: &str, next: char) -> bool {
     if ends_with_command(tex) {
-        return next.is_ascii_alphabetic();
+        return next.is_alphabetic();
     }
     tex.chars().next_back().is_some_and(char::is_alphanumeric) && next.is_alphanumeric()
 }
@@ -375,13 +490,23 @@ fn tagged(body: String) -> String {
         return body;
     };
     match body[open + 2..].strip_suffix(')') {
-        Some(number)
-            if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit() || ch == '.') =>
-        {
-            format!("{} \\tag{{{number}}}", body[..open].trim_end())
+        Some(number) if is_an_equation_number(number) => {
+            let formula = body[..open]
+                .trim_end()
+                .trim_end_matches(['.', ',', ';', ':']);
+            format!("{formula} \\tag{{{number}}}")
         }
         _ => body,
     }
+}
+
+fn is_an_equation_number(text: &str) -> bool {
+    let letters = text.chars().filter(char::is_ascii_alphabetic).count();
+    text.contains(|ch: char| ch.is_ascii_digit())
+        && letters <= 1
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
 }
 
 fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
@@ -390,14 +515,36 @@ fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     while index < spans.len() {
         if !matches!(roles[index], Role::Raised | Role::Lowered) {
             let span = &spans[index];
-            if let Some(tex) = fraction_tex(span) {
+            if let Some(tex) = &span.tex {
+                body.push_str(tex);
+                body.push(' ');
+            } else if let Some(tex) = fraction_tex(span) {
                 body.push_str(&tex);
             } else if is_named_operator(span) {
                 body.push('\\');
                 body.push_str(span.text.trim());
                 body.push(' ');
+            } else if let Some((end, words)) = words_from(spans, roles, index) {
+                let space = if index > 0
+                    && (words.starts_with(char::is_whitespace) || follows_a_space(spans, index))
+                {
+                    " "
+                } else {
+                    ""
+                };
+                let words = if end == spans.len() {
+                    words.trim()
+                } else {
+                    words.trim_start()
+                };
+                let style = style_of(&spans[index..end]);
+                push_words(&mut body, &format!("{space}{words}"), style);
+                index = end;
+                continue;
+            } else if span.bold && is_a_styled_letter(span) {
+                body.push_str(&format!("\\mathbf{{{}}}", tex_of_text(span.text.trim())));
             } else {
-                body.push_str(&latex(&span.text));
+                body.push_str(&tex_of_text(&span.text));
             }
             index += 1;
             continue;
@@ -420,6 +567,48 @@ fn formula_body(spans: &[StructuredSpanRecord], roles: &[Role]) -> String {
     body.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn follows_a_space(spans: &[StructuredSpanRecord], index: usize) -> bool {
+    let before = index.checked_sub(1).and_then(|before| spans[before].bbox);
+    before
+        .zip(spans[index].bbox)
+        .is_some_and(|(before, own)| own.0 - before.2 >= WORD_SPACE_EM * spans[index].size)
+}
+
+const WORD_SPACE_EM: f64 = 0.2;
+
+fn push_words(body: &mut String, text: &str, style: &str) {
+    let is_word = |word: &&str| word.chars().nth(1).is_some();
+    let place = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
+    let words = || text.split(|ch: char| !ch.is_alphabetic()).filter(is_word);
+    let (Some(first), Some(last)) = (words().next(), words().next_back()) else {
+        return;
+    };
+    let before = &text[..place(first)];
+    let phrase = &text[place(first)..place(last) + last.len()];
+    let after = &text[place(last) + last.len()..];
+    if FUNCTION_NAMES.contains(&phrase) {
+        body.push_str(&tex_of_text(before));
+        body.push_str(&format!("\\{phrase} "));
+        body.push_str(&tex_of_text(after));
+        return;
+    }
+    let signs = before.trim_end();
+    let spaces = after.len() - after.trim_start().len();
+    body.push_str(&tex_of_text(signs));
+    body.push_str(style);
+    body.push_str(&before[signs.len()..]);
+    body.push_str(&escaped_text(phrase));
+    body.push_str(&after[..spaces]);
+    body.push('}');
+    body.push_str(&tex_of_text(&after[spaces..]));
+}
+
+const FUNCTION_NAMES: [&str; 32] = [
+    "arccos", "arcsin", "arctan", "arg", "cos", "cosh", "cot", "coth", "csc", "deg", "det", "dim",
+    "exp", "gcd", "hom", "inf", "ker", "lg", "lim", "liminf", "limsup", "ln", "log", "max", "min",
+    "Pr", "sec", "sin", "sinh", "sup", "tan", "tanh",
+];
+
 fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
     if !span.is_math {
         return None;
@@ -433,7 +622,11 @@ fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
                 .is_some_and(|(a, b)| digits(a) && digits(b))
     };
     if atom(a) && atom(b) {
-        return Some(format!("\\frac{{{}}}{{{}}}", latex(a), latex(b)));
+        return Some(format!(
+            "\\frac{{{}}}{{{}}}",
+            tex_of_text(a),
+            tex_of_text(b)
+        ));
     }
     let (top, bottom) = text
         .strip_prefix('(')?
@@ -448,7 +641,11 @@ fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
                 return None;
             }
             fraction_scripts(prefix, &mut result)?;
-            result.push_str(&format!("\\frac{{{}}}{{{}}}", latex(a), latex(b)));
+            result.push_str(&format!(
+                "\\frac{{{}}}{{{}}}",
+                tex_of_text(a),
+                tex_of_text(b)
+            ));
             raw = tail;
         }
         fraction_scripts(raw, &mut result)?;
@@ -459,7 +656,7 @@ fn fraction_tex(span: &StructuredSpanRecord) -> Option<String> {
 
 fn fraction_scripts(mut raw: &str, out: &mut String) -> Option<()> {
     while let Some(i) = raw.find(['^', '_']) {
-        out.push_str(&latex(&raw[..i]));
+        out.push_str(&tex_of_text(&raw[..i]));
         let rest = &raw[i + 1..];
         let (script, tail) = if let Some(group) = rest.strip_prefix('{') {
             group.split_once('}')?
@@ -470,11 +667,11 @@ fn fraction_scripts(mut raw: &str, out: &mut String) -> Option<()> {
         };
         out.push(raw.as_bytes()[i] as char);
         out.push('{');
-        out.push_str(&latex(script));
+        out.push_str(&tex_of_text(script));
         out.push('}');
         raw = tail;
     }
-    out.push_str(&latex(raw));
+    out.push_str(&tex_of_text(raw));
     Some(())
 }
 
@@ -515,7 +712,7 @@ fn write_script<'a>(
             body.extend(text.chars().filter_map(plain_superscript));
             continue;
         }
-        let piece = latex(text);
+        let piece = tex_of_text(text);
         if ends_with_command(body) && piece.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
             body.push(' ');
         }
@@ -530,7 +727,7 @@ fn write_script<'a>(
 }
 
 fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<StructuredSpanRecord> {
-    let mut body = compact_tex(&formula_body(spans, roles));
+    let mut body = with_plain_fractions(&compact_tex(&formula_body(spans, roles)));
     let first = &spans[0].text;
     let last = &spans[spans.len() - 1].text;
     let leading = &first[..first.len() - first.trim_start().len()];
@@ -563,196 +760,12 @@ fn formula_spans(spans: &[StructuredSpanRecord], roles: &[Role]) -> Vec<Structur
     .collect()
 }
 
-fn superscript_value(ch: char) -> Option<usize> {
-    "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().position(|c| c == ch)
-}
-
-fn plain_superscript(c: char) -> Option<char> {
-    match c {
+fn plain_superscript(ch: char) -> Option<char> {
+    match ch {
         '⁺' => Some('+'),
         '⁻' => Some('-'),
-        _ => superscript_value(c).map(|d| char::from(b'0' + d as u8)),
+        _ => raised_digit(ch),
     }
-}
-
-fn math_variable(ch: char) -> char {
-    match ch {
-        '𝐴'..='𝑧' | 'ℎ' => oximd_core::unstyled_char(ch),
-        '𝛢'..='𝜛' => "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ∇αβγδεζηθικλμνξοπρςστυφχψω∂ϵϑϰϕϱϖ"
-            .chars()
-            .nth(ch as usize - '𝛢' as usize)
-            .unwrap_or(ch),
-        _ => ch,
-    }
-}
-
-fn latex(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch.is_alphabetic() {
-            let accent = match chars.peek() {
-                Some('\u{302}') => Some("\\hat"),
-                Some('\u{303}') => Some("\\tilde"),
-                Some('\u{304}') => Some("\\bar"),
-                Some('\u{307}') => Some("\\dot"),
-                Some('\u{308}') => Some("\\ddot"),
-                _ => None,
-            };
-            if let Some(accent) = accent {
-                chars.next();
-                out.push_str(accent);
-                out.push('{');
-                out.push_str(latex(&ch.to_string()).trim_end());
-                out.push('}');
-                continue;
-            }
-        }
-        let ch = math_variable(ch);
-        if !ch.is_ascii()
-            && ch.is_numeric()
-            && let Some(digit) = superscript_value(ch)
-        {
-            out.push_str("^{");
-            out.push((b'0' + digit as u8) as char);
-            while let Some(next) = chars.peek().and_then(|next| superscript_value(*next)) {
-                chars.next();
-                out.push((b'0' + next as u8) as char);
-            }
-            out.push('}');
-            continue;
-        }
-        if let Some(letter) = oximd_core::math_letter_latex(ch) {
-            out.push_str(&letter);
-            continue;
-        }
-        if matches!(ch, '{' | '}' | '%' | '#' | '&') {
-            out.push('\\');
-            out.push(ch);
-            continue;
-        }
-        match latex_symbol(ch) {
-            Some(command) => {
-                out.push_str(command);
-                if command.starts_with('\\') {
-                    out.push(' ');
-                }
-            }
-            None => out.push(ch),
-        }
-    }
-    out
-}
-
-fn latex_symbol(ch: char) -> Option<&'static str> {
-    Some(match ch {
-        'α' => "\\alpha",
-        'β' => "\\beta",
-        'γ' => "\\gamma",
-        'δ' => "\\delta",
-        'ε' | 'ϵ' => "\\epsilon",
-        'ζ' => "\\zeta",
-        'η' => "\\eta",
-        'θ' => "\\theta",
-        'ι' => "\\iota",
-        'κ' => "\\kappa",
-        'λ' => "\\lambda",
-        'μ' => "\\mu",
-        'ν' => "\\nu",
-        'ξ' => "\\xi",
-        'π' => "\\pi",
-        'ρ' => "\\rho",
-        'σ' => "\\sigma",
-        'τ' => "\\tau",
-        'υ' => "\\upsilon",
-        'φ' | 'ϕ' => "\\phi",
-        'χ' => "\\chi",
-        'ψ' => "\\psi",
-        'ω' => "\\omega",
-        'Γ' => "\\Gamma",
-        'Δ' => "\\Delta",
-        'Θ' => "\\Theta",
-        'Λ' => "\\Lambda",
-        'Ξ' => "\\Xi",
-        'Π' => "\\Pi",
-        'Σ' => "\\Sigma",
-        'Φ' => "\\Phi",
-        'Ψ' => "\\Psi",
-        'Ω' | 'Ω' => "\\Omega",
-        '≤' => "\\leq",
-        '≥' => "\\geq",
-        '≠' => "\\neq",
-        '≈' => "\\approx",
-        '≡' => "\\equiv",
-        '∼' => "\\sim",
-        '∈' => "\\in",
-        '∉' => "\\notin",
-        '⊂' => "\\subset",
-        '⊆' => "\\subseteq",
-        '⊃' => "\\supset",
-        '⊇' => "\\supseteq",
-        '∪' => "\\cup",
-        '∩' => "\\cap",
-        '∖' | '\\' => "\\setminus",
-        '∅' => "\\emptyset",
-        '∀' => "\\forall",
-        '∃' => "\\exists",
-        '¬' => "\\neg",
-        '∧' => "\\wedge",
-        '∨' => "\\vee",
-        '∑' => "\\sum",
-        '∏' => "\\prod",
-        '∫' => "\\int",
-        '∮' => "\\oint",
-        '⋃' => "\\bigcup",
-        '⋂' => "\\bigcap",
-        '∐' => "\\coprod",
-        '⋀' => "\\bigwedge",
-        '⋁' => "\\bigvee",
-        '⨁' => "\\bigoplus",
-        '⨂' => "\\bigotimes",
-        '⨀' => "\\bigodot",
-        '⨄' => "\\biguplus",
-        '⨆' => "\\bigsqcup",
-        '⌊' => "\\lfloor",
-        '⌋' => "\\rfloor",
-        '⌈' => "\\lceil",
-        '⌉' => "\\rceil",
-        '∂' => "\\partial",
-        '∇' => "\\nabla",
-        '∞' => "\\infty",
-        '→' => "\\rightarrow",
-        '←' => "\\leftarrow",
-        '↔' => "\\leftrightarrow",
-        '⇒' => "\\Rightarrow",
-        '⇐' => "\\Leftarrow",
-        '⇔' => "\\Leftrightarrow",
-        '↦' => "\\mapsto",
-        '↪' => "\\hookrightarrow",
-        '×' => "\\times",
-        '·' | '⋅' => "\\cdot",
-        '±' => "\\pm",
-        '∓' => "\\mp",
-        '⊗' => "\\otimes",
-        '⊕' => "\\oplus",
-        '∘' => "\\circ",
-        '√' => "\\sqrt",
-        '⟨' => "\\langle",
-        '⟩' => "\\rangle",
-        '∥' | '‖' => "\\|",
-        '…' => "\\ldots",
-        '⋯' => "\\cdots",
-        'ℓ' => "\\ell",
-        'ϑ' => "\\vartheta",
-        'ϰ' => "\\varkappa",
-        'ϱ' => "\\varrho",
-        'ϖ' => "\\varpi",
-        'ς' => "\\varsigma",
-        '∗' => "*",
-        '−' => "-",
-        '′' => "'",
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -790,22 +803,22 @@ mod tests {
 
     #[test]
     fn a_combining_hat_modifies_one_variable_even_before_a_comma() {
-        assert_eq!(latex("p\u{302},q\u{302}"), "\\hat{p},\\hat{q}");
-        assert_eq!(latex("p^2"), "p^2");
+        assert_eq!(tex_of_text("p\u{302},q\u{302}"), "\\hat{p},\\hat{q}");
+        assert_eq!(tex_of_text("p^2"), "p^2");
     }
 
     #[test]
     fn mathematical_italics_use_tex_variables_without_erasing_other_styles() {
-        assert_eq!(latex("𝑥𝑖+𝑁=𝑡"), "xi+N=t");
-        assert_eq!(latex("𝜏(𝜙) Ω‖𝑦‖"), "\\tau (\\phi ) \\Omega \\| y\\| ");
-        assert_eq!(latex("𝒱 ℝ"), "\\mathcal{V} \\mathbb{R}");
-        assert_eq!(latex("{𝑛}"), "\\{n\\}");
+        assert_eq!(tex_of_text("𝑥𝑖+𝑁=𝑡"), "xi+N=t");
+        assert_eq!(tex_of_text("𝜏(𝜙) Ω‖𝑦‖"), "\\tau (\\phi ) \\Omega \\|y\\|");
+        assert_eq!(tex_of_text("𝒱 ℝ"), "\\mathcal{V} \\mathbb{R}");
+        assert_eq!(tex_of_text("{𝑛}"), "\\{n\\}");
     }
 
     #[test]
     fn letters_of_math_alphabets_take_their_latex_commands() {
         assert_eq!(
-            latex("x\u{2208}\u{211D}, \u{1D49C}\u{1D524}"),
+            tex_of_text("x\u{2208}\u{211D}, \u{1D49C}\u{1D524}"),
             "x\\in \\mathbb{R}, \\mathcal{A}\\mathfrak{g}"
         );
     }
@@ -813,7 +826,7 @@ mod tests {
     #[test]
     fn large_operators_and_delimiters_take_their_latex_names() {
         assert_eq!(
-            latex("∮⋃⋂∐⋀⋁⨁⨂⨀⨄⨆⌊⌋⌈⌉"),
+            tex_of_text("∮⋃⋂∐⋀⋁⨁⨂⨀⨄⨆⌊⌋⌈⌉"),
             "\\oint \\bigcup \\bigcap \\coprod \\bigwedge \\bigvee \\bigoplus \\bigotimes \\bigodot \\biguplus \\bigsqcup \\lfloor \\rfloor \\lceil \\rceil "
         );
     }

@@ -134,6 +134,27 @@ fn a_wider_step_parts_a_block_where_no_sentence_runs_on_over_it() {
 }
 
 #[test]
+fn a_short_line_runs_on_only_where_it_breaks_a_formula() {
+    let parts = |last: &str, tex: Option<&str>| {
+        let mut page = page_of(&[
+            column(),
+            vec![
+                full("The first story"),
+                line(&format!("goes on {last}")),
+                full("The second story"),
+                full("goes on to its end"),
+            ],
+        ]);
+        page[1].lines[1].spans[0].tex = tex.map(str::to_string);
+        settle_paragraphs(vec![page]).remove(0).len() - 1
+    };
+    assert_eq!(parts("here \u{2192}", None), 2);
+    assert_eq!(parts("x*", Some("x^{*}")), 2);
+    assert_eq!(parts("x =", Some("x=")), 1);
+    assert_eq!(parts("[0, 1[.", Some("[0,1[.")), 2);
+}
+
+#[test]
 fn an_item_opens_with_its_number_even_in_small_letters() {
     let items = vec![
         full("1. The boats"),

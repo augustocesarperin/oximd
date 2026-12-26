@@ -300,6 +300,7 @@ mod tests {
             is_monospace: false,
             is_math: false,
             bbox: Some((left, top, left + 5.0 * text.len() as f64, top + 10.0)),
+            tex: None,
         }
     }
 

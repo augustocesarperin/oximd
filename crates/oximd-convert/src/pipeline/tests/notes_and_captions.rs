@@ -890,3 +890,34 @@ fn a_numbered_run_in_continues_past_a_figure_on_the_next_page() {
         "{md}"
     );
 }
+
+#[test]
+fn a_note_mark_after_a_formula_links_to_its_note() {
+    for (text, tex, sign, wanted) in [
+        ("D", "D", "", "$D$[^3] in"),
+        ("x\u{27E9}", "x\\rangle", ".", "$x\\rangle$.[^3] in"),
+    ] {
+        let mut calling = spans_block(
+            0,
+            &[
+                ("The value is written as ", 10.5, false, 0.0),
+                (text, 10.5, true, 0.0),
+                (sign, 10.5, false, 0.0),
+                ("3", 6.0, false, -3.5),
+                (" in the whole of the text.", 10.5, false, 0.0),
+            ],
+            110.0,
+        );
+        calling.lines[0].spans[1].tex = Some(tex.to_string());
+        let note = multiline_block(
+            1,
+            vec![("3 It was written with a dot before.", 8.0, false)],
+            Some((72.0, 560.0, 432.0, 568.0)),
+        );
+        let markdown = render_document_markdown_records(&[vec![calling, note]], &[10.5], &[]);
+        assert!(
+            markdown.contains(wanted) && markdown.contains("[^3]: It was"),
+            "{markdown}"
+        );
+    }
+}

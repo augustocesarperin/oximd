@@ -12,6 +12,7 @@ use oximd_core::{
 };
 
 use crate::code_fences::escape_block_start;
+use crate::inline_math::WORDS_OPEN;
 use crate::markdown_cleanup::{
     ends_with_page_reference, is_page_reference_list, plain_markdown_code_fragment_boundary,
     starts_display_formula,
@@ -700,20 +701,16 @@ fn math_line(line: &StructuredLineRecord) -> Option<String> {
     let kind = line
         .math_kind
         .filter(|&kind| kind == MathKind::Display || !math_spans)?;
-    let tex = line
-        .math_tex
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if kind == MathKind::Display {
-        if tex.starts_with("$$") && tex.ends_with("$$") {
-            return Some(tex);
-        }
-        return Some(format!("$${tex}$$"));
+    if kind == MathKind::Inline {
+        return Some(line.text.trim().to_string());
     }
-    Some(tex)
+    let tex = line.math_tex.as_deref().unwrap_or_default().trim();
+    let is_delimited = tex.starts_with("$$") && tex.ends_with("$$");
+    Some(if is_delimited {
+        tex.to_string()
+    } else {
+        format!("$${tex}$$")
+    })
 }
 
 type Style = (bool, bool, bool);
@@ -994,7 +991,9 @@ pub(crate) fn tighten_punctuation_spacing(text: &str) -> String {
         let closes_previous = !opens_dots
             && chars.next().is_some_and(|first| CLOSING.contains(&first))
             && chars.all(|ch| TRAILING.contains(&ch));
-        if !out.is_empty() && !closes_previous && !out.ends_with(['(', '[', '{']) {
+        let opens_words = WORDS_OPEN.iter().any(|open| out.ends_with(open));
+        let is_open = out.ends_with(['(', '[', '{']) && !opens_words;
+        if !out.is_empty() && !closes_previous && !is_open {
             out.push(' ');
         }
         out.push_str(token);

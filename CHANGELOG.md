@@ -8,7 +8,7 @@ A rewrite in Rust that replaces the Python 1.x package.
 
 - EPUB and HTML input. Menus, sidebars and hidden parts of a web page are left out.
 - Code listings in code blocks, with their indentation and a language label.
-- Formulas set in math fonts, written as LaTeX.
+- Formulas set in math fonts, written as LaTeX with their fractions, roots, limits and matrices.
 - Footnotes linked to their marks.
 - Tables without rules or ruled only in part, tables turned sideways and tables that go on over the
   page.

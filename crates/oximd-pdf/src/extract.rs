@@ -22,6 +22,7 @@ use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources
 mod blocks;
 mod code_font;
 mod flow;
+mod formulas;
 mod fractions;
 mod gutters;
 mod index_entries;
@@ -44,6 +45,7 @@ pub use read_page::{ReadPage, ReadText, TextTurn, lay_out_read_page};
 
 use blocks::*;
 use flow::*;
+use formulas::FormulaGlyph;
 use gutters::{COLUMN_MARGIN_TOLERANCE_EM, DrawnLines, PageLayout, Region};
 use index_entries::*;
 use interpreter::*;
@@ -292,6 +294,13 @@ fn extract_page(
     drop_overprinted_spans(&mut interpreter.spans);
     join_drop_caps(&mut interpreter.spans);
     unflag_prose_set_in_math_fonts(&mut interpreter.spans);
+    if !interpreter.formula_glyphs.is_empty() {
+        formulas::read_formulas(
+            &mut interpreter.spans,
+            &interpreter.formula_glyphs,
+            &formulas::Rules::drawn(&interpreter.paths, &interpreter.marks),
+        );
+    }
     settle_marks_between_digits(&mut interpreter.spans);
     fractions::join(&mut interpreter.spans, &interpreter.paths);
     let bullets = drawn_bullets(&interpreter.spans, &interpreter.paths);
@@ -528,6 +537,7 @@ struct TextSpanOut {
     clipped: bool,
     mcid: Option<u32>,
     seq: usize,
+    tex: Option<String>,
 }
 
 impl TextSpanOut {

@@ -219,6 +219,7 @@ pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec
             italic: false,
             monospace: false,
             math: false,
+            tex: None,
             ..item.clone()
         })
         .collect()
@@ -357,7 +358,7 @@ fn stands_between_digits(before: &TextSpanOut, mark: &TextSpanOut, after: &TextS
             && (a.y - b.y).abs() <= a.size * SAME_LINE_EM
             && (b.x - span_end(a)).abs() <= a.size * max_gap
     };
-    mark.math
+    (mark.math || mark.family != before.family)
         && matches!(mark.text.as_str(), "." | ",")
         && before.family == after.family
         && !before.math
@@ -376,27 +377,37 @@ pub(super) struct MathRun {
 pub(super) fn math_runs(spans: &[TextSpanOut]) -> Vec<MathRun> {
     let mut runs: Vec<(Vec<usize>, String)> = Vec::new();
     let mut previous: Option<&TextSpanOut> = None;
+    let mut base: Option<&TextSpanOut> = None;
     for (index, span) in spans.iter().enumerate() {
         if !span.math {
             if span.text.chars().any(char::is_alphanumeric) {
-                previous = None;
+                (previous, base) = (None, None);
             }
             continue;
         }
-        let touches = previous.is_some_and(|before| {
-            (span.y - before.y).abs() <= before.size * SAME_BASELINE_EM
-                && (span.x - span_end(before)).abs() <= before.size * WORD_GAP_MAX_EM
+        let is_beside = |before: &TextSpanOut| {
+            (span.x - span_end(before)).abs() <= before.size * WORD_GAP_MAX_EM
+        };
+        let is_an_index = base.is_some_and(|base| is_script_of(base, span))
+            && [base, previous].into_iter().flatten().any(is_beside);
+        let goes_on = previous.is_some_and(|before| {
+            (span.y - before.y).abs() <= before.size * SAME_BASELINE_EM && is_beside(before)
         });
         if previous.is_none() {
             runs.push((Vec::new(), String::new()));
         }
         let (members, text) = runs.last_mut().expect("a run was opened");
-        if !touches {
+        members.push(index);
+        previous = Some(span);
+        if is_an_index {
+            text.push(' ');
+            continue;
+        }
+        if !goes_on {
             text.push(' ');
         }
         text.push_str(&span.text);
-        members.push(index);
-        previous = Some(span);
+        base = Some(span);
     }
     runs.into_iter()
         .map(|(spans, text)| MathRun {

@@ -5,7 +5,7 @@ use super::code_detection::{
     looks_like_c_preprocessor_line, looks_like_code_continuation_line, looks_like_shebang_line,
     take_in_notation_beside_code,
 };
-use super::markdown_cleanup::{reads_as_prose, starts_display_formula};
+use super::markdown_cleanup::{holds_a_formula, reads_as_prose, starts_display_formula};
 use super::text_repair::unescape_markdown_text;
 use super::{
     CODE_OPERATOR_RE, CODE_PROMPT_RE, CodeFences, FenceLine, INDEX_PAGE_REF_RE, closing_fence,
@@ -83,6 +83,7 @@ pub(crate) fn fence_code_blocks(text: &str) -> String {
 fn guessed_signals(line: &str) -> CodeLineSignals {
     if line.trim_start().starts_with('>')
         || starts_display_formula(line)
+        || holds_a_formula(line)
         || reads_as_prose(line)
         || quotes_inline_code(line)
     {
@@ -353,6 +354,7 @@ fn short_fenced_body_looks_like_prose(lines: &[String]) -> bool {
     }
     if alpha_words < 3 {
         return short_fenced_body_looks_like_title_label(non_empty.as_slice())
+            || short_fenced_body_looks_like_subtitle_label(non_empty.as_slice())
             || short_fenced_body_looks_like_sentence_fragment(non_empty.as_slice());
     }
 
@@ -414,6 +416,37 @@ fn short_fenced_body_looks_like_title_label(lines: &[&str]) -> bool {
                     .next()
                     .is_some_and(|ch| ch.is_ascii_uppercase()))
     })
+}
+
+fn short_fenced_body_looks_like_subtitle_label(lines: &[&str]) -> bool {
+    if lines.len() != 1 {
+        return false;
+    }
+    let line = strip_markdown_probe_chars(lines[0]);
+    if line
+        .chars()
+        .any(|ch| matches!(ch, '=' | '{' | '}' | ';' | '<' | '>' | '`' | '|' | ':'))
+    {
+        return false;
+    }
+
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if !(2..=5).contains(&tokens.len()) {
+        return false;
+    }
+    if !tokens.iter().all(|token| {
+        let clean = token.trim_matches(|ch: char| ch.is_ascii_punctuation());
+        !clean.is_empty() && clean.chars().all(|ch| ch.is_ascii_alphabetic())
+    }) {
+        return false;
+    }
+
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("for ")
+        || lower.starts_with("with ")
+        || lower.starts_with("without ")
+        || lower.starts_with("from ")
+        || lower.starts_with("to ")
 }
 
 const PROSE_MIN_WORDS: usize = 5;
@@ -623,6 +656,7 @@ pub(crate) fn drop_code_fences_in_backmatter_index(text: &str) -> String {
                     index_level = None;
                 }
             } else if is_backmatter_title(&strip_markdown_probe_chars(trimmed).to_ascii_lowercase())
+                && lists_index_entries(&lines[position + 1..])
             {
                 index_level = enter_at(UNTITLED_INDEX_LEVEL);
             }
@@ -645,9 +679,10 @@ fn opens_backmatter(heading: &str, following: &[&str]) -> bool {
     let names_a_back_section = heading.starts_with("index of ")
         || heading.starts_with("glossary of ")
         || heading.ends_with(" index");
-    if !names_a_back_section {
-        return false;
-    }
+    names_a_back_section && lists_index_entries(following)
+}
+
+fn lists_index_entries(following: &[&str]) -> bool {
     let entries: Vec<&str> = following
         .iter()
         .map(|line| line.trim())

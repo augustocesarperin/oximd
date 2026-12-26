@@ -35,9 +35,7 @@ pub(super) fn normalize_remaining_toc_records(pages: &mut [StructuredPageRecord]
         if page_has_substantive_financial_table(page) {
             continue;
         }
-        if !page_has_explicit_toc_cluster(page_index, page)
-            && !structured_page_has_dense_toc_signals(page)
-        {
+        if !page_has_explicit_toc_cluster(page_index, page) && !has_dense_toc_signals(page) {
             continue;
         }
         let Some(normalized) = rebuild_structured_toc_page(page, page_count) else {
@@ -73,7 +71,7 @@ fn structured_grid_has_financial_numeric_shape(grid: &[Vec<String>]) -> bool {
     numeric_dense_rows >= 2
 }
 
-fn structured_page_has_dense_toc_signals(page: &StructuredPageRecord) -> bool {
+fn has_dense_toc_signals(page: &[StructuredBlockRecord]) -> bool {
     let mut entry_like = 0usize;
     let mut heading_like = 0usize;
     for block in page {
@@ -111,8 +109,9 @@ fn rebuild_structured_toc_page(
     let mut contents = ContentsReader::default();
     let mut passthrough_blocks: Vec<StructuredBlockRecord> = Vec::new();
 
-    for block in page {
-        if block.role == Some(BlockRole::Furniture) {
+    let contents_end = end_of_contents(page);
+    for (at, block) in page.iter().enumerate() {
+        if at >= contents_end || block.role == Some(BlockRole::Furniture) {
             passthrough_blocks.push(block.clone());
             continue;
         }
@@ -150,6 +149,46 @@ fn rebuild_structured_toc_page(
         &contents.entries,
         passthrough_blocks,
     ))
+}
+
+fn end_of_contents(page: &[StructuredBlockRecord]) -> usize {
+    let last_entry = |block: &StructuredBlockRecord| {
+        let mut lines = block.lines.iter().rev();
+        lines.find_map(|line| extract_toc_entry_parts(&line.text))
+    };
+    let last = page.iter().rposition(|block| last_entry(block).is_some());
+    let last_page = last.and_then(|at| last_entry(&page[at])?.1.parse().ok());
+    let mut end = last.map_or(0, |at| at + 1);
+    if let Some(mut last_page) = last_page {
+        end += page[end..]
+            .iter()
+            .take_while(|block| {
+                let mut lines = block.lines.iter();
+                lines.all(|line| is_an_entry_without_dots(&line.text, &mut last_page))
+            })
+            .count();
+    }
+    let (contents, rest) = page.split_at(end);
+    let is_followed_by_prose = rest
+        .iter()
+        .any(|block| structural_text_has_substantial_prose(&block.text));
+    if is_followed_by_prose && has_dense_toc_signals(contents) {
+        end
+    } else {
+        page.len()
+    }
+}
+
+fn is_an_entry_without_dots(line: &str, last_page: &mut usize) -> bool {
+    let Some((title, page)) = line.trim_end().rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    let Ok(page) = page.parse::<usize>() else {
+        return false;
+    };
+    let is_later = page >= *last_page;
+    *last_page = page.max(*last_page);
+    is_later && title.contains(char::is_alphabetic)
 }
 
 enum ContentsLine {

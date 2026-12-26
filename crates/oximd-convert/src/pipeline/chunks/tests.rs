@@ -2,9 +2,8 @@ use super::*;
 use crate::pipeline::structured_output::export_document_json;
 use oximd_core::{
     AuditSeverity, AuditWarning, BlockKind, ContinuationSource, DEFAULT_CHUNK_MAX_TOKENS,
-    DocumentAudit, MathKind, Mode, OcrBackend, OcrMode, PageAudit, StructuredBlockOut,
-    StructuredImageOut, StructuredLineOut, StructuredMetadataOut, StructuredPageOut,
-    StructuredTableOut, TableType,
+    DocumentAudit, Mode, OcrBackend, OcrMode, PageAudit, StructuredBlockOut, StructuredImageOut,
+    StructuredMetadataOut, StructuredPageOut, StructuredTableOut, TableType,
 };
 use serde_json::{Value, json};
 
@@ -315,36 +314,6 @@ fn code_with_backtick_fences_inside_gets_a_longer_fence() {
     let source = "Write\n```\nfn main() {}\n```\nin a doc.";
     let chunks = chunks_by_default(vec![block(BlockKind::Code, "p1-b1", &["Code"], source)]);
     assert_eq!(text_of(&chunks[0]), format!("````\n{source}\n````"));
-}
-
-#[test]
-fn a_chunk_shows_the_formula_instead_of_its_flattened_indices() {
-    let mut formula = block(
-        BlockKind::Math,
-        "p1-b1",
-        &[],
-        "The result is\nA=\u{222b}0u f(x)dx\nas required.",
-    );
-    formula.lines = formula
-        .text
-        .lines()
-        .map(|text| StructuredLineOut {
-            text: text.into(),
-            spans: Vec::new(),
-            math_kind: text.starts_with("A=").then_some(MathKind::Display),
-            math_tex: text
-                .starts_with("A=")
-                .then(|| r"A=\int_{0}^{u}f(x)dx".into()),
-        })
-        .collect();
-    let chunks = chunks_by_default(vec![formula.clone()]);
-    assert_eq!(
-        text_of(&chunks[0]),
-        "The result is\n$$A=\\int_{0}^{u}f(x)dx$$\nas required."
-    );
-    formula.text.push_str(" Additional text.");
-    let chunks = chunks_by_default(vec![formula]);
-    assert!(text_of(&chunks[0]).ends_with("Additional text."));
 }
 
 #[test]

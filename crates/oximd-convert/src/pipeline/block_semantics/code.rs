@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
+use oximd_core::trim_closing_marks;
 use oximd_markdown::{CodeLineSignals, code_line_signals, take_in_notation_beside_code};
 
 use super::*;
@@ -31,6 +32,7 @@ fn code_block_flags(page: &StructuredPageRecord, code_font_known: bool) -> Vec<b
                 || oximd_markdown::is_email_line(&block.text)
                 || matches!(block.lines.as_slice(), [line] if oximd_markdown::is_web_reference(line))
                 || set_in_prose_font(block, code_font_known)
+                || holds_formulas(block)
                 || is_set_as_a_paragraph(block, code_font_known, &layout)
                 || holds_code_only_in_sentences(block, code_font_known, &layout)
                 || is_an_item_in_code(block, &layout)
@@ -309,6 +311,11 @@ fn set_in_code_font(block: &StructuredBlockRecord, code_font_known: bool) -> boo
     code_font_known && block.table_grid.is_none() && oximd_markdown::set_in_code_font(&block.lines)
 }
 
+fn holds_formulas(block: &StructuredBlockRecord) -> bool {
+    let mut spans = block.lines.iter().flat_map(|line| &line.spans);
+    spans.any(|span| span.tex.is_some()) && monospace_char_counts(block).0 == 0
+}
+
 fn set_in_prose_font(block: &StructuredBlockRecord, code_font_known: bool) -> bool {
     let (monospace, total) = monospace_char_counts(block);
     (code_font_known || monospace > 0)
@@ -331,7 +338,8 @@ fn is_a_sentence_quoting_code(block: &StructuredBlockRecord) -> bool {
         .text
         .trim_end()
         .trim_end_matches(['.', ',', ':', ';', '!', '?'])
-        .ends_with(char::is_alphabetic);
+        .ends_with(char::is_alphabetic)
+        || trim_closing_marks(&last.text).ends_with(['.', ':', '!', '?']);
     !first.is_monospace
         && !last.is_monospace
         && opens
@@ -385,6 +393,7 @@ pub(super) fn split_mixed_code_prose_block(
 ) -> Vec<StructuredBlockRecord> {
     if block_has_structural_table(&block)
         || block_has_math_semantic_role(&block)
+        || holds_formulas(&block)
         || is_an_item_in_code(&block, prose)
         || (block.lines.len() <= 1 && block.raw_lines.len() <= 1 && !block.text.contains('\n'))
         || matches!(

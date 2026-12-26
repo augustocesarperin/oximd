@@ -1223,6 +1223,7 @@ dependencies = [
  "clap",
  "oximd-convert",
  "oximd-core",
+ "regex",
  "serde",
  "serde_json",
  "toml",
@@ -1251,6 +1252,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "unicode-normalization",
  "url",
  "zip",
 ]

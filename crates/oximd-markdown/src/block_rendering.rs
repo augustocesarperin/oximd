@@ -19,7 +19,8 @@ pub fn render_structured_payload_markdown(
         code_font_known,
     );
     if kind == BlockKind::Code
-        && (oximd_core::is_numbered_algorithm(lines.iter().map(|l| l.text.as_str()))
+        && (is_listing_in_the_code_font(lines, code_font_known)
+            || oximd_core::is_numbered_algorithm(lines.iter().map(|l| l.text.as_str()))
             || lines.iter().all(|l| is_logic_clause(&l.text)))
     {
         return rendered;
@@ -115,6 +116,16 @@ fn render_payload_lines(
     vec![para, String::new()]
 }
 
+fn is_listing_in_the_code_font(lines: &[StructuredLineRecord], code_font_known: bool) -> bool {
+    code_font_known
+        && set_in_code_font(lines)
+        && !lines.iter().any(names_code_in_words)
+        && !lines
+            .iter()
+            .rfind(|line| !line.text.trim().is_empty())
+            .is_some_and(closes_in_text_font)
+}
+
 fn render_code_kind_block(
     lines: &[StructuredLineRecord],
     code_font_known: bool,
@@ -122,7 +133,8 @@ fn render_code_kind_block(
     if let Some(inline) = render_single_inline_code_word(lines) {
         return Some(inline);
     }
-    if block_ends_with_prose_tail(lines)
+    if !is_listing_in_the_code_font(lines, code_font_known)
+        && block_ends_with_prose_tail(lines)
         && let Some(mixed_code_block) = render_mixed_code_block(lines, code_font_known)
     {
         return Some(mixed_code_block);

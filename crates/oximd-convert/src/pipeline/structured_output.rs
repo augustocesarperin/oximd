@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use oximd_core::{
@@ -381,7 +382,7 @@ pub(super) fn build_structured_block_output_records(
         } else {
             line_outputs
                 .iter()
-                .map(|line| line.text.as_str())
+                .map(|line| line_with_tex(line, *kind))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -465,19 +466,44 @@ fn line_output(line: &StructuredLineRecord, kind: BlockKind) -> StructuredLineOu
         math_kind: line.math_kind,
         math_tex: line.math_tex.clone(),
     };
-    if matches!(
-        kind,
-        BlockKind::Math | BlockKind::Paragraph | BlockKind::List
-    ) && line.text.contains('⁄')
-        && line.math_kind.is_none()
-        && line.has_exact_positioned_text()
-        && let Some(tex) = oximd_markdown::inline_tex(line).filter(|s| s.contains("\\frac{"))
-    {
+    if let Some(tex) = tex_among_the_words(line, kind) {
         output.math_kind = Some(MathKind::Inline);
         output.math_tex = Some(tex);
+    } else if line.math_kind == Some(MathKind::Inline) {
+        output.math_tex = Some(line.text.trim().to_string());
     }
     output.spans = style_runs(std::mem::take(&mut output.spans).into_iter());
     output
+}
+
+fn tex_among_the_words(line: &StructuredLineRecord, kind: BlockKind) -> Option<String> {
+    let holds_a_formula = line.spans.iter().any(|span| span.tex.is_some());
+    let may_hold_a_fraction = line.text.contains('⁄') && line.math_kind.is_none();
+    if line.math_kind == Some(MathKind::Display)
+        || !(holds_a_formula || may_hold_a_fraction)
+        || !shows_formulas(kind)
+        || !line.has_exact_positioned_text()
+    {
+        return None;
+    }
+    oximd_markdown::inline_tex(line).filter(|tex| holds_a_formula || tex.contains("\\frac{"))
+}
+
+fn line_with_tex(line: &StructuredLineOut, kind: BlockKind) -> Cow<'_, str> {
+    let tex = line.math_tex.as_deref().map_or("", str::trim);
+    match line.math_kind {
+        _ if tex.is_empty() || !shows_formulas(kind) => Cow::Borrowed(&line.text),
+        Some(MathKind::Display) if !tex.starts_with('$') => Cow::Owned(format!("$${tex}$$")),
+        Some(MathKind::Inline) => Cow::Borrowed(tex),
+        _ => Cow::Borrowed(&line.text),
+    }
+}
+
+fn shows_formulas(kind: BlockKind) -> bool {
+    !matches!(
+        kind,
+        BlockKind::Heading | BlockKind::Table | BlockKind::Code | BlockKind::Furniture
+    )
 }
 
 fn bbox_out(bbox: Option<Bbox>) -> Option<Vec<f64>> {
@@ -703,13 +729,6 @@ fn reading_block(block: &StructuredBlockOut) -> RenderedBlock {
         _ => vec![block.text.clone(), String::new()],
     };
     let reading_kind = match block.kind {
-        BlockKind::Paragraph
-            if block.text.contains('⁄')
-                && block.text.contains('=')
-                && block.lines.iter().any(|l| l.math_tex.is_some()) =>
-        {
-            BlockKind::Math
-        }
         BlockKind::Paragraph
         | BlockKind::List
         | BlockKind::Caption
@@ -1529,6 +1548,18 @@ mod tests {
             bbox,
             path: path.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_formula_among_words_is_exported_as_the_line_reads_now() {
+        let line = StructuredLineRecord {
+            text: "E = mc^2 holds here".to_string(),
+            spans: Vec::new(),
+            math_kind: Some(MathKind::Inline),
+            math_tex: Some("E = mc^2 holds h-".to_string()),
+        };
+        let output = line_output(&line, BlockKind::Paragraph);
+        assert_eq!(output.math_tex.as_deref(), Some("E = mc^2 holds here"));
     }
 
     #[test]

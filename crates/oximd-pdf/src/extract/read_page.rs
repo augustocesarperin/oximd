@@ -60,6 +60,7 @@ pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
             clipped: false,
             mcid: None,
             seq,
+            tex: None,
         })
         .collect();
     let mut paths = PathCollector::default();

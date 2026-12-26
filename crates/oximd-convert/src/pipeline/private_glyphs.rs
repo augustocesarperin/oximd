@@ -200,6 +200,7 @@ mod tests {
                     is_monospace: false,
                     is_math: false,
                     bbox: None,
+                    tex: None,
                 }],
                 math_kind: None,
                 math_tex: None,

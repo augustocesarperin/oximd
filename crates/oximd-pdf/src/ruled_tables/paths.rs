@@ -8,6 +8,7 @@ pub(super) const MAX_DOT_SIZE: f64 = 8.0;
 pub(super) const MAX_DOT_ASPECT: f64 = 1.3;
 pub(super) const MAX_DOTS: usize = 512;
 pub(super) const CROSSING_SLACK: f64 = 0.5;
+const SHORT_BAR_MAX_HEIGHT: f64 = 1.5;
 const MIN_SLANT: f64 = 3.0;
 const MIN_ROUND: f64 = 10.0;
 
@@ -21,6 +22,11 @@ impl Segment {
     fn horizontal(&self) -> Option<(f64, f64, f64)> {
         let ((x, y), (u, v)) = (self.from, self.to);
         ((y - v).abs() < 0.1 && x != u).then(|| ((y + v) * 0.5, x.min(u), x.max(u)))
+    }
+
+    fn vertical(&self) -> Option<(f64, f64, f64)> {
+        let ((x, y), (u, v)) = (self.from, self.to);
+        ((x - u).abs() < 0.1 && y != v).then(|| ((x + u) * 0.5, y.min(v), y.max(v)))
     }
 }
 
@@ -148,6 +154,20 @@ impl PathCollector {
 
     pub(crate) fn horizontal_strokes(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
         self.segments.iter().filter_map(Segment::horizontal)
+    }
+
+    pub(crate) fn vertical_strokes(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        self.segments.iter().filter_map(Segment::vertical)
+    }
+
+    pub(crate) fn formula_bars(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        let short_fills = self
+            .fills
+            .iter()
+            .map(|(bbox, _)| *bbox)
+            .filter(|(x0, y0, x1, y1)| y1 - y0 <= SHORT_BAR_MAX_HEIGHT && x1 - x0 > y1 - y0)
+            .map(|(x0, y0, x1, y1)| ((y0 + y1) / 2.0, x0, x1));
+        self.horizontal_strokes().chain(short_fills)
     }
 
     pub(crate) fn rules_across(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {

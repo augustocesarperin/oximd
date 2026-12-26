@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) type GlyphLookup = fn(&str) -> Option<char>;
+pub(super) type GlyphNames = [Option<String>; 256];
 
 pub(super) fn apply_encoding(
     doc: &Document,
@@ -24,6 +25,34 @@ pub(super) fn apply_encoding(
     }
 }
 
+pub(super) fn math_glyph_names(doc: &Document, dict: &lopdf::Dictionary, font: &str) -> GlyphNames {
+    if let Some(names) = mathabx::glyph_names(font) {
+        return names.map(|name| name.map(str::to_string));
+    }
+    let mut names = builtin_glyph_names(doc, dict).unwrap_or([const { None }; 256]);
+    let differences =
+        dict_at(doc, dict, b"Encoding").and_then(|own| array_at(doc, own, b"Differences"));
+    let mut code = 0usize;
+    for item in differences.into_iter().flatten() {
+        match resolve(doc, item) {
+            Object::Integer(n) => code = (*n).max(0) as usize,
+            Object::Name(name) => {
+                if let Some(slot) = names.get_mut(code) {
+                    *slot = Some(String::from_utf8_lossy(name).into_owned());
+                }
+                code += 1;
+            }
+            _ => {}
+        }
+    }
+    for name in names.iter_mut().flatten() {
+        if let Some(tex_name) = math_time::tex_name(font, name) {
+            *name = tex_name.to_string();
+        }
+    }
+    names
+}
+
 pub(super) fn declares_base_encoding(doc: &Document, dict: &lopdf::Dictionary) -> bool {
     match dict.get(b"Encoding").map(|encoding| resolve(doc, encoding)) {
         Ok(Object::Name(_)) => true,
@@ -35,39 +64,41 @@ pub(super) fn declares_base_encoding(doc: &Document, dict: &lopdf::Dictionary) -
 // ISO 32000-1 9.6.6.1: without a base encoding, a Type 1 font starts from the built-in
 // encoding of its font program.
 pub(super) fn builtin_encoding(
-    doc: &Document,
-    dict: &lopdf::Dictionary,
+    names: &GlyphNames,
     by_name: GlyphLookup,
 ) -> Option<[Option<char>; 256]> {
+    let encoding = std::array::from_fn(|code| by_name(names[code].as_deref()?));
+    encoding.iter().any(Option::is_some).then_some(encoding)
+}
+
+pub(super) fn builtin_glyph_names(doc: &Document, dict: &lopdf::Dictionary) -> Option<GlyphNames> {
     let descriptor = font_descriptor(doc, dict)?;
     let program = |key: &[u8]| match resolve(doc, descriptor.get(key).ok()?) {
         Object::Stream(stream) => Some(stream),
         _ => None,
     };
     if let Some(program) = program(b"FontFile") {
-        return type1_builtin_encoding(
+        return type1_glyph_names(
             &decode_stream_up_to(doc, program, MAX_TYPE1_CLEARTEXT_BYTES).bytes,
-            by_name,
         );
     }
     let program = program(b"FontFile3")?;
     (name_at(doc, &program.dict, b"Subtype") == Some(b"Type1C"))
-        .then(|| compact_builtin_encoding(&decode_stream(doc, program).bytes, by_name))
+        .then(|| compact_glyph_names(&decode_stream(doc, program).bytes))
         .flatten()
 }
 
-fn compact_builtin_encoding(program: &[u8], by_name: GlyphLookup) -> Option<[Option<char>; 256]> {
+fn compact_glyph_names(program: &[u8]) -> Option<GlyphNames> {
     let font = ttf_parser::cff::Table::parse(program)?;
-    let encoding = std::array::from_fn(|code| {
+    Some(std::array::from_fn(|code| {
         let glyph = font
             .glyph_index(u8::try_from(code).ok()?)
             .filter(|glyph| glyph.0 != 0)?;
-        by_name(font.glyph_name(glyph)?)
-    });
-    encoding.iter().any(Option::is_some).then_some(encoding)
+        font.glyph_name(glyph).map(str::to_string)
+    }))
 }
 
-fn type1_builtin_encoding(program: &[u8], by_name: GlyphLookup) -> Option<[Option<char>; 256]> {
+fn type1_glyph_names(program: &[u8]) -> Option<GlyphNames> {
     let cleartext = program
         .windows(b"eexec".len())
         .position(|window| window == b"eexec")
@@ -78,16 +109,16 @@ fn type1_builtin_encoding(program: &[u8], by_name: GlyphLookup) -> Option<[Optio
         .split_ascii_whitespace()
         .take_while(|token| *token != "def")
         .collect();
-    let mut encoding = [None; 256];
+    let mut names = [const { None }; 256];
     for entry in tokens.windows(4) {
         if let ["dup", code, name, "put"] = entry {
             let code = code.parse::<usize>().ok().filter(|&code| code < 256);
             if let (Some(code), Some(name)) = (code, name.strip_prefix('/')) {
-                encoding[code] = by_name(name);
+                names[code] = Some(name.to_string());
             }
         }
     }
-    encoding.iter().any(Option::is_some).then_some(encoding)
+    Some(names)
 }
 
 pub(super) fn named_encoding(doc: &Document, name: &[u8]) -> [Option<char>; 256] {
@@ -183,10 +214,18 @@ pub(super) const TEX_SYMBOL_LOW_CODES: [char; 32] = [
 ];
 
 pub(super) fn is_tex_symbol_font(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    const FAMILIES: [&str; 7] = [
+        "cmsy",
+        "cmbsy",
+        "lmsy",
+        "lmbsy",
+        "lmmathsymbols",
+        "txsy",
+        "pxsy",
+    ];
     font_name(doc, dict).is_some_and(|name| {
-        ["cmsy", "cmbsy", "txsy", "pxsy", "lmsy"]
-            .iter()
-            .any(|family| name.starts_with(family))
+        FAMILIES.iter().any(|family| name.starts_with(family))
+            && MathAlphabet::of_font(&name) == Some(MathAlphabet::Script)
     })
 }
 
@@ -244,6 +283,57 @@ pub(super) fn winansi_base() -> [Option<char>; 256] {
     t
 }
 
+pub(super) fn math_glyph(name: &str) -> Option<char> {
+    match name {
+        "phi" => Some('\u{03D5}'),
+        "phi1" => Some('\u{03C6}'),
+        "heart" => Some('\u{2661}'),
+        "diamond" => Some('\u{2662}'),
+        "coproduct" => Some('\u{2A3F}'),
+        _ => match name.as_bytes() {
+            [letter @ b'A'..=b'Z', b'c', b'a', b'l'] => {
+                Some(MathAlphabet::Script.letter(char::from(*letter)))
+            }
+            [b'b', b'b', letter] | [letter @ b'A'..=b'Z', b'b', b'b', b'b']
+                if letter.is_ascii_alphabetic() =>
+            {
+                Some(MathAlphabet::DoubleStruck.letter(char::from(*letter)))
+            }
+            _ => glyph_name_to_char(name),
+        },
+    }
+}
+
+pub(super) fn msam_glyph(name: &str) -> Option<char> {
+    match name {
+        "diamond" => Some('\u{25CA}'),
+        "star" => Some('\u{2605}'),
+        "muchless" => Some('\u{22D8}'),
+        "muchgreater" => Some('\u{22D9}'),
+        _ => math_glyph(name),
+    }
+}
+
+pub(super) fn msbm_glyph(name: &str) -> Option<char> {
+    match name {
+        "kappa" => Some('\u{03F0}'),
+        "precedesorequal" => Some('\u{2AB7}'),
+        "followsorequal" => Some('\u{2AB8}'),
+        _ => msam_glyph(name),
+    }
+}
+
+const TEX_LUNATE_EPSILON: usize = 0x0F;
+const TEX_EPSILON: usize = 0x22;
+
+pub(super) fn drawn_sign(code: usize, name: &str, by_name: GlyphLookup) -> Option<char> {
+    match code {
+        TEX_LUNATE_EPSILON if name.starts_with("epsilon") => Some('\u{03F5}'),
+        TEX_EPSILON if name.starts_with("epsilon") => Some('\u{03B5}'),
+        _ => by_name(name),
+    }
+}
+
 pub(super) fn glyph_name_to_char(name: &str) -> Option<char> {
     if name == ".notdef" || name.is_empty() {
         return None;
@@ -268,7 +358,6 @@ pub(super) fn glyph_name_to_char(name: &str) -> Option<char> {
     if let Some(ch) = tex_extension_glyph(name)
         .or_else(|| standard_glyph(name))
         .or_else(|| tex_glyph(name))
-        .or_else(|| tex_glyph_list().get(name).copied())
         .or_else(|| piece_of_a_tall_sign(name))
         .or_else(|| small_capital_or_old_figure(name))
         .or_else(|| named_in_words(name))
@@ -288,7 +377,7 @@ pub(super) const TEX_EXTENSION_SIZES: [&str; 9] = [
     "display", "text", "Bigg", "bigg", "Big", "big", "widest", "wider", "wide",
 ];
 
-pub(super) const TEX_EXTENSION_SYMBOLS: [(&str, char); 31] = [
+pub(super) const TEX_EXTENSION_SYMBOLS: [(&str, char); 55] = [
     ("parenleft", '('),
     ("parenright", ')'),
     ("bracketleft", '['),
@@ -297,6 +386,8 @@ pub(super) const TEX_EXTENSION_SYMBOLS: [(&str, char); 31] = [
     ("braceright", '}'),
     ("angbracketleft", '⟨'),
     ("angbracketright", '⟩'),
+    ("angleleft", '⟨'),
+    ("angleright", '⟩'),
     ("floorleft", '⌊'),
     ("floorright", '⌋'),
     ("ceilingleft", '⌈'),
@@ -318,11 +409,34 @@ pub(super) const TEX_EXTENSION_SYMBOLS: [(&str, char); 31] = [
     ("circledot", '⨀'),
     ("circleplus", '⨁'),
     ("circlemultiply", '⨂'),
+    ("intersectionsq", '\u{2A05}'),
+    ("cupdot", '\u{2A03}'),
+    ("iinteg", '\u{222C}'),
+    ("iiinteg", '\u{222D}'),
+    ("iiiinteg", '\u{2A0C}'),
+    ("dblcontinteg", '\u{222F}'),
+    ("tplcontinteg", '\u{2230}'),
+    ("clckwcontinteg", '\u{2232}'),
+    ("cntrclckwcontinteg", '\u{2233}'),
+    ("varclckwcontinteg", '\u{2232}'),
+    ("varcntrclckwcontinteg", '\u{2233}'),
+    ("squarecontinteg", '\u{2A16}'),
+    ("contdblintegral", '\u{222F}'),
+    ("conttripleintegral", '\u{2230}'),
+    ("clockwiseintegral", '\u{2231}'),
+    ("clockwisecontintegral", '\u{2232}'),
+    ("anticlockwisecontintegral", '\u{2233}'),
+    ("fIntegral", '\u{2A0F}'),
+    ("dblbracketleft", '\u{27E6}'),
+    ("dblbracketright", '\u{27E7}'),
+    ("lbag", '\u{27C5}'),
+    ("rbag", '\u{27C6}'),
     ("hat", '^'),
     ("tilde", '~'),
 ];
 
 pub(super) fn tex_extension_glyph(name: &str) -> Option<char> {
+    let name = name.trim_end_matches(|step: char| step.is_ascii_digit());
     let symbol = TEX_EXTENSION_SIZES
         .iter()
         .find_map(|size| name.strip_suffix(size))?;
@@ -331,103 +445,6 @@ pub(super) fn tex_extension_glyph(name: &str) -> Option<char> {
         .find(|(base, _)| *base == symbol)
         .map(|&(_, ch)| ch)
 }
-
-const TEX_GLYPHS: [(&str, char); 83] = [
-    ("barex", '|'),
-    ("bardblex", '‖'),
-    ("equalx", '='),
-    ("arrowhookleft", '\u{21AA}'),
-    ("arrowhookright", '\u{21A9}'),
-    ("prime", '\u{2032}'),
-    ("suppress", '\u{0337}'),
-    ("negationslash", '\u{0338}'),
-    ("mapstochar", '\u{21A6}'),
-    ("mapsto", '\u{21A6}'),
-    ("epsilon1", '\u{03F5}'),
-    ("rho1", '\u{03F1}'),
-    ("pi1", '\u{03D6}'),
-    ("lscript", '\u{2113}'),
-    ("dotlessj", '\u{0237}'),
-    ("star", '\u{22C6}'),
-    ("angbracketleft", '\u{27E8}'),
-    ("angbracketright", '\u{27E9}'),
-    ("llbracket", '\u{27E6}'),
-    ("rrbracket", '\u{27E7}'),
-    ("floorleft", '\u{230A}'),
-    ("floorright", '\u{230B}'),
-    ("ceilingleft", '\u{2308}'),
-    ("ceilingright", '\u{2309}'),
-    ("bardbl", '\u{2016}'),
-    ("vextendsingle", '|'),
-    ("vextenddouble", '‖'),
-    ("lessmuch", '\u{226A}'),
-    ("greatermuch", '\u{226B}'),
-    ("similarequal", '\u{2243}'),
-    ("equivasymptotic", '\u{224D}'),
-    ("precedesequal", '\u{2AAF}'),
-    ("followsequal", '\u{2AB0}'),
-    ("follows", '\u{227B}'),
-    ("precedesorcurly", '\u{227C}'),
-    ("lessorequalslant", '\u{2A7D}'),
-    ("greaterorequalslant", '\u{2A7E}'),
-    ("lessorsimilar", '\u{2272}'),
-    ("greaterorsimilar", '\u{2273}'),
-    ("subsetnoteql", '\u{228A}'),
-    ("subsetsqequal", '\u{2291}'),
-    ("supersetsqequal", '\u{2292}'),
-    ("unionsq", '\u{2294}'),
-    ("intersectionsq", '\u{2293}'),
-    ("unionmulti", '\u{228E}'),
-    ("coproduct", '\u{2210}'),
-    ("wreathproduct", '\u{2240}'),
-    ("owner", '\u{220B}'),
-    ("notexistential", '\u{2204}'),
-    ("latticetop", '\u{22A4}'),
-    ("top", '\u{22A4}'),
-    ("bot", '\u{22A5}'),
-    ("turnstileleft", '\u{22A2}'),
-    ("turnstileright", '\u{22A3}'),
-    ("defines", '\u{225C}'),
-    ("diamondmath", '\u{22C4}'),
-    ("circleminus", '\u{2296}'),
-    ("circledivide", '\u{2298}'),
-    ("circledot", '\u{2299}'),
-    ("circlecopyrt", '\u{25EF}'),
-    ("triangle", '\u{25B3}'),
-    ("triangleinv", '\u{25BD}'),
-    ("triangleleft", '\u{25C1}'),
-    ("triangleright", '\u{25B7}'),
-    ("square", '\u{25A1}'),
-    ("squaresolid", '\u{25A0}'),
-    ("diamondsolid", '\u{25C6}'),
-    ("trianglesolid", '\u{25B2}'),
-    ("arrownortheast", '\u{2197}'),
-    ("arrowsoutheast", '\u{2198}'),
-    ("arrownorthwest", '\u{2196}'),
-    ("arrowsouthwest", '\u{2199}'),
-    ("arrowbothv", '\u{2195}'),
-    ("arrowdblbothv", '\u{21D5}'),
-    ("harpoonleftup", '\u{21BC}'),
-    ("harpoonleftdown", '\u{21BD}'),
-    ("harpoonrightup", '\u{21C0}'),
-    ("harpoonrightdown", '\u{21C1}'),
-    ("Rfractur", '\u{211C}'),
-    ("Ifractur", '\u{2111}'),
-    ("flat", '\u{266D}'),
-    ("natural", '\u{266E}'),
-    ("sharp", '\u{266F}'),
-];
-
-const MT_EXTRA_GLYPHS: [(&str, char); 8] = [
-    ("dotnosp", '\u{2D9}'),
-    ("circumflexnosp", '\u{2C6}'),
-    ("circumflexnosp2char", '\u{2C6}'),
-    ("circumflexnosp3char", '\u{2C6}'),
-    ("tildenosp", '\u{2DC}'),
-    ("vertellipsis", '\u{22EE}'),
-    ("midhorizellipsis", '\u{22EF}'),
-    ("downslopeellipsis", '\u{22F1}'),
-];
 
 const LATEX_SYMBOLS: [(&str, char); 11] = [
     ("a1", '\u{22B2}'),
@@ -470,14 +487,6 @@ fn mathematical_pi(name: &str) -> Option<char> {
     }
 }
 
-fn tex_glyph(name: &str) -> Option<char> {
-    TEX_GLYPHS
-        .iter()
-        .chain(&MT_EXTRA_GLYPHS)
-        .find(|(tex, _)| *tex == name)
-        .map(|&(_, ch)| ch)
-}
-
 const PIECES_OF_TALL_SIGNS: [(&str, char); 25] = [
     ("arrowvertex", '\u{23D0}'),
     ("arrowhorizex", '\u{23AF}'),
@@ -507,6 +516,7 @@ const PIECES_OF_TALL_SIGNS: [(&str, char); 25] = [
 ];
 
 fn piece_of_a_tall_sign(name: &str) -> Option<char> {
+    let name = name_of_the_piece(name);
     PIECES_OF_TALL_SIGNS
         .iter()
         .find(|(piece, _)| *piece == name)
@@ -553,9 +563,15 @@ pub(super) fn standard_glyph(name: &str) -> Option<char> {
     adobe_glyph_list().get(name).copied()
 }
 
-fn tex_glyph_list() -> &'static FxHashMap<&'static str, char> {
+fn tex_glyph(name: &str) -> Option<char> {
     static LIST: OnceLock<FxHashMap<&'static str, char>> = OnceLock::new();
-    LIST.get_or_init(|| glyph_list(include_str!("../../data/texglyphlist.txt")))
+    LIST.get_or_init(|| {
+        let mut list = glyph_list(include_str!("../../data/texglyphlist.txt"));
+        list.extend(glyph_list(include_str!("../../data/mathglyphs.txt")));
+        list
+    })
+    .get(name)
+    .copied()
 }
 
 pub(super) fn adobe_glyph_list() -> &'static FxHashMap<&'static str, char> {
@@ -623,9 +639,7 @@ fn named_in_words(name: &str) -> Option<char> {
         return Some(ch);
     }
     let words = name.to_ascii_lowercase();
-    standard_glyph(&words)
-        .or_else(|| tex_glyph(&words))
-        .or_else(|| tex_glyph_list().get(words.as_str()).copied())
+    standard_glyph(&words).or_else(|| tex_glyph(&words))
 }
 
 const BRACKETS_IN_WORDS: [(&str, char, char); 7] = [

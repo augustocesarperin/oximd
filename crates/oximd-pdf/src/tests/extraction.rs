@@ -1716,13 +1716,7 @@ fn a_tall_integral_and_its_limits_follow_their_expression() {
         lines.iter().map(|l| &l.text).collect::<Vec<_>>()
     );
     assert_eq!(lines[0].text.replace(' ', ""), "A=∫abfdx");
-    let scripts = lines[0]
-        .spans
-        .iter()
-        .filter(|s| s.size == 7.)
-        .collect::<Vec<_>>();
-    assert_eq!(scripts.len(), 2);
-    assert!(scripts[0].bbox.unwrap().3 > scripts[1].bbox.unwrap().3);
+    assert_eq!(lines[0].spans[0].tex.as_deref(), Some("A=\\int_{a}^{b}fdx"));
     assert_eq!(lines[1].text, "The next line stays separate.");
 }
 
@@ -1819,22 +1813,21 @@ fn a_drawn_fraction_follows_the_expression_not_the_two_nearest_rows() {
             .collect::<Vec<_>>()
     };
     assert_eq!(read("50 702.5 m 60 702.5 l S"), ["a⁄bcx=y"]);
-    for stroke in [
-        "",
-        "50 702.5 m 180 702.5 l S",
-        "50 710 m 60 710 l S",
-        "50 702.5 m 60 702.5 l S 40 692 m 120 692 l S",
-    ] {
+    assert_eq!(
+        read("50 702.5 m 60 702.5 l S 40 692 m 120 692 l S"),
+        ["a⁄bcx=y"]
+    );
+    for stroke in ["", "50 702.5 m 180 702.5 l S", "50 710 m 60 710 l S"] {
         assert!(!read(stroke).join("").contains('⁄'));
     }
     let pages = extract_stream(
         b"BT /F7 10 Tf 50 707 Td [(d)2(v)] TJ ET 60 702.5 m 50 702.5 l S \
           BT /F7 10 Tf 50 693 Td [(d)3(t)] TJ 13 7 Td (=a) Tj ET",
     );
-    let spans = &pages[0][0].lines[0].spans;
-    assert_eq!(spans[0].text.trim(), "dv⁄dt");
-    assert!(spans[0].is_math);
-    assert_eq!(spans[1].text.trim(), "=a");
+    let formula = &pages[0][0].lines[0].spans[0];
+    assert!(formula.is_math);
+    assert_eq!(formula.text.replace(' ', ""), "dv⁄dt=a");
+    assert_eq!(formula.tex.as_deref(), Some("\\frac{dv}{dt}=a"));
 }
 
 #[test]
@@ -1848,7 +1841,7 @@ fn a_series_may_start_with_a_fraction_before_the_first_operator() {
         pages[0]
             .iter()
             .flat_map(|b| &b.raw_lines)
-            .any(|s| s.contains("(1)⁄(2+3)"))
+            .any(|s| s.contains("1⁄(2+3)"))
     );
 }
 
@@ -1906,6 +1899,29 @@ fn a_span_set_in_a_math_font_is_marked_as_math() {
         spans.iter().filter(|(_, math)| *math).count() == 1,
         "{spans:?}"
     );
+}
+
+#[test]
+fn a_formula_set_close_to_the_words_around_it_keeps_its_spaces() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 64 700 Td [(the cost of) -110] TJ /F7 10 Tf (x) Tj \
+          /F1 10 Tf [-110 (and ) (\\() -110] TJ /F7 10 Tf (y) Tj /F1 10 Tf [-110 (\\).)] TJ ET",
+    );
+    assert_eq!(pages[0][0].lines[0].text, "the cost of x and (y).");
+}
+
+#[test]
+fn a_page_crowded_beyond_reason_keeps_its_text_without_formulas() {
+    let formulas_after = |letters: usize| {
+        let row = "x".repeat(letters);
+        let stream = format!("BT /F7 10 Tf 50 700 Td ({row}) Tj 0 -50 Td (a=b) Tj ET");
+        let pages = extract_stream(stream.as_bytes());
+        let line = pages[0].last().unwrap().lines.last().unwrap().clone();
+        assert_eq!(line.text.replace(' ', ""), "a=b");
+        line.spans.into_iter().find_map(|span| span.tex)
+    };
+    assert_eq!(formulas_after(10).as_deref(), Some("a=b"));
+    assert_eq!(formulas_after(30_000), None);
 }
 
 #[test]
@@ -2008,7 +2024,7 @@ fn identifiers_written_in_a_math_font_stay_math() {
         .map(|span| span.text.trim())
         .collect();
     assert!(
-        math.contains(&"col.overlap") && math.contains(&"winners"),
+        math.contains(&"col.overlap") && math.iter().any(|text| text.contains("winners set size")),
         "{math:?}"
     );
 }
@@ -2040,17 +2056,34 @@ fn an_identifier_drawn_letter_by_letter_in_a_math_font_stays_math() {
 }
 
 #[test]
+fn an_index_that_spells_a_word_is_no_sign_of_prose() {
+    let terms = ["Y", "D", "X", "Z", "U", "V"].map(|letter| {
+        format!("/F7 10 Tf ({letter}) Tj /F7 7 Tf -1.5 Ts (it) Tj 0 Ts /F1 10 Tf ( = ) Tj ")
+    });
+    let stream = format!("BT 64 700 Td {}/F7 10 Tf (T) Tj ET", terms.concat());
+    let pages = extract_stream(stream.as_bytes());
+    let tex: Vec<&str> = pages[0]
+        .iter()
+        .flat_map(|block| &block.lines)
+        .flat_map(|line| &line.spans)
+        .filter_map(|span| span.tex.as_deref())
+        .collect();
+    assert_eq!(tex, ["Y_{it}=D_{it}=X_{it}=Z_{it}=U_{it}=V_{it}=T"]);
+}
+
+#[test]
 fn a_long_formula_of_single_letters_stays_math() {
     let pages = extract_stream(
         b"BT 64 700 Td /F1 10 Tf (We sum the terms ) Tj /F7 10 Tf (a) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (b) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (c) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (d) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (e) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (f) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (g) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (h) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (i) Tj /F1 10 Tf ( + ) Tj /F7 10 Tf (j) Tj /F1 10 Tf ( + ) Tj /F1 10 Tf (to get the total.) Tj ET",
     );
-    let math = pages[0]
+    let math: String = pages[0]
         .iter()
         .flat_map(|block| &block.lines)
         .flat_map(|line| &line.spans)
         .filter(|span| span.is_math)
-        .count();
-    assert_eq!(math, 10);
+        .map(|span| span.text.replace(' ', ""))
+        .collect();
+    assert!(math.starts_with("a+b+c+d+e+f+g+h+i+j"), "{math}");
 }
 
 #[test]
@@ -4230,6 +4263,17 @@ fn a_proportional_font_is_not_monospace() {
         .collect();
     let flags = monospace_flags(embedded_font("ABCDEF+Lexicon", widths), b"little");
     assert!(flags.iter().all(|&mono| !mono));
+}
+
+#[test]
+fn a_fixed_pitch_flag_that_the_widths_deny_is_no_proof_of_code() {
+    let varied = (32..127)
+        .map(|code| Object::Integer(250 + code % 40 * 10))
+        .collect();
+    let mut font = embedded_font("ABCDEF+Lexicon", varied);
+    font.set("FontDescriptor", dictionary! { "Flags" => 33 });
+    let flags = monospace_flags(font, b"Best practices");
+    assert!(!flags.is_empty() && flags.iter().all(|&mono| !mono));
 }
 
 #[test]

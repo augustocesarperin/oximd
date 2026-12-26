@@ -262,7 +262,10 @@ fn without_inline_spans(line: &str) -> std::borrow::Cow<'_, str> {
     if line.contains(['$', '`']) {
         std::borrow::Cow::Owned(
             INLINE_CODE_RE
-                .replace_all(&INLINE_MATH_RE.replace_all(line, "x"), "x")
+                .replace_all(
+                    &INLINE_MATH_RE.replace_all(line, NEITHER_WORD_NOR_ITEM_LETTER),
+                    NEITHER_WORD_NOR_ITEM_LETTER,
+                )
                 .into_owned(),
         )
     } else {
@@ -270,14 +273,27 @@ fn without_inline_spans(line: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+const NEITHER_WORD_NOR_ITEM_LETTER: &str = "x1";
+
 static INLINE_CODE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"`[^`]+`").expect("valid inline code regex"));
 
 static INLINE_MATH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$[^\s$][^$]*?\$").expect("valid inline math regex"));
 
+static TEX_AMONG_WORDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\$(?:[^\s$`{][^$`]*)?(?:\\[A-Za-z]{2,}|[A-Za-z][_^]\{)[^$`]*[^\s$`\\]\$(?:[^0-9A-Za-z{]|$)",
+    )
+    .expect("valid inline TeX regex")
+});
+
 pub(crate) fn starts_display_formula(line: &str) -> bool {
     line.trim_start().starts_with("$$")
+}
+
+pub(crate) fn holds_a_formula(line: &str) -> bool {
+    line.contains('$') && TEX_AMONG_WORDS_RE.is_match(line)
 }
 
 pub(super) fn is_plain_markdown_reflow_candidate(line: &str) -> bool {

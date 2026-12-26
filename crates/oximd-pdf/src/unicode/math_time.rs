@@ -6,9 +6,8 @@ use super::GlyphLookup;
 use super::encodings::glyph_name_to_char;
 
 pub(super) fn glyph_names(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> Option<GlyphLookup> {
-    let name = super::font_name(doc, dict)?;
-    let family = name.strip_prefix("mt2")?;
-    let family = family.strip_prefix('b').unwrap_or(family);
+    let font = super::font_name(doc, dict)?;
+    let family = family_of(&font)?;
     let lookups: [(&str, GlyphLookup); 7] = [
         ("mi", |name| sign("mi", name)),
         ("sya", |name| sign("sya", name)),
@@ -20,8 +19,20 @@ pub(super) fn glyph_names(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> Op
     ];
     lookups
         .into_iter()
-        .find(|(prefix, _)| family.starts_with(prefix))
+        .find(|(name, _)| *name == family)
         .map(|(_, lookup)| lookup)
+}
+
+pub(super) fn tex_name(font: &str, name: &str) -> Option<&'static str> {
+    tex_names().get(&(family_of(font)?, name)).copied()
+}
+
+fn family_of(font: &str) -> Option<&'static str> {
+    let family = font.strip_prefix("mt2")?;
+    let family = family.strip_prefix('b').unwrap_or(family);
+    ["mi", "sya", "sy", "exa", "exe", "exf", "ms"]
+        .into_iter()
+        .find(|prefix| family.starts_with(prefix))
 }
 
 fn sign(family: &'static str, name: &str) -> Option<char> {

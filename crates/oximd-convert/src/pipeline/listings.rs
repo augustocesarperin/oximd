@@ -581,6 +581,7 @@ mod tests {
                         left + 6.0 * text.len() as f64,
                         baseline,
                     )),
+                    tex: None,
                 }],
                 ..Default::default()
             })

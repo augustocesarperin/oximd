@@ -192,7 +192,7 @@ struct PreparedDocumentRecords {
     taken_from_blocks: Vec<oximd_core::LeftOutLine>,
     page_images: Vec<PageSignals>,
     exported_images: Vec<Vec<ExportedImage>>,
-    source_pages: Vec<Vec<String>>,
+    source_pages: Vec<Vec<text_coverage::SourceText>>,
 }
 
 struct CompiledDocumentOutputs {
@@ -459,9 +459,9 @@ fn prepare_document_records(
     page_furniture::settle_page_edges(&mut extracted_records, !options.keep_headers_footers);
     log_phase_timing("prepare.reading_order", phase);
     check_lines_in_step(&extracted_records, "reading order and page edges");
-    let source_pages: Vec<Vec<String>> = extracted_records
+    let source_pages: Vec<Vec<text_coverage::SourceText>> = extracted_records
         .iter()
-        .map(|page| page.iter().map(|block| block.text.clone()).collect())
+        .map(|page| page.iter().map(text_coverage::SourceText::of).collect())
         .collect();
     let phase = Instant::now();
     broken_items::join_lone_bullets(&mut extracted_records);
@@ -489,6 +489,7 @@ fn prepare_document_records(
     let taken_from_blocks = page_furniture::leave_out_detached_scripts(&mut transformed);
     transformed = reorder_structured_document_for_reading(transformed);
     transformed = paragraphs::settle_paragraphs(transformed);
+    math::rejoin_broken_formulas(&mut transformed);
     check_lines_in_step(&transformed, "math, page numbers and paragraphs");
     dehyphenation::join_line_end_hyphens(transformed.as_mut_slice());
     dehyphenation::join_line_end_code_splits(transformed.as_mut_slice());

@@ -177,6 +177,253 @@ fn a_formula_set_in_from_both_sides_of_its_paragraph_is_displayed() {
     }
 }
 
+pub(super) fn block_with_formulas(lines: &[(f64, &str)]) -> StructuredBlockRecord {
+    let pieces: Vec<Vec<(&str, f64, bool)>> = lines
+        .iter()
+        .map(|&(left, line)| {
+            let mut x = left;
+            line.split('$')
+                .enumerate()
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(at, text)| {
+                    let start = x;
+                    x += 5.0 * text.chars().count() as f64;
+                    (text, start, at % 2 == 1)
+                })
+                .collect()
+        })
+        .collect();
+    let mut block = block_of_lines(&pieces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    for span in block.lines.iter_mut().flat_map(|line| &mut line.spans) {
+        span.tex = span.is_math.then(|| span.text.clone());
+    }
+    block.bbox = block
+        .lines
+        .iter()
+        .filter_map(StructuredLineRecord::bbox)
+        .reduce(oximd_core::bbox_union);
+    block
+}
+
+fn lines_with_their_formulas(block: &StructuredBlockRecord) -> Vec<String> {
+    let written = |span: &StructuredSpanRecord| match &span.tex {
+        Some(tex) => format!("${tex}$"),
+        None => span.text.clone(),
+    };
+    block
+        .lines
+        .iter()
+        .map(|line| line.spans.iter().map(written).collect())
+        .collect()
+}
+
+#[test]
+fn a_formula_broken_at_the_end_of_a_line_is_made_whole() {
+    for (above, below, whole) in [
+        ("so $x=$", "$y+z$ in all", ["so $x= y+z$", " in all"]),
+        ("so $x$", "$=y+z$ in all", ["so $x =y+z$", " in all"]),
+        ("so $f(x,$", "$y)$ in all", ["so $f(x, y)$", " in all"]),
+        (
+            "so $f:$",
+            "$A\u{2192}B$ in all",
+            ["so $f: A\u{2192}B$", " in all"],
+        ),
+        (
+            "so $a\\bullet$",
+            "$b$ in all",
+            ["so $a\\bullet b$", " in all"],
+        ),
+        ("so $g\\circ$", "$f$ in all", ["so $g\\circ f$", " in all"]),
+        (
+            "so $x,y\\Big[$",
+            "$f$ in all",
+            ["so $x,y\\Big[ f$", " in all"],
+        ),
+        ("so $x=$", "24, in all", ["so $x= 24$", ", in all"]),
+        ("so $x=$", "24 + 8 in all", ["so $x= 24 + 8$", " in all"]),
+        ("so $x$", "$y$ in all", ["so $x$", "$y$ in all"]),
+        ("so $x:$", "$y$ in all", ["so $x:$", "$y$ in all"]),
+        ("so $x=$", "all in all", ["so $x=$", "all in all"]),
+        ("so $x$", "24, in all", ["so $x$", "24, in all"]),
+        ("so $x\\leq$", "24, in all", ["so $x\\leq 24$", ", in all"]),
+        ("1. so $x^{*}$", "2. in all", ["1. so $x^{*}$", "2. in all"]),
+        ("so $x$", "$\\|x\\|$ in all", ["so $x$", "$\\|x\\|$ in all"]),
+        ("so $\\oplus$", "24, in all", ["so $\\oplus$", "24, in all"]),
+        (
+            "so $x\\in[0,1[$",
+            "$f$ in all",
+            ["so $x\\in[0,1[$", "$f$ in all"],
+        ),
+        ("so $a,b[.$", "$f$ in all", ["so $a,b[.$", "$f$ in all"]),
+        (
+            "so $x\\in B.$",
+            "$\\Leftarrow$ in all",
+            ["so $x\\in B.$", "$\\Leftarrow$ in all"],
+        ),
+    ] {
+        let mut pages = vec![vec![block_with_formulas(&[(100.0, above), (100.0, below)])]];
+        math::rejoin_broken_formulas(&mut pages);
+        let block = &pages[0][0];
+        assert_eq!(lines_with_their_formulas(block), whole);
+        let texts: Vec<&str> = block.lines.iter().map(|line| line.text.trim()).collect();
+        assert_eq!(block.raw_lines, texts);
+        assert_eq!(block.text, texts.join("\n"));
+        assert_eq!(block.lines[1].bbox().map(|bbox| bbox.0), Some(100.0));
+    }
+}
+
+#[test]
+fn a_line_left_empty_by_the_formula_it_ended_goes_away() {
+    let mut pages = vec![vec![block_with_formulas(&[
+        (100.0, "so $x=$"),
+        (100.0, "$y+z$"),
+    ])]];
+    math::rejoin_broken_formulas(&mut pages);
+    let block = &pages[0][0];
+    assert_eq!(lines_with_their_formulas(block), ["so $x= y+z$"]);
+    assert_eq!(block.raw_lines.len(), 1);
+}
+
+fn displays(lines: &[(f64, &str)]) -> Vec<bool> {
+    annotate_math_document_records(vec![vec![block_with_formulas(lines)]])[0][0]
+        .lines
+        .iter()
+        .map(|line| line.math_kind == Some(MathKind::Display))
+        .collect()
+}
+
+#[test]
+fn a_line_that_ends_the_formula_of_the_line_above_is_no_display() {
+    let wide = "the sum of everything that was counted here is";
+    let line = format!("{wide} $x=a+$");
+    assert_eq!(displays(&[(100.0, &line), (130.0, "$b+c+d$")]), [false]);
+    assert_eq!(
+        displays(&[(100.0, wide), (130.0, "$x=b+c+d$")]),
+        [false, true]
+    );
+}
+
+#[test]
+fn a_row_as_wide_as_the_text_goes_with_the_other_rows_of_its_formula() {
+    let text = "The weight of a rule is the sum of its two sides, as in";
+    let sum = "a+b+".repeat(12);
+    let (first, third) = (format!("$x={sum}c$"), format!("$+{sum}c$"));
+    let rows = [
+        (100.0, text),
+        (100.0, first.as_str()),
+        (120.0, "$\\leq c+d$"),
+        (120.0, third.as_str()),
+    ];
+    assert_eq!(displays(&rows), [false, true]);
+    assert_eq!(displays(&rows[..2]), [false, false]);
+    let words = format!("so $x={sum}c$");
+    assert_eq!(
+        displays(&[(100.0, text), (100.0, &words), (120.0, "$\\leq c+d$")]),
+        [false, false, true]
+    );
+}
+
+#[test]
+fn rows_of_figures_are_no_formula_on_a_line_of_its_own() {
+    for line in ["0.5 1.0 1.5", "$x$ 0.5 \u{2212}1.0 $y+z+w$", "2024"] {
+        assert_eq!(displays(&[(100.0, line)]), [false], "{line}");
+    }
+    assert_eq!(displays(&[(100.0, "$x+y+z+w$ 0.5")]), [true]);
+}
+
+#[test]
+fn an_item_of_a_list_is_no_formula_on_a_line_of_its_own() {
+    for line in [
+        "1. $x=a+b+c$",
+        "a) $x=a+b+c$",
+        "(a) $x=a+b+c$",
+        "(iii) $x=a+b+c$",
+        "\u{2022} by $x=a+b+c$",
+        "\u{2022} $|x|=a+b+c$",
+        "\u{2022} $\u{2212}x=a+b+c$",
+        "\u{2013} $x+y=a+b+c$",
+        "$x=a+b+c+d+e+f$. So on",
+    ] {
+        assert_eq!(displays(&[(100.0, line)]), [false], "{line}");
+    }
+    for line in [
+        "$x=a+b+c$",
+        "(1) $x=a+b+c$",
+        "$x=a+b+c$ (1)",
+        "\u{2022} $=a+b+c+d$",
+    ] {
+        assert_eq!(displays(&[(100.0, line)]), [true], "{line}");
+    }
+}
+
+#[test]
+fn a_formula_beside_a_name_in_the_code_font_stays_in_the_text() {
+    let mut block = block_with_formulas(&[(100.0, "$x=a+b+c+d+e$ in f")]);
+    block.lines[0].spans[1].is_monospace = true;
+    let pages = annotate_math_document_records(vec![vec![block]]);
+    assert_ne!(pages[0][0].lines[0].math_kind, Some(MathKind::Display));
+}
+
+#[test]
+fn a_formula_that_opens_with_words_is_displayed_when_it_stands_apart() {
+    let formula = block_with_formulas(&[(200.0, "if $x+y+z+w=0$")]);
+    let below = |left: f64| {
+        let mut text = block_with_formulas(&[(
+            left,
+            "The text of the page fills the whole of its column, edge to edge.",
+        )]);
+        let bbox = text.bbox.as_mut().unwrap();
+        (bbox.1, bbox.3) = (130.0, 140.0);
+        text
+    };
+    let is_display = |left: f64| {
+        let pages = annotate_math_document_records(vec![vec![formula.clone(), below(left)]]);
+        pages[0][0].lines[0].math_kind == Some(MathKind::Display)
+    };
+    assert!(is_display(100.0));
+    assert!(!is_display(200.0));
+}
+
+#[test]
+fn the_rows_of_one_formula_are_aligned_at_their_relations() {
+    let rows = |lines: &[(f64, &str)]| {
+        let pages = annotate_math_document_records(vec![vec![block_with_formulas(lines)]]);
+        let lines = &pages[0][0].lines;
+        lines
+            .iter()
+            .map(|line| line.math_tex.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(&[(100.0, "$x=a+b$"), (110.0, "$=c+d$ (7)")]),
+        [Some(
+            "\\begin{aligned}x&=a+b\\\\&=c+d\\end{aligned}\\tag{7}".to_string()
+        )]
+    );
+    assert_eq!(
+        rows(&[(100.0, "$x=a+b$"), (110.0, "$\\overset{(a)}{=}c+d$")]),
+        [Some(
+            "\\begin{aligned}x&=a+b\\\\&\\overset{(a)}{=}c+d\\end{aligned}".to_string()
+        )]
+    );
+    assert_eq!(
+        rows(&[(100.0, "$x=a+b$"), (110.0, "$=c+$"), (110.0, "$d+e$")]),
+        [Some(
+            "\\begin{aligned}x&=a+b\\\\&=c+\\\\&d+e\\end{aligned}".to_string()
+        )]
+    );
+    for apart in [
+        ["x=a+b", "y=c+d"],
+        ["x=a^{+}", "y=b^{+}"],
+        ["\\|x\\|=1", "\\|y\\|=2"],
+        ["x\\in[0,1[", "y=c+d"],
+    ] {
+        let lines = apart.map(|tex| (100.0, format!("${tex}$")));
+        let lines: Vec<(f64, &str)> = (lines.iter().map(|(x, tex)| (*x, tex.as_str()))).collect();
+        assert_eq!(rows(&lines), apart.map(|tex| Some(tex.to_string())));
+    }
+}
+
 #[test]
 fn a_formula_at_the_margin_of_its_paragraph_stays_in_the_sentence() {
     let kinds = math_kinds(block_of_lines(&[
@@ -344,31 +591,44 @@ fn a_sentence_quoting_code_between_two_listings_is_not_code() {
                 .collect(),
         )
     };
-    let sentence = "The call Render(\"quarterly\", report) prints:";
-    let mut page: Vec<StructuredBlockRecord> = (0..6)
-        .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
-        .collect();
-    page.push(mono_block(6, &listing));
-    page.push(block_from_lines(
-        7,
-        vec![styled_line(&[
+    let sentences: [&[(&str, bool)]; 2] = [
+        &[
             ("The call ", false),
             ("Render(\"quarterly\", report) ", true),
             ("prints:", false),
-        ])],
-    ));
-    page.push(mono_block(8, &output));
-    page.extend((9..13).map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])])));
+        ],
+        &[
+            ("Both of them come from ", false),
+            ("SheetWriter", true),
+            (" (not ", false),
+            ("ColumnWriter", true),
+            (" or ", false),
+            ("RowWriterOf<Sheet>", true),
+            (").", false),
+        ],
+    ];
+    for spans in sentences {
+        let sentence: String = spans.iter().map(|(text, _)| *text).collect();
+        let mut page: Vec<StructuredBlockRecord> = (0..6)
+            .map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])]))
+            .collect();
+        page.push(mono_block(6, &listing));
+        page.push(block_from_lines(7, vec![styled_line(spans)]));
+        page.push(mono_block(8, &output));
+        page.extend(
+            (9..13).map(|index| block_from_lines(index, vec![styled_line(&[(prose, false)])])),
+        );
 
-    let pages = annotate_pre_repair_semantic_roles(vec![page]);
-    let role_of = |text: &str| {
-        pages[0]
-            .iter()
-            .find(|block| block.text == text)
-            .and_then(|block| block.role)
-    };
-    assert_ne!(role_of(sentence), Some(BlockRole::Code));
-    assert_eq!(role_of(&output.join("\n")), Some(BlockRole::Code));
+        let pages = annotate_pre_repair_semantic_roles(vec![page]);
+        let role_of = |text: &str| {
+            pages[0]
+                .iter()
+                .find(|block| block.text == text)
+                .and_then(|block| block.role)
+        };
+        assert_ne!(role_of(&sentence), Some(BlockRole::Code), "{sentence}");
+        assert_eq!(role_of(&output.join("\n")), Some(BlockRole::Code));
+    }
 }
 
 #[test]
@@ -510,6 +770,7 @@ fn a_literal_fence_in_prose_does_not_open_a_code_block() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     };
@@ -1022,4 +1283,23 @@ fn a_remark_in_a_listing_does_not_run_onto_the_code_below_it() {
     }
     let markdown = markdown_of_pdf(&pdf_of_pages(&[runs]), Options::default());
     assert!(!markdown.contains("stop the program [1]+"), "{markdown}");
+}
+
+#[test]
+fn formulas_that_read_like_code_are_no_listing() {
+    let formulas = block_with_formulas(&[
+        (100.0, "int f(int $x$) {"),
+        (110.0, "int $y$ = g($x$);"),
+        (110.0, "return $x+y$;"),
+        (100.0, "}"),
+    ]);
+    let mut code = formulas.clone();
+    for span in code.lines.iter_mut().flat_map(|line| &mut line.spans) {
+        (span.tex, span.is_math) = (None, false);
+    }
+    let kind_of = |block: StructuredBlockRecord| {
+        structured_plan_from_records(&[vec![block]], &[10.0], &[])[0][0].kind
+    };
+    assert_eq!(kind_of(code), BlockKind::Code);
+    assert_ne!(kind_of(formulas), BlockKind::Code);
 }

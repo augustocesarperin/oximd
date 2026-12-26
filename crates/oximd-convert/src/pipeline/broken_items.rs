@@ -43,11 +43,8 @@ fn join_bullets(lines: &mut Vec<StructuredLineRecord>) {
     let mut remaining = lines.len();
     lines.retain_mut(|line| {
         remaining -= 1;
-        if let Some(prefix) = marker.take() {
-            line.text = format!("{prefix} {}", line.text.trim_start());
-            if let Some(first) = line.spans.first_mut() {
-                first.text = format!("{prefix} {}", first.text.trim_start());
-            }
+        if let Some(bullet) = marker.take() {
+            line.open_with(&format!("{bullet} "));
         } else if remaining > 0 {
             marker = lone_bullet(line.text.trim());
         }
@@ -261,6 +258,7 @@ mod tests {
                     is_monospace: false,
                     is_math: false,
                     bbox: Some((x, y, x + 9.0 * text.len() as f64, y + 26.0)),
+                    tex: None,
                 }],
                 math_kind: None,
                 math_tex: None,
@@ -297,6 +295,22 @@ mod tests {
         assert_eq!(item.text, "• Item");
         assert_eq!(item.lines[0].text, "• Item");
         assert_eq!(item.line_sizes.len(), 1);
+    }
+
+    #[test]
+    fn a_lone_bullet_stands_before_the_formula_that_opens_its_item() {
+        let mut item = block(0, 51.0, &[("•", false), ("x + 1", false)]);
+        item.lines[1].spans[0].tex = Some("x+1".into());
+        let mut pages = vec![vec![item]];
+
+        join_lone_bullets(&mut pages);
+
+        let line = &pages[0][0].lines[0];
+        let spans: Vec<(&str, Option<&str>)> = (line.spans.iter())
+            .map(|span| (span.text.as_str(), span.tex.as_deref()))
+            .collect();
+        assert_eq!(line.text, "• x + 1");
+        assert_eq!(spans, [("• ", None), ("x + 1", Some("x+1"))]);
     }
 
     #[test]
@@ -369,6 +383,7 @@ mod tests {
             is_monospace: false,
             is_math: false,
             bbox: Some((x, 0.0, x + 90.0, 26.0)),
+            tex: None,
         };
         header.lines[0].spans = vec![
             cell("Convention ", 51.0),

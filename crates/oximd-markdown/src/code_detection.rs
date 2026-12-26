@@ -145,7 +145,7 @@ fn opens_with_the_rest_of_a_link(line: &StructuredLineRecord) -> bool {
         && line.text.trim_start().starts_with(code)
 }
 
-fn closes_in_text_font(line: &StructuredLineRecord) -> bool {
+pub(crate) fn closes_in_text_font(line: &StructuredLineRecord) -> bool {
     let last = line
         .spans
         .iter()
@@ -197,6 +197,13 @@ pub fn holds_a_remark(line: &StructuredLineRecord) -> bool {
         .map(str::trim);
     stands_apart
         && (is_remark(text) || after_dots.is_some_and(|rest| rest.is_empty() || is_remark(rest)))
+}
+
+pub(crate) fn names_code_in_words(line: &StructuredLineRecord) -> bool {
+    !holds_a_remark(line)
+        && text_font_words_in_a_row(line)
+            .iter()
+            .any(|&words| words > 0)
 }
 
 fn text_font_words_in_a_row(line: &StructuredLineRecord) -> Vec<usize> {

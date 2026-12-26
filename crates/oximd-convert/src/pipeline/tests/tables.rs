@@ -55,6 +55,34 @@ fn gap_table_detector_preserves_borderless_headers() {
 }
 
 #[test]
+fn loose_token_table_detector_recovers_space_collapsed_borderless_rows() {
+    let lines = vec![
+        "Quarter Revenue Margin Notes".to_string(),
+        "Q1-2025 1200.50 0.41 baseline".to_string(),
+        "Q2-2025 1188.00 0.39 promo dip".to_string(),
+        "Q3-2025 1344.75 0.44 recovery".to_string(),
+        "Q4-2025 1410.25 0.46 holiday push".to_string(),
+    ];
+
+    let grid = detect_table_grid_from_lines(lines.as_slice()).expect("loose table");
+    assert_eq!(grid[0], vec!["Quarter", "Revenue", "Margin", "Notes"]);
+    assert_eq!(grid[2], vec!["Q2-2025", "1188.00", "0.39", "promo dip"]);
+    assert_eq!(grid[4], vec!["Q4-2025", "1410.25", "0.46", "holiday push"]);
+}
+
+#[test]
+fn loose_token_table_detector_rejects_plain_prose_blocks() {
+    let lines = vec![
+        "Background Method Result".to_string(),
+        "This paragraph explains why the method matters".to_string(),
+        "Another sentence continues the argument without rows".to_string(),
+        "Final prose line has words but no table signal".to_string(),
+    ];
+
+    assert!(detect_table_grid_from_lines(lines.as_slice()).is_none());
+}
+
+#[test]
 fn a_paragraph_with_a_number_in_each_line_is_not_a_table() {
     let lines = vec![
         "Several researchers have given better methods for the shortest".to_string(),
@@ -541,6 +569,7 @@ fn aligned_block(monospace: bool) -> StructuredBlockRecord {
                 is_monospace: monospace,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             math_kind: None,
             math_tex: None,

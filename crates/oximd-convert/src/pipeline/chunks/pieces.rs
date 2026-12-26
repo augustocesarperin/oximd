@@ -1,6 +1,6 @@
 use std::ops::Add;
 
-use oximd_core::{BlockKind, MathKind, StructuredBlockOut, fence_enclosing, writes_without_spaces};
+use oximd_core::{BlockKind, StructuredBlockOut, fence_enclosing, writes_without_spaces};
 use oximd_markdown::render_markdown_table;
 
 const LETTERS_PER_TOKEN: usize = 4;
@@ -66,19 +66,22 @@ impl TokenBudget {
 }
 
 pub(super) fn text_pieces(block: &StructuredBlockOut, budget: TokenBudget) -> Vec<String> {
-    let text = text_with_formulas(block);
-    let fits = budget.admits(TextSize::of(&text));
+    let text = match block.kind {
+        BlockKind::Code => block.text.trim_end().trim_start_matches(['\r', '\n']),
+        _ => block.text.trim(),
+    };
+    let fits = budget.admits(TextSize::of(text));
     match block.kind {
-        BlockKind::Code => code_pieces(&text, budget),
+        BlockKind::Code => code_pieces(text, budget),
         BlockKind::Heading => {
             let level = block.heading_level.or(block.section_level).unwrap_or(2);
             vec![format!("{} {text}", "#".repeat(level.clamp(1, 6)))]
         }
         BlockKind::Caption if fits => vec![format!("*{}*", text.trim_matches('*').trim())],
-        _ if fits => vec![text],
+        _ if fits => vec![text.to_owned()],
         BlockKind::List => trimmed(pack(text.split_inclusive('\n'), budget)),
         _ => trimmed(pack(
-            sentences(&text).flat_map(|sentence| {
+            sentences(text).flat_map(|sentence| {
                 let whole = budget.admits(TextSize::of(sentence));
                 sentence.split_inclusive(move |ch: char| !whole && ch.is_whitespace())
             }),
@@ -149,37 +152,4 @@ fn sentences(text: &str) -> impl Iterator<Item = &str> {
         after_a_stop = matches!(ch, '.' | '!' | '?' | ';' | ':');
         ends
     })
-}
-
-fn text_with_formulas(block: &StructuredBlockOut) -> String {
-    let text = match block.kind {
-        BlockKind::Code => block.text.trim_end().trim_start_matches(['\r', '\n']),
-        _ => block.text.trim(),
-    };
-    let lines = block.lines.iter().map(|line| line.text.as_str());
-    let may_hold_formulas = match block.kind {
-        BlockKind::Math => true,
-        BlockKind::Paragraph | BlockKind::List => text.contains('⁄'),
-        _ => false,
-    };
-    if !may_hold_formulas || !block.text.lines().eq(lines) {
-        return text.to_owned();
-    }
-    let lines: Vec<String> = block
-        .lines
-        .iter()
-        .map(|line| {
-            let tex = line.math_tex.as_deref().map(str::trim).unwrap_or_default();
-            match line.math_kind {
-                Some(MathKind::Display) if !tex.is_empty() && !tex.starts_with('$') => {
-                    format!("$${tex}$$")
-                }
-                Some(MathKind::Inline) if line.text.contains('⁄') && tex.contains("\\frac{") => {
-                    tex.to_owned()
-                }
-                _ => line.text.clone(),
-            }
-        })
-        .collect();
-    lines.join("\n")
 }

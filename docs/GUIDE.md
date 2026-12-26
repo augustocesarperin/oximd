@@ -1,0 +1,89 @@
+# Guide
+
+`oximd --help` lists every option. This page explains the ones that need more than a line.
+
+## The files it writes
+
+| File | Written with | Holds |
+|---|---|---|
+| `name.md` | always | the Markdown |
+| `name_assets/` | `--export-images` | the figures and pictures, linked from the place they stand |
+| `name.structured.json` | `--export-json` | every block with its kind, page and position |
+| `name.chunks.json` | `--export-chunks` | pieces to embed, with their titles and pages |
+| `name.audit.json` | `--export-audit` | warnings per page, how much of the text was kept, and every line left out with its reason |
+
+`--ai-rag` writes the last three together, and leaves the contents and index pages out of the Markdown.
+
+When some pages need OCR the Markdown opens with a line that says so. The other warnings are in the
+audit. `--strict-quality` makes the command fail when the audit asks for a review, and `--audit`
+checks a PDF without converting it.
+
+`--mark-pages` writes `<!-- page 12 -->` where page 12 starts.
+
+EPUB and HTML have no pages. Their JSON and chunks come as one page.
+
+## Chunks
+
+`name.chunks.json` cuts the document at its sections, in pieces of up to 700 tokens
+(`--chunk-max-tokens`). A table or a listing is cut only between its lines, and every piece of a
+table opens with its header. Each entry of `chunks` has:
+
+| Field | Holds |
+|---|---|
+| `heading_path` | the titles above the text, from the outermost; put them before `text` when you embed it |
+| `text` | the text, with titles, tables, code and formulas in Markdown |
+| `kind` | `section_text`, `list`, `table`, `code`, `caption` or `footnote` |
+| `page_start`, `page_end`, `page_bboxes` | the pages, and where on them the text stands |
+| `block_ids` | its blocks in the structured JSON |
+| `image_paths`, `warnings` | the pictures saved from it and the codes of the audit warnings, when there are any |
+| `token_estimate` | its length in tokens, estimated |
+
+## OCR
+
+`--ocr auto` reads the pages without text, and the large pictures on the other pages: charts,
+screenshots, tables pasted as images. A table in a picture becomes a Markdown table. `--ocr force`
+reads every page as an image.
+
+The reader is inside the program and runs on the processor. It knows the languages written in the
+Latin script and Chinese. For any other, install Tesseract and name the language, as in
+`--ocr-lang rus`. `oximd --ocr-doctor` tells what is available.
+
+## MCP server
+
+`oximd-mcp` gives an AI program six tools:
+
+| Tool | What it does |
+|---|---|
+| `search_documents` | finds the places of a document, or of a folder of them, that match a few words |
+| `read_section` | returns a section, a figure or a page whole, with its figures as images |
+| `read_pdf` | returns a document from start to end, in windows of `max_chars` characters |
+| `convert_pdf` | writes the Markdown to a file |
+| `analyze_pdf` | names the pages to compare with the original |
+| `get_document_info` | gives the metadata and page count |
+
+`oximd --setup` prints the entry for your client. Put the folder of your library in `args` to have
+all of it searched when the question names no document:
+
+```json
+{
+  "mcpServers": {
+    "oximd": { "command": "/path/to/oximd-mcp", "args": ["/path/to/library"] }
+  }
+}
+```
+
+A single PDF, EPUB or HTML file is converted when it is first searched. In a folder the server
+searches the Markdown files, also in the folders inside it. This writes them:
+
+```bash
+oximd library/ --batch --export-images --mark-pages
+```
+
+The search matches words, whatever their case, accents or plural.
+
+## Cache
+
+The Markdown of a conversion is kept in `~/.oximd/cache` (`%USERPROFILE%` on Windows), up to
+500 MB, and used again for the same file, options and build of oximd. `--no-cache` converts
+again and `--clear-cache` empties it. Conversions with a password or with other files besides the
+Markdown are not kept.

@@ -1,5 +1,61 @@
 use super::*;
 
+pub(in crate::pipeline) fn page_may_contain_semantic_two_column_table(
+    page: &[StructuredBlockRecord],
+) -> bool {
+    let mut label_count = 0usize;
+    let mut description_count = 0usize;
+
+    for block in page {
+        let Some((x0, y0, x1, y1)) = block.bbox else {
+            continue;
+        };
+        if block.table_grid.is_some() || x1 <= x0 || y1 < y0 || block.raw_lines.len() > 5 {
+            continue;
+        }
+        let text = squeeze_spaces(block.text.as_str());
+        if text.is_empty() || text.chars().count() > 220 {
+            continue;
+        }
+        let is_label = semantic_two_column_label_cell(text.as_str());
+        let is_description = semantic_two_column_description_cell(text.as_str());
+        if !is_label && !is_description {
+            continue;
+        }
+        label_count += usize::from(is_label);
+        description_count += usize::from(is_description);
+        if label_count >= 3 && description_count >= 3 {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn semantic_two_column_label_cell(text: &str) -> bool {
+    let normalized = squeeze_spaces(text);
+    let words = normalized.split_whitespace().count();
+    !normalized.is_empty()
+        && words <= 9
+        && normalized.chars().count() <= 96
+        && normalized.chars().any(|ch| ch.is_alphabetic())
+        && !looks_like_sentence(normalized.as_str())
+}
+
+fn semantic_two_column_description_cell(text: &str) -> bool {
+    let normalized = squeeze_spaces(text);
+    if normalized.is_empty()
+        || STRUCT_URLISH_RE.is_match(normalized.as_str())
+        || starts_with_list_marker(normalized.as_str())
+        || normalized.contains('|')
+    {
+        return false;
+    }
+    normalized.split_whitespace().count() >= 4
+        || normalized.chars().count() >= 36
+        || looks_like_sentence(normalized.as_str())
+}
+
 pub(in crate::pipeline) fn block_lines(block: &StructuredBlockRecord) -> Vec<String> {
     if !block.raw_lines.is_empty() {
         block

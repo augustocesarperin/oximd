@@ -13,12 +13,13 @@ use super::block_semantics::{have_bold_letters, may_be_led_by_a_title, median_li
 use super::code_in_sentences::holds_a_drawn_rule;
 use super::line_shapes::text_line;
 use super::list_items::mark_items;
+use super::math::ends_in_an_open_formula;
 use super::sentence_breaks::{SentenceBreak, sentence_break};
 use super::structured_output::estimate_body_sizes_from_structured_document_records;
 use super::table_processing::{heads_an_index_group, is_index_page, merge_adjacent_plain_blocks};
 use super::{
     AdjacentFragmentMergeKind, StructuredBlockRecord, StructuredDocumentRecord,
-    StructuredPageRecord, image_ocr,
+    StructuredLineRecord, StructuredPageRecord, image_ocr,
 };
 
 const TITLE_MIN_SIZE_RATIO: f64 = 1.15;
@@ -155,8 +156,8 @@ fn goes_on(
     sheet: Sheet,
 ) -> bool {
     let runs_on = mark == Mark::None
-        && (above.raw_lines.last().zip(below.raw_lines.first()))
-            .is_some_and(|(last, first)| sentence_break(last, first) == SentenceBreak::RunsOn);
+        && (above.lines.last().zip(below.lines.first()))
+            .is_some_and(|(last, first)| break_between(last, first) == SentenceBreak::RunsOn);
     (flow == Flow::GoesOn || flow == Flow::MayGoOn && runs_on)
         && (runs_on || have_bold_letters(&above.lines) == have_bold_letters(&below.lines))
         && !(sheet.is_index && heads_an_index_group(above))
@@ -164,6 +165,14 @@ fn goes_on(
             .raw_lines
             .last()
             .is_some_and(|line| sheet.closes_an_entry(line))
+}
+
+fn break_between(above: &StructuredLineRecord, below: &StructuredLineRecord) -> SentenceBreak {
+    if ends_in_an_open_formula(above) {
+        SentenceBreak::RunsOn
+    } else {
+        sentence_break(&above.text, &below.text)
+    }
 }
 
 fn join(above: &mut StructuredBlockRecord, below: &StructuredBlockRecord) {
@@ -244,7 +253,7 @@ fn opens_something(
 ) -> bool {
     let pair = line - 1..line + 1;
     let mark = text[line].mark;
-    let sentence = sentence_break(&block.raw_lines[line - 1], &block.raw_lines[line]);
+    let sentence = break_between(&block.lines[line - 1], &block.lines[line]);
     let is_large = |line: &TextLine| {
         let size = line.sizes.first();
         size.is_some_and(|&size| size >= TITLE_MIN_SIZE_RATIO * sheet.body_size)

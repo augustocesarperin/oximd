@@ -3,10 +3,11 @@ use super::{PathCollector, TextSpanOut};
 type Bar = (f64, f64, f64);
 
 pub(super) fn math_token(span: &TextSpanOut) -> bool {
-    span.math
-        || span
-            .text
-            .starts_with(|c| matches!(c, '\u{1D400}'..='\u{1D7FF}' | 'ℎ' | '∂'))
+    span.tex.is_none()
+        && (span.math
+            || span
+                .text
+                .starts_with(|c| matches!(c, '\u{1D400}'..='\u{1D7FF}' | 'ℎ' | '∂')))
 }
 
 pub(super) fn join(spans: &mut Vec<TextSpanOut>, paths: &PathCollector) {
@@ -88,11 +89,11 @@ fn join_bar_segments(spans: &mut Vec<TextSpanOut>) {
     let mut run = None;
     spans.dedup_by(|next, prev| {
         let (first, last) = run.unwrap_or((prev.y, prev.y));
-        if !prev.math
+        if !math_token(prev)
             || !matches!(prev.text.as_str(), "|" | "‖")
             || prev.text != next.text
             || prev.family != next.family
-            || !next.math
+            || !math_token(next)
             || prev.size != next.size
             || prev.mcid != next.mcid
             || prev.sideways.is_some()
@@ -117,7 +118,7 @@ fn join_bar_segments(spans: &mut Vec<TextSpanOut>) {
 fn align_fences(spans: &mut [TextSpanOut]) {
     for i in 0..spans.len() {
         let open = &spans[i];
-        if !open.math || open.sideways.is_some() {
+        if !math_token(open) || open.sideways.is_some() {
             continue;
         }
         let close = match open.text.as_str() {

@@ -6,6 +6,7 @@ pub(super) const INVISIBLE_RENDER_MODE: i32 = 3;
 pub(super) const MIN_COLUMN_JUMP_EM: f64 = 2.0;
 pub(super) const MAX_PLACED_IMAGES: usize = 256;
 const MAX_MARKS: usize = 4_096;
+const MAX_FORMULA_GLYPHS: usize = 20_000;
 const TURNED_MIN_SLOPE: f64 = 0.99;
 pub(super) const SLANT_MIN_COSINE: f64 = 0.15;
 pub(super) const ACCENT_MAX_RISE_EM: f64 = 0.5;
@@ -254,6 +255,8 @@ pub(super) struct Interpreter<'a> {
     pub(super) placed_images: Vec<PlacedImage>,
     pub(super) vector_forms: Vec<Bbox>,
     pub(super) marks: Vec<Mark>,
+    pub(super) formula_glyphs: Vec<FormulaGlyph>,
+    reads_formulas: bool,
     clip: Option<Bbox>,
     path_clips: bool,
     path_bends: Option<Bbox>,
@@ -290,11 +293,13 @@ pub(super) struct MarkedContent {
 
 impl<'a> Interpreter<'a> {
     pub(super) fn new(doc: &'a Document, page_id: ObjectId, font_cache: &'a FontCache) -> Self {
+        let fonts = FontMaps::from_page(doc, page_id, font_cache);
         Self {
             doc,
             font_cache,
             resources: page_resources(doc, page_id),
-            fonts: FontMaps::from_page(doc, page_id, font_cache),
+            reads_formulas: fonts.sets_math(),
+            fonts,
             in_text: false,
             text_matrix: IDENTITY,
             line_matrix: IDENTITY,
@@ -325,6 +330,7 @@ impl<'a> Interpreter<'a> {
             placed_images: Vec::new(),
             vector_forms: Vec::new(),
             marks: Vec::new(),
+            formula_glyphs: Vec::new(),
             clip: None,
             path_clips: false,
             path_bends: None,
@@ -769,7 +775,68 @@ impl<'a> Interpreter<'a> {
             clipped,
             mcid: self.current_mcid(),
             seq,
+            tex: None,
         });
+        if !self.reads_formulas || self.formula_glyphs.len() >= MAX_FORMULA_GLYPHS {
+            return;
+        }
+        if !has_replacement {
+            self.record_formula_glyphs(font, glyphs, start_matrix, seq, (y, size));
+        } else if let Some(span) = self.spans.last() {
+            self.formula_glyphs.push(FormulaGlyph {
+                seq,
+                text: span.text.trim().to_string(),
+                x0: x.min(end_x),
+                x1: x.max(end_x),
+                y,
+                size,
+                slanted: self.fonts.style(font).slanted,
+                from_symbol: self.fonts.style(font).symbol,
+                tall: glyphs
+                    .first()
+                    .filter(|_| glyphs.len() == 1)
+                    .and_then(|&(code, _)| self.fonts.tall_shape(font, code)),
+            });
+        }
+    }
+
+    fn record_formula_glyphs(
+        &mut self,
+        font: &str,
+        glyphs: &[(u32, String)],
+        start: [f64; 6],
+        seq: usize,
+        (y, size): (f64, f64),
+    ) {
+        let scale = self.text.horizontal_scaling / 100.0;
+        let at = |offset: f64| {
+            let (tx, ty) = transform_point(translate_x(start, offset), 0.0, self.text.rise);
+            transform_point(self.ctm, tx, ty).0
+        };
+        let style = self.fonts.style(font);
+        let mut advance = 0.0;
+        let mut drawn = Vec::with_capacity(glyphs.len());
+        for (code, glyph) in glyphs {
+            let width = self.fonts.advance_units(font, *code) / 1000.0 * self.text.font_size;
+            let text = glyph.trim();
+            if !text.is_empty() {
+                let (from, to) = (at(advance), at(advance + width * scale));
+                drawn.push(FormulaGlyph {
+                    seq,
+                    text: text.to_string(),
+                    x0: from.min(to),
+                    x1: from.max(to),
+                    y,
+                    size,
+                    slanted: style.slanted,
+                    from_symbol: style.symbol,
+                    tall: self.fonts.tall_shape(font, *code),
+                });
+            }
+            advance += (width + self.glyph_spacing(font, *code)) * scale;
+        }
+        self.formula_glyphs.extend(drawn);
+        self.formula_glyphs.truncate(MAX_FORMULA_GLYPHS);
     }
 
     fn clip_hides(&self, font: &str, start: [f64; 6], length: f64) -> bool {
@@ -985,6 +1052,7 @@ impl<'a> Interpreter<'a> {
                     FontMaps::from_resources(self.doc, resources, self.font_cache),
                 )
             });
+        self.reads_formulas |= self.fonts.sets_math();
         self.resources = form_resources.or(page_resources);
         self.form_depth += 1;
         self.active_forms.extend(id);

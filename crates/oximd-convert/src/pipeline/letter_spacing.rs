@@ -393,6 +393,7 @@ mod tests {
             is_monospace: monospace,
             is_math: false,
             bbox: None,
+            tex: None,
         }
     }
 

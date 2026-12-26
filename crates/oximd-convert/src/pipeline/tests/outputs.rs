@@ -166,6 +166,41 @@ fn byline_marks_link_to_separate_affiliations_instead_of_a_section() {
 }
 
 #[test]
+fn the_json_and_its_passages_hold_the_formulas_as_tex() {
+    use super::code_and_math::block_with_formulas;
+    let mut body = block_with_formulas(&[
+        (100.0, "Each row of the table that was shown has the cost"),
+        (100.0, "$X2$, which is found before the table is read."),
+    ]);
+    body.lines[1].spans[0].tex = Some("X_{2}".into());
+    let mut display = block_with_formulas(&[(200.0, "$Y=a+b+c$")]);
+    display.index = 1;
+    display.bbox = Some((200.0, 140.0, 235.0, 150.0));
+    let options = Options {
+        export_json: true,
+        export_chunks: true,
+        ..Options::default()
+    };
+    let (_, json, chunks) =
+        compile_extracted_document_outputs(vec![vec![body, display]], &options).unwrap();
+    let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let blocks = &document["pages"][0]["blocks"];
+    let words = "Each row of the table that was shown has the cost $X_{2}$, which is found \
+                 before the table is read.";
+    assert_eq!(blocks[0]["text"], words);
+    assert_eq!(
+        blocks[0]["lines"][1]["text"],
+        "X2, which is found before the table is read."
+    );
+    assert_eq!(blocks[1]["text"], "$$Y=a+b+c$$");
+    let chunks: serde_json::Value = serde_json::from_str(&chunks).unwrap();
+    assert_eq!(
+        chunks["chunks"][0]["text"],
+        format!("{words}\n\n$$Y=a+b+c$$")
+    );
+}
+
+#[test]
 fn exported_code_keeps_its_indent_after_a_page_turn() {
     let listing = |top: f64, lines: &[(&str, f64)]| {
         let bbox = Some((60.0, top, 250.0, top + lines.len() as f64 * 12.0));
@@ -521,7 +556,7 @@ fn coverage_measures_the_markdown_that_is_actually_saved() {
     .unwrap();
     let audit: DocumentAudit =
         serde_json::from_slice(&fs::read(output.with_extension("audit.json")).unwrap()).unwrap();
-    let source = [words.map(str::to_string).to_vec()];
+    let source = [words.map(text_coverage::SourceText::from).into()];
     let expected = text_coverage::measure_text_coverage(&source, &[], Vec::new(), &md);
     assert_eq!(audit.text_coverage, expected);
 }

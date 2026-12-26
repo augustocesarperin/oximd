@@ -275,17 +275,19 @@ fn link_page(
 fn calls_in(index: usize, block: &StructuredBlockRecord) -> Vec<Call<'_>> {
     let mut calls = Vec::new();
     let mut read = String::new();
+    let mut shown = String::new();
     for line in &block.lines {
         for (at, span) in line.spans.iter().enumerate() {
             if at > 0 && ends_in_a_word(&read) && is_raised_mark(&line.spans[at - 1], span) {
                 calls.push(Call {
                     block: index,
-                    lead: last_letters(&read),
+                    lead: last_letters(&shown),
                     number: span.text.trim(),
                     may_be_a_power: ends_in_a_symbol(&read),
                 });
             }
             read.push_str(&span.text);
+            shown.push_str(span.tex.as_ref().unwrap_or(&span.text));
         }
     }
     calls
@@ -396,12 +398,18 @@ fn place_of(mark: &NoteMark, line: &str) -> Option<Range<usize>> {
                 let signs = &line[letter_at + letter.len_utf8()..number.start];
                 let is_whole = line.get(number.clone()) == Some(mark.number.as_str())
                     && !line[number.end..].starts_with(|ch: char| ch.is_ascii_digit());
-                let is_a_power = signs.contains(['^', '_', '{']) || signs.ends_with('$');
+                let is_a_power = signs.contains(['^', '_', '{'])
+                    || signs.ends_with('$') && opens_a_formula(&line[..number.start]);
                 let is_apart = signs.contains(char::is_whitespace) && length < SURE_LEAD_CHARS;
                 (is_whole && !is_a_power && !is_apart)
                     .then(|| line[..number.start].trim_end().len()..number.end)
             })
     })
+}
+
+fn opens_a_formula(line: &str) -> bool {
+    let marks = line.match_indices('$');
+    marks.filter(|(at, _)| !line[..*at].ends_with('\\')).count() % 2 == 1
 }
 
 pub(super) fn rewritten_note(lines: &[String], number: &str, label: &str) -> Option<Vec<String>> {

@@ -58,25 +58,51 @@ const STYLED_LETTERS_FIRST: u32 = 0x1D400;
 const STYLED_LETTERS_LAST: u32 = 0x1D6A3;
 const STYLED_DIGITS_FIRST: u32 = 0x1D7CE;
 const STYLED_DIGITS_LAST: u32 = 0x1D7FF;
+const DOUBLE_STRUCK_ZERO: u32 = 0x1D7D8;
 const LETTERLIKE_SMALL_HOLES: [(char, char); 4] = [('h', 'ℎ'), ('e', 'ℯ'), ('g', 'ℊ'), ('o', 'ℴ')];
 
-const FONT_FAMILIES: [(&str, MathAlphabet); 12] = [
+const FONT_FAMILIES: [(&str, MathAlphabet); 30] = [
     ("msbm", MathAlphabet::DoubleStruck),
+    ("txsyb", MathAlphabet::DoubleStruck),
+    ("txbsyb", MathAlphabet::DoubleStruck),
+    ("txsym", MathAlphabet::DoubleStruck),
+    ("txbsym", MathAlphabet::DoubleStruck),
+    ("pxsyb", MathAlphabet::DoubleStruck),
+    ("pxbsyb", MathAlphabet::DoubleStruck),
     ("dsrom", MathAlphabet::DoubleStruck),
+    ("dsserif", MathAlphabet::DoubleStruck),
     ("bbm", MathAlphabet::DoubleStruck),
+    ("bbold", MathAlphabet::DoubleStruck),
+    ("pazomathblackboard", MathAlphabet::DoubleStruck),
     ("mt2hrb", MathAlphabet::DoubleStruck),
     ("cmsy", MathAlphabet::Script),
     ("cmbsy", MathAlphabet::Script),
+    ("lmsy", MathAlphabet::Script),
+    ("lmbsy", MathAlphabet::Script),
+    ("lmmathsymbols", MathAlphabet::Script),
     ("txsy", MathAlphabet::Script),
+    ("txbsy", MathAlphabet::Script),
     ("pxsy", MathAlphabet::Script),
+    ("pxbsy", MathAlphabet::Script),
     ("rsfs", MathAlphabet::Script),
+    ("eusm", MathAlphabet::Script),
+    ("eusb", MathAlphabet::Script),
+    ("dutchcal", MathAlphabet::Script),
+    ("stixmathscript", MathAlphabet::Script),
     ("mt2ms", MathAlphabet::Script),
     ("eufm", MathAlphabet::Fraktur),
     ("eufb", MathAlphabet::Fraktur),
 ];
+const RELATION_FONTS: [&str; 8] = [
+    "txsya", "txsyc", "txbsya", "txbsyc", "pxsya", "pxsyc", "pxbsya", "pxbsyc",
+];
 
 impl MathAlphabet {
     pub fn of_font(bare_name: &str) -> Option<Self> {
+        let is = |family: &&str| bare_name.starts_with(*family);
+        if RELATION_FONTS.iter().any(is) {
+            return None;
+        }
         FONT_FAMILIES
             .iter()
             .find(|(family, _)| bare_name.starts_with(family))
@@ -91,6 +117,9 @@ impl MathAlphabet {
             return hole;
         }
         let first = match (ch, letters.lower) {
+            ('0'..='9', _) if self == MathAlphabet::DoubleStruck => {
+                DOUBLE_STRUCK_ZERO + (ch as u32 - '0' as u32)
+            }
             ('A'..='Z', _) => letters.upper + (ch as u32 - 'A' as u32),
             ('a'..='z', Some(lower)) => lower + (ch as u32 - 'a' as u32),
             _ => return ch,
@@ -120,6 +149,12 @@ pub fn unstyled_char(ch: char) -> char {
 }
 
 pub fn math_letter_latex(ch: char) -> Option<String> {
+    if let Some(digit) = (ch as u32)
+        .checked_sub(DOUBLE_STRUCK_ZERO)
+        .filter(|&digit| digit < 10)
+    {
+        return Some(format!("\\mathbb{{{digit}}}"));
+    }
     for letters in &LETTERS {
         if let Some(&(plain, _)) = letters.holes.iter().find(|(_, hole)| *hole == ch) {
             return Some(format!("\\{}{{{plain}}}", letters.command));
@@ -150,6 +185,7 @@ mod tests {
         assert_eq!(MathAlphabet::Fraktur.letter('g'), '𝔤');
         assert_eq!(MathAlphabet::Fraktur.letter('H'), 'ℌ');
         assert_eq!(MathAlphabet::Script.letter('3'), '3');
+        assert_eq!(MathAlphabet::DoubleStruck.letter('1'), '𝟙');
     }
 
     #[test]
@@ -160,6 +196,31 @@ mod tests {
         );
         assert_eq!(MathAlphabet::of_font("cmsy7"), Some(MathAlphabet::Script));
         assert_eq!(MathAlphabet::of_font("eufm10"), Some(MathAlphabet::Fraktur));
+        for script in [
+            "lmmathsymbols10-regular",
+            "txsys",
+            "txsy",
+            "txbsys",
+            "eusm10",
+        ] {
+            assert_eq!(MathAlphabet::of_font(script), Some(MathAlphabet::Script));
+        }
+        for double_struck in [
+            "txsyb",
+            "txsym",
+            "txbsym",
+            "txbsyb",
+            "pazomathblackboardbold",
+            "bbold10",
+        ] {
+            assert_eq!(
+                MathAlphabet::of_font(double_struck),
+                Some(MathAlphabet::DoubleStruck)
+            );
+        }
+        for relations in ["txsya", "txsyc", "txbsya"] {
+            assert_eq!(MathAlphabet::of_font(relations), None);
+        }
         assert_eq!(MathAlphabet::of_font("cmmi10"), None);
         assert_eq!(MathAlphabet::of_font("times-roman"), None);
     }
@@ -182,6 +243,7 @@ mod tests {
             math_letter_latex(MathAlphabet::Fraktur.letter('g')).as_deref(),
             Some("\\mathfrak{g}")
         );
+        assert_eq!(math_letter_latex('𝟙').as_deref(), Some("\\mathbb{1}"));
         assert_eq!(math_letter_latex('x'), None);
         assert_eq!(math_letter_latex('ℓ'), None);
     }

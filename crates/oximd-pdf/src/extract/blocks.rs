@@ -259,14 +259,19 @@ impl BlockBuilder<'_> {
         let mut spans: Vec<oximd_core::StructuredSpanRecord> = Vec::new();
         let mut bbox: Option<Bbox> = None;
         let mut last_end: Option<f64> = None;
-        for span in line_spans {
+        for (at, span) in line_spans.iter().enumerate() {
             if let Some(end) = last_end {
+                let beside_a_formula = span.tex.is_some() || line_spans[at - 1].tex.is_some();
                 let raised_label = spans.len() == 1
                     && line_spans[0].size <= span.size * SCRIPT_MAX_SIZE_RATIO
                     && line_spans[0].y > span.y
                     && text.bytes().all(|ch| ch.is_ascii_digit())
                     && span.text.starts_with(char::is_alphabetic);
-                if raised_label || word_gaps.separates(span.x - end, &text, &span.text) {
+                let gap = span.x - end;
+                if raised_label
+                    || word_gaps.separates(gap, &text, &span.text)
+                    || beside_a_formula && word_gaps.parts_a_formula(gap, &text, &span.text)
+                {
                     text.push(' ');
                     if let Some(previous) = spans.last_mut() {
                         previous.text.push(' ');
@@ -285,12 +290,13 @@ impl BlockBuilder<'_> {
                 is_monospace: span.monospace,
                 is_math: span.math,
                 bbox: Some(span_bbox),
+                tex: span.tex.clone(),
             });
         }
         let bbox = bbox?;
         if text.contains('⁄') {
             for (span, source) in spans.iter_mut().zip(line_spans) {
-                span.is_math = fractions::math_token(source);
+                span.is_math = source.tex.is_some() || fractions::math_token(source);
             }
         }
         if reads_right_to_left(&text) {
@@ -655,6 +661,9 @@ fn draws_word_by_word<'a>(pieces: impl IntoIterator<Item = &'a str>, gaps: &[f64
         if piece.contains(char::is_whitespace) {
             return false;
         }
+        if piece.is_empty() {
+            continue;
+        }
         if at == 0 || gaps.get(at - 1).is_none_or(|gap| *gap > 0.0) {
             words += 1;
         }
@@ -696,7 +705,10 @@ impl WordGaps {
     pub(super) fn for_spans(size: f64, spans: &[&TextSpanOut]) -> Self {
         Self::new(
             size,
-            spans.iter().map(|span| span.text.as_str()),
+            spans.iter().map(|span| match span.tex {
+                Some(_) => "",
+                None => span.text.as_str(),
+            }),
             spans.windows(2).map(|pair| pair[1].x - span_end(pair[0])),
             spans.iter().all(|s| !s.invisible),
         )
@@ -732,6 +744,15 @@ impl WordGaps {
         }
     }
 
+    fn parts_a_formula(&self, gap: f64, left: &str, right: &str) -> bool {
+        let joins = |ch: char| ch.is_whitespace() || "-/\u{2013}\u{2014}".contains(ch);
+        let opens = |ch: char| joins(ch) || "([{\u{201C}\u{2018}".contains(ch);
+        let closes = |ch: char| joins(ch) || ")]},.;:!?\u{201D}\u{2019}'\"".contains(ch);
+        gap >= self.size * FORMULA_WORD_GAP_EM
+            && !left.ends_with(opens)
+            && !right.starts_with(closes)
+    }
+
     pub(crate) fn separates(&self, gap: f64, left: &str, right: &str) -> bool {
         if left.ends_with(' ') || right.starts_with(' ') {
             return false;
@@ -744,6 +765,7 @@ impl WordGaps {
     }
 }
 
+const FORMULA_WORD_GAP_EM: f64 = 0.1;
 const SAME_SIZE_TOLERANCE: f64 = 0.05;
 
 #[derive(Clone, Copy)]

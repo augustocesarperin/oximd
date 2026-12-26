@@ -35,8 +35,9 @@ Programs call `oximd-convert` only; they never reach into the native engine.
 
 Pages travel between stages as `StructuredPageRecord`, a list of `StructuredBlockRecord`
 (`oximd-core`). A block holds its `text`, its `raw_lines`, one `StructuredLineRecord` per line
-with styled `StructuredSpanRecord`s (font size, bold, italic, monospace, math, box), its box, an
-optional table grid and, once a stage knows it, a `BlockRole` (heading, code, caption and so on).
+with styled `StructuredSpanRecord`s (font size, bold, italic, monospace, math, box, the LaTeX of a
+formula), its box, an optional table grid and, once a stage knows it, a `BlockRole` (heading, code,
+caption and so on).
 No line holds a line break, and when the lines and raw lines are aligned,
 `text == raw_lines.join("\n")` and each raw line equals its line's text without the spaces around
 it, which a line keeps for indentation. Every repair that edits text keeps these three views in
@@ -45,15 +46,16 @@ pipeline. A table is the exception: its text and raw lines hold the rows of its 
 
 ## 1. Extraction (`oximd-pdf`)
 
-The interpreter runs each page's content stream and decodes glyphs through ToUnicode maps, the
-Adobe Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of Type 1 programs,
-the standard 14 metrics and the tables of the Symbol, Wingdings, Webdings, Zapf Dingbats and
-MathTime fonts. A composite font that lost its map is read by the other fonts of its name in the
-file (`unicode/relatives.rs`). Glyphs become spans, spans become lines by baseline, lines become
-blocks by leading and indentation. A line of which the clip shows nothing, as the page behind a
-cropped figure, is left out; one it cuts through is read whole. Print turned by a quarter never
-enters those lines: it is read apart, as blocks of figure text or as print of the margin
-(`extract/turned.rs`).
+The interpreter runs each page's content stream and decodes glyphs through ToUnicode maps, the Adobe
+Glyph List, the TeX glyph list of lcdf-typetools, the built-in encoding of Type 1 programs, the
+standard 14 metrics and the tables of the Symbol, Wingdings, Webdings, Zapf Dingbats, MathTime,
+mathabx and esint fonts and of fonts that draw a sign at the key of a letter (`data/`). In a math
+font the name of a glyph also corrects a map that gives another sign. A composite font that lost its
+map is read by the other fonts of its name in the file (`unicode/relatives.rs`). Glyphs become
+spans, spans become lines by baseline, lines become blocks by leading and indentation. A line of
+which the clip shows nothing, as the page behind a cropped figure, is left out; one it cuts through
+is read whole. Print turned by a quarter never enters those lines: it is read apart, as blocks of
+figure text or as print of the margin (`extract/turned.rs`).
 
 The lines are built inside the columns of the page (`extract/gutters.rs`). A gutter is a clear
 stretch between words, followed from row to row (`gutters/follow.rs`) until a line of text or a
@@ -70,6 +72,15 @@ rows built anew, so lines of two columns never share one.
 
 Ruled tables are read from the drawn rules, tagged PDFs lend their structure, and bookmarks become
 the outline.
+
+A page with math fonts has its formulas read before its lines are cut (`extract/formulas.rs`). Each
+glyph is kept with its place, its size and the reach of its ink. What stands over, under or beside
+another is folded into it: the pieces of a tall bracket, accents, fractions and roots by their bar,
+labels over and under a sign, the cells of a matrix (`formulas/structures.rs`). What is left stands on
+baselines, which `formulas/runs.rs` cuts into formulas and words, and `formulas/compose.rs` writes
+with their raised and lowered print. A formula becomes one span: `tex` holds its LaTeX, `text` its
+plain reading. The rules measure what TeX prints, and none looks for a formula it knows. A tall sign
+has its shape from its glyph name (`unicode/tall_glyphs.rs`).
 
 The service then reorders each page for reading and marks page furniture: running heads and
 footers that repeat at the same height, and page numbers that follow the pages. A line that repeats
@@ -91,9 +102,10 @@ In order:
 2. List items drawn in pieces (a sign, a number, a bold name and its definition on separate lines)
    are joined; chapters named one after another in body type become a list.
 3. Borderless and positioned tables are detected.
-4. Math is annotated, page fragments that belong together are merged, and code lines get a
-   first role. Where the lines stand tells the code a sentence runs onto from a listing set under it
-   (`code_in_sentences.rs`).
+4. A formula broken over lines is joined, a line that is all formula becomes a displayed one, and
+   rows under each other are aligned (`pipeline/math.rs`). Page fragments that belong together are
+   merged, and code lines get a first role. Where the lines stand tells the code a sentence runs onto
+   from a listing set under it (`code_in_sentences.rs`).
 5. Private-use glyphs are read, and diagram labels mistaken for tables are demoted. Numbers alone
    at the top or the foot of a page are marked as its number. Small numbers that stand apart from
    their line (exponents, note marks, labels on an axis) are left out, and the audit lists them and
@@ -105,9 +117,9 @@ In order:
    words of the sentence have a say (`sentence_breaks.rs`). An entry of an index ends with the
    number of its page. What opens with a number, a dash, a star or another sign that is no bullet is
    an item where the text beside it opens the same way (`list_items.rs`).
-7. Text repairs on the whole document: line-end hyphens (with the document's own vocabulary),
-   identifiers split across lines, words whose letters are spaced apart. The body text size of each
-   page is estimated.
+7. Text repairs on the whole document: words broken at a hyphen or a slash at the end of a line,
+   written the way the document mostly writes them (`dehyphenation.rs`), identifiers split across
+   lines, words whose letters are spaced apart. The body text size of each page is estimated.
 
 ## 3. Compilation (`compile_prepared_document_outputs`)
 
@@ -121,7 +133,7 @@ In order:
 4. The audit measures text coverage against the extraction and names the pages that need review or
    OCR.
 5. With `--export-json`, `--export-chunks` or `--ai-rag`, the JSON tree and the chunks are built
-   from the same blocks, each chunk carrying its section path.
+   from the same blocks, each chunk carrying its section path. Both hold the formulas as LaTeX.
 
 ## Figures
 

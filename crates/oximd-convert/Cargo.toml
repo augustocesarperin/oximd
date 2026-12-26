@@ -30,5 +30,6 @@ oximd-pdf.workspace = true
 oximd-ocr.workspace = true
 oximd-document.workspace = true
 oximd-markdown.workspace = true
+unicode-normalization = "0.1"
 url = "2.5"
 zip = { version = "9", default-features = false, features = ["deflate"] }

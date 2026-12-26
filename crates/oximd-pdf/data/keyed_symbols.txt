@@ -1,0 +1,13 @@
+# Fonts of publishers that hold signs at the keys of letters. Each line is a font and its signs:
+# a sign and, glued to it, the keys that draw it.
+mathematicalpiltstd-1 ≪! ℏ" ≤# ≥$ ≦% ≲&( ∃' ≳)* ≶+ <, ‴- >. // ″0 +1 −2]{ ×3 ÷4 =5 ±6 ∓7 °8 ′9 ℵ: ∀; ⩽<ø ∇= ⩾>ù ⋅? ≫@ ΑA ΒB ΨC ΔD ΕE ΦF ΓG ΗH ΙI ΞJ ΚK ΛL ΜM ΝN ΟO ΠP ΘQU ΡR ΣS ΤT ΩV ΧX ΥY ΖZ ∅[ \\ ≧^ ≷_ ∞` ϵe αa βb ψc δd ϕf γg ηh ιi ξj κk λl μm νn οo πp ϑq ρr σs τt θu ωv φw χx υy ζz || —} ∝~ ≰¢£µÜÝ÷ú ≱¤¦ÀÖßà ς§ ε« ≠°Þ ≮²ñ ≯³ò ƛÂ ϖÃ ϰû ∂−
+mathematicalpiltstd-6 ⊕!% ⊗#^ ⊜$ ⦶& ⊥'>ù ⊙( ⊡) ⊖*@ ∘+ ▽, ≛- ▼. ∠/ ≟0 ∸1 ∺4 ≓5 ≒6 ≑7 ≐8 ⋮: :; ∷<ø ≙= 𝔸A 𝔹B ℂC 𝔻D 𝔼E 𝔽F 𝔾G ℍH 𝕀I 𝕁J 𝕂K 𝕃L 𝕄M ℕN 𝕆O ℙP ℚQ ℝR 𝕊S 𝕋T 𝕌U 𝕍V 𝕎W 𝕏X 𝕐Y ℤZ ∴[ ∢\| ∡]} ◬_ ▭` ◫a ◀b ▶c ●d ◇e ◐f ◑g □hu ◩i ■j ◧k ◨l ▲m △n ◪o ∗p ☆q ◆r ○s ◭t ◁v ★w ▷x ◮y ∟z ∵{ ▱~ ⊣¢ ⊢£ ≎¤ ⊤ªÁ ≏°
+pearsonmathpro01 αaA βbB ψcC δdD ϕfF γgG ηhH ιiI ξjJ κkK λlL μmM νnN οoO πpP ϑqQ ρrR σsS τtT θuU ωvV φwW χxX υyY ζzZ εeE
+pearsonmathpro02 ⋅# ‥$ …%pÁ ∼&' ⊂( ⊃) ×*: ++ ÷, −- ■. ℓ/?O_ ∂0 ⇒1 ⇓2 ⇔3 ↔4 ∀5 <6 >7 ⊆8 ⊇9 ±; ∓< ==“ ◀> δ@ ⇑A ⇐B ⇕C ↕D ∃E ≦F ≧G ∈H ∋I ≔J ≡K‚ ≈L« ≃M ▶N ϵP` ↗Q ↘R →S ↓T ℏU ⋘V ⋙W ⊄X ⊅Y ≠Z ≢[ ≉\ ≄] △^ ↖a ↙b ↑c ←d ƛe ≲f ≳g ⊈h ⊉i ∠jl ∡k ∟m □n ⋮o ∞qˆ ∝r˜ ℑs ℜt ℵu ≮v ≯w ∉x ∌y ⊗z ⊕{ ⊖| ⊙} ○~ ⟶¡ Δ¢ Φ£ ∅¤ ∇¥§ ∩¨º Σ© ∪ª´ —¬ Θ®™ Ψ°± ∫µ• Λ¶ ⟷· ≥»Úı ′¿œ ≤Å… ΩÆæ ‴Ô‡ Πß ⇋÷ ‖Œ‘ |ƒ ⁗ˇ ″– ⟵— \’ ∥” ⋰† ∴‹ ⊥›
+pearsonmathpro07 ∫123JKLfƒ ∬456MNOP© ∭789jkl/˙ ⨌mnop| ∮ABCDEFGHI ∯!#0:@åç ∑ag ∏qw ∐W[ ⋃dh ⋂tx ⨄ei
+pearsonmathpro08 ==
+pearsonmathpro11 !! ∃" ≰#` ≱${ && ®' ©( ™) ** ~+ @, †- ¢. ¡/ ♠0 ♥1 ♦2 ♣3 ∀4 °5 ∴6 «7 »8 –9 —: “; ”< ‘= ’> ∋? -@ ‡[ ‹\ ›] ˆ^ ‰_ ≯| ℎ} ∩~ 𝒜Aa ℬBb 𝒞Cc 𝒟Dd ℰEe ℱFf 𝒢Gg ℋHh ℐIi 𝒥Jj 𝒦Kk ℒLl ℳMm 𝒩Nn 𝒪Oo 𝒫Pp 𝒬Qq ℛRr 𝒮Ss 𝒯Tt 𝒰Uu 𝒱Vv 𝒲Ww 𝒳Xx 𝒴Yy 𝒵Zz
+pearsonmathpro13 …c ⋯g
+pearsonmathpro15 ‖"#$%&'() |23456789 [BCDEFGHIJKLMNOPQ ]RSTUVWXYjklmnopq {bcdefghi }rstuvwxy (¢£§©®¶ß• )¥µ
+pearsonmathpro18 |0@P`p† (1AQaq°± )2BRbr¢ [3CScs£ ]4DTdt¥§ {5EUeuµ• }6FVfv¶ ‖7GWgwß ⟨8HXhx® ⟩9IYiy© ⌊:JZjz™ ⌋;K[k{ª´ ⌈<L\l|¨º ⌉=M]m} />N^n~Ææ \!?O_oØø ⟦ŒÓ ⟧œÔ ⋁¡·Ò— ⋀¿–‡
+pearsonmathpro20 √,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}

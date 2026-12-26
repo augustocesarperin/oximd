@@ -206,7 +206,7 @@ fn level_math(ordered: &mut [(f64, &TextSpanOut)]) -> Vec<limits::Stack> {
     }
     for index in 0..ordered.len() {
         let op = ordered[index].1;
-        if !op.math {
+        if !fractions::math_token(op) {
             continue;
         }
         if matches!(op.text.as_str(), "|" | "‖") {

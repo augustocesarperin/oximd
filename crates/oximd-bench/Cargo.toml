@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Benchmark harness for OxiMD"
-
+default-run = "oximd-bench"
 publish = false
 
 [lints]
@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml = "1"

@@ -2,9 +2,9 @@ use std::collections::HashSet;
 
 use oximd_core::{
     BlockRole, StructuredBlockRecord, StructuredLineRecord, StructuredPageRecord,
-    StructuredSpanRecord, bbox_union,
+    StructuredSpanRecord, bbox_union, starts_with_list_marker,
 };
-use oximd_markdown::{HYPHENS, Vocabulary, hyphen_hangs_before};
+use oximd_markdown::{HYPHENS, Vocabulary, hyphen_hangs_before, opens_a_word};
 
 const SAME_SIZE_TOLERANCE: f64 = 0.05;
 
@@ -38,6 +38,69 @@ fn ends_with_attached_hyphen(text: &str) -> bool {
         && chars.next().is_some_and(|ch| !ch.is_whitespace())
 }
 
+fn goes_on_after_slash(line: &str, next: &str, is_set_apart: bool) -> bool {
+    let is_number = |word: &str| word.chars().all(|ch| ch.is_ascii_digit());
+    let Some(word) = line
+        .trim_end()
+        .strip_suffix('/')
+        .and_then(|line| line.rsplit(char::is_whitespace).next())
+    else {
+        return false;
+    };
+    let token = next.split_whitespace().next().unwrap_or_default();
+    let token = token.trim_end_matches(|ch: char| !ch.is_alphanumeric());
+    let is_pair = !word.contains('/') && (is_number(token) || !is_number(word));
+    let is_path = !is_number(word) && (is_set_apart || token.contains(['/', '.', '_']));
+    let is_new_path = token.contains('/') && token.split('/').next() == word.split('/').next();
+    word.ends_with(char::is_alphanumeric)
+        && token.starts_with(opens_a_word)
+        && !token.contains("://")
+        && !is_new_path
+        && (is_pair || is_path)
+}
+
+fn word_after_sign(line: &StructuredLineRecord, next: &StructuredLineRecord) -> Option<String> {
+    let is_drawn = |span: &&StructuredSpanRecord| !span.text.trim().is_empty();
+    let last = line.spans.iter().rfind(is_drawn)?;
+    let first = next.spans.iter().find(is_drawn)?;
+    let is_same_print = last.is_monospace == first.is_monospace && last.italic == first.italic;
+    let is_one_word = first.text.split_whitespace().count() == 1;
+    let is_set_apart = is_one_word && (last.is_monospace || last.italic);
+    let token = next.text.split_whitespace().next()?;
+    let name = line.text.trim_end().strip_suffix('-').unwrap_or_default();
+    let is_open_name = last.is_monospace
+        && name.ends_with(char::is_alphanumeric)
+        && token.starts_with(opens_a_word)
+        && !hyphen_hangs_before(&next.text);
+    let goes_on = is_open_name || goes_on_after_slash(&line.text, &next.text, is_set_apart);
+    (is_same_print && goes_on).then(|| token.to_string())
+}
+
+fn word_that_opens_with_a_formula(line: &StructuredLineRecord) -> Option<String> {
+    let first = line
+        .spans
+        .iter()
+        .position(|span| !span.text.trim().is_empty())?;
+    line.spans[first].tex.as_ref()?;
+    let mut word = String::new();
+    for span in &line.spans[first..] {
+        let text = if word.is_empty() {
+            span.text.trim_start()
+        } else {
+            &span.text
+        };
+        let end = match span.tex {
+            Some(_) => text.trim_end().len(),
+            None => text.find(char::is_whitespace).unwrap_or(text.len()),
+        };
+        word.push_str(&text[..end]);
+        if end < text.len() {
+            break;
+        }
+    }
+    Some(word)
+}
+
 fn join_cell_breaks(text: &str, vocabulary: &Vocabulary) -> String {
     let mut lines = text.split('\n');
     let mut out = lines.next().unwrap_or_default().to_string();
@@ -47,7 +110,9 @@ fn join_cell_breaks(text: &str, vocabulary: &Vocabulary) -> String {
                 attach_tail(&mut out, "", cut.keeps_hyphen);
                 out.push_str(line.trim_start());
             }
-            None if ends_with_attached_hyphen(&out) && !hyphen_hangs_before(line) => {
+            None if ends_with_attached_hyphen(&out) && !hyphen_hangs_before(line)
+                || goes_on_after_slash(&out, line, false) =>
+            {
                 out.push_str(line.trim_start());
             }
             None => {
@@ -90,11 +155,19 @@ pub(super) fn join_line_end_hyphens(pages: &mut [StructuredPageRecord]) -> usize
                 index += 1;
                 continue;
             }
-            if let Some(cut) =
-                vocabulary.cut_word(&block.lines[index - 1].text, &block.lines[index].text)
-            {
+            let (line, next) = (&block.lines[index - 1], &block.lines[index]);
+            let word_end = match word_that_opens_with_a_formula(next) {
+                Some(word) => (ends_with_attached_hyphen(line.text.trim_end())
+                    || goes_on_after_slash(&line.text, &next.text, false))
+                .then_some((word, true)),
+                None => vocabulary
+                    .cut_word(&line.text, &next.text)
+                    .map(|cut| (cut.rest, cut.keeps_hyphen))
+                    .or_else(|| Some((word_after_sign(line, next)?, true))),
+            };
+            if let Some((rest, keeps_sign)) = word_end {
                 let lines_before = block.lines.len();
-                if move_word_end_up(block, index, &cut.rest, cut.keeps_hyphen) {
+                if move_word_end_up(block, index, &rest, keeps_sign) {
                     joined += 1;
                 }
                 if block.lines.len() < lines_before {
@@ -161,6 +234,9 @@ fn take_leading_word(
 ) -> Option<Vec<StructuredSpanRecord>> {
     let joined: String = spans.iter().map(|span| span.text.as_str()).collect();
     let after = joined.trim_start().strip_prefix(word)?;
+    if ends_inside_a_formula(spans, joined.len() - after.len()) {
+        return None;
+    }
     let mut skip = joined.len() - after.trim_start().len();
     let mut pieces = Vec::new();
     for span in spans.iter_mut() {
@@ -181,6 +257,16 @@ fn take_leading_word(
     Some(pieces)
 }
 
+fn ends_inside_a_formula(spans: &[StructuredSpanRecord], mut length: usize) -> bool {
+    for span in spans {
+        if length < span.text.trim_end().len() {
+            return length > 0 && span.tex.is_some();
+        }
+        length = length.saturating_sub(span.text.len());
+    }
+    false
+}
+
 fn take_word_from(
     line: &mut StructuredLineRecord,
     word: &str,
@@ -195,22 +281,31 @@ fn take_word_from(
 }
 
 fn is_set_alike(piece: &StructuredSpanRecord, next: &StructuredSpanRecord) -> bool {
-    (piece.size - next.size).abs() <= SAME_SIZE_TOLERANCE
+    piece.tex.is_none()
+        && next.tex.is_none()
+        && (piece.size - next.size).abs() <= SAME_SIZE_TOLERANCE
         && (piece.bold, piece.italic, piece.is_monospace)
             == (next.bold, next.italic, next.is_monospace)
 }
 
 fn end_last_word(spans: &mut Vec<StructuredSpanRecord>, pieces: &[StructuredSpanRecord]) {
-    let mut runs = pieces.chunk_by(is_set_alike);
-    let (Some(last), Some(word)) = (spans.last_mut(), runs.next()) else {
+    let mut runs = pieces.chunk_by(is_set_alike).peekable();
+    let Some(last) = spans.last_mut() else {
         return;
     };
+    let word = runs
+        .next_if(|run| last.tex.is_none() && run[0].tex.is_none())
+        .unwrap_or_default();
     last.text
         .extend(word.iter().map(|piece| piece.text.as_str()));
+    let edge = match word.last() {
+        Some(piece) => piece.bbox.map(|bbox| (bbox.2, bbox.3)),
+        None => pieces[0].bbox.map(|bbox| (bbox.0, bbox.3)),
+    };
     let shift = last
         .bbox
-        .zip(word.last().and_then(|piece| piece.bbox))
-        .map(|(line, next)| (line.2 - next.2, line.3 - next.3));
+        .zip(edge)
+        .map(|(line, (x, y))| (line.2 - x, line.3 - y));
     spans.extend(runs.map(|run| {
         let bbox = run.iter().filter_map(|piece| piece.bbox).reduce(bbox_union);
         StructuredSpanRecord {
@@ -234,11 +329,12 @@ fn move_word_end_up(
     let (Some(previous), Some(current)) = (upper.last_mut(), lower.first_mut()) else {
         return false;
     };
-    let Some(hyphen_at) = previous
+    let ends_open = |text: &str| text.ends_with(HYPHENS) || text.ends_with('/');
+    let Some(sign_at) = previous
         .spans
         .iter()
         .rposition(|span| !span.text.trim().is_empty())
-        .filter(|&at| previous.spans[at].text.trim_end().ends_with(HYPHENS))
+        .filter(|&at| ends_open(previous.spans[at].text.trim_end()))
     else {
         return false;
     };
@@ -246,8 +342,8 @@ fn move_word_end_up(
         return false;
     };
 
-    previous.spans.truncate(hyphen_at + 1);
-    attach_tail(&mut previous.spans[hyphen_at].text, "", keep);
+    previous.spans.truncate(sign_at + 1);
+    attach_tail(&mut previous.spans[sign_at].text, "", keep);
     end_last_word(&mut previous.spans, &word_end);
     attach_tail(&mut previous.text, token, keep);
     settle_lines(block, index, aligned);
@@ -282,11 +378,13 @@ pub(super) fn join_line_end_code_splits(pages: &mut [StructuredPageRecord]) -> u
     let identifiers: HashSet<String> = pages
         .iter()
         .flatten()
-        .flat_map(|block| block.lines.iter().flat_map(|line| &line.spans))
-        .filter(|span| span.is_monospace)
-        .flat_map(|span| span.text.split(|ch: char| !is_identifier_char(ch)))
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
+        .flat_map(|block| block.lines.iter().flat_map(|line| code_of(&line.spans)))
+        .flat_map(|code| {
+            code.split(|ch: char| !is_identifier_char(ch))
+                .filter(|token| !token.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .collect();
     let mut joined = 0;
     for block in pages
@@ -296,12 +394,12 @@ pub(super) fn join_line_end_code_splits(pages: &mut [StructuredPageRecord]) -> u
     {
         let mut index = 1;
         while index < block.lines.len() {
-            let token = split_identifier_tail(&block.lines[index - 1], &block.lines[index])
+            let word = split_identifier_tail(&block.lines[index - 1], &block.lines[index])
                 .filter(|split| identifiers.contains(&format!("{}{}", split.head, split.tail)))
-                .map(|split| split.token);
-            if let Some(token) = token {
+                .map(|split| split.word);
+            if let Some(word) = word {
                 let lines_before = block.lines.len();
-                if move_code_end_up(block, index, &token) {
+                if move_code_end_up(block, index, &word) {
                     joined += 1;
                 }
                 if block.lines.len() < lines_before {
@@ -314,67 +412,67 @@ pub(super) fn join_line_end_code_splits(pages: &mut [StructuredPageRecord]) -> u
     joined
 }
 
+fn code_of(spans: &[StructuredSpanRecord]) -> impl Iterator<Item = String> + '_ {
+    spans
+        .chunk_by(|span, next| span.is_monospace && next.is_monospace)
+        .filter(|run| run[0].is_monospace)
+        .map(|run| run.iter().map(|span| span.text.as_str()).collect())
+}
+
 struct IdentifierSplit {
     head: String,
     tail: String,
-    token: String,
+    word: String,
 }
 
 fn split_identifier_tail(
     previous: &StructuredLineRecord,
     current: &StructuredLineRecord,
 ) -> Option<IdentifierSplit> {
-    let last = previous
-        .spans
-        .iter()
-        .rev()
-        .find(|span| !span.text.trim().is_empty())?;
-    let first = current
-        .spans
-        .iter()
-        .find(|span| !span.text.trim().is_empty())?;
-    if !last.is_monospace || !first.is_monospace || last.text.ends_with(char::is_whitespace) {
+    let is_shown = |span: &StructuredSpanRecord| !span.text.trim().is_empty();
+    let last = previous.spans.iter().rposition(is_shown)?;
+    let first = current.spans.iter().position(is_shown)?;
+    if !previous.spans[last].is_monospace || !current.spans[first].is_monospace {
         return None;
     }
-    let head_len: usize = last
-        .text
-        .chars()
-        .rev()
-        .take_while(|&ch| is_identifier_char(ch))
-        .map(char::len_utf8)
-        .sum();
-    let head = &last.text[last.text.len() - head_len..];
-    let token = first.text.split_whitespace().next().unwrap_or_default();
-    let tail: String = token
-        .chars()
-        .take_while(|&ch| is_identifier_char(ch))
-        .collect();
+    let before = code_of(&previous.spans[..=last]).last()?;
+    let after = code_of(&current.spans[first..]).next()?;
+    let head = before.rsplit(|ch: char| !is_identifier_char(ch)).next()?;
+    let tail = after
+        .trim_start()
+        .split(|ch: char| !is_identifier_char(ch))
+        .next()?;
+    let line = current.text.trim_start();
+    let mut word = line.split_whitespace().next()?;
+    if starts_with_list_marker(line[word.len()..].trim_start()) {
+        word = after.split_whitespace().next()?;
+    }
     (!head.is_empty() && !tail.is_empty()).then(|| IdentifierSplit {
         head: head.to_string(),
-        tail,
-        token: token.to_string(),
+        tail: tail.to_string(),
+        word: word.to_string(),
     })
 }
 
-fn move_code_end_up(block: &mut StructuredBlockRecord, index: usize, token: &str) -> bool {
+fn move_code_end_up(block: &mut StructuredBlockRecord, index: usize, word: &str) -> bool {
     let aligned = block.raw_lines.len() == block.lines.len();
     let (upper, lower) = block.lines.split_at_mut(index);
     let (Some(previous), Some(current)) = (upper.last_mut(), lower.first_mut()) else {
         return false;
     };
-    let Some(code_span) = previous
+    let Some(last) = previous
         .spans
-        .iter_mut()
-        .rev()
-        .find(|span| !span.text.trim().is_empty())
+        .iter()
+        .rposition(|span| !span.text.trim().is_empty())
     else {
         return false;
     };
-    if take_word_from(current, token).is_none() {
+    let Some(word_end) = take_word_from(current, word) else {
         return false;
-    }
-    code_span.text.push_str(token);
-    attach_tail(&mut previous.text, token, true);
+    };
+    previous.spans.truncate(last + 1);
+    end_last_word(&mut previous.spans, &word_end);
+    attach_tail(&mut previous.text, word, true);
     settle_lines(block, index, aligned);
     true
 }
@@ -393,6 +491,7 @@ mod tests {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }
     }
 
@@ -529,6 +628,101 @@ mod tests {
     }
 
     #[test]
+    fn a_name_drawn_in_pieces_is_joined_whole_with_the_letters_after_it() {
+        let listing = block_of(
+            vec![mixed_line(vec![
+                code_span("Reader.__"),
+                code_span("init__(self)"),
+            ])],
+            Some(BlockRole::Code),
+        );
+        let prose = block_of(
+            vec![
+                mixed_line(vec![span("which calls "), code_span("Reader.__")]),
+                mixed_line(vec![
+                    code_span("in"),
+                    code_span("it__"),
+                    span(". Once it ends"),
+                ]),
+            ],
+            None,
+        );
+        let mut pages = vec![vec![listing, prose]];
+        assert_eq!(join_line_end_code_splits(&mut pages), 1);
+        assert_eq!(
+            pages[0][1].raw_lines,
+            ["which calls Reader.__init__.", "Once it ends"]
+        );
+        let code: Vec<(&str, bool)> = pages[0][1].lines[0]
+            .spans
+            .iter()
+            .map(|span| (span.text.as_str(), span.is_monospace))
+            .collect();
+        assert_eq!(
+            code,
+            [
+                ("which calls ", false),
+                ("Reader.__init__", true),
+                (".", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_space_drawn_after_half_a_name_does_not_keep_it_apart() {
+        let listing = block_of(
+            vec![mixed_line(vec![code_span("total_rows = 1")])],
+            Some(BlockRole::Code),
+        );
+        let prose = block_of(
+            vec![
+                mixed_line(vec![span("It adds "), code_span("total"), code_span(" ")]),
+                mixed_line(vec![span(" "), code_span("_rows"), span(" to them")]),
+            ],
+            None,
+        );
+        let mut pages = vec![vec![listing, prose]];
+        assert_eq!(join_line_end_code_splits(&mut pages), 1);
+        assert_eq!(pages[0][1].raw_lines, ["It adds total_rows", "to them"]);
+    }
+
+    #[test]
+    fn the_rest_of_a_name_leaves_no_dash_that_would_open_an_item() {
+        let listing = block_of(
+            vec![mixed_line(vec![code_span("total_rows = 1")])],
+            Some(BlockRole::Code),
+        );
+        let prose = block_of(
+            vec![
+                mixed_line(vec![span("It adds them ("), code_span("total_")]),
+                mixed_line(vec![code_span("rows"), span(") - once a day")]),
+            ],
+            None,
+        );
+        let mut pages = vec![vec![listing, prose]];
+        assert_eq!(join_line_end_code_splits(&mut pages), 1);
+        assert_eq!(
+            pages[0][1].raw_lines,
+            ["It adds them (total_rows", ") - once a day"]
+        );
+    }
+
+    #[test]
+    fn a_number_drawn_in_two_pieces_ends_no_identifier() {
+        let listing = block_of(
+            vec![mixed_line(vec![code_span("push $0x188")])],
+            Some(BlockRole::Code),
+        );
+        let lines = vec![
+            mixed_line(vec![code_span("push $0x18")]),
+            mixed_line(vec![code_span("8"), code_span("048303: e9")]),
+        ];
+        let mut pages = vec![vec![listing, block_of(lines, None)]];
+        assert_eq!(join_line_end_code_splits(&mut pages), 0);
+        assert_eq!(pages[0][1].raw_lines, ["push $0x18", "8048303: e9"]);
+    }
+
+    #[test]
     fn the_whole_code_token_moves_up_with_the_rest_of_the_identifier() {
         let listing = block_of(
             vec![mixed_line(vec![code_span("import gettext")])],
@@ -556,6 +750,50 @@ mod tests {
                 .map(|span| span.text.as_str()),
             Some("gettext.gettext")
         );
+    }
+
+    fn formula(text: &str, tex: &str) -> StructuredSpanRecord {
+        StructuredSpanRecord {
+            is_math: true,
+            tex: Some(tex.to_string()),
+            ..span(text)
+        }
+    }
+
+    #[test]
+    fn a_formula_after_a_hyphen_moves_up_whole() {
+        let mut pages = vec![vec![
+            block_of(
+                vec![
+                    mixed_line(vec![span("every such depth-")]),
+                    mixed_line(vec![formula("2k + 1", "2k+1"), span(", as we saw")]),
+                ],
+                None,
+            ),
+            block_of(
+                vec![
+                    mixed_line(vec![span("the size of the sam-")]),
+                    mixed_line(vec![span("ple"), formula("x + 1", "^{x+1}"), span(" is")]),
+                ],
+                None,
+            ),
+            paragraph(&["Take one sample."]),
+        ]];
+        join_line_end_hyphens(&mut pages);
+        let page = &pages[0];
+        assert_eq!(page[0].raw_lines, ["every such depth-2k + 1,", "as we saw"]);
+        let moved: Vec<(&str, Option<&str>)> = (page[0].lines[0].spans.iter())
+            .map(|span| (span.text.as_str(), span.tex.as_deref()))
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                ("every such depth-", None),
+                ("2k + 1", Some("2k+1")),
+                (",", None)
+            ]
+        );
+        assert_eq!(page[1].raw_lines, ["the size of the sam-", "plex + 1 is"]);
     }
 
     #[test]
@@ -668,6 +906,246 @@ mod tests {
             ])[1],
             "Control or unheard-of\nliberty?"
         );
+    }
+
+    #[test]
+    fn a_hyphen_beside_a_digit_a_lone_letter_or_a_capital_stays_in_its_word() {
+        let text = joined_text(vec![paragraph(&[
+            "Each 64-",
+            "bit word of the B-",
+            "tree goes to the RISC-",
+            "V core, not to the IA-",
+            "32 one, and a 32-",
+            "or 64-bit sub-",
+            "SELECT runs.",
+        ])]);
+        assert_eq!(
+            text[0],
+            "Each 64-bit\nword of the B-tree\ngoes to the RISC-V\ncore, not to the IA-32\none, and a 32-\nor 64-bit sub-SELECT\nruns."
+        );
+    }
+
+    #[test]
+    fn the_sign_a_document_writes_only_at_line_ends_was_put_there_to_cut_words() {
+        let text = joined_text(vec![
+            paragraph(&["A well-known tool sets the line and the height."]),
+            paragraph(&[
+                "The Java\u{2010}",
+                "Script file over\u{2010}",
+                "runs its line-",
+                "height, says docs.exam\u{2010}",
+                "ple.org.",
+            ]),
+        ]);
+        assert_eq!(
+            text[1],
+            "The JavaScript\nfile overruns\nits line-height,\nsays docs.example.org."
+        );
+    }
+
+    #[test]
+    fn the_sign_a_document_also_writes_inside_its_lines_is_its_hyphen() {
+        let text = joined_text(vec![
+            paragraph(&["A higher\u{2010}order function costs more."]),
+            paragraph(&["It is a multi\u{2010}", "Line one."]),
+        ]);
+        assert_eq!(text[1], "It is a multi\u{2010}Line\none.");
+    }
+
+    #[test]
+    fn a_soft_hyphen_after_a_lone_letter_or_before_a_digit_is_left_alone() {
+        let text = joined_text(vec![paragraph(&[
+            "An L\u{AD}",
+            "attributed grammar, for ex\u{AD}",
+            "2 ample.",
+        ])]);
+        assert_eq!(
+            text[0],
+            "An L\u{AD}\nattributed grammar, for ex\u{AD}\n2 ample."
+        );
+    }
+
+    #[test]
+    fn a_word_goes_on_after_a_slash_at_the_line_end() {
+        let text = joined_text(vec![paragraph(&[
+            "Read and/",
+            "or write the I/",
+            "O log under /var/",
+            "log/app.log; the /etc/",
+            "folder stays, as note 7/",
+            "says.",
+        ])]);
+        assert_eq!(
+            text[0],
+            "Read and/or\nwrite the I/O\nlog under /var/log/app.log;\nthe /etc/\nfolder stays, as note 7/\nsays."
+        );
+        let mut paths = paragraph_of_spans(&[
+            vec!["Open ", "src/"],
+            vec!["blog", " or ", "src/"],
+            vec!["below it."],
+        ]);
+        for (line, at) in [(0, 1), (1, 0), (1, 2)] {
+            paths.lines[line].spans[at].is_monospace = true;
+        }
+        assert_eq!(
+            joined_text(vec![paths]),
+            ["Open src/blog\nor src/\nbelow it."]
+        );
+        let mut note = paragraph(&["Look under /etc/", "before you go on."]);
+        for line in &mut note.lines {
+            line.spans[0].italic = true;
+        }
+        assert_eq!(
+            joined_text(vec![note]),
+            ["Look under /etc/\nbefore you go on."]
+        );
+    }
+
+    #[test]
+    fn folders_listed_one_below_the_other_are_no_single_path() {
+        let folders = ["cmd/", "cmd/api/", "cmd/cli/", "cmd/cli/command"];
+        assert_eq!(joined_text(vec![paragraph(&folders)]), [folders.join("\n")]);
+        let mut program = paragraph_of_spans(&[vec!["Copy ", "/audio/"], vec!["audio", " there."]]);
+        program.lines[0].spans[1].is_monospace = true;
+        program.lines[1].spans[0].is_monospace = true;
+        assert_eq!(joined_text(vec![program]), ["Copy /audio/audio\nthere."]);
+    }
+
+    #[test]
+    fn a_word_is_joined_the_way_the_document_mostly_writes_it() {
+        let text = joined_text(vec![
+            paragraph(&["A built-in type and a built-in cast, by builtin."]),
+            paragraph(&["The database, a database and one data-base."]),
+            paragraph(&["Every built-", "in type of the data-", "base."]),
+        ]);
+        assert_eq!(text[2], "Every built-in\ntype of the database.");
+    }
+
+    #[test]
+    fn a_number_under_a_cut_word_is_not_its_second_half() {
+        let text = joined_text(vec![paragraph(&[
+            "The bench-",
+            "15,16 mark of the mid-",
+            "1980s that LeNet-",
+            "5 passed.",
+        ])]);
+        assert_eq!(
+            text[0],
+            "The bench-\n15,16 mark of the mid-1980s\nthat LeNet-5\npassed."
+        );
+    }
+
+    #[test]
+    fn a_number_belongs_to_the_word_when_the_document_or_the_word_says_so() {
+        let text = joined_text(vec![
+            paragraph(&["Enter virtual-8086 mode."]),
+            paragraph(&["Leave virtual-", "8086 mode, take the 3-to-", "8 decoder."]),
+        ]);
+        assert_eq!(
+            text[1],
+            "Leave virtual-8086\nmode, take the 3-to-8\ndecoder."
+        );
+    }
+
+    #[test]
+    fn a_name_in_the_code_font_goes_on_after_its_hyphen() {
+        for (lines, in_code, joined) in [
+            (["add-", "1 of page"], [true, false], "add-\n1 of page"),
+            (["add-", "1 of page"], [true, true], "add-1\nof page"),
+            (
+                ["armv7-none-", "eabi here"],
+                [true, true],
+                "armv7-none-eabi\nhere",
+            ),
+            (
+                ["--snip--", "99) of page"],
+                [true, true],
+                "--snip--\n99) of page",
+            ),
+        ] {
+            let mut name = paragraph(&lines);
+            for (line, is_monospace) in name.lines.iter_mut().zip(in_code) {
+                line.spans[0].is_monospace = is_monospace;
+            }
+            assert_eq!(joined_text(vec![name]), [joined]);
+        }
+    }
+
+    #[test]
+    fn a_note_under_an_address_or_a_number_in_a_drawing_goes_on_nothing() {
+        for lines in [
+            ["\u{b3}http://example.org/", "\u{b9}\u{2074}/#notes"],
+            ["4/", "4/5 3/6"],
+        ] {
+            assert_eq!(joined_text(vec![paragraph(&lines)]), [lines.join("\n")]);
+        }
+    }
+
+    #[test]
+    fn a_name_in_code_is_whole_when_the_document_writes_it_so() {
+        let text = joined_text(vec![
+            paragraph(&["Call nextDayOfWeek() or wake_up_later() of LLaMA3 here."]),
+            paragraph(&["The OFFCORE_RSP and an off-core count."]),
+            paragraph(&[
+                "Then nextDay-",
+                "OfWeek returns, wake_up_la-",
+                "ter waits for OFF-",
+                "CORE_RSP, LLaMA-",
+                "3 and std::han-",
+                "dler fails.",
+            ]),
+        ]);
+        assert_eq!(
+            text[2],
+            "Then nextDayOfWeek\nreturns, wake_up_later\nwaits for OFFCORE_RSP,\nLLaMA-3\nand std::han-\ndler fails."
+        );
+    }
+
+    #[test]
+    fn a_word_after_a_dash_or_a_slash_is_joined_like_any_other() {
+        let text = joined_text(vec![
+            paragraph(&["Institutional and copyrighted works."]),
+            paragraph(&[
+                "Our corporate/insti-",
+                "tutional data\u{2014}copy-",
+                "righted books.",
+            ]),
+        ]);
+        assert_eq!(
+            text[1],
+            "Our corporate/institutional\ndata\u{2014}copyrighted\nbooks."
+        );
+    }
+
+    #[test]
+    fn an_address_or_a_path_that_breaks_at_its_hyphen_keeps_it() {
+        let text = joined_text(vec![paragraph(&[
+            "See https://example.org/docs/remote-",
+            "calls.html, sent as application/x-www-form-",
+            "urlencoded text.",
+        ])]);
+        assert_eq!(
+            text[0],
+            "See https://example.org/docs/remote-calls.html,\nsent as application/x-www-form-urlencoded\ntext."
+        );
+    }
+
+    #[test]
+    fn a_word_cut_in_capitals_is_whole_when_the_document_writes_it_so() {
+        let text = joined_text(vec![
+            paragraph(&["The introduction is short."]),
+            paragraph(&["INTRO-", "DUCTION TO THE DOUBLE-", "PRECISION FORMAT"]),
+        ]);
+        assert_eq!(text[1], "INTRODUCTION\nTO THE DOUBLE-PRECISION\nFORMAT");
+    }
+
+    #[test]
+    fn a_compound_in_capitals_that_the_document_writes_with_a_hyphen_keeps_it() {
+        let text = joined_text(vec![
+            paragraph(&["The AS-PATH, or aspath in the logs, lists the networks."]),
+            paragraph(&["The first field is AS-", "PATH here."]),
+        ]);
+        assert_eq!(text[1], "The first field is AS-PATH\nhere.");
     }
 
     #[test]
@@ -794,6 +1272,38 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_broken_after_its_slash_is_joined_beside_a_formula() {
+        let formula = |text: &str, tex: &str| StructuredSpanRecord {
+            is_math: true,
+            tex: Some(tex.to_string()),
+            ..span(text)
+        };
+        let joined = |above: Vec<StructuredSpanRecord>, below: Vec<StructuredSpanRecord>| {
+            let lines = vec![mixed_line(above), mixed_line(below)];
+            let mut pages = vec![vec![block_of(lines, None)]];
+            join_line_end_hyphens(&mut pages);
+            let written = |span: &StructuredSpanRecord| match &span.tex {
+                Some(tex) => format!("${tex}$"),
+                None => span.text.clone(),
+            };
+            let lines = pages[0][0].lines.iter();
+            lines
+                .map(|line| line.spans.iter().map(written).collect())
+                .collect::<Vec<String>>()
+        };
+        let above = vec![span("a dose of "), formula("10 μg/", "10~\\mu\\mathrm{g}/")];
+        assert_eq!(
+            joined(above, vec![span("ml of water")]),
+            ["a dose of $10~\\mu\\mathrm{g}/$ml", "of water"]
+        );
+        let below = vec![formula("μl", "\\mu\\mathrm{l}"), span(" of water")];
+        assert_eq!(
+            joined(vec![span("a dose of 5 mg/")], below),
+            ["a dose of 5 mg/$\\mu\\mathrm{l}$", "of water"]
+        );
+    }
+
+    #[test]
     fn the_whole_word_moves_with_its_punctuation_and_suffixes() {
         assert_eq!(
             joined_text(vec![paragraph(&[
@@ -882,17 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn capitals_digits_and_code_are_left_alone() {
-        assert_eq!(
-            joined_text(vec![paragraph(&[
-                "The pre-",
-                "Columbian era began.",
-                "UTF-",
-                "8 text, sent by e-",
-                "mail.",
-            ])]),
-            ["The pre-\nColumbian era began.\nUTF-\n8 text, sent by e-\nmail."]
-        );
+    fn code_is_left_alone() {
         let mut code = paragraph(&["let total = count -", "offset;"]);
         code.role = Some(BlockRole::Code);
         assert_eq!(joined_text(vec![code])[0], "let total = count -\noffset;");

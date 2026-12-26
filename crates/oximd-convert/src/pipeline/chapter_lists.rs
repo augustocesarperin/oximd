@@ -121,10 +121,7 @@ fn list_of(blocks: Vec<StructuredBlockRecord>) -> StructuredBlockRecord {
         list.bbox = list.bbox.into_iter().chain(block.bbox).reduce(bbox_union);
         for (mut line, size) in block.lines.into_iter().zip(block.line_sizes) {
             if starts_an_entry {
-                line.text.insert_str(0, "- ");
-                if let Some(span) = line.spans.first_mut() {
-                    span.text.insert_str(0, "- ");
-                }
+                line.open_with("- ");
                 list.lines.push(line);
                 list.line_sizes.push(size);
             } else if let Some(last) = list.lines.last_mut() {
@@ -168,6 +165,7 @@ mod tests {
                             is_monospace: false,
                             is_math: false,
                             bbox,
+                            tex: None,
                         }],
                         math_kind: None,
                         math_tex: None,

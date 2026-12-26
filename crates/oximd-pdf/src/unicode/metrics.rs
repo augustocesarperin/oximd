@@ -125,7 +125,9 @@ pub(super) fn is_tex_bold_name(bare: &str) -> bool {
                 || series.starts_with("ssbx")
                 || series.starts_with("ssdc")
         })
-    }) || matches!(family, "cmmib" | "cmbsy")
+    }) || matches!(family, "cmmib" | "cmbsy" | "eufb" | "eurb" | "eusb")
+        || family.contains("txb")
+        || family.contains("pxb")
 }
 
 pub(super) const MIN_GLYPHS_FOR_PITCH_CHECK: usize = 12;
@@ -159,7 +161,18 @@ pub(super) fn has_uniform_widths(widths: &FxHashMap<u32, f64>) -> bool {
     count >= MIN_GLYPHS_FOR_PITCH_CHECK && widest - narrowest <= widest * 0.01
 }
 
-pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyle {
+fn has_varied_widths(widths: &FxHashMap<u32, f64>) -> bool {
+    let mut drawn: Vec<f64> = widths.values().copied().filter(|&w| w > 0.0).collect();
+    drawn.sort_unstable_by(f64::total_cmp);
+    let most_alike = drawn.chunk_by(|a, b| a == b).map(<[f64]>::len).max();
+    drawn.len() >= MIN_GLYPHS_FOR_PITCH_CHECK && most_alike.unwrap_or(0) * 2 < drawn.len()
+}
+
+pub(super) fn detect_style(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+    widths: &FxHashMap<u32, f64>,
+) -> FontStyle {
     let mut style = FontStyle::default();
 
     if let Some(name) = name_at(doc, dict, b"BaseFont") {
@@ -169,7 +182,8 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
             .next()
             .unwrap_or(&name)
             .to_ascii_lowercase();
-        if is_heavy_weight_name(&bare) {
+        let alphabet = MathAlphabet::of_font(&bare);
+        if is_heavy_weight_name(&bare) && alphabet != Some(MathAlphabet::DoubleStruck) {
             style.bold = true;
         }
         if bare.contains("italic") || bare.contains("oblique") {
@@ -178,15 +192,19 @@ pub(super) fn detect_style(doc: &Document, dict: &lopdf::Dictionary) -> FontStyl
         if is_monospace_font_name(&bare) {
             style.monospace = true;
         }
-        style.math = is_math_font_name(&bare);
+        style.math = alphabet.is_some() || is_math_font_name(&bare);
+        style.symbol = starts_with_any(&bare, &SYMBOL_FAMILIES);
         style.picture = is_picture_font_name(&bare);
         style.family = family_of(&bare);
     }
 
+    style.slanted = style.italic;
     if let Some(fd) = font_descriptor(doc, dict) {
+        style.slanted |= f64_at(doc, fd, b"ItalicAngle").is_some_and(|angle| angle != 0.0);
         if let Some(flags) = i64_at(doc, fd, b"Flags") {
             let flags = flags as u32;
-            style.monospace |= !style.math && flags & FLAG_FIXED_PITCH != 0;
+            style.monospace |=
+                !style.math && flags & FLAG_FIXED_PITCH != 0 && !has_varied_widths(widths);
             style.italic |= flags & FLAG_ITALIC != 0;
             style.bold |= flags & FLAG_FORCE_BOLD != 0;
         }
@@ -215,11 +233,18 @@ fn is_picture_font_name(name: &str) -> bool {
 }
 
 pub(super) fn is_math_font_name(bare: &str) -> bool {
-    const MATH_FAMILIES: [&str; 14] = [
-        "cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "eurm", "rsfs", "txmi", "txsy",
-        "txex", "pxmi", "mt2",
+    const MATH_FAMILIES: [&str; 27] = [
+        "cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "eufb", "eurm", "eurb", "eusm",
+        "eusb", "euex", "rsfs", "lmmi", "lmsy", "lmex", "lasy", "mt2", "mtmi", "mtsy", "mtex",
+        "mnsymbol", "kp--m", "esint", "stmary", "yhcmex",
     ];
-    MATH_FAMILIES.iter().any(|family| bare.starts_with(family)) || bare.contains("math")
+    const MATH_STEMS: [&str; 13] = [
+        "txmi", "txsy", "txex", "txbmi", "txbsy", "txbex", "pxmi", "pxsy", "pxex", "pxbmi",
+        "pxbsy", "pxbex", "math",
+    ];
+    let is_of_a_family = MATH_FAMILIES.iter().any(|family| bare.starts_with(family));
+    is_of_a_family && !bare.starts_with("mtextra")
+        || MATH_STEMS.iter().any(|stem| bare.contains(stem))
 }
 
 pub(super) const MONOSPACE_FAMILIES: [&str; 9] = [

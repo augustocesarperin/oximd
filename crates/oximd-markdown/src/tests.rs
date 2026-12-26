@@ -75,6 +75,7 @@ fn ai_structure_renders_exact_span_spacing_without_splitting_words() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             })
             .collect(),
         ..Default::default()
@@ -293,6 +294,7 @@ fn code_lines(texts: &[&str], monospace: bool) -> Vec<StructuredLineRecord> {
                 is_monospace: monospace,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         })
@@ -312,6 +314,7 @@ fn positioned_code(lines: &[(&str, f64, f64)]) -> Vec<StructuredLineRecord> {
                 is_monospace: true,
                 is_math: false,
                 bbox: Some((x, top, x + 6.0 * text.chars().count() as f64, top + 10.0)),
+                tex: None,
             }],
             ..Default::default()
         })
@@ -487,6 +490,7 @@ fn larger_signs_inside_a_listing_line_keep_its_indent() {
         is_monospace: true,
         is_math: false,
         bbox: Some((x, top, x + 6.0 * text.chars().count() as f64, top + size)),
+        tex: None,
     };
     let line = |spans: Vec<StructuredSpanRecord>| StructuredLineRecord {
         text: spans.iter().map(|span| span.text.as_str()).collect(),
@@ -525,6 +529,7 @@ fn spaces_that_open_a_listing_line_count_where_it_starts() {
         is_monospace: true,
         is_math: false,
         bbox: Some((x, top, x + 6.0 * text.chars().count() as f64, top + 10.0)),
+        tex: None,
     };
     let line = |spans: Vec<StructuredSpanRecord>| StructuredLineRecord {
         text: spans.iter().map(|span| span.text.as_str()).collect(),
@@ -1276,6 +1281,7 @@ fn render_structured_payload_does_not_fence_monospace_spaced_prose() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1289,6 +1295,7 @@ fn render_structured_payload_does_not_fence_monospace_spaced_prose() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1314,6 +1321,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1327,6 +1335,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1340,6 +1349,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1353,6 +1363,7 @@ fn render_structured_payload_fences_monospace_code_block() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1375,6 +1386,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1388,6 +1400,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1401,6 +1414,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1414,6 +1428,7 @@ fn render_structured_payload_splits_mixed_prose_and_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1441,6 +1456,7 @@ fn render_structured_payload_fences_single_anchor_code_with_continuation() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1454,6 +1470,7 @@ fn render_structured_payload_fences_single_anchor_code_with_continuation() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1477,6 +1494,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1490,6 +1508,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1503,6 +1522,7 @@ fn render_structured_payload_does_not_fence_short_toc_fragments() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1528,6 +1548,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1541,6 +1562,7 @@ fn render_structured_payload_does_not_treat_go_prose_as_keyword_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1576,6 +1598,7 @@ fn render_structured_payload_does_not_treat_semicolon_prose_as_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1592,6 +1615,7 @@ fn render_structured_payload_does_not_treat_semicolon_prose_as_code() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1633,6 +1657,7 @@ fn render_and_finalize_do_not_fence_real_intro_excerpt() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         })
@@ -1658,6 +1683,7 @@ fn render_structured_payload_drops_stray_quote_line() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -1678,6 +1704,7 @@ fn render_structured_payload_formats_heading() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -1698,6 +1725,7 @@ fn render_structured_payload_respects_explicit_code_kind() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1711,6 +1739,7 @@ fn render_structured_payload_respects_explicit_code_kind() {
                 is_monospace: true,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1742,6 +1771,7 @@ fn render_structured_payload_fences_c_preprocessor_lines_as_code() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     })
@@ -1766,6 +1796,7 @@ fn render_structured_payload_keeps_hash_headings_out_of_code_fences() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -1836,6 +1867,7 @@ fn render_structured_payload_splits_explicit_mixed_code_and_prose() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     })
@@ -1863,6 +1895,7 @@ fn render_structured_payload_skips_furniture_like_blocks() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -1902,6 +1935,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1915,6 +1949,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             math_kind: Some(MathKind::Display),
             math_tex: Some("$$\\int_0^1 x^2 dx = 1/3$$".to_string()),
@@ -1929,6 +1964,7 @@ fn render_structured_payload_keeps_display_math_on_separate_blocks() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1953,6 +1989,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1966,6 +2003,7 @@ fn render_paragraph_preserves_hierarchical_markers() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             ..Default::default()
         },
@@ -1990,6 +2028,7 @@ fn a_roman_number_that_opens_an_item_stays_in_it() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -2010,6 +2049,7 @@ fn render_list_preserves_uppercase_section_markers() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -2031,6 +2071,7 @@ fn render_multiline_list_preserves_entry_breaks() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             math_kind: None,
             math_tex: None,
@@ -2045,6 +2086,7 @@ fn render_multiline_list_preserves_entry_breaks() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             }],
             math_kind: None,
             math_tex: None,
@@ -2131,6 +2173,7 @@ fn render_paragraph_normalizes_curly_quote_prose_spacing() {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         }],
         ..Default::default()
     }];
@@ -2160,6 +2203,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             })
             .collect(),
             ..Default::default()
@@ -2186,6 +2230,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                 is_monospace: false,
                 is_math: false,
                 bbox: None,
+                tex: None,
             })
             .collect(),
             ..Default::default()
@@ -2202,6 +2247,7 @@ fn render_paragraph_normalizes_tokenized_quote_and_apostrophe_spans() {
                     is_monospace: false,
                     is_math: false,
                     bbox: None,
+                    tex: None,
                 })
                 .collect(),
             ..Default::default()
@@ -2462,7 +2508,7 @@ fn an_index_on_a_greek_letter_sits_right_after_it() {
     ]);
     assert_eq!(
         render_structured_line_record(&line),
-        "denoted by $\\phi_{F}$ here"
+        "denoted by $\\varphi_{F}$ here"
     );
 }
 
@@ -2548,6 +2594,21 @@ fn a_paragraph_with_an_inline_formula_takes_its_continuation() {
 }
 
 #[test]
+fn a_line_that_opens_with_a_formula_and_a_stop_is_no_list_item() {
+    let vocabulary = Vocabulary::default();
+    let join = |previous, current| join_paragraph_continuation(previous, current, &vocabulary);
+    assert_eq!(
+        join("The limit of the plot stands at", "$D=0.1$. One release").as_deref(),
+        Some("The limit of the plot stands at $D=0.1$. One release")
+    );
+    assert_eq!(
+        join("$D=0.1$. One release is over it, so", "it is read again.").as_deref(),
+        Some("$D=0.1$. One release is over it, so it is read again.")
+    );
+    assert_eq!(join("a) The first choice of", "the reader is kept."), None);
+}
+
+#[test]
 fn a_formula_takes_in_the_bracket_it_left_open() {
     let line = math_line(&[
         ("where ", 10.0, false, 100.0),
@@ -2596,7 +2657,7 @@ fn a_display_equation_line_becomes_latex_with_its_number_as_a_tag() {
     assert!(math * 10 >= all * 6, "{math}/{all}");
     assert_eq!(
         display_tex(&line).as_deref(),
-        Some("Cal_{M}(\\phi_{F})=F(x)\\tag{3}")
+        Some("Cal_{M}(\\varphi_{F})=F(x)\\tag{3}")
     );
 }
 
@@ -2618,7 +2679,7 @@ fn a_formula_is_written_compactly_but_keeps_its_words_apart() {
     ]);
     assert_eq!(
         display_tex(&line).as_deref(),
-        Some("\\pi(\\xi):=-cQ+p min(Q,\\xi),\\leq x\\tag{1}")
+        Some("\\pi(\\xi):=-cQ+p\\min(Q,\\xi),\\leq x\\tag{1}")
     );
 }
 
@@ -3478,6 +3539,16 @@ fn dashes_operators_and_file_names_keep_their_spacing() {
     );
 }
 
+#[test]
+fn the_words_of_a_formula_keep_the_space_they_open_with() {
+    for text in [
+        "$\\{n\\in N:n\\text{ is even}\\}$",
+        "$A\\textit{ such that }x>0$",
+    ] {
+        assert_eq!(tighten_punctuation_spacing(text), text);
+    }
+}
+
 fn styled_line(parts: &[(&str, bool)]) -> StructuredLineRecord {
     StructuredLineRecord {
         text: parts.iter().map(|(text, _)| *text).collect(),
@@ -3491,6 +3562,7 @@ fn styled_line(parts: &[(&str, bool)]) -> StructuredLineRecord {
                 is_monospace,
                 is_math: false,
                 bbox: None,
+                tex: None,
             })
             .collect(),
         math_kind: None,
@@ -3759,10 +3831,69 @@ fn nested_symbolic_calls_keep_their_block_without_a_language() {
 }
 
 #[test]
-fn a_title_is_unfenced_even_in_a_typewriter_face() {
-    let rendered = render_code_block(&["Python PDF"], true);
+fn short_labels_are_unfenced_even_in_a_typewriter_face() {
+    for label in ["for beginners", "Python PDF"] {
+        let rendered = render_code_block(&[label], true);
+        assert!(!rendered.contains("```"), "{rendered}");
+        assert!(rendered.contains(label), "{rendered}");
+    }
+}
+
+fn render_in_the_known_code_font(lines: &[StructuredLineRecord]) -> String {
+    super::render_structured_payload_markdown(BlockKind::Code, None, 0, lines, None, true)
+        .join("\n")
+}
+
+#[test]
+fn a_block_in_the_code_font_of_the_document_keeps_its_fence() {
+    for listing in [
+        &["DROP USER [ IF EXISTS ] name [, ...]"][..],
+        &["public final void clearListing(Address address)"],
+        &["loaded 3 files, skipped 2 files, failed 0 files"],
+        &["Without the cache: 2.1 sec", "With the cache: 0.4 sec"],
+        &[
+            "Compared: the first copy at 0010 with the second",
+            "  the first copy opens at the entry point.",
+        ],
+    ] {
+        let rendered = render_in_the_known_code_font(&code_lines(listing, true));
+        assert_eq!(rendered.matches("```").count(), 2, "{rendered}");
+        assert!(
+            rendered.contains(&format!("\n{}\n```", listing.join("\n"))),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
+fn the_end_of_a_sentence_in_the_code_font_is_no_listing() {
+    let mut lines = code_lines(&["wordlists/general/admin-panels.txt"], true);
+    lines[0].text.push('.');
+    lines[0].spans.push(StructuredSpanRecord {
+        text: ".".to_string(),
+        size: 9.0,
+        ..Default::default()
+    });
+    let rendered = render_in_the_known_code_font(&lines);
     assert!(!rendered.contains("```"), "{rendered}");
-    assert!(rendered.contains("Python PDF"), "{rendered}");
+}
+
+#[test]
+fn names_in_the_code_font_joined_by_a_word_of_the_text_are_no_listing() {
+    let mut lines = code_lines(&["loadInBackground and refreshAfterWrite"], true);
+    let whole = lines[0].spans.remove(0);
+    let piece = |text: &str, is_monospace| StructuredSpanRecord {
+        text: text.to_string(),
+        is_monospace,
+        ..whole.clone()
+    };
+    lines[0].spans = vec![
+        piece("loadInBackground", true),
+        piece(" and ", false),
+        piece("refreshAfterWrite", true),
+    ];
+    let rendered = render_in_the_known_code_font(&lines);
+    assert!(!rendered.contains("```"), "{rendered}");
 }
 
 #[test]
@@ -3952,6 +4083,12 @@ fn index_named_sections_keep_their_code_unless_they_list_page_numbers() {
 }
 
 #[test]
+fn a_parameter_named_index_does_not_open_the_index_of_the_book() {
+    let markdown = "`INDEX`\n\nRebuilds the named index.\n\n#### Examples\n\n```sql\nREINDEX TABLE orders;\n```\n\n### RESET\n\n```sql\nRESET timezone;\n```";
+    assert_eq!(drop_code_fences_in_backmatter_index(markdown), markdown);
+}
+
+#[test]
 fn a_heading_inside_a_dropped_index_fence_does_not_reopen_code() {
     let markdown = "## Index\n```\n# symbols, 3\n## A\nalpha, 12\n```\nprose";
     let cleaned = drop_code_fences_in_backmatter_index(markdown);
@@ -4131,6 +4268,19 @@ fn code_that_shows_a_fence_is_wrapped_in_a_longer_one() {
 }
 
 #[test]
+fn sentences_with_formulas_are_not_guessed_as_code() {
+    let sentences = [
+        "Hence, $||x_{2}||\\leq f(s)$.\n\nNext, for $y_{1}$, take $y_{1}:=y_{11}+y_{12}$, where",
+        "(i) $||\\hat{b}(s)-b(s)||\\leq 1$, and (ii) $h(s):=g(s)$,\n\nwhere $d:=\\min(D)$.",
+    ];
+    for text in sentences {
+        assert_eq!(fence_code_blocks(text), text);
+    }
+    let shell = "for name in $(ls); do\n    echo \"${name}_{$USER}\";\ndone";
+    assert!(fence_code_blocks(shell).starts_with("```"));
+}
+
+#[test]
 fn text_moved_into_a_guessed_code_block_loses_its_markdown_escapes() {
     let code = [
         "#include <stdio.h>",
@@ -4159,6 +4309,7 @@ fn emphasized(runs: &[(&str, bool, bool)]) -> String {
             is_monospace: false,
             is_math: false,
             bbox: None,
+            tex: None,
         })
         .collect();
     render_structured_line_record(&StructuredLineRecord {
@@ -4245,4 +4396,151 @@ fn a_table_cell_that_holds_only_a_vertical_bar_keeps_it() {
     let rendered = render_markdown_table(&grid).join("\n");
     assert!(rendered.contains("| \\| | Or |"), "{rendered}");
     assert!(rendered.contains("| \\|\\| | Or else |"), "{rendered}");
+}
+
+fn line_with_formulas(parts: &[(&str, bool)]) -> StructuredLineRecord {
+    let places: Vec<(&str, f64, bool, f64)> = parts
+        .iter()
+        .map(|&(text, _)| (text, 10.0, false, 100.0))
+        .collect();
+    let mut line = math_line(&places);
+    for (span, &(text, is_a_formula)) in line.spans.iter_mut().zip(parts) {
+        span.is_math = is_a_formula;
+        span.tex = is_a_formula.then(|| text.to_string());
+    }
+    line
+}
+
+#[test]
+fn words_in_a_display_keep_the_spaces_around_and_between_them() {
+    let display = |parts: &[(&str, bool)]| display_tex(&line_with_formulas(parts));
+    assert_eq!(
+        display(&[
+            ("D\\cdot2^{r}", true),
+            (" ", false),
+            ("XOR", false),
+            (" ", false),
+            ("R=nG", true),
+        ])
+        .as_deref(),
+        Some("D\\cdot2^{r}\\text{ XOR }R=nG")
+    );
+    assert_eq!(
+        display(&[
+            ("loss", false),
+            (" ", false),
+            ("rate ", false),
+            ("=x", true),
+            (" if", false),
+            (" ", false),
+        ])
+        .as_deref(),
+        Some("\\text{loss rate }=x\\text{ if}")
+    );
+}
+
+#[test]
+fn a_command_and_the_foreign_letter_after_it_stay_apart() {
+    let line = line_with_formulas(&[("x\\mapsto \u{434}", true)]);
+    assert_eq!(render_structured_line_record(&line), "$x\\mapsto \u{434}$");
+}
+
+#[test]
+fn the_words_of_a_sentence_stay_outside_its_formulas() {
+    let line = line_with_formulas(&[
+        ("where ", false),
+        ("\\frac{a}{b}", true),
+        (" is the rate of ", false),
+        ("x_{1}", true),
+        (".", false),
+    ]);
+    assert_eq!(
+        render_structured_line_record(&line),
+        "where $\\frac{a}{b}$ is the rate of $x_{1}$."
+    );
+}
+
+#[test]
+fn a_number_after_an_exponent_that_is_a_sign_stays_text() {
+    let mut line = line_with_formulas(&[("\\mathrm{Cl}^{-}", true), (" 102 mmol", false)]);
+    line.spans[0].text = "Cl\u{2212}".to_string();
+    assert_eq!(
+        render_structured_line_record(&line),
+        "$\\mathrm{Cl}^{-}$ 102 mmol"
+    );
+}
+
+#[test]
+fn the_number_of_an_equation_may_end_in_a_letter() {
+    let line = line_with_formulas(&[("x=y", true), (" (10a)", false)]);
+    assert_eq!(display_tex(&line).as_deref(), Some("x=y\\tag{10a}"));
+    let line = line_with_formulas(&[("x=y", true), (" (odd)", false)]);
+    assert!(display_tex(&line).is_some_and(|tex| !tex.contains("\\tag")));
+}
+
+#[test]
+fn a_raised_mark_after_a_formula_is_no_exponent_of_it() {
+    let mut line =
+        line_with_formulas(&[("so is ", false), ("x", true), ("3", false), (".", false)]);
+    line.spans[2].size = 6.0;
+    line.spans[2].bbox = Some((35.0, 90.0, 38.0, 96.0));
+    assert_eq!(render_structured_line_record(&line), "so is $x$3.");
+}
+
+#[test]
+fn words_drawn_letter_by_letter_are_one_word_in_a_display() {
+    let line = line_with_formulas(&[("x=y", true), (" i", false), ("f ", false), ("z", true)]);
+    assert_eq!(display_tex(&line).as_deref(), Some("x=y\\text{ if }z"));
+}
+
+#[test]
+fn words_of_a_display_keep_their_face() {
+    let display = |style: fn(&mut StructuredSpanRecord)| {
+        let mut line = line_with_formulas(&[("x=", true), ("rate", false)]);
+        style(&mut line.spans[1]);
+        display_tex(&line).unwrap()
+    };
+    assert_eq!(display(|_| {}), "x=\\text{rate}");
+    assert_eq!(display(|span| span.italic = true), "x=\\textit{rate}");
+    assert_eq!(display(|span| span.bold = true), "x=\\textbf{rate}");
+}
+
+#[test]
+fn names_of_functions_and_bold_letters_of_a_display_are_commands() {
+    let mut line = line_with_formulas(&[("x=", true), ("log ", false), ("y+", true), ("v", false)]);
+    line.spans[3].bold = true;
+    assert_eq!(display_tex(&line).as_deref(), Some("x=\\log y+\\mathbf{v}"));
+}
+
+#[test]
+fn signs_of_tex_inside_words_are_escaped_and_kept_as_written() {
+    let line = line_with_formulas(&[("x=", true), ("over 5% of a_rate", false)]);
+    assert_eq!(
+        display_tex(&line).as_deref(),
+        Some("x=\\text{over 5\\% of a\\_rate}")
+    );
+}
+
+#[test]
+fn the_stop_before_the_number_of_an_equation_goes_with_the_sentence() {
+    let line = line_with_formulas(&[("x=y", true), (". (7)", false)]);
+    assert_eq!(display_tex(&line).as_deref(), Some("x=y\\tag{7}"));
+}
+
+#[test]
+fn a_line_opens_with_words_when_a_whole_word_stands_before_its_formula() {
+    for (parts, wanted) in [
+        (&[("where ", false), ("x=y", true)][..], true),
+        (&[("no formula", false)], true),
+        (&[("x=y", true), (" where", false)], false),
+        (&[("log ", false), ("x=y", true)], false),
+        (&[("rate", false), ("=x", true)], false),
+        (&[("a ", false), ("=x", true)], false),
+    ] {
+        assert_eq!(
+            opens_with_words(&line_with_formulas(parts)),
+            wanted,
+            "{parts:?}"
+        );
+    }
 }

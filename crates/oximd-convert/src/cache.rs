@@ -42,6 +42,18 @@ pub fn cache_store_markdown(cache_dir: &Path, key: &str, markdown: &str) -> io::
     drop_oldest(cache_dir, MAX_CACHE_BYTES)
 }
 
+pub fn cached_index(cache_dir: &Path, folder: &Path) -> PathBuf {
+    let folder = folder.canonicalize().unwrap_or(folder.to_path_buf());
+    let key = hex(&Sha256::digest(folder.as_os_str().as_encoded_bytes()));
+    cache_dir.join(format!("{key}.md.index"))
+}
+
+pub fn cache_store_index(cache_dir: &Path, path: &Path, index: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(cache_dir)?;
+    write_atomically(path, index)?;
+    drop_oldest(cache_dir, MAX_CACHE_BYTES)
+}
+
 pub(crate) fn cache_store_folder<E: From<io::Error>>(
     cache_dir: &Path,
     key: &str,
@@ -307,6 +319,23 @@ mod tests {
         let failure = cache_store_folder(&dir, &key, |_| Err(io::Error::other("damaged")));
         assert_eq!(failure.unwrap_err().to_string(), "damaged");
         assert!(names_in(&dir).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_index_is_kept_by_folder_and_cleared_with_the_rest() {
+        let dir = scratch_dir("index");
+        let cache = dir.join("cache");
+        let [books, notes] = ["books", "notes"].map(|name| {
+            fs::create_dir(dir.join(name)).unwrap();
+            cached_index(&cache, &dir.join(name))
+        });
+        assert_ne!(books, notes);
+        assert_eq!(books, cached_index(&cache, &dir.join("notes/../books")));
+        cache_store_index(&cache, &books, b"words").unwrap();
+        assert_eq!(fs::read(&books).unwrap(), b"words");
+        cache_clear_all(&cache).unwrap();
+        assert!(names_in(&cache).is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

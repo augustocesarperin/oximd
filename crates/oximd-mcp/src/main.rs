@@ -3,6 +3,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 use oximd_convert::{
     Error, conversion_request, convert_request, document_info, inspect_path, read_path,
@@ -11,15 +12,18 @@ use oximd_core::{DocumentReport, Mode, OcrBackend, OcrMode, Options, UnknownChoi
 use serde_json::{Value, json};
 
 mod document;
+mod index;
 mod library;
 mod pictures;
 mod places;
 mod reading;
 mod search;
+mod sketch;
 mod window;
+mod words;
 use document::Document;
-use library::Library;
-use search::{Findings, Hit};
+use library::{Library, Searched};
+use search::Hit;
 use window::WindowedText;
 
 #[global_allocator]
@@ -81,7 +85,9 @@ impl From<Error> for ToolFailure {
 }
 
 fn main() -> io::Result<()> {
-    let library = Library::new(std::env::args_os().nth(1).map(PathBuf::from));
+    let library = Arc::new(Library::new(std::env::args_os().nth(1).map(PathBuf::from)));
+    let prepared = Arc::clone(&library);
+    thread::spawn(move || prepared.prepare());
     serve(io::stdin().lock(), io::stdout(), &library)
 }
 
@@ -335,29 +341,22 @@ fn search_tool(args: &Value, library: &Library) -> Result<Value, ToolFailure> {
         _ => Path::new(existing_path(args)?),
     };
     let is_a_folder = path.is_dir();
-    let shelf = if is_a_folder {
-        library::shelf(path)?
-    } else {
-        library::Shelf {
-            texts: vec![library.markdown_of(path)?],
-            not_converted: 0,
-        }
-    };
-    let read = |text: &PathBuf| library::read_text(text).ok().map(Document::new);
-    let findings = search::search(&shelf.texts, read, query, limit);
-    let mut answer = vec![summary_of(&findings, path, &shelf)];
-    if findings.hits.is_empty() && !is_a_folder {
-        let document = Document::new(library::read_text(&shelf.texts[0])?);
+    let searched = library.search(path, query, limit)?;
+    let mut answer = vec![summary_of(&searched, path)];
+    let hits = &searched.findings.hits;
+    if hits.is_empty() && !is_a_folder {
+        let document = Document::new(library::read_text(&library.markdown_of(path)?)?);
         answer.push(reading::contents_of(&document));
     }
-    answer.extend(findings.hits.iter().zip(1..).map(|(hit, number)| {
-        let document = is_a_folder.then(|| format!("{}, ", hit.path.display()));
+    answer.extend(hits.iter().zip(1..).map(|(hit, number)| {
+        let document = is_a_folder.then(|| format!("{}, ", path.join(&hit.name).display()));
         format!("{number}. {}{}", document.unwrap_or_default(), told(hit))
     }));
     Ok(text_result(answer.join("\n\n")))
 }
 
-fn summary_of(findings: &Findings, path: &Path, shelf: &library::Shelf) -> String {
+fn summary_of(searched: &Searched, path: &Path) -> String {
+    let findings = &searched.findings;
     let where_to = path.display();
     let mut summary = if findings.hits.is_empty() {
         format!("Nothing found in {where_to}.")
@@ -370,10 +369,10 @@ fn summary_of(findings: &Findings, path: &Path, shelf: &library::Shelf) -> Strin
         let words = findings.nowhere.join(", ");
         summary.push_str(&format!(" Found nowhere: {words}."));
     }
-    if shelf.not_converted > 0 {
+    if searched.not_converted > 0 {
         summary.push_str(&format!(
             " Not searched, for they have no Markdown beside them: {} PDF, EPUB or HTML files; convert_pdf with export_images writes it.",
-            shelf.not_converted
+            searched.not_converted
         ));
     }
     summary

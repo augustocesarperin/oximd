@@ -186,11 +186,22 @@ document into a copy with pictures and page marks that the cache keeps. `documen
 into sections by its titles and into blocks by its blank lines, and knows the line and the page of
 each.
 
-`search.rs` reads every text for each question, with no index to build or to go stale: 500 books
-take about three seconds. It ranks the sections with BM25. A word in the title counts three times,
-two words of the question that stand side by side in the text count once more, and a long section is
-weighed in parts. Contents and indexes are left out, and a folder gives two places of a document at
-most.
+`index.rs` holds which words stand where in the texts of a folder. The cache keeps it in one file,
+about a third as large as the texts. Each search lists the folder, reads only the texts that came or
+changed since the last one, and takes out those that are gone; a first search saves as it goes, so
+that a stop halfway loses little. 495 books, 316 MB of Markdown, are indexed in four seconds once the
+disk has read them, and a question then takes 30 ms. A change of what the index holds needs a new
+`FORMAT`, and a test asks for it.
+
+`search.rs` ranks the sections with BM25. A word in the title counts three times, two words of the
+question that stand side by side in the text count once more, and a long section is weighed in parts.
+The same score of the whole text is added, so that a book about the words comes before one that names
+them in passing. Contents and indexes are left out.
+
+A library often holds one work in several files. `sketch.rs` draws 128 numbers from the words of a
+text, and the share of them that two texts have in common tells how much of the text they share. Each
+further place of a work counts a fifth less, a copy with few titles counts less than one with many,
+and a passage is given once.
 
 `places.rs` turns what the AI names (a title, a number, a label, a page or a line) into a stretch of
 the text. The captions of a document keep one side of their figures, so the clear cases show where
@@ -214,5 +225,5 @@ one. `reading.rs` writes the answer within the size that the AI programs show wh
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
 | Figures missing, cut short or cut too wide | `oximd-convert/src/pipeline/drawn_figures.rs`, `drawn_figures/without_caption.rs`, `oximd-document/src/page_cutter.rs` |
 | Chunks | `oximd-convert/src/pipeline/chunks.rs` |
-| Places, sections and figures of the MCP server | `oximd-mcp/src/` (`search.rs`, `places.rs`, `reading.rs`) |
+| Places, sections and figures of the MCP server | `oximd-mcp/src/` (`search.rs`, `index.rs`, `places.rs`, `reading.rs`) |
 | Audit warnings | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

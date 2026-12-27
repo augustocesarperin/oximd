@@ -1,4 +1,6 @@
 use oximd_core::run_bounded;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -19,6 +21,33 @@ fn a_folder_asks_for_the_batch_option_and_an_empty_one_is_named() {
 
     assert!(!alone.0 && alone.1.contains("add --batch"), "{alone:?}");
     assert!(batch.0 && batch.1.contains("no pdf, epub"), "{batch:?}");
+}
+
+#[test]
+fn a_folder_gives_the_same_text_however_many_files_go_at_once() {
+    let out = std::env::temp_dir().join(format!("oximd-same-batch-{}", std::process::id()));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let texts = |name: &str, options: &[&str]| -> BTreeMap<OsString, String> {
+        let written = out.join(name);
+        Command::new(env!("CARGO_BIN_EXE_oximd"))
+            .arg(&fixtures)
+            .args(["--batch", "--no-cache", "--output"])
+            .arg(&written)
+            .args(options)
+            .output()
+            .unwrap();
+        fs::read_dir(&written)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| (entry.file_name(), fs::read_to_string(entry.path()).unwrap()))
+            .collect()
+    };
+    let one = texts("one", &["--workers", "1"]);
+    let several = texts("several", &[]);
+    fs::remove_dir_all(&out).unwrap();
+
+    assert!(one.len() > 4, "{:?}", one.keys());
+    assert_eq!(one, several);
 }
 
 #[test]

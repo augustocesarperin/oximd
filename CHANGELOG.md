@@ -24,7 +24,8 @@ A rewrite in Rust that replaces the Python 1.x package.
 - `--audit` tells which pages of a PDF to check, and `--strict-quality` fails the run when the audit
   finds damaged or missing text.
 - The MCP server searches one document or a folder of them and gives a section, a figure or a page
-  with its pictures.
+  with its pictures. An index of the folder answers in a few hundredths of a second, also for
+  hundreds of books.
 - Programs ready to run on GitHub, pip and npm. The Linux ones need glibc 2.17 or later, and the
   Windows ones no Visual C++ runtime.
 
@@ -35,6 +36,8 @@ A rewrite in Rust that replaces the Python 1.x package.
 - The classes `PDFExtractor` and `PDFConverter` are gone, and so are Docling and the other Python
   libraries.
 - OCR is off unless you ask for it.
+- `--batch` converts four files at once, or as many as the computer has processors when it has fewer.
+  `--workers 1` takes them one by one.
 - Running heads, footers and page numbers are told by where they stand and how they repeat, and left
   out. `--keep-headers-footers` keeps them.
 - Headings take their level from the bookmarks of the PDF, their numbers and their print.

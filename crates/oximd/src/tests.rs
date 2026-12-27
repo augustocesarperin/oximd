@@ -396,6 +396,12 @@ fn a_cached_conversion_is_served_until_the_options_change() {
 }
 
 #[test]
+fn a_folder_is_converted_several_files_at_once() {
+    let processors = thread::available_parallelism().map_or(1, usize::from);
+    assert_eq!(base_args().workers, processors.min(4));
+}
+
+#[test]
 fn a_batch_with_a_broken_file_fails_but_converts_the_rest() {
     let dir = temp_output_dir("oximd_cli_batch_exit");
     fs::copy(fixture_path("dummy.pdf"), dir.join("good.pdf")).expect("copy");

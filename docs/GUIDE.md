@@ -79,11 +79,14 @@ searches the Markdown files, also in the folders inside it. This writes them:
 oximd library/ --batch --export-images --mark-pages
 ```
 
-The search matches words, whatever their case, accents or plural.
+The search matches words, whatever their case, accents or plural. The first one in a folder reads all
+of its texts and keeps an index of their words, so that the next ones answer at once and read only
+what changed. A book that is there in several files is shown once.
 
 ## Cache
 
-The Markdown of a conversion is kept in `~/.oximd/cache` (`%USERPROFILE%` on Windows), up to
-500 MB, and used again for the same file, options and build of oximd. `--no-cache` converts
-again and `--clear-cache` empties it. Conversions with a password or with other files besides the
+The Markdown of a conversion and the index of a folder are kept in `~/.oximd/cache`
+(`%USERPROFILE%` on Windows), up to 500 MB. Set `OXIMD_CACHE_DIR` to keep them in another folder.
+A conversion is used again for the same file, options and build of oximd. `--no-cache` converts
+again and `--clear-cache` empties the cache. Conversions with a password or with other files besides the
 Markdown are not kept.

@@ -14,7 +14,10 @@ mod cache;
 pub mod extraction;
 mod pipeline;
 mod publication;
-pub use cache::{cache_clear_all, cache_get_markdown, cache_key, cache_store_markdown};
+pub use cache::{
+    cache_clear_all, cache_get_markdown, cache_key, cache_store_index, cache_store_markdown,
+    cached_index,
+};
 use cache::{cache_store_folder, hash_file_full};
 pub use publication::write_cached_markdown;
 #[cfg(test)]
@@ -34,9 +37,15 @@ pub struct OcrBackendStatus {
 }
 
 pub fn default_cache_dir() -> PathBuf {
-    dirs_home()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(DEFAULT_CACHE_DIR)
+    cache_dir_from(std::env::var_os("OXIMD_CACHE_DIR"), dirs_home())
+}
+
+fn cache_dir_from(chosen: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {
+    let chosen = chosen.filter(|folder| !folder.is_empty());
+    chosen.map_or_else(
+        || home.unwrap_or(PathBuf::from(".")).join(DEFAULT_CACHE_DIR),
+        PathBuf::from,
+    )
 }
 
 /// A destination may be an alias of the input, including a hard link.
@@ -379,10 +388,14 @@ mod tests {
     }
 
     #[test]
-    fn default_cache_dir_ends_with_oximd_cache() {
-        let cache_dir = default_cache_dir();
-        let display = cache_dir.to_string_lossy().replace('\\', "/");
-        assert!(display.ends_with(".oximd/cache"));
+    fn the_cache_is_in_the_home_folder_unless_another_is_chosen() {
+        let folder = |chosen: Option<&str>| {
+            let folder = cache_dir_from(chosen.map(Into::into), Some("/home/ana".into()));
+            folder.to_string_lossy().replace('\\', "/")
+        };
+        assert_eq!(folder(None), "/home/ana/.oximd/cache");
+        assert_eq!(folder(Some("")), "/home/ana/.oximd/cache");
+        assert_eq!(folder(Some("/data/cache")), "/data/cache");
     }
 
     fn fixture_path(name: &str) -> String {

@@ -122,6 +122,10 @@ impl Document {
         0..self.text.len()
     }
 
+    pub(super) fn can_be_cut_at(&self, range: &Range<usize>) -> bool {
+        self.text.get(range.clone()).is_some()
+    }
+
     pub(super) fn sections(&self) -> &[Section] {
         &self.sections
     }

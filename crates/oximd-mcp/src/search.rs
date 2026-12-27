@@ -1,26 +1,30 @@
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::io;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use oximd_core::{is_contents_title, is_index_title, plain_letters, writes_without_spaces};
-use rayon::prelude::*;
+use oximd_core::{is_contents_title, is_index_title, plain_letters};
 
 use crate::document::{Block, Document, Kind, tokens_in};
+use crate::index::{Found, Index, Part, Text, Version};
 use crate::pictures;
 use crate::reading::MAX_BODY_BYTES;
+use crate::words::{each_word, stem};
 
 const MAX_WORDS: usize = 32;
-const MAX_PART_BYTES: usize = 12_000;
 const MAX_PASSAGE_BYTES: usize = 700;
-const MAX_HITS_OF_ONE_OF_MANY: usize = 2;
+const MIN_LIKENESS_OF_A_WORK: f32 = 0.2;
+const MIN_LIKENESS_OF_A_COPY: f32 = 0.6;
+const WEIGHT_OF_THE_NEXT_OF_A_WORK: f32 = 0.8;
+const WEIGHT_OF_A_WORSE_COPY: f32 = 0.8;
 const TITLE_WEIGHT: f32 = 3.0;
 const BM25_K1: f32 = 1.2;
 const BM25_B: f32 = 0.75;
 const MIN_LINES_OF_A_LIST_OF_PAGES: usize = 10;
-const MIN_LETTERS_OF_A_STEM: usize = 3;
 const FIRST_LETTERS: usize = 2;
-const LETTERS_OF_THE_SAME_PASSAGE: usize = 120;
+const WORDS_IN_A_ROW: usize = 3;
+const MIN_REPEATED: f32 = 0.6;
 
 struct Query {
     stems: Vec<String>,
@@ -28,28 +32,21 @@ struct Query {
     neighbours: Vec<(usize, usize)>,
 }
 
-struct Found {
-    offset: usize,
-    word: usize,
-}
-
-struct Part {
-    document: usize,
-    section: usize,
-    range: Range<usize>,
+struct Candidate<'a> {
+    text: usize,
+    part: &'a Part,
     counts: Vec<f32>,
 }
 
-#[derive(Default)]
-struct Tally {
+struct Tally<'a> {
+    index: &'a Index,
     parts: usize,
-    bytes: usize,
     parts_with: Vec<usize>,
-    candidates: Vec<Part>,
+    candidates: Vec<Candidate<'a>>,
 }
 
 pub(super) struct Hit {
-    pub(super) path: PathBuf,
+    pub(super) name: String,
     pub(super) line: usize,
     pub(super) page: Option<usize>,
     pub(super) titles: String,
@@ -61,49 +58,6 @@ pub(super) struct Hit {
 pub(super) struct Findings {
     pub(super) hits: Vec<Hit>,
     pub(super) nowhere: Vec<String>,
-}
-
-fn each_word<'a>(text: &'a str, mut found: impl FnMut(usize, &'a str)) {
-    let mut start = None;
-    let mut ideograph_before = None;
-    for (at, ch) in text.char_indices().chain([(text.len(), ' ')]) {
-        let is_an_ideograph = writes_without_spaces(ch) && ch.is_alphabetic();
-        if is_an_ideograph || !ch.is_alphanumeric() {
-            if let Some(from) = start.take() {
-                found(from, &text[from..at]);
-            }
-        } else {
-            start.get_or_insert(at);
-        }
-        if let Some(from) = ideograph_before.take_if(|_| is_an_ideograph) {
-            found(from, &text[from..at + ch.len_utf8()]);
-        }
-        ideograph_before = is_an_ideograph.then_some(at);
-    }
-}
-
-fn stem(word: &str) -> String {
-    let mut stem = plain_letters(word);
-    let mut drop_last = |is_an_ending: fn(&str) -> bool| {
-        let is_long = stem.chars().nth(MIN_LETTERS_OF_A_STEM).is_some();
-        (is_long && is_an_ending(&stem))
-            .then(|| stem.pop())
-            .is_some()
-    };
-    let is_a_plural = |word: &str| {
-        word.ends_with('s') && !["ss", "us", "is"].iter().any(|end| word.ends_with(end))
-    };
-    drop_last(is_a_plural);
-    drop_last(|word| word.ends_with('e'));
-    drop_last(is_a_plural);
-    let is_y_after_a_consonant = |word: &str| {
-        let letter_before = word.chars().rev().nth(1);
-        word.ends_with('y') && letter_before.is_some_and(|ch| !"aeiou".contains(ch))
-    };
-    if drop_last(is_y_after_a_consonant) {
-        stem.push('i');
-    }
-    stem
 }
 
 impl Query {
@@ -152,20 +106,26 @@ impl Query {
 
     fn found_in(&self, text: &str) -> Vec<Found> {
         let mut found = Vec::new();
-        let mut before = None;
-        each_word(text, |offset, word| {
-            let word = self.position(word);
-            if let Some(word) = word {
-                found.push(Found { offset, word });
-            }
-            if let (Some(before), Some(word)) = (before, word)
-                && let Some(pair) = self.neighbours.iter().position(|&it| it == (before, word))
-            {
-                let word = self.stems.len() + pair;
-                found.push(Found { offset, word });
-            }
-            before = word;
+        let mut place = 0;
+        each_word(text, |_, word| {
+            found.extend(self.position(word).map(|word| Found { place, word }));
+            place += 1;
         });
+        self.with_neighbours(found)
+    }
+
+    fn with_neighbours(&self, mut found: Vec<Found>) -> Vec<Found> {
+        for at in 1..found.len() {
+            let (before, it) = (found[at - 1], found[at]);
+            let pair = self
+                .neighbours
+                .iter()
+                .position(|&pair| pair == (before.word, it.word));
+            if let Some(pair) = pair.filter(|_| before.place + 1 == it.place) {
+                let word = self.stems.len() + pair;
+                found.push(Found { word, ..it });
+            }
+        }
         found
     }
 
@@ -178,82 +138,46 @@ impl Query {
     }
 }
 
-fn within<'a>(found: &'a [Found], range: &Range<usize>) -> &'a [Found] {
-    let from = found.partition_point(|it| it.offset < range.start);
-    let to = found.partition_point(|it| it.offset < range.end);
+fn within<'a>(found: &'a [Found], words: &Range<usize>) -> &'a [Found] {
+    let from = found.partition_point(|it| it.place < words.start);
+    let to = found.partition_point(|it| it.place < words.end);
     &found[from..to.max(from)]
 }
 
-fn parts_of(document: &Document, body: Range<usize>) -> Vec<Range<usize>> {
-    if body.len() <= MAX_PART_BYTES {
-        return vec![body];
-    }
-    let mut parts: Vec<Range<usize>> = Vec::new();
-    for block in document.blocks(body) {
-        match parts.last_mut() {
-            Some(part) if block.range.end - part.start <= MAX_PART_BYTES => {
-                part.end = block.range.end;
-            }
-            _ => parts.push(block.range),
-        }
-    }
-    parts
-}
-
-impl Tally {
-    fn of(query: &Query, index: usize, document: &Document) -> Self {
-        let found = query.found_in(document.text(document.whole()));
-        let mut tally = Self {
-            parts_with: vec![0; query.stems.len() + query.neighbours.len()],
-            ..Self::default()
-        };
-        let mut empty_title_above = None;
-        for (section, about) in document.sections().iter().enumerate() {
-            let title = document.title_line(section);
-            let body = title.end..about.own.end;
-            let start = empty_title_above
-                .filter(|&(level, _)| level < about.level)
-                .map_or(title.start, |(_, start)| start);
-            if document.is_blank(body.clone()) {
-                empty_title_above = Some((about.level, start));
-                continue;
-            }
-            empty_title_above = None;
-            let in_title = query.counts(within(&found, &(start..title.end)));
-            for range in parts_of(document, body) {
-                tally.parts += 1;
-                tally.bytes += range.len();
-                let in_part = within(&found, &range);
-                if in_part.is_empty() && in_title.iter().all(|&count| count == 0.0) {
-                    continue;
-                }
-                let mut counts = query.counts(in_part);
-                for (word, count) in counts.iter_mut().enumerate() {
-                    *count += in_title[word] * TITLE_WEIGHT;
-                    tally.parts_with[word] += usize::from(*count > 0.0);
-                }
-                tally.candidates.push(Part {
-                    document: index,
-                    section,
-                    range,
-                    counts,
-                });
+impl<'a> Tally<'a> {
+    fn of(query: &Query, index: &'a Index) -> io::Result<Self> {
+        let candidates = index.in_each_text_with(&query.stems, |number, text, found| {
+            let mut found = query.with_neighbours(found);
+            found.sort_by_key(|it| it.place);
+            let parts = text.parts.iter().filter_map(|part| {
+                let in_part = within(&found, &part.words);
+                let in_title = within(&found, &part.title_words);
+                (!in_part.is_empty() || !in_title.is_empty()).then(|| {
+                    let mut counts = query.counts(in_part);
+                    for (count, in_title) in counts.iter_mut().zip(query.counts(in_title)) {
+                        *count += in_title * TITLE_WEIGHT;
+                    }
+                    Candidate {
+                        text: number,
+                        part,
+                        counts,
+                    }
+                })
+            });
+            parts.collect()
+        })?;
+        let mut parts_with = vec![0; query.stems.len() + query.neighbours.len()];
+        for candidate in &candidates {
+            for (with, &count) in parts_with.iter_mut().zip(&candidate.counts) {
+                *with += usize::from(count > 0.0);
             }
         }
-        tally
-    }
-
-    fn with(mut self, other: Self) -> Self {
-        if self.parts_with.is_empty() {
-            return other;
-        }
-        self.parts += other.parts;
-        self.bytes += other.bytes;
-        for (word, count) in other.parts_with.into_iter().enumerate() {
-            self.parts_with[word] += count;
-        }
-        self.candidates.extend(other.candidates);
-        self
+        Ok(Self {
+            index,
+            parts: index.texts().iter().map(|text| text.parts.len()).sum(),
+            parts_with,
+            candidates,
+        })
     }
 
     fn rarities(&self) -> Vec<f32> {
@@ -264,78 +188,152 @@ impl Tally {
         self.parts_with.iter().map(rarity).collect()
     }
 
-    fn score(&self, part: &Part, rarities: &[f32]) -> f32 {
-        let usual_bytes = self.bytes as f32 / self.parts as f32;
-        let length = 1.0 - BM25_B + BM25_B * part.range.len() as f32 / usual_bytes;
-        let counted = part.counts.iter().zip(rarities);
-        counted
-            .map(|(count, rarity)| rarity * count * (BM25_K1 + 1.0) / (count + BM25_K1 * length))
-            .sum()
+    fn scores(&self, rarities: &[f32]) -> Vec<f32> {
+        let texts = self.index.texts();
+        let parts = texts.iter().flat_map(|text| &text.parts);
+        let bytes_of_parts: usize = parts.map(|part| part.range.len()).sum();
+        let bytes_of_texts: usize = texts.iter().map(|text| text.length).sum();
+        let usual_part = bytes_of_parts as f32 / self.parts as f32;
+        let usual_text = bytes_of_texts as f32 / texts.len() as f32;
+        let mut scores = Vec::with_capacity(self.candidates.len());
+        for candidates in self
+            .candidates
+            .chunk_by(|one, other| one.text == other.text)
+        {
+            let mut counts = vec![0.0; rarities.len()];
+            for candidate in candidates {
+                for (count, in_part) in counts.iter_mut().zip(&candidate.counts) {
+                    *count += in_part;
+                }
+            }
+            let length = texts[candidates[0].text].length as f32 / usual_text;
+            let of_the_text = score(&counts, rarities, length);
+            scores.extend(candidates.iter().map(|Candidate { part, counts, .. }| {
+                of_the_text + score(counts, rarities, part.range.len() as f32 / usual_part)
+            }));
+        }
+        scores
     }
 }
 
+fn score(counts: &[f32], rarities: &[f32], length: f32) -> f32 {
+    let length = 1.0 - BM25_B + BM25_B * length;
+    let counted = counts.iter().zip(rarities);
+    counted
+        .map(|(count, rarity)| rarity * count * (BM25_K1 + 1.0) / (count + BM25_K1 * length))
+        .sum()
+}
+
+struct Works<'a> {
+    texts: &'a [Text],
+    shown: Vec<usize>,
+    weights: HashMap<usize, (f32, usize)>,
+}
+
+impl Works<'_> {
+    fn has_a_better_copy(&self, text: usize) -> bool {
+        let this = &self.texts[text];
+        self.texts.iter().any(|other| {
+            other.titles() > 2 * this.titles()
+                && other.sketch.likeness(&this.sketch) >= MIN_LIKENESS_OF_A_COPY
+        })
+    }
+
+    fn weight(&mut self, text: usize) -> f32 {
+        if self.texts.len() == 1 {
+            return 1.0;
+        }
+        let (mut weight, compared) = self.weights.get(&text).copied().unwrap_or_else(|| {
+            let is_worse = self.has_a_better_copy(text);
+            let weight = if is_worse {
+                WEIGHT_OF_A_WORSE_COPY
+            } else {
+                1.0
+            };
+            (weight, 0)
+        });
+        for &shown in &self.shown[compared..] {
+            let likeness = self.texts[shown].sketch.likeness(&self.texts[text].sketch);
+            if shown == text || likeness >= MIN_LIKENESS_OF_A_WORK {
+                weight *= WEIGHT_OF_THE_NEXT_OF_A_WORK;
+            }
+        }
+        self.weights.insert(text, (weight, self.shown.len()));
+        weight
+    }
+}
+
+fn rows_of_words(passage: &str) -> HashSet<String> {
+    let mut words = Vec::new();
+    each_word(passage, |_, word| words.push(plain_letters(word)));
+    let row = words.len().clamp(1, WORDS_IN_A_ROW);
+    words.windows(row).map(|words| words.join(" ")).collect()
+}
+
+fn repeats(shown: &HashSet<String>, passage: &HashSet<String>) -> bool {
+    let fewest = shown.len().min(passage.len());
+    let repeated = shown.intersection(passage).count();
+    fewest > 0 && repeated as f32 >= fewest as f32 * MIN_REPEATED
+}
+
 pub(super) fn search(
-    paths: &[PathBuf],
-    read: impl Fn(&PathBuf) -> Option<Document> + Sync,
+    index: &Index,
+    read: impl Fn(&Version) -> Option<Rc<Document>>,
     query: &str,
     limit: usize,
-) -> Findings {
+) -> io::Result<Findings> {
     let query = Query::new(query);
-    let tally = paths
+    let tally = Tally::of(&query, index)?;
+    let rarities = tally.rarities();
+    let scores = tally.scores(&rarities);
+    let mut queue: BinaryHeap<(u32, Reverse<usize>)> = scores
         .iter()
         .enumerate()
-        .map(|(index, path)| (index, read(path)))
-        .par_bridge()
-        .filter_map(|(index, document)| Some(Tally::of(&query, index, &document?)))
-        .reduce(Tally::default, Tally::with);
-    let rarities = tally.rarities();
-    let mut ranked: Vec<(f32, &Part)> = tally
-        .candidates
-        .iter()
-        .map(|part| (tally.score(part, &rarities), part))
+        .map(|(at, score)| (score.to_bits(), Reverse(at)))
         .collect();
-    ranked.sort_by(|(left, one), (right, other)| {
-        let place = |part: &Part| (part.document, part.range.start);
-        right
-            .total_cmp(left)
-            .then_with(|| place(one).cmp(&place(other)))
-    });
-    let mut documents: HashMap<usize, Option<Document>> = HashMap::new();
+    let mut works = Works {
+        texts: index.texts(),
+        shown: Vec::new(),
+        weights: HashMap::new(),
+    };
+    let mut documents = HashMap::new();
     let mut sections = HashSet::new();
-    let mut hits_of: HashMap<usize, usize> = HashMap::new();
-    let mut passages = HashSet::new();
+    let mut passages: Vec<HashSet<String>> = Vec::new();
     let mut hits = Vec::new();
-    for (_, part) in ranked {
-        if hits.len() == limit {
-            break;
-        }
-        let of_this = hits_of.entry(part.document).or_default();
-        let has_enough = paths.len() > 1 && *of_this == MAX_HITS_OF_ONE_OF_MANY;
-        if has_enough || !sections.insert((part.document, part.section)) {
+    while hits.len() < limit
+        && let Some((score, Reverse(at))) = queue.pop()
+    {
+        let Candidate { text, part, .. } = &tally.candidates[at];
+        let now = (scores[at] * works.weight(*text)).to_bits();
+        if now < score {
+            queue.push((now, Reverse(at)));
             continue;
         }
-        let path = &paths[part.document];
-        let document = documents.entry(part.document).or_insert_with(|| read(path));
+        let document = documents.entry(*text).or_insert_with(|| {
+            let text = &index.texts()[*text];
+            read(&text.version).filter(|document| text.is_of(document))
+        });
         let Some(document) = document else {
             continue;
         };
+        if !sections.insert((*text, part.section)) {
+            continue;
+        }
         let titles = document.titles_above(part.section);
         let is_a_list_of_places = titles.iter().any(|title| is_index_title(title))
             || titles.last().is_some_and(|title| is_contents_title(title));
         if is_a_list_of_places || is_a_list_of_pages(document.text(part.range.clone())) {
             continue;
         }
-        let hit = hit(&query, &rarities, document, part, path);
-        let opening = plain_letters(&hit.passage);
-        if passages.insert(
-            opening
-                .chars()
-                .take(LETTERS_OF_THE_SAME_PASSAGE)
-                .collect::<String>(),
-        ) {
-            *of_this += 1;
-            hits.push(hit);
+        let name = &index.texts()[*text].version.name;
+        let hit = hit(&query, &rarities, document, name, part);
+        let rows = rows_of_words(&hit.passage);
+        if passages.iter().any(|shown| repeats(shown, &rows)) {
+            continue;
         }
+        passages.push(rows);
+        works.shown.push(*text);
+        hits.push(hit);
     }
     let nowhere = query
         .as_written
@@ -344,7 +342,7 @@ pub(super) fn search(
         .filter(|&(_, &parts)| parts == 0)
         .map(|(word, _)| word.clone())
         .collect();
-    Findings { hits, nowhere }
+    Ok(Findings { hits, nowhere })
 }
 
 fn is_a_list_of_pages(text: &str) -> bool {
@@ -363,7 +361,7 @@ fn is_a_list_of_pages(text: &str) -> bool {
     entries >= MIN_LINES_OF_A_LIST_OF_PAGES && entries * 2 > lines.len()
 }
 
-fn hit(query: &Query, rarities: &[f32], document: &Document, part: &Part, path: &Path) -> Hit {
+fn hit(query: &Query, rarities: &[f32], document: &Document, name: &str, part: &Part) -> Hit {
     let own = document.sections()[part.section].own.clone();
     let mut start = if own.len() <= MAX_BODY_BYTES {
         own.start
@@ -397,7 +395,7 @@ fn hit(query: &Query, rarities: &[f32], document: &Document, part: &Part, path: 
         start = at;
     }
     Hit {
-        path: path.to_path_buf(),
+        name: name.to_owned(),
         line: document.line_at(start),
         page: document.page_at(at),
         titles: document.path(part.section),
@@ -468,17 +466,26 @@ mod tests {
     use super::*;
 
     fn searched(texts: &[&str], query: &str) -> Findings {
-        let paths: Vec<PathBuf> = (0..texts.len()).map(|at| at.to_string().into()).collect();
-        let read = |path: &PathBuf| {
-            let at: usize = path.to_str()?.parse().ok()?;
-            Some(Document::new(texts[at].to_owned()))
+        let named = |at: usize| Version {
+            name: format!("{at:03}"),
+            ..Version::default()
         };
-        search(&paths, read, query, 5)
+        let indexes: Vec<Index> = texts
+            .iter()
+            .enumerate()
+            .map(|(at, text)| Index::of(named(at), &Document::new((*text).to_owned())))
+            .collect();
+        let index = Index::merged(&indexes, |_| true).unwrap();
+        let read = |version: &Version| {
+            let at: usize = version.name.parse().ok()?;
+            Some(Rc::new(Document::new(texts[at].to_owned())))
+        };
+        search(&index, read, query, 5).unwrap()
     }
 
-    fn found(texts: &[&str], query: &str) -> Vec<(String, usize, String)> {
+    fn found(texts: &[&str], query: &str) -> Vec<(usize, usize, String)> {
         let hits = searched(texts, query).hits.into_iter();
-        hits.map(|hit| (hit.path.display().to_string(), hit.line, hit.passage))
+        hits.map(|hit| (hit.name.parse().unwrap(), hit.line, hit.passage))
             .collect()
     }
 
@@ -488,7 +495,7 @@ mod tests {
         for query in ["cerca", "Cercas", "memoria", "MEM\u{d3}RIA"] {
             assert_eq!(
                 found(&[text], query),
-                [("0".into(), 1, "As CERCAS de mem\u{f3}ria.".into())],
+                [(0, 1, "As CERCAS de mem\u{f3}ria.".into())],
                 "{query}"
             );
         }
@@ -551,17 +558,57 @@ mod tests {
         }
     }
 
+    fn texts_in(texts: &[&str], query: &str) -> Vec<usize> {
+        found(texts, query).iter().map(|hit| hit.0).collect()
+    }
+
     #[test]
-    fn a_folder_gives_two_places_of_a_document_and_a_passage_once() {
+    fn a_passage_is_shown_once_and_every_place_of_a_text_can_be() {
         let same = "# Note\n\nA lock is held.\n";
         let many = "# A\n\nThe lock.\n\n# B\n\nOne lock.\n\n# C\n\nTwo locks.\n";
-        let documents: Vec<String> = found(&[same, many, same], "lock")
-            .into_iter()
-            .map(|hit| hit.0)
-            .collect();
-        assert_eq!(documents.iter().filter(|it| *it == "1").count(), 2);
-        assert_eq!(documents.len(), 3);
+        let mut texts = texts_in(&[same, many, same], "lock");
+        texts.sort_unstable();
+        assert_eq!(texts, [0, 1, 1, 1]);
         assert_eq!(found(&[many], "lock").len(), 3);
+    }
+
+    #[test]
+    fn a_place_with_no_passage_repeats_nothing() {
+        let text = "# Locks\n\nA lock is held.\n\n# One lock\n\n![](lock.png)\n";
+        let mut lines: Vec<usize> = found(&[text], "lock").iter().map(|hit| hit.1).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [1, 5]);
+    }
+
+    #[test]
+    fn a_text_about_the_words_comes_before_one_that_names_them_once() {
+        let filler = "Nothing of note stands in this line of the text.\n\n".repeat(20);
+        let names = format!("# Doors\n\nA lock is held.\n\n# More\n\n{filler}");
+        let about = format!(
+            "# Doors\n\nA lock is held.\n\n# Keys\n\nEach lock has one.\n\n\
+             # Rust\n\nIt eats a lock.\n\n# More\n\n{filler}"
+        );
+        assert_eq!(texts_in(&[&names, &about], "lock")[0], 1);
+    }
+
+    #[test]
+    fn the_next_place_of_a_work_gives_way_to_another_work() {
+        let two = "# A\n\nA lock is held.\n\n# B\n\nThe lock was lost.\n";
+        let one = "# C\n\nEvery lock has keys.\n\n# D\n\nNo word of it here.\n";
+        assert_eq!(texts_in(&[two, one], "lock"), [0, 1, 0]);
+    }
+
+    #[test]
+    fn of_two_copies_the_one_with_titles_is_shown() {
+        let words: Vec<String> = (0..400).map(|at| format!("word{at}")).collect();
+        let chapter = |at: usize| words[at * 40..(at + 1) * 40].join(" ");
+        let bare: String = (0..10).map(|at| format!("{}\n\n", chapter(at))).collect();
+        let titled: String = (0..10)
+            .map(|at| format!("# Part {at}\n\n{}\n\n", chapter(at)))
+            .collect();
+        let hits = found(&[&bare, &titled], "word81 word82");
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].0, hits[0].1), (1, 9));
     }
 
     #[test]

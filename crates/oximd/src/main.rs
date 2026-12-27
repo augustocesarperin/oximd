@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::thread;
 use std::time::Instant;
 
 use clap::Parser;
@@ -37,7 +38,7 @@ struct Args {
     #[arg(long)]
     batch: bool,
     /// Files converted at once with --batch
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = files_at_once())]
     workers: usize,
     /// Convert again instead of reusing a cached result
     #[arg(long)]
@@ -102,6 +103,11 @@ struct Args {
 }
 
 const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
+const MAX_FILES_AT_ONCE: usize = 4;
+
+fn files_at_once() -> usize {
+    thread::available_parallelism().map_or(1, |processors| processors.get().min(MAX_FILES_AT_ONCE))
+}
 
 fn one_of<T>(names: &'static [&'static str]) -> impl TypedValueParser<Value = T>
 where

@@ -45,8 +45,7 @@ for known flaws.
 - **Inputs come from strangers.** No panics on malformed files, no slicing a `str` at a byte
   offset that may not be a character boundary, and an optional step such as table detection never
   costs a page its text.
-- **One change per commit**, with a subject line that says what the program now does, in the
-  imperative: `Keep titles numbered one after another instead of taking them for running heads`.
+- **One change per commit**, with a short message: `Fix broken paragraphs`.
 
 ## Style
 

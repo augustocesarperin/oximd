@@ -50,10 +50,9 @@ pub(super) fn ends_in_page_numbers(entry: &str) -> bool {
     let pages = &entry[term_end..];
     term_end > 0
         && entry[..term_end].chars().any(char::is_alphabetic)
-        && pages.split([',', ' ']).any(|page| {
-            let page = page.trim_matches(['-', '–']);
-            !page.is_empty() && page.len() <= MAX_PAGE_NUMBER_DIGITS && page.parse::<u32>().is_ok()
-        })
+        && pages
+            .split([',', ' ', '-', '–'])
+            .any(|page| page.len() <= MAX_PAGE_NUMBER_DIGITS && page.parse::<u32>().is_ok())
 }
 
 pub(super) fn lists_page_numbers(grid: &[Vec<String>]) -> bool {
@@ -406,13 +405,20 @@ pub(super) fn unbroken_runs<'p>(
     row: &[&'p TextPiece<'p>],
     size: f64,
 ) -> Vec<Vec<&'p TextPiece<'p>>> {
+    runs_apart(row, size * MIN_ALIGNED_GUTTER_EM)
+}
+
+pub(super) fn runs_apart<'p>(
+    row: &[&'p TextPiece<'p>],
+    min_gap: f64,
+) -> Vec<Vec<&'p TextPiece<'p>>> {
     let mut pieces = row.to_vec();
     pieces.sort_by(|a, b| a.bbox.0.total_cmp(&b.bbox.0));
     let mut runs: Vec<Vec<&TextPiece>> = Vec::new();
     let mut reach = f64::MIN;
     for piece in pieces {
         match runs.last_mut() {
-            Some(run) if piece.bbox.0 - reach < size * MIN_ALIGNED_GUTTER_EM => run.push(piece),
+            Some(run) if piece.bbox.0 - reach < min_gap => run.push(piece),
             _ => runs.push(vec![piece]),
         }
         reach = reach.max(piece.bbox.2);

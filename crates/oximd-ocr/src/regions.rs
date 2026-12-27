@@ -50,9 +50,7 @@ impl RegionFinder {
     }
 
     fn load() -> Result<Self, Error> {
-        Model::load_static_slice(MODEL)
-            .map(|model| Self { model })
-            .map_err(|err| failed("model", err))
+        crate::read_model(MODEL).map(|model| Self { model })
     }
 
     pub fn find(&self, image: &RgbImage) -> Result<Vec<Region>, Error> {

@@ -11,7 +11,7 @@ A rewrite in Rust that replaces the Python 1.x package.
 - Formulas set in math fonts, written as LaTeX with their fractions, roots, limits and matrices.
 - Footnotes linked to their marks.
 - Tables without rules or ruled only in part, tables turned sideways and tables that go on over the
-  page.
+  page. Rules read them first, and a small model trained for OxiMD fills in what they leave open.
 - Pages with several columns, notes in the margin and Arabic, Hebrew, Chinese and Japanese text, read
   in their order.
 - OCR built into the program, for pages without text and for large pictures. It reads the Latin

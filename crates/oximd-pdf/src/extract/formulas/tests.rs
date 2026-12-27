@@ -60,6 +60,7 @@ impl Page {
             mcid: None,
             seq,
             tex: None,
+            blanks: Vec::new(),
         });
     }
 

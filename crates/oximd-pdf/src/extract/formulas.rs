@@ -125,6 +125,7 @@ impl Formula {
             mcid: first.mcid,
             seq: first.seq,
             tex: Some(self.composed.tex),
+            blanks: Vec::new(),
         }
     }
 }
@@ -613,6 +614,11 @@ fn splice(
                 .map_or(span.text.len(), |(from, _)| from);
             let mut part = span.clone();
             part.text = span.text[from..to].to_string();
+            part.blanks
+                .retain(|blank| (from + 1..to).contains(&blank.next_byte));
+            for blank in &mut part.blanks {
+                blank.next_byte -= from;
+            }
             if end < indices.len() {
                 part.end_x = glyphs[indices[end - 1]].x1;
                 part.ink_end_x = part.end_x;

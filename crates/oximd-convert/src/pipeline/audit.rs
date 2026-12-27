@@ -110,7 +110,7 @@ fn table_risk_profile(page: &[StructuredBlockRecord]) -> (bool, bool) {
             let blank_body_cells = grid_has_blank_body_cells(grid.as_slice());
             let inferred_from_alignment = matches!(
                 block.table_type,
-                Some(TableType::Spatial | TableType::Gap | TableType::Aligned)
+                Some(TableType::Spatial | TableType::Gap | TableType::Aligned | TableType::Learned)
             );
             let numeric_review_needed =
                 inferred_from_alignment && position_table_needs_numeric_review(grid.as_slice());

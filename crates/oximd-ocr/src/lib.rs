@@ -7,7 +7,7 @@ mod rules;
 use image::RgbImage;
 use oximd_core::Error;
 use rayon::prelude::*;
-use rten::Model;
+use rten::{Model, ModelOptions, OpRegistry, op_types};
 
 use letters::{Alphabet, Step};
 use read::Glance;
@@ -43,6 +43,46 @@ fn load_model<T: Send + 'static>(load: fn() -> Result<T, Error>) -> Result<T, Er
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+fn read_model(bytes: &'static [u8]) -> Result<Model, Error> {
+    let operations = OpRegistry::with_ops(&[
+        &op_types::Add,
+        &op_types::AveragePool,
+        &op_types::BatchNormalization,
+        &op_types::Cast,
+        &op_types::Concat,
+        &op_types::Conv,
+        &op_types::ConvTranspose,
+        &op_types::Div,
+        &op_types::Erf,
+        &op_types::Gather,
+        &op_types::GlobalAveragePool,
+        &op_types::HardSigmoid,
+        &op_types::Identity,
+        &op_types::MatMul,
+        &op_types::MaxPool,
+        &op_types::Mul,
+        &op_types::NonMaxSuppression,
+        &op_types::ReduceMean,
+        &op_types::ReduceMin,
+        &op_types::Relu,
+        &op_types::Reshape,
+        &op_types::Resize,
+        &op_types::Shape,
+        &op_types::Sigmoid,
+        &op_types::Slice,
+        &op_types::Softmax,
+        &op_types::Split,
+        &op_types::Sqrt,
+        &op_types::Squeeze,
+        &op_types::TopK,
+        &op_types::Transpose,
+        &op_types::Unsqueeze,
+    ]);
+    ModelOptions::with_ops(operations)
+        .load_static_slice(bytes)
+        .map_err(|err| failed("model", err))
+}
+
 pub struct PageReader {
     finder: Model,
     reader: Model,
@@ -76,10 +116,9 @@ impl PageReader {
     }
 
     fn load() -> Result<Self, Error> {
-        let model = |bytes| Model::load_static_slice(bytes).map_err(|err| failed("model", err));
         Ok(Self {
-            finder: model(include_bytes!("../models/pp-ocrv6_tiny_det.onnx"))?,
-            reader: model(include_bytes!("../models/pp-ocrv6_tiny_rec.onnx"))?,
+            finder: read_model(include_bytes!("../models/pp-ocrv6_tiny_det.onnx"))?,
+            reader: read_model(include_bytes!("../models/pp-ocrv6_tiny_rec.onnx"))?,
             alphabet: Alphabet::new(LETTERS),
         })
     }

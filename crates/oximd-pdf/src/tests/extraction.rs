@@ -1195,19 +1195,17 @@ fn ai_structure_preserves_monospace_and_italic_font() {
 fn ai_structure_tables_preserve_surrounding_text_without_duplicates() {
     let pages = extract_stream(b"BT /F1 12 Tf 40 760 Td (Before table.) Tj 0 -30 Td (Item) Tj 140 0 Td (Value) Tj -140 -14 Td (Alpha) Tj 140 0 Td (10) Tj -140 -14 Td (Beta) Tj 140 0 Td (20) Tj -140 -30 Td (After table.) Tj ET");
     let tables = crate::detect_tables_on_page(&pages[0]);
-    assert_eq!(tables.len(), 1);
-    assert_eq!(
-        tables[0].cells,
-        vec![
-            vec!["Item", "Value"],
-            vec!["Alpha", "10"],
-            vec!["Beta", "20"]
-        ]
-    );
     let output = crate::apply_tables_to_page(&pages[0], &tables);
     assert_eq!(output.len(), 3);
     assert_eq!(output[0].text, "Before table.");
-    assert!(output[1].table_grid.is_some());
+    assert_eq!(
+        output[1].table_grid,
+        Some(vec![
+            vec!["Item".to_string(), "Value".to_string()],
+            vec!["Alpha".to_string(), "10".to_string()],
+            vec!["Beta".to_string(), "20".to_string()]
+        ])
+    );
     assert_eq!(output[2].text, "After table.");
     assert_eq!(
         output
@@ -1220,14 +1218,20 @@ fn ai_structure_tables_preserve_surrounding_text_without_duplicates() {
     );
 }
 
+fn borderless_grids(pages: &[Vec<oximd_core::StructuredBlockRecord>]) -> Vec<Vec<Vec<String>>> {
+    let found = crate::detect_tables_on_page(&pages[0]);
+    let later = found.into_iter().map(|table| table.cells);
+    table_grids(pages).into_iter().chain(later).collect()
+}
+
 #[test]
 fn a_borderless_table_of_measured_values_is_found() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 72 700 Td (Tube) Tj 90 0 Td (Water) Tj 90 0 Td (Sugar) Tj           -180 -14 Td (1) Tj 90 0 Td (*8 ml) Tj 90 0 Td (6 ml) Tj           -180 -14 Td (2) Tj 90 0 Td (*12 ml) Tj 90 0 Td (0 ml) Tj           -180 -14 Td (3) Tj 90 0 Td (6 ml) Tj 90 0 Td (*2 ml) Tj ET",
     );
-    let tables = crate::detect_tables_on_page(&pages[0]);
-    assert_eq!(tables.len(), 1);
-    assert_eq!(tables[0].cells[2], vec!["2", "*12 ml", "0 ml"]);
+    let grids = borderless_grids(&pages);
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0][2], vec!["2", "*12 ml", "0 ml"]);
 }
 
 #[test]
@@ -1235,10 +1239,10 @@ fn a_centred_heading_row_joins_the_borderless_table_below() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 64 700 Td (Tube no.) Tj 84 0 Td (Water) Tj 90 0 Td (Sugar) Tj           -166 -14 Td (1) Tj 90 0 Td (8 ml) Tj 90 0 Td (6 ml) Tj           -180 -14 Td (2) Tj 90 0 Td (12 ml) Tj 90 0 Td (0 ml) Tj           -180 -14 Td (3) Tj 90 0 Td (6 ml) Tj 90 0 Td (2 ml) Tj ET",
     );
-    let tables = crate::detect_tables_on_page(&pages[0]);
-    assert_eq!(tables.len(), 1);
-    assert_eq!(tables[0].cells[0], vec!["Tube no.", "Water", "Sugar"]);
-    assert_eq!(tables[0].cells.len(), 4);
+    let grids = borderless_grids(&pages);
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0][0], vec!["Tube no.", "Water", "Sugar"]);
+    assert_eq!(grids[0].len(), 4);
 }
 
 #[test]
@@ -1246,10 +1250,10 @@ fn rows_that_leave_columns_blank_stay_in_the_borderless_table() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 72 700 Td (Year) Tj 90 0 Td (Short) Tj 90 0 Td (Long) Tj           -180 -14 Td (1) Tj 90 0 Td (33.0%) Tj 90 0 Td (14.29%) Tj           -180 -14 Td (2) Tj 90 0 Td (44.45%) Tj 90 0 Td (24.49%) Tj           -180 -14 Td (3) Tj 90 0 Td (14.81%) Tj 90 0 Td (17.49%) Tj           -180 -14 Td (4) Tj 180 0 Td (8.93%) Tj           -180 -14 Td (5) Tj 180 0 Td (4.46%) Tj ET",
     );
-    let tables = crate::detect_tables_on_page(&pages[0]);
-    assert_eq!(tables.len(), 1);
-    assert_eq!(tables[0].cells.len(), 6);
-    assert_eq!(tables[0].cells[5], vec!["5", "", "4.46%"]);
+    let grids = borderless_grids(&pages);
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0].len(), 6);
+    assert_eq!(grids[0][5], vec!["5", "", "4.46%"]);
 }
 
 #[test]
@@ -1257,9 +1261,9 @@ fn a_sentence_below_a_borderless_table_is_not_a_sparse_row() {
     let pages = extract_stream(
         b"BT /F1 10 Tf 72 700 Td (Year) Tj 90 0 Td (Short) Tj 90 0 Td (Long) Tj           -180 -14 Td (1) Tj 90 0 Td (33.0%) Tj 90 0 Td (14.29%) Tj           -180 -14 Td (2) Tj 90 0 Td (44.45%) Tj 90 0 Td (24.49%) Tj           -180 -14 Td (3) Tj 90 0 Td (14.81%) Tj 90 0 Td (17.49%) Tj           -180 -14 Td (The rates fall each year after the third.) Tj ET",
     );
-    let tables = crate::detect_tables_on_page(&pages[0]);
-    assert_eq!(tables.len(), 1);
-    assert_eq!(tables[0].cells.len(), 4);
+    let grids = borderless_grids(&pages);
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0].len(), 4);
 }
 
 #[test]
@@ -1615,6 +1619,65 @@ fn a_jump_to_another_column_inside_one_string_parts_the_cells() {
     let spaced = spans_of(b"BT /F1 10 Tf 64 700 Td 40 Tw (Name Size) Tj ET");
     assert_eq!(spaced.len(), 2, "{spaced:?}");
     assert_eq!(spaced[1].0, "Size");
+}
+
+fn rows_set_in_one_string_each(space_behind: &str) -> Vec<u8> {
+    let prose = |from: i32| -> String {
+        (0..5)
+            .map(|line| {
+                let y = from - 13 * line;
+                format!("1 0 0 1 72 {y} Tm (The company kept its costs low over the year.) Tj ")
+            })
+            .collect()
+    };
+    let rows: String = [
+        "Research 8.31 7.64",
+        "Services 1.12 0.98",
+        "Reserves 2.89 2.53",
+        "Products 4.05 3.76",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(row, text)| {
+        format!(
+            "1 0 0 1 72 {} Tm ({text}{space_behind}) Tj ",
+            605 - 15 * row
+        )
+    })
+    .collect();
+    format!(
+        "BT /F1 10 Tf {} 10 Tw 1 0 0 1 127 620 Tm (2025 2024) Tj {rows} 0 Tw {} ET",
+        prose(700),
+        prose(530)
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_row_set_in_one_string_is_read_in_its_columns() {
+    let grids = table_grids(&extract_stream(&rows_set_in_one_string_each("")));
+
+    assert_eq!(
+        grids,
+        [[
+            ["", "2025", "2024"],
+            ["Research", "8.31", "7.64"],
+            ["Services", "1.12", "0.98"],
+            ["Reserves", "2.89", "2.53"],
+            ["Products", "4.05", "3.76"],
+        ]]
+    );
+}
+
+#[test]
+fn a_row_with_spaces_behind_it_is_not_repeated_beside_its_table() {
+    let pages = extract_stream(&rows_set_in_one_string_each("   "));
+
+    let holding_a_row = pages
+        .iter()
+        .flatten()
+        .filter(|block| block.text.contains("Research"));
+    assert_eq!(holding_a_row.count(), 1);
 }
 
 #[test]
@@ -3082,7 +3145,10 @@ fn a_table_whose_rows_end_in_figures_is_not_read_as_an_index() {
     }
     stream.push_str("ET");
     let text = text_of(extract_stream(stream.as_bytes()));
-    assert!(text.contains("ADDPS x,x 1 3 0.5"), "{text}");
+    assert!(
+        text.replace(" | ", " ").contains("ADDPS x,x 1 3 0.5"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -3094,7 +3160,7 @@ fn table_rows_are_not_mistaken_for_columns() {
           -191 -12 Td (Echo row label three) Tj 191 0 Td (Foxtrot value with four) Tj \
           -191 -12 Td (Golf row label four) Tj 191 0 Td (Hotel value with four) Tj ET",
     );
-    let text = text_of(pages);
+    let text = text_of(pages).replace(" | ", " ");
     assert!(
         text.contains("Alpha row label one Bravo value with five words"),
         "{text}"
@@ -4505,7 +4571,7 @@ fn a_table_with_a_wrapped_header_is_not_mistaken_for_columns() {
           -240 -20 Td (2014 7%) Tj 240 0 Td (5%) Tj \
           -240 -20 Td (2015 3%) Tj 240 0 Td (2%) Tj ET",
     );
-    let text = text_of(pages);
+    let text = text_of(pages).replace(" | ", " ");
     assert!(text.contains("2013 6% 8%"), "{text}");
 }
 

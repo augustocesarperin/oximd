@@ -336,6 +336,7 @@ pub enum TableType {
     RuleBounded,
     Headed,
     Aligned,
+    Learned,
     Spatial,
     Gap,
     Markdown,

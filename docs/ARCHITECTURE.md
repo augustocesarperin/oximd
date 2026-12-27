@@ -16,6 +16,8 @@ oximd   oximd-mcp   oximd-bench        programs
 oximd-document   oximd-markdown   oximd-layout   oximd-ocr
       |
 oximd-pdf
+      |
+oximd-tables
             every crate depends on oximd-core
 ```
 
@@ -23,6 +25,7 @@ oximd-pdf
 |---|---|
 | `oximd-core` | Records shared by every stage, options, typography rules, the audit types |
 | `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
+| `oximd-tables` | A small model that tells from the places of the texts and drawn lines which stand in one table, row, column and cell |
 | `oximd-document` | Metadata, page images and OCR input around the native engine |
 | `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules; a layout model finds running titles and page numbers |
 | `oximd-layout` | XY-cut reading order; where a line goes on with the text of the one above (`line_flow.rs`) |
@@ -70,8 +73,14 @@ page are weighed together, and one that parts the text goes on through the small
 longest one is taken first, and the same is done again above it, on each side and below it, with the
 rows built anew, so lines of two columns never share one.
 
-Ruled tables are read from the drawn rules, tagged PDFs lend their structure, and bookmarks become
-the outline.
+Tables are read first from what is drawn and from how the text is aligned. The model in
+`oximd-tables` (`ruled_tables/learned.rs`) fills in what these rules leave open: it is asked only
+where three or more lines have text on both sides of one blank strip and a table of ours does not
+hold them all. It sees where each text and each drawn line stands and no picture of the page,
+and `grid.rs` lays out in rows and columns the texts that it puts together. A table that it is not
+sure of is left out, and so is one that lies over two columns of text. A table found by the rules
+gives way only to one that keeps more lines apart, and a well drawn grid never does. Tagged PDFs lend
+their structure, and bookmarks become the outline.
 
 A page with math fonts has its formulas read before its lines are cut (`extract/formulas.rs`). Each
 glyph is kept with its place, its size and the reach of its ink. What stands over, under or beside
@@ -199,7 +208,7 @@ one. `reading.rs` writes the answer within the size that the AI programs show wh
 | Lines or columns in the wrong order | `oximd-pdf/src/extract/gutters/`, `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
 | Paragraphs, entries and items cut or run together | `oximd-layout/src/line_flow.rs`, `oximd-convert/src/pipeline/paragraphs.rs`, `list_items.rs`, `line_shapes.rs` |
 | Running heads in the text, or text taken for one | `oximd-convert/src/pipeline/page_furniture.rs` |
-| Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `unruled_rows.rs`, `bands.rs`, `aligned.rs`), `oximd-convert/src/pipeline/table_processing/` |
+| Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `learned.rs`, `unruled_rows.rs`, `bands.rs`, `aligned.rs`), `oximd-tables/src/grid.rs`, `oximd-convert/src/pipeline/table_processing/` |
 | Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |
 | Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `code_in_sentences.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |

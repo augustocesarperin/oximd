@@ -1,3 +1,4 @@
+use std::iter;
 use std::panic::{self, AssertUnwindSafe};
 
 use lopdf::content::Operation;
@@ -6,8 +7,9 @@ use rayon::prelude::*;
 use unicode_normalization::char::compose;
 
 use oximd_core::{
-    Mark, MarkKind, PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, bbox_intersection, bbox_union,
-    is_bullet_glyph, is_list_marker_glyph, number_blocks, trim_closing_marks, weighted_median,
+    Mark, MarkKind, PageSignals, PlacedImage, SCRIPT_MAX_SIZE_RATIO, TableType, bbox_intersection,
+    bbox_union, is_bullet_glyph, is_list_marker_glyph, number_blocks, trim_closing_marks,
+    weighted_median,
 };
 
 use crate::bidi::{in_reading_order, reads_right_to_left};
@@ -17,6 +19,7 @@ use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
 use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece, curve_extent};
 use crate::stream::decode_stream;
 use crate::structure::{PageTags, TagRole, TaggedElement, document_tags};
+use crate::tables::{NativeTable, apply_tables_to_page};
 use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources};
 
 mod blocks;
@@ -360,26 +363,81 @@ fn blocks_with_tables(
     page_area: Option<Bbox>,
     link_targets: &[&str],
 ) -> (Vec<oximd_core::StructuredBlockRecord>, Option<String>) {
-    let blocks = spans_to_blocks(spans, tags, paths, page_top, link_targets);
+    let (blocks, columns) = spans_to_blocks(spans, tags, paths, page_top, link_targets);
     let pieces: Vec<TextPiece> = spans
         .iter()
-        .map(|span| TextPiece {
-            bbox: screen_down_bbox(span, page_top),
-            text: &span.text,
-            size: span.size,
-            monospace: span.monospace,
-            math: span.math,
-            sideways: span.sideways,
-        })
+        .map(|span| piece_of(span, screen_down_bbox(span, page_top), &span.text))
         .collect();
     let detected = panic::catch_unwind(AssertUnwindSafe(|| {
-        ruled_tables::detect(paths, page_top, page_area, &pieces)
+        let tables = ruled_tables::detect(paths, page_top, page_area, &pieces);
+        let Some(page) = page_area else {
+            return tables;
+        };
+        let stretches: Vec<TextPiece> = spans
+            .iter()
+            .flat_map(|span| stretches_between_blanks(span, page_top))
+            .collect();
+        let mut tables =
+            ruled_tables::with_learned_tables(tables, &stretches, paths, page_top, page, &columns);
+        for table in &mut tables {
+            cover_whole_strings(table, spans, page_top);
+        }
+        tables
     }));
     match detected {
         Ok(tables) if tables.is_empty() => (blocks, None),
-        Ok(tables) => (crate::tables::apply_tables_to_page(&blocks, &tables), None),
+        Ok(tables) => (apply_tables_to_page(&blocks, &tables), None),
         Err(payload) => (blocks, Some(panic_reason(&*payload))),
     }
+}
+
+fn piece_of<'s>(span: &TextSpanOut, bbox: Bbox, text: &'s str) -> TextPiece<'s> {
+    TextPiece {
+        bbox,
+        text,
+        size: span.size,
+        monospace: span.monospace,
+        math: span.math,
+        sideways: span.sideways,
+    }
+}
+
+fn stretches_between_blanks(span: &TextSpanOut, page_top: f64) -> Vec<TextPiece<'_>> {
+    let (x0, top, x1, baseline) = screen_down_bbox(span, page_top);
+    if span.sideways.is_some() || span.ink_x >= span.ink_end_x {
+        return vec![piece_of(span, (x0, top, x1, baseline), &span.text)];
+    }
+    let blanks = span
+        .blanks
+        .iter()
+        .filter(|blank| span.text.is_char_boundary(blank.next_byte));
+    let starts = blanks.clone().map(|blank| (blank.next_byte, blank.to));
+    let ends = blanks.map(|blank| (blank.next_byte, blank.from));
+    iter::once((0, span.ink_x))
+        .chain(starts)
+        .zip(ends.chain(iter::once((span.text.len(), span.ink_end_x))))
+        .map(|((start, x0), (end, x1))| {
+            piece_of(span, (x0, top, x1, baseline), &span.text[start..end])
+        })
+        .collect()
+}
+
+fn ink_box(span: &TextSpanOut, page_top: f64) -> Bbox {
+    let (_, top, _, baseline) = screen_down_bbox(span, page_top);
+    (span.ink_x, top, span.ink_end_x, baseline)
+}
+
+fn cover_whole_strings(table: &mut NativeTable, spans: &[TextSpanOut], page_top: f64) {
+    let (Some(area), TableType::Learned) = (table.bbox, table.table_type) else {
+        return;
+    };
+    let ends_inside = |span: &&TextSpanOut| bbox_union(area, ink_box(span, page_top)) == area;
+    table.bbox = spans
+        .iter()
+        .filter(ends_inside)
+        .map(|span| screen_down_bbox(span, page_top))
+        .chain([area])
+        .reduce(bbox_union);
 }
 
 fn image_signals(interpreter: &Interpreter<'_>, doc: &Document, page_id: ObjectId) -> PageSignals {
@@ -525,6 +583,7 @@ struct TextSpanOut {
     end_x: f64,
     end_y: f64,
     sideways: Option<SidewaysText>,
+    blanks: Vec<InnerBlank>,
     callout: bool,
     size: f64,
     bold: bool,

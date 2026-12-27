@@ -4,6 +4,7 @@ pub(super) const MAX_FORM_DEPTH: usize = 8;
 pub(super) const MAX_FORM_OPERATIONS: usize = 2_000_000;
 pub(super) const INVISIBLE_RENDER_MODE: i32 = 3;
 pub(super) const MIN_COLUMN_JUMP_EM: f64 = 2.0;
+const MIN_COLUMN_BLANK_EM: f64 = 0.6;
 pub(super) const MAX_PLACED_IMAGES: usize = 256;
 const MAX_MARKS: usize = 4_096;
 const MAX_FORMULA_GLYPHS: usize = 20_000;
@@ -70,6 +71,14 @@ pub(super) struct GlyphLayout {
     pub(super) first_glyph_end: Option<f64>,
     pub(super) last_glyph_start: f64,
     pub(super) last_glyph_end: f64,
+    blanks: Vec<InnerBlank>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct InnerBlank {
+    pub(super) next_byte: usize,
+    pub(super) from: f64,
+    pub(super) to: f64,
 }
 
 impl GlyphLayout {
@@ -165,6 +174,13 @@ impl DrawnGlyph {
         }
         Some(accented(letter.ch, mark))
     }
+}
+
+fn stands_between_numbers(before: &str, after: &str) -> bool {
+    before
+        .trim_end()
+        .ends_with(|ch: char| ch.is_ascii_digit() || "%)*".contains(ch))
+        && after.starts_with(|ch: char| ch.is_ascii_digit() || "-−.$€£".contains(ch))
 }
 
 /// Some files print a bullet twice, the second over the end of the first, and some call the
@@ -700,6 +716,7 @@ impl<'a> Interpreter<'a> {
         self.text_matrix = translate_x(start_matrix, layout.advance);
         let clipped = self.clip_hides(font, start_matrix, layout.last_glyph_end);
         let has_replacement = actual_text.is_some();
+        let length = layout.text.len();
         let mut text = actual_text.unwrap_or_else(|| join_signs_drawn_over(layout.text));
         if text.is_empty() {
             return;
@@ -714,6 +731,15 @@ impl<'a> Interpreter<'a> {
             .map_or((x, x), |(from, to)| (at_offset(from).0, at_offset(to).0));
         let first_end_x = at_offset(layout.first_glyph_end.unwrap_or(layout.last_glyph_end)).0;
         let last_start_x = at_offset(layout.last_glyph_start).0;
+        let mut blanks: Vec<InnerBlank> = layout
+            .blanks
+            .into_iter()
+            .map(|blank| InnerBlank {
+                from: at_offset(blank.from).0,
+                to: at_offset(blank.to).0,
+                ..blank
+            })
+            .collect();
         let style = self.fonts.style(font);
         let drawn = |ch: Option<char>, start_x: f64, end_x: f64| {
             ch.map(|ch| DrawnGlyph {
@@ -739,6 +765,9 @@ impl<'a> Interpreter<'a> {
             return;
         }
         self.last_glyph = drawn(text.chars().next_back(), last_start_x, end_x);
+        if has_replacement || text.len() != length {
+            blanks.clear();
+        }
         let seq = self.span_seq;
         self.span_seq += 1;
         self.spans.push(TextSpanOut {
@@ -760,6 +789,7 @@ impl<'a> Interpreter<'a> {
                     SidewaysText::RunsDown
                 },
             ),
+            blanks,
             size,
             bold: style.bold,
             italic: style.italic || self.text_is_slanted(),
@@ -930,6 +960,18 @@ impl<'a> Interpreter<'a> {
             } else {
                 if gap_after_previous && !layout.text.is_empty() && !layout.text.ends_with(' ') {
                     layout.text.push(' ');
+                }
+                if layout.text.ends_with(' ')
+                    && !spaces_are_columns
+                    && let Some((_, from)) = layout.ink
+                    && (layout.advance - from >= MIN_COLUMN_BLANK_EM * em * scale
+                        || stands_between_numbers(&layout.text, glyph))
+                {
+                    layout.blanks.push(InnerBlank {
+                        next_byte: layout.text.len(),
+                        from,
+                        to: layout.advance,
+                    });
                 }
                 layout.text.push_str(glyph);
                 gap_after_previous = self.text.char_spacing >= WORD_GAP_EM * em;

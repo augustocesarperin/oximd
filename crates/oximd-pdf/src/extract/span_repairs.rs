@@ -100,6 +100,7 @@ pub(super) fn join_drop_caps(spans: &mut Vec<TextSpanOut>) {
         let is_a_word = opening.x - others_start >= opening.size * WORD_GAP_EM;
         let space = if is_a_word { " " } else { "" };
         opening.text = format!("{}{space}{}", text.trim(), opening.text);
+        opening.blanks.clear();
         for line in beside {
             spans[line].x = left;
             spans[line].ink_x = left;
@@ -220,6 +221,7 @@ pub(super) fn drawn_bullets(spans: &[TextSpanOut], paths: &PathCollector) -> Vec
             monospace: false,
             math: false,
             tex: None,
+            blanks: Vec::new(),
             ..item.clone()
         })
         .collect()

@@ -364,6 +364,30 @@ fn an_index_set_in_columns_is_not_a_table() {
 }
 
 #[test]
+fn an_index_whose_entries_refer_to_ranges_of_pages_is_not_a_table() {
+    let pieces = with_prose_below(grid_pieces(
+        &[
+            [
+                "alpha term 5–7",
+                "beta 365",
+                "gamma, 19-21",
+                "delta 179–181",
+            ],
+            ["epsilon 309–311", "zeta 43–44", "eta, 340–343", "theta 218"],
+            ["iota 254–256", "kappa 220–222", "lambda 83", "mu 92–95"],
+            [
+                "nu entry 312–314",
+                "café 161–170",
+                "xi 88–90",
+                "omicron 230",
+            ],
+        ],
+        60.0,
+    ));
+    assert!(aligned_tables(&pieces).is_empty());
+}
+
+#[test]
 fn a_table_beside_a_column_of_prose_does_not_take_the_prose() {
     let mut pieces = Vec::new();
     for row in 0..8 {

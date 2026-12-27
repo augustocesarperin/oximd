@@ -47,6 +47,7 @@ Keywords: pdf,markdown,epub,rag,mcp,ocr
 License-Expression: AGPL-3.0-or-later
 License-File: LICENSE
 License-File: LICENSE-ocr-models
+License-File: LICENSE-table-model
 Requires-Python: >=3.10
 Project-URL: Repository, $page
 Project-URL: Changelog, $page/blob/v$version/CHANGELOG.md

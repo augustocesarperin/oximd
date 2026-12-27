@@ -9,7 +9,7 @@ pub(super) fn spans_to_blocks(
     paths: &PathCollector,
     page_top: f64,
     link_targets: &[&str],
-) -> Vec<oximd_core::StructuredBlockRecord> {
+) -> (Vec<oximd_core::StructuredBlockRecord>, Vec<Bbox>) {
     let stacks = position_math(spans);
     level_scanned_words(spans);
     level_sloping_lines(spans);
@@ -23,6 +23,13 @@ pub(super) fn spans_to_blocks(
         mut regions,
         ornaments,
     } = PageLayout::of(&level, body, &DrawnLines::of(paths));
+    let columns = regions
+        .iter()
+        .filter_map(|region| {
+            let spans = region.rows.iter().flat_map(|(_, line)| line);
+            spans.map(|span| ink_box(span, page_top)).reduce(bbox_union)
+        })
+        .collect();
     let mut side_titles = Vec::new();
     for Region { rows, .. } in &mut regions {
         for (_, line) in rows.iter_mut() {
@@ -61,7 +68,7 @@ pub(super) fn spans_to_blocks(
     plots::insert(&mut blocks, beside);
     blocks.append(&mut left_out);
     number_blocks(&mut blocks);
-    blocks
+    (blocks, columns)
 }
 
 fn push_region(builder: &mut BlockBuilder, region: &Region) {

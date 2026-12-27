@@ -10,11 +10,13 @@ mod diagrams;
 mod grids;
 mod headed;
 mod joining;
+mod learned;
 mod measures;
 mod paths;
 mod text;
 mod unruled_rows;
 
+pub(crate) use learned::with_learned_tables;
 pub(crate) use paths::{PathCollector, Segment, curve_extent};
 
 use aligned::*;

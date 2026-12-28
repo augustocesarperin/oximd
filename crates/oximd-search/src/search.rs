@@ -230,13 +230,16 @@ struct Works<'a> {
     weights: HashMap<usize, (f32, usize)>,
 }
 
+pub(super) fn is_a_copy(text: &Text, other: &Text) -> bool {
+    text.sketch.likeness(&other.sketch) >= MIN_LIKENESS_OF_A_COPY
+}
+
 impl Works<'_> {
     fn has_a_better_copy(&self, text: usize) -> bool {
         let this = &self.texts[text];
-        self.texts.iter().any(|other| {
-            other.titles() > 2 * this.titles()
-                && other.sketch.likeness(&this.sketch) >= MIN_LIKENESS_OF_A_COPY
-        })
+        self.texts
+            .iter()
+            .any(|other| other.titles() > 2 * this.titles() && is_a_copy(this, other))
     }
 
     fn weight(&mut self, text: usize) -> f32 {
@@ -403,6 +406,34 @@ fn hit(query: &Query, rarities: &[f32], document: &Document, name: &str, part: &
         pictures: pictures::links_in(document.text(own)).len(),
         passage,
     }
+}
+
+pub(super) fn passage_with(
+    words: &str,
+    document: &Document,
+    within: Range<usize>,
+) -> (usize, String) {
+    let query = Query::new(words);
+    let weight = |text: &str| -> f32 {
+        let counts = query.counts(&query.found_in(text));
+        counts.iter().map(|count| count.min(1.0)).sum()
+    };
+    let [first, last] = [within.start, within.end]
+        .map(|at| document.sections()[document.section_at(at)].own.clone());
+    let mut blocks = document.blocks(first.start..last.end);
+    blocks.retain(|block| block.range.start <= within.end && block.range.end > within.start);
+    let texts = || {
+        blocks
+            .iter()
+            .map(|block| document.text(block.range.clone()))
+    };
+    let Some(best) = heaviest(texts().map(weight)) else {
+        return (within.start, String::new());
+    };
+    let block = &blocks[best];
+    let text = document.text(block.range.clone());
+    let (from, passage) = shortened(text, block.kind, weight);
+    (block.range.start + from, passage)
 }
 
 fn heaviest(weights: impl Iterator<Item = f32>) -> Option<usize> {

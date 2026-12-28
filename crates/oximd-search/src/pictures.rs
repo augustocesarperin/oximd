@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::ops::Range;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -47,7 +47,7 @@ pub(super) fn links_in(text: &str) -> Vec<Link<'_>> {
     links
 }
 
-fn end_of_target(text: &str) -> Option<usize> {
+pub(super) fn end_of_target(text: &str) -> Option<usize> {
     let mut depth = 0;
     text.find(|ch| {
         match ch {
@@ -72,9 +72,9 @@ pub(super) fn without_pictures(text: &str) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Picture {
-    pub(super) mime: &'static str,
-    pub(super) base64: String,
+pub struct Picture {
+    pub mime: &'static str,
+    pub base64: String,
 }
 
 pub(super) fn load(folder: &Path, target: &str, longest_side: u32) -> Option<Picture> {
@@ -94,7 +94,7 @@ pub(super) fn load(folder: &Path, target: &str, longest_side: u32) -> Option<Pic
     })
 }
 
-fn bytes_below(folder: &Path, target: &str) -> Option<Vec<u8>> {
+pub(super) fn file_below(folder: &Path, target: &str) -> Option<PathBuf> {
     let target = target.split(" \"").next()?.trim();
     let target = target
         .strip_prefix('<')
@@ -106,10 +106,13 @@ fn bytes_below(folder: &Path, target: &str) -> Option<Vec<u8>> {
         .components()
         .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
     let path = folder.join(name);
-    let is_small_enough = || fs::metadata(&path).is_ok_and(|about| about.len() <= MAX_FILE_BYTES);
-    (stays_below && is_small_enough())
-        .then(|| fs::read(&path).ok())
-        .flatten()
+    (stays_below && path.is_file()).then_some(path)
+}
+
+fn bytes_below(folder: &Path, target: &str) -> Option<Vec<u8>> {
+    let file = file_below(folder, target)?;
+    let is_small_enough = fs::metadata(&file).ok()?.len() <= MAX_FILE_BYTES;
+    is_small_enough.then(|| fs::read(&file).ok()).flatten()
 }
 
 fn fitted(

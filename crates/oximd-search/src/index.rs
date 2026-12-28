@@ -14,6 +14,7 @@ use crate::words::{each_word, stem};
 
 const FORMAT: &[u8; 8] = b"tpindex1";
 const MAX_PART_BYTES: usize = 12_000;
+const MAX_BYTES_OF_CHAPTERS: usize = 300;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Version {
@@ -35,6 +36,7 @@ pub(super) struct Text {
     pub(super) version: Version,
     pub(super) length: usize,
     pub(super) sketch: Sketch,
+    pub(super) chapters: String,
     pub(super) parts: Vec<Part>,
 }
 
@@ -230,6 +232,18 @@ fn stretches_of(document: &Document, body: Range<usize>) -> Vec<Range<usize>> {
     stretches
 }
 
+fn listed(titles: &[&str]) -> String {
+    let mut list = String::new();
+    for title in titles {
+        if list.len() + title.len() > MAX_BYTES_OF_CHAPTERS {
+            break;
+        }
+        list.push_str(if list.is_empty() { "" } else { "; " });
+        list.push_str(title);
+    }
+    list
+}
+
 fn parts_of(document: &Document, starts_of_words: &[usize]) -> Vec<Part> {
     let words_in = |range: &Range<usize>| {
         let before = |offset: usize| starts_of_words.partition_point(|&start| start < offset);
@@ -283,6 +297,7 @@ impl Text {
         for &value in &self.sketch.0 {
             put(bytes, u64::from(value));
         }
+        put_letters(bytes, &self.chapters);
         put(bytes, self.parts.len() as u64);
         for part in &self.parts {
             put(bytes, part.section as u64);
@@ -301,6 +316,7 @@ impl Text {
         let length = bytes.length()?;
         let sketch = (0..bytes.length()?).map(|_| u32::try_from(bytes.number()?).ok());
         let sketch = Sketch(sketch.collect::<Option<_>>()?);
+        let chapters = bytes.letters()?.to_owned();
         let parts = (0..bytes.length()?).map(|_| {
             Some(Part {
                 section: bytes.length()?,
@@ -313,6 +329,7 @@ impl Text {
             version,
             length,
             sketch,
+            chapters,
             parts: parts.collect::<Option<_>>()?,
         })
     }
@@ -355,6 +372,7 @@ impl Index {
             version,
             length: text.len(),
             sketch: sketcher.finish(),
+            chapters: listed(&document.chapters()),
             parts: parts_of(document, &starts),
         };
         Self {
@@ -434,6 +452,11 @@ impl Index {
 
     pub(super) fn versions(&self) -> impl Iterator<Item = &Version> {
         self.texts.iter().map(|text| &text.version)
+    }
+
+    pub(super) fn bytes_about(&self, stem: &str) -> usize {
+        let known = self.words.position(stem);
+        known.map_or(0, |at| self.words.list(at).len())
     }
 
     pub(super) fn in_each_text_with<'a, T: Send>(
@@ -642,7 +665,7 @@ mod tests {
             .fold(0_u64, |sum, &byte| sum.wrapping_mul(31) + u64::from(byte));
         assert_eq!(
             (FORMAT, bytes.len(), sum),
-            (b"tpindex1", 1468, 9_120_056_080_138_307_401)
+            (b"tpindex1", 1477, 14_198_764_119_963_137_895)
         );
     }
 }

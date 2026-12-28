@@ -11,6 +11,8 @@ are parsed as a DOM and join the shared rendering and audit.
 ```
 oximd   oximd-mcp   oximd-bench        programs
     \        |         /
+     oximd-search |             |            /                  search and reading
+              \      |             |           /
                  oximd-convert                                  the pipeline
        /              |               \            \
 oximd-document   oximd-markdown   oximd-layout   oximd-ocr
@@ -31,8 +33,9 @@ oximd-tables
 | `oximd-layout` | XY-cut reading order; where a line goes on with the text of the one above (`line_flow.rs`) |
 | `oximd-convert` | The pipeline, the audit, OCR routing, EPUB and HTML, JSON and chunks, the cache |
 | `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
+| `oximd-search` | Answers from Markdown: searches a document or a folder, gives a section, checks a quote, writes a skill |
 
-Programs call `oximd-convert` only; they never reach into the native engine.
+Programs call `oximd-convert` and `oximd-search` only; they never reach into the native engine.
 
 ## Records
 
@@ -179,9 +182,10 @@ page upright and turns the lines into placed words. From there `lay_out_read_pag
 through the same columns, tables and page edges as the text of any other PDF. Tesseract takes the
 place of `oximd-ocr` for languages its models have no letters for.
 
-## MCP server
+## Search and reading (`oximd-search`)
 
-`oximd-mcp` answers from Markdown. `library.rs` lists the texts of a folder, and turns any other
+`oximd-mcp` and the options `--search`, `--read`, `--quote` and `--skill` of `oximd` answer
+from Markdown. `library.rs` lists the texts of a folder, and turns any other
 document into a copy with pictures and page marks that the cache keeps. `document.rs` parts a text
 into sections by its titles and into blocks by its blank lines, and knows the line and the page of
 each.
@@ -202,6 +206,13 @@ A library often holds one work in several files. `sketch.rs` draws 128 numbers f
 text, and the share of them that two texts have in common tells how much of the text they share. Each
 further place of a work counts a fifth less, a copy with few titles counts less than one with many,
 and a passage is given once.
+
+`quotes.rs` checks a quote. It looks up the rarest words of the quote, finds in each text the stretch
+that holds most of them, and compares the letters, numbers and signs of the quote with the best
+texts, without the marks of Markdown. A quote that is not there is answered with that stretch.
+
+`skill.rs` writes the skill of a folder from its index alone: how to ask, the folders as subjects,
+and for each text its size and chapters. A work that is there in several files is listed once.
 
 `places.rs` turns what the AI names (a title, a number, a label, a page or a line) into a stretch of
 the text. The captions of a document keep one side of their figures, so the clear cases show where
@@ -225,5 +236,5 @@ one. `reading.rs` writes the answer within the size that the AI programs show wh
 | Markdown details (emphasis, lists, escapes) | `oximd-markdown/src/text_repair.rs`, `block_rendering.rs`, `finalize.rs` |
 | Figures missing, cut short or cut too wide | `oximd-convert/src/pipeline/drawn_figures.rs`, `drawn_figures/without_caption.rs`, `oximd-document/src/page_cutter.rs` |
 | Chunks | `oximd-convert/src/pipeline/chunks.rs` |
-| Places, sections and figures of the MCP server | `oximd-mcp/src/` (`search.rs`, `index.rs`, `places.rs`, `reading.rs`) |
+| Places, sections, figures and quotes given to an AI | `oximd-search/src/` (`search.rs`, `index.rs`, `places.rs`, `reading.rs`, `quotes.rs`, `skill.rs`) |
 | Audit warnings | `oximd-convert/src/pipeline/audit.rs`, `text_coverage.rs` |

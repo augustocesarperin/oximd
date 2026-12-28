@@ -11,8 +11,12 @@ use oximd_core::{Mode, Options};
 use rayon::prelude::*;
 
 use crate::document::Document;
+use crate::found::{Guide, told, told_of_quote, told_of_skill};
 use crate::index::{Index, Version};
+use crate::quotes::check;
+use crate::reading::{Answer, Pictures, contents_of, read};
 use crate::search::{Findings, search};
+use crate::skill::Skill;
 
 const TEXTS: [&str; 2] = ["md", "markdown"];
 const CONVERTIBLE: [&str; 5] = ["pdf", "epub", "html", "htm", "xhtml"];
@@ -20,7 +24,7 @@ const MAX_FILES_LOOKED_AT: usize = 200_000;
 const TEXTS_MERGED_AT_ONCE: usize = 16;
 const BYTES_READ_BETWEEN_SAVES: u64 = 64 << 20;
 
-pub(super) struct Library {
+pub struct Library {
     folder: Option<PathBuf>,
     cache: PathBuf,
     copies: Mutex<HashMap<Version, PathBuf>>,
@@ -33,9 +37,11 @@ struct Shelf {
     not_converted: usize,
 }
 
-pub(super) struct Searched {
-    pub(super) findings: Findings,
-    pub(super) not_converted: usize,
+type Read<'a> = &'a dyn Fn(&Version) -> Option<Rc<Document>>;
+
+pub struct Verdict {
+    pub text: String,
+    pub is_word_for_word: bool,
 }
 
 fn version(name: &Path, about: &Metadata) -> io::Result<Version> {
@@ -59,11 +65,11 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     })
 }
 
-pub(super) fn is_markdown(path: &Path) -> bool {
+pub fn is_markdown(path: &Path) -> bool {
     has_extension(path, &TEXTS)
 }
 
-pub(super) fn read_text(path: &Path) -> Result<String, Error> {
+pub fn read_text(path: &Path) -> Result<String, Error> {
     let bytes = fs::read(path).map_err(|error| Error::opening(path, error))?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     Ok(String::from_utf8_lossy(bytes).into_owned())
@@ -160,11 +166,11 @@ fn up_to_date(mut index: Index, shelf: &Shelf, keep: impl Fn(Index) -> Index) ->
 }
 
 impl Library {
-    pub(super) fn new(folder: Option<PathBuf>) -> Self {
+    pub fn new(folder: Option<PathBuf>) -> Self {
         Self::with_cache(folder, default_cache_dir())
     }
 
-    pub(super) fn with_cache(folder: Option<PathBuf>, cache: PathBuf) -> Self {
+    pub fn with_cache(folder: Option<PathBuf>, cache: PathBuf) -> Self {
         Self {
             folder,
             cache,
@@ -173,30 +179,94 @@ impl Library {
         }
     }
 
-    pub(super) fn folder(&self) -> Option<&Path> {
+    pub fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
     }
 
     /// Reads what is new in the library, so that the first question need not wait for it.
-    pub(super) fn prepare(&self) {
+    pub fn prepare(&self) {
         let folder = self.folder().filter(|folder| folder.is_dir());
-        let _ = folder.map(|folder| self.search_folder(folder, "", 0));
+        let _ = folder.map(|folder| self.ask(folder, |_, _| Ok(())));
     }
 
-    pub(super) fn search(&self, path: &Path, query: &str, limit: usize) -> Result<Searched, Error> {
+    pub fn find(
+        &self,
+        path: &Path,
+        query: &str,
+        limit: usize,
+        guide: Guide,
+    ) -> Result<String, Error> {
+        let (findings, not_converted) = self.search(path, query, limit)?;
+        let mut answer = told(&findings, path, not_converted, guide);
+        if findings.hits.is_empty() && !path.is_dir() {
+            let document = Document::new(read_text(&self.markdown_of(path)?)?);
+            answer.push_str("\n\n");
+            answer.push_str(&contents_of(&document));
+        }
+        Ok(answer)
+    }
+
+    pub fn read(&self, path: &Path, address: &str, pictures: Pictures) -> Result<Answer, Error> {
+        let text = self.markdown_of(path)?;
+        let document = Document::new(read_text(&text)?);
+        let folder = text.parent().unwrap_or(Path::new("."));
+        let name = path.to_string_lossy();
+        Ok(read(&document, folder, &name, address, pictures))
+    }
+
+    pub fn check(&self, path: &Path, quote: &str, guide: Guide) -> Result<Verdict, Error> {
+        let (checked, not_converted) = self.ask(path, |index, read| check(index, read, quote))?;
+        Ok(Verdict {
+            text: told_of_quote(&checked, quote, path, not_converted, guide),
+            is_word_for_word: !checked.is_empty()
+                && checked
+                    .iter()
+                    .all(|it| it.as_ref().is_some_and(|it| it.is_word_for_word)),
+        })
+    }
+
+    pub fn write_skill(
+        &self,
+        library: &Path,
+        folder: &Path,
+        program: &str,
+        guide: Guide,
+    ) -> Result<String, Error> {
+        if !library.is_dir() {
+            return Err(Error::Conversion("a skill is made of a folder".to_owned()));
+        }
+        let of = |index: &Index| Skill::of(index.texts(), library, folder, program);
+        let (skill, not_converted) = self.ask(library, |index, _| Ok(of(index)))?;
+        if skill.texts > 0 {
+            skill.write(folder)?;
+        }
+        Ok(told_of_skill(&skill, library, folder, not_converted, guide))
+    }
+
+    fn search(&self, path: &Path, query: &str, limit: usize) -> Result<(Findings, usize), Error> {
+        self.ask(path, |index, read| search(index, read, query, limit))
+    }
+
+    fn ask<T>(
+        &self,
+        path: &Path,
+        question: impl FnOnce(&Index, Read) -> io::Result<T>,
+    ) -> Result<(T, usize), Error> {
         if path.is_dir() {
-            return self.search_folder(path, query, limit);
+            return self.ask_a_folder(path, question);
         }
         let text = self.markdown_of(path)?;
         let document = Rc::new(Document::new(read_text(&text)?));
         let index = Index::of(Version::default(), &document);
-        Ok(Searched {
-            findings: search(&index, |_| Some(Rc::clone(&document)), query, limit)?,
-            not_converted: 0,
-        })
+        let answer = question(&index, &|_| Some(Rc::clone(&document)))?;
+        Ok((answer, 0))
     }
 
-    fn search_folder(&self, folder: &Path, query: &str, limit: usize) -> Result<Searched, Error> {
+    fn ask_a_folder<T>(
+        &self,
+        folder: &Path,
+        question: impl FnOnce(&Index, Read) -> io::Result<T>,
+    ) -> Result<(T, usize), Error> {
         let shelf = shelf(folder)?;
         let mut last = locked(&self.last_searched);
         let known = last.take().filter(|(searched, _)| searched == folder);
@@ -224,15 +294,12 @@ impl Library {
             let text = read_text(paths.get(version)?).ok()?;
             Some(Rc::new(Document::new(text)))
         };
-        let findings = search(&index, read, query, limit)?;
+        let answer = question(&index, &read)?;
         *last = Some((folder.to_path_buf(), index));
-        Ok(Searched {
-            findings,
-            not_converted: shelf.not_converted,
-        })
+        Ok((answer, shelf.not_converted))
     }
 
-    pub(super) fn markdown_of(&self, path: &Path) -> Result<PathBuf, Error> {
+    fn markdown_of(&self, path: &Path) -> Result<PathBuf, Error> {
         if is_markdown(path) {
             return Ok(path.to_path_buf());
         }
@@ -281,8 +348,8 @@ mod tests {
         }
 
         fn found(&self, library: &Library, word: &str) -> Vec<String> {
-            let searched = library.search(&self.0.join("books"), word, 9).unwrap();
-            let hits = searched.findings.hits.into_iter();
+            let (findings, _) = library.search(&self.0.join("books"), word, 9).unwrap();
+            let hits = findings.hits.into_iter();
             hits.map(|hit| hit.name.replace('\\', "/")).collect()
         }
     }
@@ -335,6 +402,52 @@ mod tests {
         scratch.write("saw.md", "A axe hews.\n", then);
         assert_eq!(scratch.found(&scratch.library(), "saw"), ["saw.md"]);
         Library::with_cache(None, scratch.0.join("cache")).prepare();
+    }
+
+    #[test]
+    fn a_quote_is_checked_in_a_text_or_in_all_of_them() {
+        let scratch = Scratch::new("quote");
+        scratch.write(
+            "saw.md",
+            "# Saws\n\nA *saw* cuts \u{2013} wood.\n",
+            UNIX_EPOCH,
+        );
+        scratch.write("deep/oak.md", "Oak burns well.\n", UNIX_EPOCH);
+        let guide = Guide {
+            to_read: "",
+            to_convert: "",
+        };
+        let library = scratch.library();
+        let books = scratch.0.join("books");
+        let check = |path: &Path, quote: &str| library.check(path, quote, guide).unwrap();
+
+        let saw = books.join("saw.md");
+        let verdict = check(&books, "A saw cuts wood.");
+        let place = format!("Word for word in {}, line 3: Saws", saw.display());
+        assert!(verdict.is_word_for_word);
+        assert_eq!(
+            verdict.text,
+            format!("{place}\nAs it stands: A *saw* cuts \u{2013} wood")
+        );
+        assert_eq!(check(&saw, "A saw cuts wood.").text, verdict.text);
+        assert_eq!(check(&saw, "A saw cuts \u{2013} wood").text, place);
+
+        let verdict = check(&books, "A saw cuts oak wood.");
+        assert!(!verdict.is_word_for_word);
+        let place = format!(
+            "Not word for word. The nearest is in {}, line 3: Saws",
+            saw.display()
+        );
+        assert_eq!(
+            verdict.text,
+            format!("{place}\nA *saw* cuts \u{2013} wood.")
+        );
+
+        let verdict = check(&saw, "Oak burns well.");
+        assert!(!verdict.is_word_for_word);
+        let nothing = format!("Not in {}, nor anything near it.", saw.display());
+        assert_eq!(verdict.text, nothing);
+        assert!(!check(&books, "...").is_word_for_word);
     }
 
     #[test]

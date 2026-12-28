@@ -16,6 +16,7 @@ use oximd_convert::{
     ocr_backends,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
+use oximd_search::{Guide, Library, Pictures};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -29,7 +30,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
     about = "Convert PDF, EPUB and HTML to clean Markdown, structured JSON and RAG chunks"
 )]
 struct Args {
-    /// PDF, EPUB or HTML file, or a folder with --batch
+    /// PDF, EPUB or HTML file, or a folder with --batch, --search or --quote
     input: Option<String>,
     /// Markdown output path [default: the input path with a .md extension]
     #[arg(short, long)]
@@ -40,6 +41,21 @@ struct Args {
     /// Files converted at once with --batch
     #[arg(long, default_value_t = files_at_once())]
     workers: usize,
+    /// Print the places of a document, or of a folder of Markdown, that match a few words
+    #[arg(long, value_name = "WORDS")]
+    search: Option<String>,
+    /// Most places that --search prints
+    #[arg(long, default_value_t = 6)]
+    limit: usize,
+    /// Print a part of a document: a title, "Figure 5-2", "page 213" or "line 8412"; without a value, its titles
+    #[arg(long, value_name = "PLACE", num_args = 0..=1, default_missing_value = "")]
+    read: Option<String>,
+    /// Tell whether a quote stands word for word in a document or a folder of Markdown, and where
+    #[arg(long, value_name = "TEXT")]
+    quote: Option<String>,
+    /// Write a skill for AI agents that find, read and quote the texts of the input folder, such as ~/.claude/skills/library
+    #[arg(long, value_name = "FOLDER")]
+    skill: Option<PathBuf>,
     /// Convert again instead of reusing a cached result
     #[arg(long)]
     no_cache: bool,
@@ -104,6 +120,10 @@ struct Args {
 
 const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
 const MAX_FILES_AT_ONCE: usize = 4;
+const GUIDE: Guide = Guide {
+    to_read: "Read one: its document with --read \"line N\".",
+    to_convert: "--batch --export-images --mark-pages on their folder writes it.",
+};
 
 fn files_at_once() -> usize {
     thread::available_parallelism().map_or(1, |processors| processors.get().min(MAX_FILES_AT_ONCE))
@@ -173,6 +193,10 @@ fn run() -> Result<ExitCode, String> {
             .as_deref()
             .ok_or("input file or folder is required")?,
     );
+    let answer = ask(&input, &args).map_err(|err| format_typed_runtime_error(&input, &err))?;
+    if let Some(code) = answer {
+        return Ok(code);
+    }
     if input.is_dir() && !args.batch {
         let folder = input.display();
         return Err(format!(
@@ -189,6 +213,60 @@ fn run() -> Result<ExitCode, String> {
         convert_one(&input, &output, &options, &args, &default_cache_dir())
             .map_err(|err| format_typed_runtime_error(&input, &err))?;
         Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn ask(input: &Path, args: &Args) -> Result<Option<ExitCode>, Error> {
+    let library = Library::new(None);
+    let mut code = ExitCode::SUCCESS;
+    let answer = if let Some(words) = &args.search {
+        library.find(input, words, args.limit, GUIDE)?
+    } else if let Some(place) = &args.read {
+        library.read(input, place, Pictures::Named)?.text
+    } else if let Some(quote) = &args.quote {
+        let verdict = library.check(input, quote, GUIDE)?;
+        if !verdict.is_word_for_word {
+            code = ExitCode::FAILURE;
+        }
+        verdict.text
+    } else if let Some(skill) = &args.skill {
+        library.write_skill(input, &from_home(skill), &command(), GUIDE)?
+    } else {
+        return Ok(None);
+    };
+    print_line(answer)?;
+    Ok(Some(code))
+}
+
+fn from_home(path: &Path) -> PathBuf {
+    let home = std::env::home_dir();
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn command() -> String {
+    let name = env!("CARGO_PKG_NAME");
+    let Ok(place) = std::env::current_exe() else {
+        return name.to_owned();
+    };
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let known = std::env::split_paths(&folders)
+        .map(|folder| folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .find(|file| file.is_file());
+    let is_this = |file: PathBuf| file.canonicalize().ok() == place.canonicalize().ok();
+    if known.is_some_and(is_this) {
+        return name.to_owned();
+    }
+    let mut place = place.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        place = place.replace('\\', "/");
+    }
+    if place.contains(' ') {
+        format!("\"{place}\"")
+    } else {
+        place
     }
 }
 

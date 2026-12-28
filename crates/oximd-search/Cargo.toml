@@ -1,0 +1,19 @@
+[package]
+name = "oximd-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Search and reading of document libraries for OxiMD"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+image = { workspace = true, features = ["gif", "webp"] }
+percent-encoding = "2.3"
+rayon.workspace = true
+oximd-core.workspace = true
+oximd-convert.workspace = true

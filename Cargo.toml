@@ -23,6 +23,7 @@ oximd-layout = { version = "=2.0.0", path = "crates/oximd-layout" }
 oximd-markdown = { version = "=2.0.0", path = "crates/oximd-markdown" }
 oximd-ocr = { version = "=2.0.0", path = "crates/oximd-ocr" }
 oximd-pdf = { version = "=2.0.0", path = "crates/oximd-pdf" }
+oximd-search = { version = "=2.0.0", path = "crates/oximd-search" }
 oximd-tables = { version = "=2.0.0", path = "crates/oximd-tables" }
 rayon = "1.11"
 regex = "1.12"

@@ -9,21 +9,10 @@ use oximd_convert::{
     Error, conversion_request, convert_request, document_info, inspect_path, read_path,
 };
 use oximd_core::{DocumentReport, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
+use oximd_search::{Guide, Library, Pictures, is_markdown, read_text};
 use serde_json::{Value, json};
 
-mod document;
-mod index;
-mod library;
-mod pictures;
-mod places;
-mod reading;
-mod search;
-mod sketch;
 mod window;
-mod words;
-use document::Document;
-use library::{Library, Searched};
-use search::Hit;
 use window::WindowedText;
 
 #[global_allocator]
@@ -37,6 +26,10 @@ static LAST_READ: Mutex<Option<(ReadKey, Arc<WindowedText>)>> = Mutex::new(None)
 const MAX_PAGES_LISTED: usize = 60;
 const DEFAULT_HITS: usize = 6;
 const MAX_HITS: usize = 20;
+const GUIDE: Guide = Guide {
+    to_read: "Read one with read_section: its document and \"line N\".",
+    to_convert: "convert_pdf with export_images writes it.",
+};
 
 #[derive(Debug)]
 struct RpcError {
@@ -172,8 +165,8 @@ fn instructions(library: &Library) -> String {
          of them, call search_documents with a few words the text itself would use, more than once with \
          other words if needed, then read_section for the whole section with its figures. \
          read_pdf is for reading a document from start to end.{library} Say in your answer which \
-         document, section and page each fact comes from, and do not claim to have read what you did \
-         not open."
+         document, section and page each fact comes from, pass each quote to check_quote before \
+         you give it, and do not claim to have read what you did not open."
     )
 }
 
@@ -187,10 +180,10 @@ fn list_tools(library: &Library) -> Value {
             )
         },
     );
-    let needed_to_search: &[&str] = if library.folder().is_some() {
-        &["query"]
-    } else {
-        &["path", "query"]
+    let has_a_folder = library.folder().is_some();
+    let needed_to = |ask: &'static str| match has_a_folder {
+        true => vec![ask],
+        false => vec!["path", ask],
     };
     let path =
         json!({ "type": "string", "description": "Absolute path to the PDF, EPUB or HTML file" });
@@ -224,7 +217,7 @@ fn list_tools(library: &Library) -> Value {
                         "query": { "type": "string", "description": "Two to six words that the text itself would use" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": MAX_HITS, "default": DEFAULT_HITS, "description": "Most places to return" },
                     },
-                    "required": needed_to_search,
+                    "required": needed_to("query"),
                 },
             },
             {
@@ -237,6 +230,18 @@ fn list_tools(library: &Library) -> Value {
                         "section": { "type": "string", "description": "Title, number, label, page or line" },
                     },
                     "required": ["path"],
+                },
+            },
+            {
+                "name": "check_quote",
+                "description": "Tell whether a quote stands word for word in a document, or in a folder of them, and on which line and page. Use it on every quote before you give it to the user. A quote that is not there comes back with the nearest passage as the text has it; ... in a quote stands for words left out.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": searched },
+                        "quote": { "type": "string", "description": "The quote, as you mean to give it" },
+                    },
+                    "required": needed_to("quote"),
                 },
             },
             {
@@ -309,6 +314,7 @@ fn call_tool(params: &Value, library: &Library) -> Result<Value, RpcError> {
     let outcome = match name {
         "search_documents" => search_tool(args, library),
         "read_section" => section_tool(args, library),
+        "check_quote" => quote_tool(args, library),
         "read_pdf" => read_tool(args),
         "analyze_pdf" => analyze_tool(args),
         "convert_pdf" => convert_tool(args),
@@ -331,75 +337,31 @@ fn call_tool(params: &Value, library: &Library) -> Result<Value, RpcError> {
 }
 
 fn search_tool(args: &Value, library: &Library) -> Result<Value, ToolFailure> {
-    let query = string_arg(args, "query")
-        .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "query is required"))?;
+    let query = needed_arg(args, "query")?;
     let limit = usize_arg(args, "limit")
         .unwrap_or(DEFAULT_HITS)
         .clamp(1, MAX_HITS);
-    let path = match (library.folder(), string_arg(args, "path")) {
-        (Some(folder), None) => folder,
-        _ => Path::new(existing_path(args)?),
-    };
-    let is_a_folder = path.is_dir();
-    let searched = library.search(path, query, limit)?;
-    let mut answer = vec![summary_of(&searched, path)];
-    let hits = &searched.findings.hits;
-    if hits.is_empty() && !is_a_folder {
-        let document = Document::new(library::read_text(&library.markdown_of(path)?)?);
-        answer.push(reading::contents_of(&document));
-    }
-    answer.extend(hits.iter().zip(1..).map(|(hit, number)| {
-        let document = is_a_folder.then(|| format!("{}, ", path.join(&hit.name).display()));
-        format!("{number}. {}{}", document.unwrap_or_default(), told(hit))
-    }));
-    Ok(text_result(answer.join("\n\n")))
+    let path = path_or_library(args, library)?;
+    Ok(text_result(library.find(path, query, limit, GUIDE)?))
 }
 
-fn summary_of(searched: &Searched, path: &Path) -> String {
-    let findings = &searched.findings;
-    let where_to = path.display();
-    let mut summary = if findings.hits.is_empty() {
-        format!("Nothing found in {where_to}.")
-    } else {
-        format!(
-            "Best places in {where_to}. Read one with read_section: its document and \"line N\"."
-        )
-    };
-    if !findings.nowhere.is_empty() {
-        let words = findings.nowhere.join(", ");
-        summary.push_str(&format!(" Found nowhere: {words}."));
-    }
-    if searched.not_converted > 0 {
-        summary.push_str(&format!(
-            " Not searched, for they have no Markdown beside them: {} PDF, EPUB or HTML files; convert_pdf with export_images writes it.",
-            searched.not_converted
-        ));
-    }
-    summary
+fn quote_tool(args: &Value, library: &Library) -> Result<Value, ToolFailure> {
+    let quote = needed_arg(args, "quote")?;
+    let path = path_or_library(args, library)?;
+    Ok(text_result(library.check(path, quote, GUIDE)?.text))
 }
 
-fn told(hit: &Hit) -> String {
-    let page = hit
-        .page
-        .map_or_else(String::new, |page| format!("Page {page}: "));
-    let pictures = match hit.pictures {
-        0 => String::new(),
-        1 => ", 1 picture".to_owned(),
-        count => format!(", {count} pictures"),
-    };
-    format!(
-        "line {}: {} ({} tokens{pictures})\n{page}{}",
-        hit.line, hit.titles, hit.tokens, hit.passage
-    )
+fn path_or_library<'a>(args: &'a Value, library: &'a Library) -> Result<&'a Path, ToolFailure> {
+    match (library.folder(), string_arg(args, "path")) {
+        (Some(folder), None) => Ok(folder),
+        _ => existing_path(args).map(Path::new),
+    }
 }
 
 fn section_tool(args: &Value, library: &Library) -> Result<Value, ToolFailure> {
-    let path = existing_path(args)?;
-    let text = library.markdown_of(Path::new(path))?;
-    let document = Document::new(library::read_text(&text)?);
-    let folder = text.parent().unwrap_or(Path::new("."));
+    let path = Path::new(existing_path(args)?);
     let address = string_arg(args, "section").unwrap_or_default();
-    let answer = reading::read(&document, folder, path, address);
+    let answer = library.read(path, address, Pictures::Sent)?;
     let mut content = vec![json!({ "type": "text", "text": answer.text })];
     content.extend(answer.pictures.into_iter().map(
         |picture| json!({ "type": "image", "data": picture.base64, "mimeType": picture.mime }),
@@ -434,8 +396,8 @@ fn remembered_read(
 ) -> Result<Arc<WindowedText>, Error> {
     let info = std::fs::metadata(path)?;
     let read = || {
-        let text = if library::is_markdown(Path::new(path)) {
-            library::read_text(Path::new(path))
+        let text = if is_markdown(Path::new(path)) {
+            read_text(Path::new(path))
         } else {
             read_path(path, password, options.clone())
         };
@@ -530,9 +492,13 @@ fn info_tool(args: &Value) -> Result<Value, ToolFailure> {
     Ok(text_result(facts))
 }
 
+fn needed_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, RpcError> {
+    string_arg(args, key)
+        .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, format!("{key} is required")))
+}
+
 fn existing_path(args: &Value) -> Result<&str, ToolFailure> {
-    let path = string_arg(args, "path")
-        .ok_or_else(|| RpcError::new(RpcError::INVALID_PARAMS, "path is required"))?;
+    let path = needed_arg(args, "path")?;
     if Path::new(path).exists() {
         Ok(path)
     } else {
@@ -952,6 +918,16 @@ mod tests {
             saws.display()
         );
         assert_eq!(text_of(&answer), expected);
+
+        let answer = call_a_tool(
+            &library,
+            "check_quote",
+            json!({ "quote": "file the teeth" }),
+        );
+        let place = format!("Word for word in {}, line 7: Saws > Teeth", saws.display());
+        assert!(text_of(&answer).starts_with(&place), "{answer}");
+        let answer = call_a_tool(&library, "check_quote", json!({ "path": saws }));
+        assert_eq!(answer["error"]["message"], "quote is required");
 
         let arguments = json!({ "path": saws, "section": "line 5" });
         let answer = call_a_tool(&library, "read_section", arguments);

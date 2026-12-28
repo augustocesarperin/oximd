@@ -20,12 +20,24 @@ const MAX_PICTURE_BYTES: usize = 700_000;
 const LONGEST_SIDE_OF_ONE: u32 = 1568;
 const LONGEST_SIDE_OF_MANY: u32 = 1000;
 
-pub(super) struct Answer {
-    pub(super) text: String,
-    pub(super) pictures: Vec<Picture>,
+pub struct Answer {
+    pub text: String,
+    pub pictures: Vec<Picture>,
 }
 
-pub(super) fn read(document: &Document, folder: &Path, name: &str, address: &str) -> Answer {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pictures {
+    Sent,
+    Named,
+}
+
+pub(super) fn read(
+    document: &Document,
+    folder: &Path,
+    name: &str,
+    address: &str,
+    pictures: Pictures,
+) -> Answer {
     let fits = document.whole().len() <= MAX_BODY_BYTES;
     if address.trim().is_empty() && !fits {
         return Answer {
@@ -52,7 +64,13 @@ pub(super) fn read(document: &Document, folder: &Path, name: &str, address: &str
         };
     };
     let part = part_at(document, &place);
-    let (body, pictures) = with_pictures(document, folder, part.shown.clone());
+    let (body, pictures) = match pictures {
+        Pictures::Sent => with_pictures(document, folder, part.shown.clone()),
+        Pictures::Named => {
+            let text = document.text(part.shown.clone());
+            (with_files_named(text, folder), Vec::new())
+        }
+    };
     let heading = heading(document, name, document.start_of_words(part.about));
     let after = part.after.trim_end();
     let mut text = format!("{heading}\n\n{}", body.trim_end());
@@ -319,6 +337,20 @@ fn titles(document: &Document, first: usize, end: usize) -> String {
     lines.join("\n")
 }
 
+fn with_files_named(text: &str, folder: &Path) -> String {
+    let mut body = String::with_capacity(text.len());
+    let mut from = 0;
+    for link in pictures::links_in(text) {
+        if let Some(file) = pictures::file_below(folder, link.target) {
+            body.push_str(&text[from..link.range.start]);
+            body.push_str(&format!("![{}]({})", link.alt, file.display()));
+            from = link.range.end;
+        }
+    }
+    body.push_str(&text[from..]);
+    body
+}
+
 fn with_pictures(
     document: &Document,
     folder: &Path,
@@ -401,7 +433,8 @@ mod tests {
 
     fn read_in(text: &str, address: &str) -> String {
         let document = Document::new(text.to_owned());
-        read(&document, Path::new("nowhere"), "book.md", address).text
+        let folder = Path::new("nowhere");
+        read(&document, folder, "book.md", address, Pictures::Sent).text
     }
 
     fn filler(paragraphs: usize) -> String {
@@ -535,15 +568,16 @@ mod tests {
             + &(3..=9)
                 .map(|n| format!("\n![]({n}.png)\n"))
                 .collect::<String>();
+        let read = |document, address| read(document, &folder, "book.md", address, Pictures::Sent);
         let document = Document::new(text);
-        let figure = read(&document, &folder, "book.md", "Figure 1");
+        let figure = read(&document, "Figure 1");
         assert_eq!(
             figure.text,
             "book.md, line 5\nTrees\n\n[picture 1: A cell]\n\nFigure 1. A cell\n\n\
              Line 3: Figure 1 shows a cell ![](2.png) here."
         );
         assert_eq!(figure.pictures.len(), 1);
-        let section = read(&document, &folder, "book.md", "Trees");
+        let section = read(&document, "Trees");
         assert_eq!(section.pictures.len(), MAX_PICTURES);
         assert!(
             section
@@ -555,11 +589,26 @@ mod tests {
 
         let row: String = (1..=9).map(|n| format!("![]({n}.png)")).collect();
         let document = Document::new(format!("Slides\n{row}\n![](1.png)\n"));
-        let slides = read(&document, &folder, "book.md", "picture 2");
+        let slides = read(&document, "picture 2");
         assert!(slides.text.contains("read \"picture 2.9\" to see it"));
         assert!(slides.text.contains("read \"picture 3\" to see it"));
-        let last = read(&document, &folder, "book.md", "picture 2.9");
+        let last = read(&document, "picture 2.9");
         assert_eq!(last.text, "book.md, line 2\n\n[picture 1]\n[picture 2]");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_figure_can_be_named_by_its_file() {
+        let folder = std::env::temp_dir().join(format!("oximd_named_{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("my assets")).unwrap();
+        std::fs::write(folder.join("my assets/a.png"), "drawing").unwrap();
+        let text = "# Cells\n\n![A cell](my%20assets/a.png) and ![](gone.png)\n";
+        let document = Document::new(text.to_owned());
+        let answer = read(&document, &folder, "book.md", "", Pictures::Named);
+        let file = folder.join("my assets/a.png");
+        let named = format!("![A cell]({}) and ![](gone.png)", file.display());
+        assert!(answer.text.ends_with(&named), "{}", answer.text);
+        assert!(answer.pictures.is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

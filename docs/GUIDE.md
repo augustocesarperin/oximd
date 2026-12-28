@@ -50,12 +50,13 @@ Latin script and Chinese. For any other, install Tesseract and name the language
 
 ## MCP server
 
-`oximd-mcp` gives an AI program six tools:
+`oximd-mcp` gives an AI program seven tools:
 
 | Tool | What it does |
 |---|---|
 | `search_documents` | finds the places of a document, or of a folder of them, that match a few words |
 | `read_section` | returns a section, a figure or a page whole, with its figures as images |
+| `check_quote` | tells whether a quote stands word for word in a document or a folder of them, and on which page |
 | `read_pdf` | returns a document from start to end, in windows of `max_chars` characters |
 | `convert_pdf` | writes the Markdown to a file |
 | `analyze_pdf` | names the pages to compare with the original |
@@ -82,6 +83,34 @@ oximd library/ --batch --export-images --mark-pages
 The search matches words, whatever their case, accents or plural. The first one in a folder reads all
 of its texts and keeps an index of their words, so that the next ones answer at once and read only
 what changed. A book that is there in several files is shown once.
+
+## Search, read and quote from the terminal
+
+The same search works without a server, for you or for an AI that runs commands:
+
+```bash
+oximd library/ --search "write skew"              # the best places, with their lines and pages
+oximd library/db/ddia.md --read "line 8412"       # that section; also "page 213" or "Figure 5-2"
+oximd library/ --quote "Data outlives code."      # word for word, or the nearest passage
+```
+
+`--quote` compares letters, numbers and signs such as `<` and `%`, whatever the emphasis, line ends
+and quotation marks, and `...` stands for words left out. It exits with 1 when a quote is not there
+word for word.
+
+## A skill for your library
+
+```bash
+oximd library/ --skill ~/.claude/skills/library
+```
+
+This writes a skill, a folder of instructions that Claude Code, Codex and other AI programs open when a
+question touches its subjects. `SKILL.md` tells the AI how to search, read and quote with the commands
+above. The folders of the library are its subjects, and each has a file that lists its books with their
+sizes and chapters. The books stay where they are, and nothing of them is copied but those titles.
+
+Write the skill again after you add books. It replaces the one before, with what you changed in it, and
+never a skill that oximd did not write.
 
 ## Cache
 

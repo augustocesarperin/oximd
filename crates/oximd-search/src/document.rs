@@ -1,12 +1,18 @@
+use std::collections::HashSet;
 use std::ops::Range;
 
-use oximd_core::{CodeFences, marked_page, opens_a_numbered_caption};
+use oximd_core::{
+    CodeFences, Division, is_contents_title, is_index_title, marked_page, opening_division,
+    opens_a_numbered_caption,
+};
 
 use crate::pictures;
 
 const TITLE_LEVELS: usize = 6;
 const BEFORE_ANY_TITLE: usize = TITLE_LEVELS + 1;
 const BYTES_PER_TOKEN: usize = 4;
+const MIN_CHAPTERS: usize = 5;
+const MAX_CHAPTERS: usize = 100;
 
 pub(super) struct Document {
     text: String,
@@ -128,6 +134,39 @@ impl Document {
 
     pub(super) fn sections(&self) -> &[Section] {
         &self.sections
+    }
+
+    pub(super) fn chapters(&self) -> Vec<&str> {
+        let least = self.text.len() / MAX_CHAPTERS;
+        let titles_of = |is_wanted: &dyn Fn(&Section) -> bool| -> Vec<&str> {
+            let wanted = self.sections.iter().filter(|section| is_wanted(section));
+            let mut seen = HashSet::new();
+            wanted
+                .map(|section| section.title.as_str())
+                .filter(|title| !is_contents_title(title) && !is_index_title(title))
+                .filter(|title| seen.insert(*title))
+                .collect()
+        };
+        let long_of_level =
+            |level| titles_of(&|it: &Section| it.level == level && it.whole().len() >= least);
+        let mut most = Vec::new();
+        for titles in (1..=TITLE_LEVELS).map(long_of_level) {
+            if titles.len() > most.len() {
+                most = titles;
+            }
+            if most.len() >= MIN_CHAPTERS {
+                return most;
+            }
+        }
+        let called_so = titles_of(&|it: &Section| {
+            opening_division(&it.title) == Some(Division::Chapter)
+                && it.title.split_whitespace().count() > 2
+        });
+        if called_so.len() > most.len() {
+            called_so
+        } else {
+            most
+        }
     }
 
     pub(super) fn section_at(&self, offset: usize) -> usize {
@@ -334,6 +373,33 @@ mod tests {
         }
         assert_eq!(book.start_of_line(0), None);
         assert_eq!(book.start_of_line(400), None);
+    }
+
+    #[test]
+    fn the_chapters_are_the_long_sections_or_those_that_are_called_so() {
+        let sections = |level: &str, title: &str, words: usize| -> String {
+            let text = |at| format!("{level} {title} {at}\n\n{}\n\n", "word ".repeat(words));
+            (1..=6).map(text).collect()
+        };
+        let parts = "# A part\n\n## Index\n\n".to_owned();
+        let book = Document::new(parts + &sections("##", "On saw", 90) + "## A note\n\nMind.\n");
+        assert_eq!(
+            book.chapters().join("; "),
+            "On saw 1; On saw 2; On saw 3; On saw 4; On saw 5; On saw 6"
+        );
+
+        let short: String = (1..=6)
+            .map(|at| {
+                let teeth = sections("#", &format!("Teeth {at}"), 90);
+                let more = sections("#", &format!("Blades {at}"), 90);
+                let last = sections("#", &format!("Handles {at}"), 90);
+                format!("# Chapter {at}. Saws of kind {at}\n\nIntro.\n\n{teeth}{more}{last}")
+            })
+            .collect();
+        let flat = Document::new(short);
+        assert_eq!(flat.chapters().len(), 6);
+        assert_eq!(flat.chapters()[1], "Chapter 2. Saws of kind 2");
+        assert!(Document::new("No titles.".to_owned()).chapters().is_empty());
     }
 
     #[test]

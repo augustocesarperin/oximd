@@ -1,10 +1,10 @@
 # Architecture
 
-OxiMD turns a PDF, EPUB or HTML file into Markdown, and on request into structured JSON,
-retrieval chunks and a quality audit. A PDF goes through three stages: extraction reads what the
-page draws, preparation repairs it into blocks of text in reading order, and compilation decides
-what each block is and writes the outputs. EPUB and HTML skip extraction and preparation: they
-are parsed as a DOM and join the shared rendering and audit.
+OxiMD turns a PDF, Word, Excel, PowerPoint, EPUB or HTML file into Markdown, and on request into
+structured JSON, retrieval chunks and a quality audit. A PDF goes through three stages: extraction
+reads what the page draws, preparation repairs it into blocks of text in reading order, and
+compilation decides what each block is and writes the outputs. The other formats skip extraction and
+preparation: readers of their own turn them into blocks, which join the shared rendering and audit.
 
 ## Crates
 
@@ -31,7 +31,7 @@ oximd-tables
 | `oximd-document` | Metadata, page images and OCR input around the native engine |
 | `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules; a layout model finds running titles and page numbers |
 | `oximd-layout` | XY-cut reading order; where a line goes on with the text of the one above (`line_flow.rs`) |
-| `oximd-convert` | The pipeline, the audit, OCR routing, EPUB and HTML, JSON and chunks, the cache |
+| `oximd-convert` | The pipeline, the audit, OCR routing, EPUB, HTML and Office, JSON and chunks, the cache |
 | `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
 | `oximd-search` | Answers from Markdown: searches a document or a folder, gives a section, checks a quote, writes a skill |
 
@@ -177,6 +177,28 @@ and hands blocks to the same rendering, chunks and audit. The font of a style te
 names a style code but gives it no font, the lines that the style sets in the whole book have to look
 like code (`html/code_styles.rs`).
 
+## Word, Excel and PowerPoint
+
+`oximd-convert/src/extraction/office` opens the package (`package.rs`), whose parts are read as a tree
+(`xml.rs`) or, for the cells of a sheet, as a stream (`stream.rs`). What the three programs share stands
+beside them: texts with their looks (`text.rs`), paragraphs and lists on their way to blocks
+(`flow.rs`), code (`listing.rs`), titles set by hand (`titles.rs`), drawings, charts, diagrams, pictures
+and formulas.
+
+- `word.rs`: styles, numbering and fields are worked out as Word does it, and `counting.rs` writes the
+  numbers of the clauses.
+- `excel.rs`: `formats.rs` writes a value as its number format shows it, and `excel/layout.rs` parts the
+  tables, titles and notes of a sheet.
+- `powerpoint.rs`: a shape takes its place and style from the layout and the master
+  (`powerpoint/places.rs`), and `powerpoint/order.rs` cuts the slide at its widest gaps to find the
+  reading order.
+- `equation.rs`: the formulas of MathType and of the old equation editor, records in a binary file
+  (`compound.rs`), are written in the markup of the present editor, which `math.rs` turns into LaTeX.
+- The files from before 2007 are such records from start to end. `excel/records.rs` fills the workbook that
+  `excel.rs` writes. `word/records.rs` and `powerpoint/records.rs` build in memory the parts that the
+  present format would hold (`package::Made`), and `word.rs` and `powerpoint.rs` read those, so that a
+  rule about titles, lists or reading order stands only once. Drawings are the same in both (`art.rs`).
+
 ## OCR
 
 Native text comes first. `--ocr auto` reads pages without usable text, and large pictures on pages
@@ -236,6 +258,7 @@ one. `reading.rs` writes the answer within the size that the AI programs show wh
 | Lines or columns in the wrong order | `oximd-pdf/src/extract/gutters/`, `oximd-convert/src/pipeline/reading_order.rs`, `oximd-layout` |
 | Paragraphs, entries and items cut or run together | `oximd-layout/src/line_flow.rs`, `oximd-convert/src/pipeline/paragraphs.rs`, `list_items.rs`, `line_shapes.rs` |
 | Running heads in the text, or text taken for one | `oximd-convert/src/pipeline/page_furniture.rs` |
+| Word, Excel and PowerPoint files | `oximd-convert/src/extraction/office/` |
 | Tables | `oximd-pdf/src/ruled_tables/` (`grids.rs`, `learned.rs`, `unruled_rows.rs`, `bands.rs`, `aligned.rs`), `oximd-tables/src/grid.rs`, `oximd-convert/src/pipeline/table_processing/` |
 | Headings and their levels | `oximd-convert/src/pipeline/block_semantics/headings.rs`, `oximd-convert/src/pipeline/outline_hierarchy.rs` |
 | Code blocks and their language | `oximd-convert/src/pipeline/block_semantics/code.rs`, `code_in_sentences.rs`, `oximd-markdown/src/code_fences.rs`, `code_language.rs` |

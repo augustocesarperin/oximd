@@ -5,7 +5,7 @@ use oximd_markdown::Block;
 
 use super::drawing::{TextStyle, read_body};
 use super::equation::{Embedded, embedded};
-use super::flow::{Item, Paragraph, blocks_of, cell_text, table_items};
+use super::flow::{Item, Paragraph, blocks_of, blocks_of_boxes, cell_text, table_items};
 use super::package::{Package, Relations, of_kind};
 use super::pictures::Pictures;
 use super::text::Breaks;
@@ -18,9 +18,11 @@ use crate::extraction::grid::Cell;
 
 mod order;
 mod places;
+mod records;
 
 use order::{Frame, reading_order};
 use places::{Layout, Master, Role, Shift, frame_of};
+pub(super) use records::unpacked;
 
 const MAX_DEPTH: usize = 32;
 const LARGEST_TITLE_LEVEL: usize = 3;
@@ -180,8 +182,7 @@ impl Deck<'_> {
         }
         let mut pieces = in_order(pieces);
         title = title.or_else(|| take_title_set_by_hand(&mut pieces));
-        let items = pieces.into_iter().flat_map(|piece| piece.items).collect();
-        let mut blocks = blocks_of(items);
+        let mut blocks = blocks_of_boxes(pieces.into_iter().map(|piece| piece.items).collect());
         let is_a_line_or_two = blocks
             .iter()
             .all(|block| matches!(block, Block::Paragraph(_)));

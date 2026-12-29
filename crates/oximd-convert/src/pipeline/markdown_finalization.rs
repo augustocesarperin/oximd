@@ -22,6 +22,10 @@ static ESCAPED_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:#include +)?\\<[A-Za-z0-9_/.+\\-]+\.h\\>").expect("valid header regex")
 });
 
+static FORMULA_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\$[^$]+\$\$|\$[^$\s](?:[^$]*[^$\s])?\$").expect("valid formula regex")
+});
+
 pub(super) fn strip_zero_width_noise(markdown: &str) -> String {
     if !markdown.contains('\u{200b}') && !markdown.contains('\u{feff}') {
         return markdown.to_string();
@@ -109,7 +113,18 @@ fn mark_escaped_names_as_code(text: &str) -> Cow<'_, str> {
 }
 
 fn mark_escaped_names(prose: &str) -> String {
-    let marked = ESCAPED_HEADER_RE.replace_all(prose, unescaped_code);
+    let mut out = String::with_capacity(prose.len());
+    let mut start = 0;
+    for formula in FORMULA_RE.find_iter(prose) {
+        out.push_str(&mark_escaped_names_in_words(&prose[start..formula.start()]));
+        out.push_str(formula.as_str());
+        start = formula.end();
+    }
+    out + &mark_escaped_names_in_words(&prose[start..])
+}
+
+fn mark_escaped_names_in_words(words: &str) -> String {
+    let marked = ESCAPED_HEADER_RE.replace_all(words, unescaped_code);
     let marked = ESCAPED_UNDERSCORE_IDENT_RE.replace_all(&marked, unescaped_code);
     ESCAPED_LEADING_UNDERSCORE_RE
         .replace_all(&marked, |caps: &regex::Captures| {
@@ -454,6 +469,23 @@ mod tests {
     fn a_name_already_marked_as_code_is_left_alone() {
         let line = "The function is `db\\_open()`, and `b\\_c` too.";
         assert_eq!(clean(line), line);
+    }
+
+    #[test]
+    fn a_name_in_a_formula_is_not_marked_as_code() {
+        for (line, marked) in [
+            ("$$t ∈ FT\\_STUDENT$$", "$$t ∈ FT\\_STUDENT$$"),
+            (
+                "In $a\\_b = 1$ the column a\\_b is meant.",
+                "In $a\\_b = 1$ the column `a_b` is meant.",
+            ),
+            (
+                "It costs $5 in my\\_shop and $6 here.",
+                "It costs $5 in `my_shop` and $6 here.",
+            ),
+        ] {
+            assert_eq!(clean(line), marked);
+        }
     }
 
     #[test]

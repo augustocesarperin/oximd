@@ -13,6 +13,20 @@ struct Content {
     across: usize,
 }
 
+impl Content {
+    fn holds_a_title(&self) -> bool {
+        let is_a_title =
+            |item: &Item| matches!(item, Item::Paragraph(paragraph) if paragraph.is_a_title());
+        self.items.iter().any(is_a_title)
+    }
+
+    fn holds_a_block(&self) -> bool {
+        let sets_the_page =
+            |item: &Item| matches!(item, Item::Block(Block::Table(_) | Block::Heading { .. }));
+        self.items.iter().any(sets_the_page)
+    }
+}
+
 impl Reader<'_> {
     pub(super) fn table(&mut self, table: Element<'_>, out: &mut Vec<Item>) {
         let properties = table.child("w:tblPr");
@@ -34,20 +48,16 @@ impl Reader<'_> {
         }
         self.is_shaded = outer;
 
+        let names = usize::from(has_names_on_top(&rows));
         let is_layout = rows.iter().all(|row| filled(row) < 2)
-            || rows.iter().flatten().any(|cell| {
-                cell.items.iter().any(|item| match item {
-                    Item::Paragraph(paragraph) => paragraph.is_a_title(),
-                    Item::Block(block) => {
-                        matches!(block, Block::Table(_) | Block::Heading { .. })
-                    }
-                })
-            });
+            || only_sets_side_by_side(&rows)
+            || rows.iter().flatten().any(Content::holds_a_block)
+            || rows[names..].iter().flatten().any(Content::holds_a_title);
         if is_layout {
             out.extend(rows.into_iter().flatten().flat_map(|cell| cell.items));
             return;
         }
-        if rows.len() > 2 && rows[0].len() == 1 && filled(&rows[1]) > 1 {
+        if has_a_name_of_its_own(&rows) {
             out.extend(rows.remove(0).into_iter().flat_map(|cell| cell.items));
         }
         let rows: Vec<Vec<Cell>> = rows
@@ -97,9 +107,10 @@ impl Reader<'_> {
             if is_covered || setting("w:cellDel").is_some() {
                 items.clear();
             }
-            items.retain(
-                |item| !matches!(item, Item::Paragraph(paragraph) if paragraph.text.is_blank()),
-            );
+            if items.iter().all(is_blank) {
+                items.clear();
+            }
+            items.retain(|item| !is_blank(item) || is_a_line_of_code(item));
             cells.push(Content {
                 items,
                 across: number(setting("w:gridSpan")).max(1),
@@ -110,6 +121,31 @@ impl Reader<'_> {
         }
         cells
     }
+}
+
+fn has_a_name_of_its_own(rows: &[Vec<Content>]) -> bool {
+    rows.len() > 2 && rows[0].len() == 1 && filled(&rows[1]) > 1
+}
+
+/// Titles that stand alone in the cells of the first row name the columns or the whole table.
+fn has_names_on_top(rows: &[Vec<Content>]) -> bool {
+    let names_columns = rows.len() > 1 && filled(&rows[0]) > 1;
+    (names_columns || has_a_name_of_its_own(rows))
+        && !rows[0]
+            .iter()
+            .any(|cell| cell.items.len() > 1 && cell.holds_a_title())
+}
+
+fn only_sets_side_by_side(rows: &[Vec<Content>]) -> bool {
+    rows.len() == 1 && rows[0].iter().any(|cell| cell.items.len() > 1)
+}
+
+fn is_blank(item: &Item) -> bool {
+    matches!(item, Item::Paragraph(paragraph) if paragraph.text.is_blank())
+}
+
+fn is_a_line_of_code(item: &Item) -> bool {
+    matches!(item, Item::Paragraph(paragraph) if paragraph.is_set_as_code)
 }
 
 fn filled(row: &[Content]) -> usize {

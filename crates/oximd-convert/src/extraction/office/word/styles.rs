@@ -127,6 +127,7 @@ pub(super) struct ParagraphStyle {
     pub(super) outline: Option<usize>,
     pub(super) list: ListPlace,
     pub(super) left: Option<i32>,
+    /// Less than nothing if the first line begins further in than the others.
     pub(super) hanging: Option<i32>,
     pub(super) is_shaded: Option<bool>,
 }
@@ -152,7 +153,8 @@ impl ParagraphStyle {
                     .and_then(|level| usize::try_from(level).ok()),
             },
             left: number(indent, "w:left").or_else(|| number(indent, "w:start")),
-            hanging: number(indent, "w:hanging").or(number(indent, "w:firstLine").map(|_| 0)),
+            hanging: number(indent, "w:hanging")
+                .or_else(|| Some(number(indent, "w:firstLine")?.saturating_neg())),
             is_shaded: properties.child("w:shd").map(is_shaded),
         }
     }

@@ -7,6 +7,10 @@ A rewrite in Rust that replaces the Python 1.x package.
 ### Added
 
 - EPUB and HTML input. Menus, sidebars and hidden parts of a web page are left out.
+- Word, Excel and PowerPoint input. A clause keeps the number that Word gives it, a cell reads as the
+  sheet shows it, and slides come in reading order with their notes. The formulas come out as LaTeX,
+  also those of MathType and of the equation editor that Office had before 2007. The `.doc`, `.xls` and
+  `.ppt` files of that time are read as well.
 - Code listings in code blocks, with their indentation and a language label.
 - Formulas set in math fonts, written as LaTeX with their fractions, roots, limits and matrices.
 - Footnotes linked to their marks.

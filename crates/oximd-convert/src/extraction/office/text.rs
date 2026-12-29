@@ -80,6 +80,16 @@ impl RichText {
         }
     }
 
+    pub(super) fn lines(&self) -> Vec<Self> {
+        let is_break = |run: &Run| matches!(run.piece, Piece::Break);
+        let lines = self.runs.split(is_break);
+        lines
+            .map(|runs| Self {
+                runs: runs.to_vec(),
+            })
+            .collect()
+    }
+
     pub(super) fn push_atom(&mut self, markdown: String, look: Look, link: Option<&Rc<str>>) {
         self.add(Piece::Atom(markdown), look, link);
     }
@@ -208,6 +218,16 @@ impl RichText {
         self
     }
 
+    pub(super) fn take_sign(&mut self, signs: [char; 2]) -> Option<char> {
+        let first = self.runs.iter_mut().find(|run| !run.is_blank())?;
+        let Piece::Text(text) = &mut first.piece else {
+            return None;
+        };
+        let sign = text.chars().next().filter(|sign| signs.contains(sign))?;
+        text.remove(0);
+        Some(sign)
+    }
+
     pub(super) fn take_first(&mut self, is_wanted: impl Fn(char, char) -> bool) -> Option<char> {
         let mut signs = self.runs.iter().flat_map(|run| {
             match &run.piece {
@@ -262,7 +282,7 @@ impl Run {
 }
 
 fn tidied(runs: &[Run]) -> Vec<Run> {
-    let mut runs = with_whole_scripts(runs);
+    let mut runs = with_whole_scripts(&with_joined_scripts(runs));
     let mut looks_after = vec![None; runs.len()];
     for at in (1..runs.len()).rev() {
         looks_after[at - 1] = match runs[at].is_blank() {
@@ -291,6 +311,28 @@ fn tidied(runs: &[Run]) -> Vec<Run> {
     }
     runs.retain(|run| !matches!(&run.piece, Piece::Text(text) if text.is_empty()));
     runs
+}
+
+/// An exponent with an italic letter in it is still one exponent.
+fn with_joined_scripts(runs: &[Run]) -> Vec<Run> {
+    let mut joined: Vec<Run> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if run.look.script != Script::None
+            && let Some(last) = joined.last_mut()
+            && last.look.script == run.look.script
+            && last.link == run.link
+            && let (Piece::Text(held), Piece::Text(text)) = (&mut last.piece, &run.piece)
+        {
+            held.push_str(text);
+            last.look.bold &= run.look.bold;
+            last.look.italic &= run.look.italic;
+            last.look.strike &= run.look.strike;
+            last.look.code &= run.look.code;
+        } else {
+            joined.push(run.clone());
+        }
+    }
+    joined
 }
 
 /// What follows an index is often set as small as the index: "x_(1,)" is an index and a comma.
@@ -502,6 +544,23 @@ mod tests {
             written(&[("t", PLAIN), ("1,2", below(PLAIN)), ("[A]", PLAIN)]),
             "t_(1,2)[A]"
         );
+    }
+
+    #[test]
+    fn an_exponent_set_in_several_looks_is_one_exponent() {
+        let above = |look: Look| Look {
+            script: Script::Above,
+            ..look
+        };
+        let runs = [
+            ("e", ITALIC),
+            ("ln(", above(PLAIN)),
+            ("n", above(ITALIC)),
+            (")", above(PLAIN)),
+            (" = ", PLAIN),
+            ("n", ITALIC),
+        ];
+        assert_eq!(written(&runs), "*e*^(ln(n)) = *n*");
     }
 
     #[test]

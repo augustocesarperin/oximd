@@ -41,9 +41,11 @@ fn note_of_the_not_converted(count: usize, guide: Guide) -> String {
         return String::new();
     }
     let how = guide.to_convert;
-    format!(
-        " Not searched, for they have no Markdown beside them: {count} PDF, EPUB or HTML files; {how}"
-    )
+    let which = match count {
+        1 => "it: 1 document".to_owned(),
+        _ => format!("them: {count} documents"),
+    };
+    format!(" Not searched, for want of Markdown beside {which}; {how}")
 }
 
 fn place(hit: &Hit) -> String {

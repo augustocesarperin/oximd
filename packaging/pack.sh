@@ -43,7 +43,7 @@ Metadata-Version: 2.4
 Name: oximd
 Version: $version
 Summary: $summary
-Keywords: pdf,markdown,epub,rag,mcp,ocr
+Keywords: pdf,markdown,docx,xlsx,pptx,epub,rag,mcp,ocr
 License-Expression: AGPL-3.0-or-later
 License-File: LICENSE
 License-File: LICENSE-ocr-models
@@ -98,7 +98,7 @@ pack_npm_launcher() {
   "name": "oximd",
   "version": "$version",
   "description": "$summary",
-  "keywords": ["pdf", "markdown", "epub", "rag", "mcp", "ocr"],
+  "keywords": ["pdf", "markdown", "docx", "xlsx", "pptx", "epub", "rag", "mcp", "ocr"],
   "license": "AGPL-3.0-or-later",
   "repository": { "type": "git", "url": "git+$page.git" },
   "bin": { "oximd": "bin/oximd.js", "oximd-mcp": "bin/oximd-mcp.js" },

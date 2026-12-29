@@ -1,8 +1,9 @@
 use unicode_normalization::UnicodeNormalization;
 
+use super::compound::Container;
+use super::math;
 use super::package::{Package, Relations};
 use super::xml::{Element, Tree};
-use super::{compound, math};
 
 mod records;
 mod shapes;
@@ -35,7 +36,10 @@ pub(super) fn embedded(
 
 /// The formula is told in the markup of the present editor first, to be written alike.
 fn tex(object: &[u8]) -> Option<String> {
-    let native = compound::stream(object, "Equation Native")?;
+    let native = match Container::open(object) {
+        Some(object) => object.stream(&["Equation Native"])?,
+        None => object.to_vec(),
+    };
     let header = u16::from_le_bytes([*native.first()?, *native.get(1)?]);
     let objects = records::read(native.get(usize::from(header)..)?)?;
     let markup = format!("<m:oMath xmlns:m='{NAMESPACE}'>{}</m:oMath>", row(&objects));
@@ -337,7 +341,7 @@ fn framed(shape: Shape, parts: &[Object]) -> String {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::compound::tests::with_stream;
+    use super::super::compound::tests::container;
     use super::*;
 
     const NO_LINE: [u8; 1] = [0x11];
@@ -374,8 +378,12 @@ pub(super) mod tests {
         text.chars().flat_map(|ch| sign(style, ch)).collect()
     }
 
+    fn object(native: &[u8]) -> Vec<u8> {
+        container(&[("Equation Native", native)])
+    }
+
     fn written(parts: &[Vec<u8>]) -> String {
-        tex(&with_stream("Equation Native", &native(&line(parts)))).unwrap()
+        tex(&object(&native(&line(parts)))).unwrap()
     }
 
     #[test]
@@ -463,8 +471,7 @@ pub(super) mod tests {
         native.extend([3, 0, 1, 3, 0, 1, 0]);
         native.extend(short(3, 'y'));
         native.extend([0, 0, 0, 0]);
-        let object = with_stream("Equation Native", &native);
-        assert_eq!(tex(&object).as_deref(), Some("x_1(y)"));
+        assert_eq!(tex(&object(&native)).as_deref(), Some("x_1(y)"));
     }
 
     #[test]
@@ -475,11 +482,11 @@ pub(super) mod tests {
             for value in [0, 1, 4, 5, 0x55, 0xFF] {
                 let mut damaged = native.clone();
                 damaged[at] = value;
-                let _ = tex(&with_stream("Equation Native", &damaged));
-                let _ = tex(&with_stream("Equation Native", &damaged[..at]));
+                let _ = tex(&object(&damaged));
+                let _ = tex(&object(&damaged[..at]));
             }
         }
         let endless = [1].repeat(4_000);
-        assert_eq!(tex(&with_stream("Equation Native", &endless)), None);
+        assert_eq!(tex(&object(&endless)), None);
     }
 }

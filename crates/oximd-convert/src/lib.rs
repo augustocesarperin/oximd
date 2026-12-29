@@ -29,9 +29,9 @@ pub use pipeline::time_conversion_phases;
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 const COPY_NAME: &str = "text.md";
 
-pub const DOCUMENT_EXTENSIONS: [&str; 19] = [
-    "pdf", "epub", "html", "htm", "xhtml", "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx",
-    "xltm", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm",
+pub const DOCUMENT_EXTENSIONS: [&str; 23] = [
+    "pdf", "epub", "html", "htm", "xhtml", "docx", "docm", "dotx", "dotm", "doc", "xlsx", "xlsm",
+    "xltx", "xltm", "xls", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +331,7 @@ mod tests {
             "page.html",
             "Report.docx",
             "Sales.XLSX",
+            "Old report.doc",
         ] {
             assert!(is_document(Path::new(name)), "{name}");
         }

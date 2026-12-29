@@ -4,42 +4,40 @@ use std::rc::Rc;
 
 use oximd_markdown::Block;
 
-use super::drawing::{TextStyle, read_body};
-use super::flow::{Item, blocks_of};
-use super::package::{Package, Relations, of_kind};
-use super::pictures::Pictures;
+use super::flow::blocks_of;
 use super::text::{Breaks, Look as TextLook, RichText};
-use super::xml::{Element, Tree};
-use super::{Hidden, chart, hidden_notice};
+use super::{Hidden, hidden_notice};
 use crate::extraction::MarkupDocument;
-use crate::extraction::assets::Assets;
-use crate::extraction::charset::decode_markup;
 
 mod areas;
 mod layout;
+mod parts;
+mod records;
 mod sheet;
 mod styles;
 
 use areas::Area;
 use layout::{Island, Kind, Line, Phrase, Placed, Words, island, islands};
-use sheet::{Cell, Columns, Row, SharedText, Sheet, Value, shared_texts};
+pub(super) use parts::read;
+pub(super) use records::read_records;
+use sheet::{Cell, Columns, Row, SharedText, Sheet, Value};
 use styles::{Look, Styles};
 
 const SHEET_LEVEL: usize = 2;
-const MAX_DEPTH: usize = 32;
 const MOST_LINKED_CELLS: u32 = 1000;
 const YEARS: std::ops::RangeInclusive<f64> = 1900.0..=2100.0;
 /// Cells share their texts: a file of 1 MB can name one long text a million times.
 const MOST_TEXT: usize = 1 << 27;
 
-struct Book<'a> {
-    package: &'a mut Package,
-    pictures: Pictures<'a>,
+#[derive(Default)]
+struct Book {
     styles: Styles,
     texts: Vec<Text>,
     starts_in_1904: bool,
     length: usize,
+    document: MarkupDocument,
     hidden: Hidden,
+    unseen: Vec<String>,
     trimmed: Vec<String>,
     missing: Vec<String>,
 }
@@ -49,161 +47,58 @@ struct Text {
     shared: SharedText,
 }
 
+impl From<SharedText> for Text {
+    fn from(mut shared: SharedText) -> Self {
+        Self {
+            phrase: Rc::new(Phrase::new(std::mem::take(&mut shared.whole))),
+            shared,
+        }
+    }
+}
+
 struct Table {
     area: Area,
     heads: usize,
 }
 
-pub(super) fn read(
-    package: &mut Package,
-    main: &str,
-    tree: &Tree,
-    assets: &mut Assets,
-) -> MarkupDocument {
-    let root = tree.root();
-    let relations = package.relations(main);
-    let styles = of_kind(&relations, "styles").and_then(|part| package.tree(part).ok());
-    let starts_in_1904 = root
-        .child("x:workbookPr")
-        .is_some_and(|book| matches!(book.attr("date1904"), Some("1" | "true")));
-    let mut book = Book {
-        package,
-        pictures: Pictures::new(assets),
-        styles: styles.map_or_else(Styles::default, |tree| Styles::read(&tree)),
-        texts: Vec::new(),
-        starts_in_1904,
-        length: 0,
-        hidden: Hidden::default(),
-        trimmed: Vec::new(),
-        missing: Vec::new(),
-    };
-    if let Some(part) = of_kind(&relations, "sharedStrings") {
-        book.read_texts(part);
-    }
-    let mut document = MarkupDocument::default();
-    let mut unseen = Vec::new();
-    let sheets = root
-        .child("x:sheets")
-        .into_iter()
-        .flat_map(Element::children);
-    for (at, sheet) in sheets.enumerate() {
-        let name = sheet.attr("name").unwrap_or_default();
-        let part = sheet.attr("r:id").and_then(|id| relations.get(id));
-        if matches!(sheet.attr("state"), Some("hidden" | "veryHidden")) {
-            unseen.push(name.to_owned());
-            continue;
-        }
-        let Some(part) = part else {
-            book.missing.push(format!("sheet {name}"));
-            continue;
-        };
-        if !matches!(part.kind.as_str(), "worksheet" | "chartsheet") {
-            book.missing.push(format!("sheet {name}"));
-            continue;
-        }
-        let blocks = book.sheet(&part.target, name, at + 1);
-        if !blocks.is_empty() {
-            document.pages.push(at + 1);
-            document.chapters.push(blocks);
-        }
-    }
-    document.notices.extend(hidden_notice("Sheet", &unseen));
-    if !book.trimmed.is_empty() {
-        let names = book.trimmed.join(", ");
-        document
-            .notices
-            .push(format!("Hidden rows or columns were left out of: {names}."));
-    }
-    document.hidden = book.hidden.lines;
-    document.missing_chapters = book.missing;
-    document
-}
-
-impl Book<'_> {
-    fn read_texts(&mut self, part: &str) {
-        let bytes = self.package.part(part).ok().flatten().unwrap_or_default();
-        match shared_texts(&decode_markup(&bytes)) {
-            Ok(texts) => {
-                let texts = texts.into_iter().map(|mut shared| Text {
-                    phrase: Rc::new(Phrase::new(std::mem::take(&mut shared.whole))),
-                    shared,
-                });
-                self.texts = texts.collect();
-            }
-            Err(_) => self.missing.push("the texts of the cells".to_owned()),
-        }
-    }
-
-    fn sheet(&mut self, part: &str, name: &str, page: usize) -> Vec<Block> {
-        let relations = self.package.relations(part);
-        let Ok(Some(bytes)) = self.package.part(part) else {
-            self.missing.push(format!("sheet {name}"));
-            return Vec::new();
-        };
-        let (mut sheet, end) = Sheet::read(&decode_markup(&bytes));
-        drop(bytes);
-        if end.is_err() {
-            self.missing.push(format!("a part of sheet {name}"));
-        }
-        let drawings = std::mem::take(&mut sheet.drawings);
-        let mut islands = self.cells(sheet, &relations, name, page);
-        for id in drawings {
-            if let Some(drawing) = relations.get(&id) {
-                for drawn in self.drawing(&drawing.target, page) {
-                    put(&mut islands, drawn);
-                }
-            }
-        }
+impl Book {
+    fn write_sheet(&mut self, name: &str, page: usize, islands: Vec<Island>) {
         let items = islands.into_iter().flat_map(|island| island.items);
         let mut blocks = blocks_of(items.collect());
-        if !blocks.is_empty() {
-            let mut text = RichText::default();
-            text.push(name, TextLook::default(), None);
-            blocks.insert(
-                0,
-                Block::Heading {
-                    level: SHEET_LEVEL,
-                    text: text.markdown(Breaks::Spaces),
-                },
-            );
+        if blocks.is_empty() {
+            return;
         }
-        blocks
-    }
-
-    fn table(&mut self, part: &str) -> Option<(Table, bool)> {
-        let tree = self.package.tree(part).ok()?;
-        let root = tree.root();
-        let heads = root
-            .attr("headerRowCount")
-            .and_then(|count| count.parse().ok());
-        let table = Table {
-            area: Area::parse(root.attr("ref")?)?,
-            heads: heads.unwrap_or(1),
+        let mut text = RichText::default();
+        text.push(name, TextLook::default(), None);
+        let title = Block::Heading {
+            level: SHEET_LEVEL,
+            text: text.markdown(Breaks::Spaces),
         };
-        Some((table, root.child("x:autoFilter").is_some()))
+        blocks.insert(0, title);
+        self.document.pages.push(page);
+        self.document.chapters.push(blocks);
     }
 
-    fn tables(&mut self, sheet: &mut Sheet, relations: &Relations) -> Vec<Table> {
-        let mut tables = Vec::new();
-        for id in &sheet.tables {
-            let table = relations.get(id).and_then(|part| self.table(&part.target));
-            if let Some((table, is_filtered)) = table {
-                sheet.filtered.extend(is_filtered.then_some(table.area));
-                tables.push(table);
-            }
+    fn finished(mut self) -> MarkupDocument {
+        let notices = &mut self.document.notices;
+        notices.extend(hidden_notice("Sheet", &self.unseen));
+        if !self.trimmed.is_empty() {
+            let names = self.trimmed.join(", ");
+            notices.push(format!("Hidden rows or columns were left out of: {names}."));
         }
-        tables
+        self.document.hidden = self.hidden.lines;
+        self.document.missing_chapters = self.missing;
+        self.document
     }
 
     fn cells(
         &mut self,
         mut sheet: Sheet,
-        relations: &Relations,
+        tables: &[Table],
         name: &str,
         page: usize,
     ) -> Vec<Island> {
-        let tables = self.tables(&mut sheet, relations);
-        let view = View::new(&mut sheet, relations);
+        let view = View::new(&mut sheet);
         let mut outside = Vec::new();
         let mut inside: Vec<Vec<Line>> = tables.iter().map(|_| Vec::new()).collect();
         let mut hidden_rows = 0;
@@ -364,83 +259,6 @@ impl Book<'_> {
         }
         reaches
     }
-
-    fn drawing(&mut self, part: &str, page: usize) -> Vec<Island> {
-        let Ok(tree) = self.package.tree(part) else {
-            return Vec::new();
-        };
-        let relations = self.package.relations(part);
-        let mut drawn = Vec::new();
-        for anchor in tree.root().children() {
-            let place = |name: &str| {
-                let text = anchor.down(&["xdr:from", name])?.text();
-                text.trim().parse::<u32>().ok()?.checked_add(1)
-            };
-            let mut items = Vec::new();
-            self.shapes(anchor, &relations, page, &mut items, 0);
-            if !items.is_empty() {
-                drawn.push(Island {
-                    row: place("xdr:row").unwrap_or(1),
-                    column: place("xdr:col").unwrap_or(1),
-                    items,
-                });
-            }
-        }
-        drawn
-    }
-
-    fn shapes(
-        &mut self,
-        container: Element<'_>,
-        relations: &Relations,
-        page: usize,
-        items: &mut Vec<Item>,
-        depth: usize,
-    ) {
-        for shape in container.children() {
-            let named = shape.children().find_map(|node| node.child("xdr:cNvPr"));
-            if named.and_then(|node| node.attr("hidden")) == Some("1") {
-                continue;
-            }
-            match shape.name() {
-                "xdr:sp" if shape.attr("macro").is_none_or(str::is_empty) => {
-                    if let Some(text) = shape.child("xdr:txBody") {
-                        let body = read_body(text, &TextStyle::default(), relations);
-                        items.extend(body.items);
-                        for line in body.hidden {
-                            self.hidden.push(&line);
-                            self.hidden.end_line(page);
-                        }
-                    }
-                }
-                "xdr:pic" => {
-                    let about = named
-                        .and_then(|node| node.attr("descr"))
-                        .unwrap_or_default();
-                    let blip = shape.down(&["xdr:blipFill", "a:blip"]);
-                    let picture = blip
-                        .and_then(|blip| relations.get(blip.attr("r:embed")?))
-                        .and_then(|to| self.pictures.markdown(self.package, to, about));
-                    items.extend(picture.map(|text| Item::Block(Block::Paragraph(text))));
-                }
-                "xdr:graphicFrame" => {
-                    let is_a_chart = |node: &Element<'_>| node.is("c:chart") || node.is("cx:chart");
-                    let chart = shape.descendants().find(is_a_chart);
-                    let title = chart
-                        .and_then(|chart| relations.get(chart.attr("r:id")?))
-                        .and_then(|to| self.package.tree(&to.target).ok())
-                        .and_then(|tree| chart::title(&tree));
-                    items.extend(
-                        title.map(|title| Item::Block(Block::Paragraph(format!("Chart: {title}")))),
-                    );
-                }
-                "xdr:grpSp" if depth < MAX_DEPTH => {
-                    self.shapes(shape, relations, page, items, depth + 1);
-                }
-                _ => {}
-            }
-        }
-    }
 }
 
 fn add(lines: &mut Vec<Line>, row: u32, cell: Placed) {
@@ -481,16 +299,13 @@ struct View {
 }
 
 impl View {
-    fn new(sheet: &mut Sheet, relations: &Relations) -> Self {
+    fn new(sheet: &mut Sheet) -> Self {
         let mut hidden = std::mem::take(&mut sheet.hidden_columns);
         hidden.sort_by_key(|columns| columns.first);
         let merged = std::mem::take(&mut sheet.merged).into_iter();
         let mut links = HashMap::new();
-        for (area, id) in std::mem::take(&mut sheet.links) {
-            let Some(link) = relations.get(&id).filter(|link| link.is_external) else {
-                continue;
-            };
-            let url: Rc<str> = Rc::from(link.target.as_str());
+        for (area, url) in std::mem::take(&mut sheet.links) {
+            let url: Rc<str> = Rc::from(url);
             let rows = area.top..=area.bottom.min(area.top.saturating_add(MOST_LINKED_CELLS));
             for row in rows {
                 let last = area.right.min(area.left.saturating_add(MOST_LINKED_CELLS));

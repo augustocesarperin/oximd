@@ -18,10 +18,43 @@ struct Rank {
 
 /// Many documents set their titles by hand, in bold or in larger letters, without a heading style.
 pub(super) fn find(items: &mut [Item]) {
-    let mut paragraphs = items.iter().filter_map(paragraph_of);
-    if paragraphs.any(|paragraph| matches!(paragraph.role, Role::Heading(_))) {
-        return find_the_name_of_the_document(items);
+    let is_styled = |item: &Item| {
+        let paragraph = paragraph_of(item);
+        paragraph.is_some_and(|paragraph| matches!(paragraph.role, Role::Heading(_)))
+    };
+    let places = items.iter().enumerate();
+    let styled = places.filter(|(_, item)| is_styled(item));
+    let styled: Vec<usize> = styled.map(|(at, _)| at).collect();
+    match styled[..] {
+        [] => set_levels(items, &set_by_hand(items)),
+        [once] => find_beside(items, once),
+        _ => find_the_name_of_the_document(items),
     }
+}
+
+/// A heading style used only once says little, for the other titles may be set by hand.
+fn find_beside(items: &mut [Item], once: usize) {
+    let role = set_role(items, once, Role::Text);
+    let titles = set_by_hand(items);
+    let places = || titles.iter().map(|&(at, _)| at);
+    let Some(first) = places().find(|&at| at != once) else {
+        set_role(items, once, role);
+        return find_the_name_of_the_document(items);
+    };
+    if once < first && !places().any(|at| at == once) {
+        set_role(items, once, Role::Title);
+    }
+    set_levels(items, &titles);
+}
+
+fn set_role(items: &mut [Item], at: usize, role: Role) -> Role {
+    match &mut items[at] {
+        Item::Paragraph(paragraph) => std::mem::replace(&mut paragraph.role, role),
+        Item::Block(_) => role,
+    }
+}
+
+fn set_by_hand(items: &[Item]) -> Vec<(usize, Rank)> {
     let body = usual_size(items);
     let mut titles: Vec<(usize, Rank)> = Vec::new();
     let mut waiting: Vec<(usize, Rank)> = Vec::new();
@@ -44,8 +77,12 @@ pub(super) fn find(items: &mut [Item]) {
         waiting.clear();
     }
     if titles.len() > texts {
-        return;
+        titles.clear();
     }
+    titles
+}
+
+fn set_levels(items: &mut [Item], titles: &[(usize, Rank)]) {
     let mut ranks: Vec<Rank> = titles.iter().map(|&(_, rank)| rank).collect();
     ranks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     ranks.dedup();
@@ -53,12 +90,10 @@ pub(super) fn find(items: &mut [Item]) {
         .iter()
         .filter_map(paragraph_of)
         .any(|paragraph| paragraph.role == Role::Title);
-    for (at, rank) in titles {
+    for &(at, rank) in titles {
         let above = ranks.iter().take_while(|known| **known != rank).count();
         let level = above + 1 + usize::from(has_title);
-        if let Item::Paragraph(paragraph) = &mut items[at] {
-            paragraph.role = Role::Heading(level.min(DEEPEST_LEVEL));
-        }
+        set_role(items, at, Role::Heading(level.min(DEEPEST_LEVEL)));
     }
 }
 
@@ -77,8 +112,8 @@ fn find_the_name_of_the_document(items: &mut [Item]) {
     let mut above = paragraphs().take_while(|&(at, _)| at < name);
     let is_the_name =
         rank_of(paragraph, body).is_some() && above.all(|(_, above)| above.role == Role::Text);
-    if is_the_name && let Item::Paragraph(paragraph) = &mut items[name] {
-        paragraph.role = Role::Title;
+    if is_the_name {
+        set_role(items, name, Role::Title);
     }
 }
 
@@ -169,6 +204,13 @@ mod tests {
         Item::Paragraph(paragraph)
     }
 
+    fn styled(size: f32, text: &str) -> Item {
+        let mut items = [set(size, false, text)];
+        set_role(&mut items, 0, Role::Heading(1));
+        let [heading] = items;
+        heading
+    }
+
     fn roles(mut items: Vec<Item>) -> Vec<Role> {
         find(&mut items);
         let roles = items.iter().filter_map(paragraph_of);
@@ -221,29 +263,50 @@ mod tests {
 
     #[test]
     fn a_document_with_heading_styles_keeps_them_and_only_its_name_is_looked_for() {
-        let styled = || {
-            let mut heading = set(28.0, true, "Scope");
-            if let Item::Paragraph(paragraph) = &mut heading {
-                paragraph.role = Role::Heading(1);
-            }
-            heading
-        };
         let items = vec![
-            styled(),
+            styled(28.0, "Scope"),
             set(22.0, true, "Bold line"),
+            set(22.0, false, SENTENCE),
+            styled(28.0, "Results"),
             set(22.0, false, SENTENCE),
             set(40.0, true, "Large line"),
         ];
-        let kept = [Role::Heading(1), Role::Text, Role::Text, Role::Text];
-        assert_eq!(roles(items), kept);
+        let (text, heading) = (Role::Text, Role::Heading(1));
+        assert_eq!(roles(items), [heading, text, text, heading, text, text]);
         let named = vec![
             set(22.0, false, "Department of works"),
             set(40.0, false, "Annual report"),
-            styled(),
+            styled(28.0, "Scope"),
+            set(22.0, false, SENTENCE),
+            styled(28.0, "Results"),
+        ];
+        let found = [text, Role::Title, heading, text, heading];
+        assert_eq!(roles(named), found);
+    }
+
+    #[test]
+    fn a_heading_style_used_once_does_not_hide_the_titles_set_by_hand() {
+        let (text, heading) = (Role::Text, Role::Heading(1));
+        let among_them = vec![
+            set(22.0, true, "1. Scope"),
+            set(22.0, false, SENTENCE),
+            styled(22.0, "Number of each type:"),
+            set(22.0, false, SENTENCE),
+            set(22.0, true, "2. Results"),
             set(22.0, false, SENTENCE),
         ];
-        let found = [Role::Text, Role::Title, Role::Heading(1), Role::Text];
-        assert_eq!(roles(named), found);
+        let found = [heading, text, text, text, heading, text];
+        assert_eq!(roles(among_them), found);
+        let above_them = vec![
+            styled(22.0, "Annual report"),
+            set(22.0, false, SENTENCE),
+            set(22.0, true, "Scope"),
+            set(22.0, false, SENTENCE),
+        ];
+        let found = [Role::Title, text, Role::Heading(2), text];
+        assert_eq!(roles(above_them), found);
+        let alone = vec![styled(22.0, "Scope"), set(22.0, false, SENTENCE)];
+        assert_eq!(roles(alone), [heading, text]);
     }
 
     #[test]

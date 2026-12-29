@@ -83,7 +83,12 @@ pub fn file_looks_like_html(input_path: &str) -> bool {
         return false;
     };
     let head = decode_markup(&header[..read]).to_ascii_lowercase();
-    head.contains("<!doctype html") || head.contains("<html")
+    let start = head.trim_start();
+    head.contains("<!doctype html")
+        || head.contains("<html")
+        || ["<head", "<meta", "<style", "<body", "<table"]
+            .iter()
+            .any(|tag| start.starts_with(tag))
 }
 
 pub(crate) fn extract_html(

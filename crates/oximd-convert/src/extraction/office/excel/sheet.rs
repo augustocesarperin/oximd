@@ -271,7 +271,7 @@ fn is_grouped(level: Option<&str>) -> bool {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Ink {
+pub(super) enum Ink {
     #[default]
     OfTheCell,
     White,
@@ -285,12 +285,12 @@ pub(super) struct SharedText {
 }
 
 impl SharedText {
-    fn push(&mut self, text: String, look: Look, ink: Ink) {
+    pub(super) fn push(&mut self, text: String, look: Look, ink: Ink) {
         self.whole.push_lines(&text, look);
         self.parts.push((ink, text, look));
     }
 
-    fn finished(mut self) -> Self {
+    pub(super) fn finished(mut self) -> Self {
         if self.parts.iter().all(|(ink, ..)| *ink == Ink::OfTheCell) {
             self.parts = Vec::new();
         }

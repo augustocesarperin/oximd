@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use oximd_markdown::Block;
 use oximd_pdf::reads_as_a_sentence;
 
+use super::listing::Listing;
 use super::text::{Breaks, RichText};
 use super::titles;
 use crate::extraction::grid::{Cell, grid_of};
@@ -86,7 +87,7 @@ impl Paragraph {
     }
 
     fn first_line(&self) -> i32 {
-        self.left.saturating_sub(self.hanging)
+        self.left.saturating_sub(self.hanging.max(0))
     }
 
     pub(super) fn is_a_title(&self) -> bool {
@@ -158,8 +159,7 @@ impl OpenList {
 struct Flow {
     out: Vec<Block>,
     lists: Vec<OpenList>,
-    code: Vec<String>,
-    blank_lines: usize,
+    code: Listing,
     quote: Vec<Block>,
     notes: Vec<Block>,
     usual_left: i32,
@@ -172,26 +172,40 @@ pub(super) fn blocks_with_titles(mut items: Vec<Item>) -> Vec<Block> {
 }
 
 pub(super) fn blocks_of(items: Vec<Item>) -> Vec<Block> {
+    blocks_of_boxes(vec![items])
+}
+
+/// Text boxes follow one another like paragraphs, but a listing ends with its box, and a box that
+/// holds one line of code is the label of a drawing.
+pub(super) fn blocks_of_boxes(boxes: Vec<Vec<Item>>) -> Vec<Block> {
     let mut flow = Flow {
-        usual_left: usual_left(&items),
+        usual_left: usual_left(boxes.iter().flatten()),
         ..Flow::default()
     };
-    for item in items {
-        match item {
-            Item::Paragraph(paragraph) => flow.paragraph(paragraph),
-            Item::Block(note @ Block::Note { .. }) => flow.notes.push(note),
-            Item::Block(block) => {
-                flow.settle();
-                flow.out.push(block);
+    for items in boxes {
+        let is_a_label = items.len() == 1;
+        for item in items {
+            match item {
+                Item::Paragraph(paragraph) => flow.paragraph(paragraph),
+                Item::Block(note @ Block::Note { .. }) => flow.notes.push(note),
+                Item::Block(block) => {
+                    flow.settle();
+                    flow.out.push(block);
+                }
             }
         }
+        if let (Some(label), true) = (flow.code.only_line(), is_a_label) {
+            flow.out.push(Block::Paragraph(code_span(label)));
+            flow.code = Listing::default();
+        }
+        flow.close_code();
     }
     flow.settle();
     flow.out.append(&mut flow.notes);
     flow.out
 }
 
-fn usual_left(items: &[Item]) -> i32 {
+fn usual_left<'i>(items: impl Iterator<Item = &'i Item>) -> i32 {
     let mut lefts: HashMap<i32, usize> = HashMap::new();
     let mut follows_a_list = false;
     for item in items {
@@ -245,18 +259,17 @@ fn demote_styles_that_set_text(items: &mut [Item]) {
 impl Flow {
     fn paragraph(&mut self, mut paragraph: Paragraph) {
         if paragraph.text.is_blank() {
-            self.blank_lines += usize::from(paragraph.is_set_as_code && !self.code.is_empty());
+            if paragraph.is_set_as_code {
+                self.code.add_blank_line();
+            }
             return;
         }
         if paragraph.is_code() {
             self.close_lists(0);
             self.close_quote();
-            self.code
-                .extend(std::iter::repeat_n(String::new(), self.blank_lines));
-            self.blank_lines = 0;
             let text = paragraph.text.plain();
             self.code
-                .extend(text.lines().map(|line| line.trim_end().to_owned()));
+                .add_paragraph(&text, paragraph.left, paragraph.hanging);
             return;
         }
         self.close_code();
@@ -272,8 +285,7 @@ impl Flow {
                 let text = with_plain_starts(&paragraph.labelled(Breaks::Lines));
                 self.quote.push(Block::Paragraph(text));
             }
-            Role::Contents => {}
-            Role::Text => self.text(paragraph),
+            Role::Text | Role::Contents => self.text(paragraph),
         }
     }
 
@@ -366,15 +378,7 @@ impl Flow {
     }
 
     fn close_code(&mut self) {
-        self.blank_lines = 0;
-        let text = std::mem::take(&mut self.code).join("\n");
-        if !text.is_empty() {
-            self.out.push(Block::Code {
-                language: None,
-                text,
-                margin: None,
-            });
-        }
+        self.out.extend(std::mem::take(&mut self.code).block());
     }
 
     fn close_quote(&mut self) {
@@ -423,7 +427,7 @@ pub(super) fn cell_text(items: Vec<Item>, is_head: bool) -> String {
         Item::Block(block) => one_line(&[block], "<br>"),
     });
     parts
-        .filter(|text| !text.is_empty())
+        .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("<br>")
 }

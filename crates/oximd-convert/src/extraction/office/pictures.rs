@@ -1,3 +1,4 @@
+use super::art::{Record, ending, picture_file};
 use super::package::{Package, Relation};
 use crate::extraction::asset_destination;
 use crate::extraction::assets::{Assets, ImageUse};
@@ -18,22 +19,38 @@ impl<'a> Pictures<'a> {
         picture: &Relation,
         about: &str,
     ) -> Option<String> {
-        let about = description(about);
         if picture.is_external {
             let link = link_destination(&picture.target);
             return link
                 .starts_with("http")
-                .then(|| format!("![{about}]({link})"));
+                .then(|| format!("![{}]({link})", description(about)));
         }
-        let saved = self
-            .assets
-            .resolve("", &picture.target, ImageUse::Asset, |part| {
-                package.part(part).ok().flatten()
-            });
-        let link = match saved {
+        self.saved(&picture.target, about, |part| {
+            package.part(part).ok().flatten()
+        })
+    }
+
+    pub(super) fn drawn(
+        &mut self,
+        picture: Record<'_>,
+        number: u32,
+        about: &str,
+    ) -> Option<String> {
+        let name = format!("picture{number}.{}", ending(picture)?);
+        self.saved(&name, about, |_| picture_file(picture))
+    }
+
+    fn saved(
+        &mut self,
+        name: &str,
+        about: &str,
+        load: impl FnOnce(&str) -> Option<Vec<u8>>,
+    ) -> Option<String> {
+        let about = description(about);
+        let link = match self.assets.resolve("", name, ImageUse::Asset, load) {
             Some(link) => asset_destination(&link),
             None if about.is_empty() => return None,
-            None => link_destination(picture.target.rsplit('/').next()?),
+            None => link_destination(name.rsplit('/').next()?),
         };
         Some(format!("![{about}]({link})"))
     }

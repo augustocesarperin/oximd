@@ -27,15 +27,15 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[command(
     name = "oximd",
     version,
-    about = "Convert PDF, EPUB and HTML to clean Markdown, structured JSON and RAG chunks"
+    about = "Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to clean Markdown, structured JSON and RAG chunks"
 )]
 struct Args {
-    /// PDF, EPUB or HTML file, or a folder with --batch, --search or --quote
+    /// PDF, Word, Excel, PowerPoint, EPUB or HTML file, or a folder with --batch, --search or --quote
     input: Option<String>,
     /// Markdown output path [default: the input path with a .md extension]
     #[arg(short, long)]
     output: Option<String>,
-    /// Convert every PDF, EPUB and HTML file in the input folder
+    /// Convert every document in the input folder
     #[arg(long)]
     batch: bool,
     /// Files converted at once with --batch

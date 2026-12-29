@@ -8,6 +8,7 @@ use oximd_pdf::symbol_font_char;
 use super::drawing::{TextStyle, read_body};
 use super::equation::{Embedded, embedded};
 use super::flow::{Item, Label, Paragraph, Role, blocks_of, blocks_with_titles, one_line};
+use super::listing::gather_code_blocks;
 use super::package::{Package, Relations, of_kind};
 use super::pictures::Pictures;
 use super::text::{Look, RichText};
@@ -18,11 +19,13 @@ use crate::extraction::assets::Assets;
 
 mod fields;
 mod numbering;
+mod records;
 mod styles;
 mod tables;
 
 use fields::Field;
 use numbering::Numbering;
+pub(super) use records::unpacked;
 use styles::{Ink, ListPlace, ParagraphStyle, RunStyle, Styles, is_on};
 
 const MAX_DEPTH: usize = 64;
@@ -31,7 +34,7 @@ const DARKEST_PAPER: u8 = 250;
 const USUAL_HALF_POINTS: f32 = 20.0;
 
 struct Notes {
-    tree: Tree,
+    tree: Rc<Tree>,
     relations: Rc<Relations>,
 }
 
@@ -113,6 +116,8 @@ pub(super) fn read(
     for body in root.all("w:body") {
         reader.items(body, &mut items);
     }
+    keep_what_only_looks_like_contents(&mut items);
+    gather_code_blocks(&mut items);
     MarkupDocument {
         chapters: vec![blocks_with_titles(items)],
         hidden: reader.hidden.lines,
@@ -137,6 +142,8 @@ impl Reader<'_> {
             self.nested += 1;
             let carried = std::mem::take(&mut self.carried);
             self.items(container, &mut items);
+            keep_what_only_looks_like_contents(&mut items);
+            gather_code_blocks(&mut items);
             self.carried = carried;
             self.nested -= 1;
         }
@@ -201,7 +208,9 @@ impl Reader<'_> {
         let has_lost_its_mark = properties
             .and_then(|node| node.down(&["w:rPr", "w:del"]))
             .is_some();
-        if std::mem::take(&mut self.has_met_contents) || role == Role::Contents {
+        let mark = RunStyle::read(properties.and_then(|node| node.child("w:rPr")));
+        let is_an_entry = role == Role::Contents && ends_with_a_page(&read.text.plain());
+        if std::mem::take(&mut self.has_met_contents) || is_an_entry {
             drop_contents_title(out);
         }
         if self.nested == 0 && role == Role::Text && label.is_none() {
@@ -209,7 +218,7 @@ impl Reader<'_> {
         }
         if is_drop_cap || has_lost_its_mark {
             self.carried = read.text;
-        } else if role != Role::Contents {
+        } else if !is_an_entry {
             out.push(Item::Paragraph(Paragraph {
                 role,
                 style: id.map(str::to_owned),
@@ -217,7 +226,8 @@ impl Reader<'_> {
                 level,
                 left: left.unwrap_or(0),
                 hanging: own.hanging.unwrap_or(0),
-                is_set_as_code: self.sets_code_in_monospace && around.run.is_monospace(),
+                is_set_as_code: self.sets_code_in_monospace
+                    && mark.over(&around.run).is_monospace(),
                 is_bold: !read.has_light_letters,
                 size: read.smallest.unwrap_or_default(),
                 text: read.text,
@@ -423,14 +433,8 @@ impl Reader<'_> {
     fn field(&mut self, node: Element<'_>, around: &Around, read: &mut Read) {
         match node.attr("w:fldCharType") {
             Some("begin") => {
-                let tick = node.down(&["w:ffData", "w:checkBox"]);
-                if let Some(tick) = tick {
-                    let is_set = tick
-                        .child("w:checked")
-                        .or_else(|| tick.child("w:default"))
-                        .is_some_and(is_on);
-                    let sign = if is_set { "☒" } else { "☐" };
-                    self.write(sign, &around.run, around, read);
+                if let Some(answer) = node.child("w:ffData").and_then(answer_of) {
+                    self.write(answer, &around.run, around, read);
                 }
                 self.fields.push(Field::default());
             }
@@ -597,10 +601,51 @@ fn drop_contents_title(out: &mut Vec<Item>) {
         .rposition(|item| !matches!(item, Item::Paragraph(paragraph) if paragraph.text.is_blank()));
     if let Some(at) = written
         && let Item::Paragraph(paragraph) = &out[at]
-        && is_contents_title(paragraph.text.plain().trim())
+        && (paragraph.role == Role::Contents || is_contents_title(paragraph.text.plain().trim()))
     {
         out.truncate(at);
     }
+}
+
+fn answer_of(form: Element<'_>) -> Option<&str> {
+    if let Some(tick) = form.child("w:checkBox") {
+        let state = tick.child("w:checked").or_else(|| tick.child("w:default"));
+        return Some(if state.is_some_and(is_on) {
+            "☒"
+        } else {
+            "☐"
+        });
+    }
+    let list = form.child("w:ddList")?;
+    let number = |name: &str| list.child(name)?.attr("w:val")?.parse().ok();
+    let chosen = number("w:result").or_else(|| number("w:default"));
+    let mut items = list.children().filter(|node| node.is("w:listEntry"));
+    items.nth(chosen.unwrap_or_default())?.attr("w:val")
+}
+
+fn ends_with_a_page(entry: &str) -> bool {
+    let entry = entry.trim_end();
+    let before = entry.trim_end_matches(char::is_alphanumeric);
+    let page = &entry[before.len()..];
+    let is_roman = |ch: char| {
+        matches!(
+            ch,
+            'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'
+        )
+    };
+    let is_a_number = page.chars().all(|ch| ch.is_ascii_digit()) || page.chars().all(is_roman);
+    !page.is_empty() && is_a_number && before.ends_with(['\t', '.', '…'])
+}
+
+/// Some documents set their titles in the styles of the contents.
+fn keep_what_only_looks_like_contents(items: &mut Vec<Item>) {
+    items.retain_mut(|item| match item {
+        Item::Paragraph(paragraph) if paragraph.role == Role::Contents => {
+            paragraph.role = Role::Text;
+            !is_contents_title(paragraph.text.plain().trim())
+        }
+        _ => true,
+    });
 }
 
 #[cfg(test)]

@@ -161,8 +161,8 @@ fn instructions(library: &Library) -> String {
         )
     });
     format!(
-        "OxiMD reads PDF, EPUB, HTML and Markdown documents. To answer a question from one or many \
-         of them, call search_documents with a few words the text itself would use, more than once with \
+        "OxiMD reads PDF, Word, Excel, PowerPoint, EPUB, HTML and Markdown documents. To answer a \
+         question from one or many of them, call search_documents with a few words the text itself would use, more than once with \
          other words if needed, then read_section for the whole section with its figures. \
          read_pdf is for reading a document from start to end.{library} Say in your answer which \
          document, section and page each fact comes from, pass each quote to check_quote before \
@@ -172,10 +172,10 @@ fn instructions(library: &Library) -> String {
 
 fn list_tools(library: &Library) -> Value {
     let searched = library.folder().map_or_else(
-        || "Absolute path to a document (PDF, EPUB, HTML or Markdown) or to a folder of Markdown documents".to_owned(),
+        || "Absolute path to a document (PDF, Word, Excel, PowerPoint, EPUB, HTML or Markdown) or to a folder of Markdown documents".to_owned(),
         |folder| {
             format!(
-                "Absolute path to a document (PDF, EPUB, HTML or Markdown) or to a folder of Markdown documents; {} when left out",
+                "Absolute path to a document (PDF, Word, Excel, PowerPoint, EPUB, HTML or Markdown) or to a folder of Markdown documents; {} when left out",
                 folder.display()
             )
         },
@@ -185,8 +185,7 @@ fn list_tools(library: &Library) -> Value {
         true => vec![ask],
         false => vec!["path", ask],
     };
-    let path =
-        json!({ "type": "string", "description": "Absolute path to the PDF, EPUB or HTML file" });
+    let path = json!({ "type": "string", "description": "Absolute path to the document" });
     let pdf_path = json!({ "type": "string", "description": "Absolute path to the PDF file" });
     let password = json!({ "type": "string", "description": "Password for encrypted PDFs" });
     let ocr_mode = json!({
@@ -209,7 +208,7 @@ fn list_tools(library: &Library) -> Value {
         "tools": [
             {
                 "name": "search_documents",
-                "description": "Find where one document, or a folder of them, speaks of something. Gives the best places, each with its line, page and titles and the paragraph that fits. Matches words, not meaning: use the words and the language of the text, and search again with other words when the first ones miss. A PDF, EPUB or HTML file is converted once and kept; in a folder only Markdown is searched.",
+                "description": "Find where one document, or a folder of them, speaks of something. Gives the best places, each with its line, page and titles and the paragraph that fits. Matches words, not meaning: use the words and the language of the text, and search again with other words when the first ones miss. A file that is not Markdown is converted once and kept; in a folder only Markdown is searched.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -226,7 +225,7 @@ fn list_tools(library: &Library) -> Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Absolute path to the PDF, EPUB, HTML or Markdown document" },
+                        "path": { "type": "string", "description": "Absolute path to the document" },
                         "section": { "type": "string", "description": "Title, number, label, page or line" },
                     },
                     "required": ["path"],
@@ -246,7 +245,7 @@ fn list_tools(library: &Library) -> Value {
             },
             {
                 "name": "read_pdf",
-                "description": "Read a PDF, EPUB, HTML or Markdown document from start to end as Markdown, without its pictures. Long documents come in windows of max_chars characters cut at a paragraph; the text ends with the offset to pass for the next window. <!-- page 12 --> stands where page 12 of a PDF starts.",
+                "description": "Read a PDF, Word, Excel, PowerPoint, EPUB, HTML or Markdown document from start to end as Markdown, without its pictures. Long documents come in windows of max_chars characters cut at a paragraph; the text ends with the offset to pass for the next window. <!-- page 12 --> stands where page 12 starts; slides and sheets count as pages.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -274,7 +273,7 @@ fn list_tools(library: &Library) -> Value {
             },
             {
                 "name": "convert_pdf",
-                "description": "Convert a PDF, EPUB or HTML document to a Markdown file. ai_rag also writes structured JSON, retrieval chunks and an audit.",
+                "description": "Convert a PDF, Word, Excel, PowerPoint, EPUB or HTML document to a Markdown file. ai_rag also writes structured JSON, retrieval chunks and an audit.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -911,8 +910,7 @@ mod tests {
         );
         let expected = format!(
             "Best places in {}. Read one with read_section: its document and \"line N\". \
-             Found nowhere: jigs. Not searched, for they have no Markdown beside them: 1 PDF, \
-             EPUB or HTML files; convert_pdf with export_images writes it.\n\n\
+             Found nowhere: jigs. Not searched, for want of Markdown beside it: 1 document; convert_pdf with export_images writes it.\n\n\
              1. {}, line 5: Saws > Teeth (7 tokens)\nFile the teeth.",
             folder.display(),
             saws.display()

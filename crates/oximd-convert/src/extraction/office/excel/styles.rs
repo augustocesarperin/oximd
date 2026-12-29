@@ -104,7 +104,36 @@ impl Default for Styles {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Setting {
+    pub(super) number: u32,
+    pub(super) is_bold: bool,
+    pub(super) is_white: bool,
+    pub(super) fill: Option<u32>,
+    pub(super) is_spread: bool,
+}
+
 impl Styles {
+    pub(super) fn new(codes: &HashMap<u32, &str>, settings: impl Iterator<Item = Setting>) -> Self {
+        let mut formats: HashMap<u32, Rc<Numbers>> = HashMap::new();
+        let look = |setting: Setting| {
+            let number = formats
+                .entry(setting.number)
+                .or_insert_with(|| Rc::new(Numbers::of(setting.number, codes)));
+            Look {
+                number: Rc::clone(number),
+                is_bold: setting.is_bold,
+                fill: setting.fill,
+                is_white: setting.is_white,
+                is_spread: setting.is_spread,
+            }
+        };
+        Self {
+            looks: settings.map(look).collect(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn read(tree: &Tree) -> Self {
         let root = tree.root();
         let list = |name: &str| root.child(name).into_iter().flat_map(Element::children);
@@ -115,31 +144,22 @@ impl Styles {
             .map(|font| (is_bold(font), font.child("x:color").is_some_and(is_white)))
             .collect();
         let fills: Vec<bool> = list("x:fills").map(is_filled).collect();
-        let mut formats: HashMap<u32, Rc<Numbers>> = HashMap::new();
-        let look = |node: Element<'_>| {
-            let id = number(node, "numFmtId").unwrap_or(0);
+        let setting = |node: Element<'_>| {
             let at = |name: &str| number(node, name).unwrap_or(0);
             let font = fonts.get(at("fontId") as usize);
             let (is_bold, is_white) = font.copied().unwrap_or_default();
             let fill = Some(at("fillId")).filter(|&fill| fills.get(fill as usize) == Some(&true));
             let alignment = node.child("x:alignment");
-            Look {
-                number: Rc::clone(
-                    formats
-                        .entry(id)
-                        .or_insert_with(|| Rc::new(Numbers::of(id, &codes))),
-                ),
+            Setting {
+                number: at("numFmtId"),
                 is_bold,
-                fill,
                 is_white,
+                fill,
                 is_spread: alignment.and_then(|alignment| alignment.attr("horizontal"))
                     == Some("centerContinuous"),
             }
         };
-        Self {
-            looks: list("x:cellXfs").map(look).collect(),
-            ..Self::default()
-        }
+        Self::new(&codes, list("x:cellXfs").map(setting))
     }
 
     pub(super) fn look(&self, style: u32) -> &Look {

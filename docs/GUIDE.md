@@ -20,14 +20,29 @@ checks a PDF without converting it.
 
 `--mark-pages` writes `<!-- page 12 -->` where page 12 starts.
 
-EPUB and HTML have no pages. Their JSON and chunks come as one page.
+EPUB, HTML and Word files have no pages. Their JSON and chunks come as one page. Slides and sheets
+count as pages.
+
+## Word, Excel and PowerPoint
+
+`.docx`, `.xlsx` and `.pptx` are read, also with macros, as templates and as slide shows. So are the
+files from before 2007: `.doc` and `.ppt` since Office 97 and `.xls` since Excel 5. Save an `.xlsb` file
+as `.xlsx` first, and an RTF file or an older document as `.docx`. A document of Google Docs, Sheets or
+Slides can be downloaded as `.docx`, `.xlsx` or `.pptx`.
+
+| | What the Markdown holds |
+|---|---|
+| Word | headings, also where a document sets them by hand; the numbers of clauses and lists as Word counts them; footnotes, tables, text boxes; charts as tables; formulas as LaTeX, also those of MathType and of the old equation editor. Changes are read as accepted, and comments are left out. |
+| Excel | a section for each sheet, a table for each table on it. A cell reads as the sheet shows it, `12%` and not `0.12`. Dates in digits are written year first, because 05/03/26 is another day in another country. |
+| PowerPoint | a section for each slide, in the order it is read, with the notes of the speaker below it |
+
+Hidden slides, sheets, rows and columns are left out, and a line at the top says so.
 
 ## Hidden text
 
-A PDF can carry text that nobody sees on the page, such as white letters on white paper, and some of it
+A document can carry text that nobody sees, such as white letters on white paper, and some of it
 is there to give orders to an AI. OxiMD leaves out letters in the color of their background, under a
-box, in a layer that is switched off, transparent or too small to read. The audit lists each piece
-with the reason `hidden`.
+box, in a layer that is switched off, transparent or too small to read. The audit lists each piece.
 
 Invisible text over a picture stays, because scanned pages keep their words that way.
 
@@ -82,7 +97,7 @@ all of it searched when the question names no document:
 }
 ```
 
-A single PDF, EPUB or HTML file is converted when it is first searched. In a folder the server
+A single document is converted when it is first searched. In a folder the server
 searches the Markdown files, also in the folders inside it. This writes them:
 
 ```bash

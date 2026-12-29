@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::{Display, Write};
 use std::ops::Range;
 
 use oximd_core::Error;
@@ -189,11 +190,15 @@ impl Builder {
                 value: from..self.tree.text.len() as u32,
             });
         }
+        self.add(name, first)
+    }
+
+    fn add(&mut self, name: u32, first_attribute: u32) -> usize {
         let at = self.tree.nodes.len();
         let text = self.tree.text.len() as u32;
         self.tree.nodes.push(Node {
             name,
-            attributes: first..self.tree.attributes.len() as u32,
+            attributes: first_attribute..self.tree.attributes.len() as u32,
             text: text..text,
             end: at as u32 + 1,
         });
@@ -256,6 +261,44 @@ impl Builder {
             return Err(damaged("a part of it is empty"));
         }
         Ok(self.tree)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Writer(Builder);
+
+impl Writer {
+    pub(super) fn open(&mut self, name: &str, attributes: &[(&str, &dyn Display)]) {
+        let name = self.0.id_of(name);
+        let first = self.0.tree.attributes.len() as u32;
+        for (name, value) in attributes {
+            let name = self.0.id_of(name);
+            let from = self.0.tree.text.len() as u32;
+            let _ = write!(self.0.tree.text, "{value}");
+            self.0.tree.attributes.push(Attribute {
+                name,
+                value: from..self.0.tree.text.len() as u32,
+            });
+        }
+        let at = self.0.add(name, first);
+        self.0.open.push((Frame::Node(at), false));
+    }
+
+    pub(super) fn close(&mut self) {
+        self.0.close();
+    }
+
+    pub(super) fn leaf(&mut self, name: &str, attributes: &[(&str, &dyn Display)]) {
+        self.open(name, attributes);
+        self.close();
+    }
+
+    pub(super) fn text(&mut self, text: &str) {
+        self.0.text(text);
+    }
+
+    pub(super) fn finished(self) -> Result<Tree, Error> {
+        self.0.finish()
     }
 }
 

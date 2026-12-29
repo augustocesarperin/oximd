@@ -238,6 +238,34 @@ fn a_slide_without_a_title_takes_its_largest_line_or_is_parted_by_a_rule() {
 }
 
 #[test]
+fn a_listing_ends_with_its_text_box() {
+    let listing = |x: i64, lines: &[&str]| {
+        let line = |line: &&str| {
+            format!(
+                "<a:p><a:r><a:rPr sz='1800'><a:latin typeface='Consolas'/></a:rPr><a:t>{line}</a:t></a:r></a:p>"
+            )
+        };
+        format!(
+            "<p:sp><p:spPr><a:xfrm><a:off x='{x}' y='900000'/><a:ext cx='3000000' cy='900000'/></a:xfrm></p:spPr>
+             <p:txBody><a:bodyPr/>{}</p:txBody></p:sp>",
+            lines.iter().map(line).collect::<String>()
+        )
+    };
+    let document = deck(&[Slide {
+        layout: "obj",
+        is_shown: true,
+        shapes: listing(4_000_000, &["b = 2;", "c = 3;"])
+            + &listing(100_000, &["{", "}"])
+            + &listing(8_000_000, &["next"]),
+        notes: "",
+    }]);
+    assert_eq!(
+        document.markdown(false, false),
+        "```\n{\n}\n```\n\n```\nb = 2;\nc = 3;\n```\n\n`next`"
+    );
+}
+
+#[test]
 fn a_table_of_a_slide_keeps_its_cells() {
     let cell = |settings: &str, text: &str| {
         format!(

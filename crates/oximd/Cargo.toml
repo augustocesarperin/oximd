@@ -5,9 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Convert PDF, EPUB and HTML to Markdown, structured JSON and RAG chunks"
+description = "Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to Markdown, structured JSON and RAG chunks"
 readme = "../../README.md"
-keywords = ["pdf", "markdown", "epub", "rag", "converter"]
+keywords = ["pdf", "markdown", "docx", "epub", "rag"]
 categories = ["command-line-utilities", "text-processing"]
 
 [lints]

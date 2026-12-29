@@ -1,4 +1,4 @@
-use super::super::compound::tests::with_stream;
+use super::super::compound::tests::container;
 use super::super::equation::tests::{line, native, sign};
 use super::super::package::tests::{OnDisk, package};
 use super::super::{extract_office, xml::Tree};
@@ -27,6 +27,7 @@ const STYLES: &str = "
       <w:rPr><w:rFonts w:ascii='Consolas'/></w:rPr></w:style>
     <w:style w:type='paragraph' w:styleId='Quote'><w:name w:val='Quote'/><w:rPr><w:i/></w:rPr></w:style>
     <w:style w:type='paragraph' w:styleId='TOC1'><w:name w:val='toc 1'/></w:style>
+    <w:style w:type='paragraph' w:styleId='TOCTitle'><w:name w:val='TOC Heading'/></w:style>
     <w:style w:type='character' w:styleId='Strong'><w:name w:val='Strong'/><w:rPr><w:b/></w:rPr></w:style>
     <w:style w:type='table' w:styleId='Dark'><w:name w:val='Dark'/>
       <w:tblStylePr w:type='firstRow'><w:tcPr><w:shd w:val='clear' w:fill='1F3864'/></w:tcPr></w:tblStylePr></w:style>";
@@ -245,6 +246,106 @@ fn emphasis_is_told_from_the_style_of_the_paragraph() {
 }
 
 #[test]
+fn margins_that_set_a_line_of_code_in_are_its_indentation() {
+    let line = |margins: &str, text: &str| {
+        format!(
+            "<w:p><w:pPr><w:pStyle w:val='Code'/><w:ind {margins}/></w:pPr>{}</w:p>",
+            r(text)
+        )
+    };
+    let body = [
+        line("w:left='720'", "while busy:"),
+        line("w:left='720' w:firstLine='708'", "wait()"),
+        line("w:left='2160' w:hanging='720'", "rest()"),
+        line("w:left='1260'", "  # little rest"),
+        styled("Code", ""),
+        line("w:left='720' w:firstLine='900000'", "far()"),
+        line("w:left='730'", "stop()"),
+    ];
+    let far = " ".repeat(60);
+    assert_eq!(
+        read(&body.concat()),
+        format!(
+            "```\nwhile busy:\n    wait()\n    rest()\n  # little rest\n\n{far}far()\nstop()\n```"
+        )
+    );
+    let set_in = "w:firstLine='720'";
+    let with_tabs = [
+        line("", "{"),
+        line(set_in, "run();</w:t><w:br/><w:t>}"),
+        line("", "{</w:t><w:br/><w:tab/><w:t>stop();"),
+    ];
+    assert_eq!(
+        read(&with_tabs.concat()),
+        "```\n{\n    run();\n}\n{\n    stop();\n```"
+    );
+    let one_style = [
+        line(set_in, "{</w:t><w:br/><w:t>}"),
+        line(set_in, "</w:t><w:tab/><w:t>end"),
+    ];
+    assert_eq!(read(&one_style.concat()), "```\n{\n}\n\tend\n```");
+}
+
+#[test]
+fn blank_lines_set_in_the_font_of_the_code_around_them_stay() {
+    let code = |text: &str| {
+        format!(
+            "<w:p><w:pPr><w:rPr><w:rFonts w:ascii='Consolas'/></w:rPr></w:pPr>
+             <w:r><w:rPr><w:rFonts w:ascii='Consolas'/></w:rPr><w:t>{text}</w:t></w:r></w:p>"
+        )
+    };
+    let lines = [code("start();"), code(""), code("stop();"), code("")].concat();
+    let listing = "```\nstart();\n\nstop();\n```";
+    assert_eq!(
+        read(&[&lines, &p("After.")[..]].concat()),
+        format!("{listing}\n\nAfter.")
+    );
+    let row = |cells: [&str; 2]| {
+        let cells = cells.map(|cell| format!("<w:tc>{cell}</w:tc>"));
+        format!("<w:tr>{}</w:tr>", cells.concat())
+    };
+    let boxed = format!("<w:tbl>{}</w:tbl>", row([&lines, &code("")]));
+    assert_eq!(read(&boxed), listing);
+    let rows = [row([&p("Step"), &p("Code")]), row([&p("1"), &lines])].concat();
+    assert_eq!(
+        read(&format!("<w:tbl>{rows}</w:tbl>")),
+        "| Step | Code |\n| --- | --- |\n| 1 | `start();`<br>`stop();` |"
+    );
+}
+
+#[test]
+fn one_row_with_several_paragraphs_in_a_cell_only_sets_them_side_by_side() {
+    let table = |left: &str, right: &str| {
+        format!("<w:tbl><w:tr><w:tc>{left}</w:tc><w:tc>{right}</w:tc></w:tr></w:tbl>")
+    };
+    let files = [styled("Code", "src"), styled("Code", "  main.rs")].concat();
+    assert_eq!(
+        read(&table(&files, &p("What the program is made of."))),
+        "```\nsrc\n  main.rs\n```\n\nWhat the program is made of."
+    );
+    assert_eq!(read(&table(&p("Total"), &p("12"))), "Total 12");
+}
+
+#[test]
+fn a_code_block_of_google_docs_is_one_listing_whatever_its_fonts_are() {
+    let signed = |sign: &str, text: &str| format!("<w:p>{}{}</w:p>", r(sign), r(text));
+    let body = [
+        p("Before."),
+        signed("\u{ec03}", "- run \\"),
+        p(""),
+        p("  --all"),
+        signed("\u{ec02}", ""),
+        signed("\u{ec03}", "stop"),
+        signed("\u{ec02}", "After."),
+        signed("\u{ec03}", "No end."),
+    ];
+    assert_eq!(
+        read(&body.concat()),
+        "Before.\n\n```\n- run \\\n\n  --all\n```\n\n```\nstop\n```\n\nAfter.\n\nNo end."
+    );
+}
+
+#[test]
 fn paragraphs_of_a_code_style_are_one_block_with_its_blank_lines() {
     let body = [
         p("Before."),
@@ -282,7 +383,7 @@ fn the_contents_are_left_out_with_their_title_and_links_are_kept() {
     let body = [
         p("Contents"),
         entry,
-        styled("TOC1", "Scope 1"),
+        styled("TOC1", "Scope\t1"),
         styled("H1", "Method"),
         outside,
         inside,
@@ -293,6 +394,23 @@ fn the_contents_are_left_out_with_their_title_and_links_are_kept() {
     assert_eq!(
         read_with(&body.concat(), &[], &links).markdown(false, false),
         "# Method\n\nSee [this](https://b.org).\n\nClause 2 and [the site](https://a.org/x), page 4"
+    );
+}
+
+#[test]
+fn a_title_in_a_style_of_the_contents_is_kept_unless_the_contents_follow_it() {
+    let body = [
+        styled("TOCTitle", "Inhalt"),
+        styled("TOC1", "Purpose\t3"),
+        styled("TOC1", "Purpose"),
+        p("Why it was written."),
+        styled("TOCTitle", "Changes of phase 2"),
+        p("None."),
+        styled("TOCTitle", "Contents"),
+    ];
+    assert_eq!(
+        read(&body.concat()),
+        "Purpose\n\nWhy it was written.\n\nChanges of phase 2\n\nNone."
     );
 }
 
@@ -329,6 +447,55 @@ fn a_table_that_only_sets_the_page_is_its_text() {
         p("Right side.")
     );
     assert_eq!(read(&holds_a_title), "# Left\n\nIts text.\n\nRight side.");
+}
+
+#[test]
+fn titles_in_the_first_row_name_the_columns_or_the_table() {
+    let row = |cells: &[String]| {
+        let cells: String = cells
+            .iter()
+            .map(|cell| format!("<w:tc>{cell}</w:tc>"))
+            .collect();
+        format!("<w:tr>{cells}</w:tr>")
+    };
+    let columns = row(&[styled("H1", "Version"), p("Date")]);
+    let first = row(&[p("1.0"), p("May")]);
+    let second = row(&[p("2.0"), p("June")]);
+    let named = [columns, first.clone()].concat();
+    assert_eq!(
+        read(&format!("<w:tbl>{named}</w:tbl>")),
+        "| Version | Date |\n| --- | --- |\n| 1.0 | May |"
+    );
+    let named = [row(&[styled("H1", "Versions")]), first, second].concat();
+    assert_eq!(
+        read(&format!("<w:tbl>{named}</w:tbl>")),
+        "# Versions\n\n| 1.0 | May |\n| --- | --- |\n| 2.0 | June |"
+    );
+}
+
+#[test]
+fn forms_show_ticked_boxes_and_the_chosen_items_of_lists() {
+    let ask = |form: &str| {
+        format!(
+            "<w:r><w:fldChar w:fldCharType='begin'><w:ffData>{form}</w:ffData></w:fldChar></w:r>
+             <w:r><w:instrText>FORM</w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>"
+        )
+    };
+    let items = "<w:listEntry w:val='red'/><w:listEntry w:val='green'/>";
+    let body = [
+        ask("<w:checkBox><w:default w:val='1'/><w:checked w:val='0'/></w:checkBox>"),
+        ask("<w:checkBox><w:default w:val='1'/></w:checkBox>"),
+        ask(&format!("<w:ddList>{items}</w:ddList>")),
+        r(" or "),
+        ask(&format!(
+            "<w:ddList><w:result w:val='1'/>{items}</w:ddList>"
+        )),
+        ask("<w:ddList><w:result w:val='1'/></w:ddList>"),
+    ];
+    assert_eq!(
+        read(&format!("<w:p>{}</w:p>", body.concat())),
+        "☐☒red or green"
+    );
 }
 
 #[test]
@@ -507,7 +674,7 @@ fn a_formula_of_the_old_editor_is_read_and_an_unknown_one_is_told() {
     let links = format!(
         "<Relationship Id='e' Type='{KINDS}/oleObject' Target='embeddings/oleObject1.bin'/>"
     );
-    let formula = with_stream("Equation Native", &native(&line(&[sign(3, 'x')])));
+    let formula = container(&[("Equation Native", &native(&line(&[sign(3, 'x')])))]);
     let body = [
         format!("<w:p>{}{}{}</w:p>", r("Let "), object("e"), r(" be.")),
         format!("<w:p>{}</w:p>", object("e")),

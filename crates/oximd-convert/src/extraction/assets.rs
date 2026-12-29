@@ -1,4 +1,6 @@
-use super::*;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 const SPACER_PIXELS: u32 = 2;
 
@@ -9,13 +11,13 @@ pub(crate) enum ImageUse {
 }
 
 pub(crate) struct Assets {
-    pub(super) dir: PathBuf,
-    pub(super) dir_name: String,
+    pub(crate) dir: PathBuf,
+    pub(crate) dir_name: String,
     enabled: bool,
     write_error: Option<std::io::Error>,
     read_glyphs: bool,
     glyphs: HashMap<String, Option<String>>,
-    pub(super) written: HashMap<String, String>,
+    pub(crate) written: HashMap<String, String>,
 }
 
 impl Assets {
@@ -104,7 +106,7 @@ fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
     picture.with_guessed_format().ok()?.into_dimensions().ok()
 }
 
-pub(super) fn sanitize_asset_name(name: &str) -> String {
+pub(crate) fn sanitize_asset_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|ch| {
@@ -141,7 +143,7 @@ pub(crate) fn normalize_path(path: &str) -> String {
     parts.join("/")
 }
 
-pub(super) fn join_path(dir: &str, relative: &str) -> String {
+pub(crate) fn join_path(dir: &str, relative: &str) -> String {
     match relative.strip_prefix('/') {
         Some(absolute) => normalize_path(absolute),
         None if dir.is_empty() => normalize_path(relative),
@@ -164,7 +166,7 @@ pub(crate) fn resource_path(dir: &str, reference: &str) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-pub(super) fn percent_decode(input: &str) -> String {
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

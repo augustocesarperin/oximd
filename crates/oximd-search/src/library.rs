@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use oximd_convert::{Error, cache_store_index, cached_index, converted_copy, default_cache_dir};
+use oximd_convert::{
+    Error, cache_store_index, cached_index, converted_copy, default_cache_dir, is_document,
+};
 use oximd_core::{Mode, Options};
 use rayon::prelude::*;
 
@@ -19,7 +21,6 @@ use crate::search::{Findings, search};
 use crate::skill::Skill;
 
 const TEXTS: [&str; 2] = ["md", "markdown"];
-const CONVERTIBLE: [&str; 5] = ["pdf", "epub", "html", "htm", "xhtml"];
 const MAX_FILES_LOOKED_AT: usize = 200_000;
 const TEXTS_MERGED_AT_ONCE: usize = 16;
 const BYTES_READ_BETWEEN_SAVES: u64 = 64 << 20;
@@ -57,16 +58,9 @@ fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn has_extension(path: &Path, extensions: &[&str]) -> bool {
-    path.extension().is_some_and(|extension| {
-        extensions
-            .iter()
-            .any(|known| extension.eq_ignore_ascii_case(known))
-    })
-}
-
 pub fn is_markdown(path: &Path) -> bool {
-    has_extension(path, &TEXTS)
+    let ending = path.extension().unwrap_or_default();
+    TEXTS.iter().any(|known| ending.eq_ignore_ascii_case(known))
 }
 
 pub fn read_text(path: &Path) -> Result<String, Error> {
@@ -102,7 +96,7 @@ fn shelf(library: &Path) -> Result<Shelf, Error> {
                     let version = entry.metadata().and_then(|about| version(name, &about));
                     texts.extend(version.map(|version| (version, path)));
                 }
-                Ok(kind) if kind.is_file() && has_extension(&path, &CONVERTIBLE) => {
+                Ok(kind) if kind.is_file() && is_document(&path) => {
                     sources.push(path);
                 }
                 _ => {}

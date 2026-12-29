@@ -1,20 +1,20 @@
 #[derive(Default)]
-pub(super) struct Inline {
-    pub(super) text: String,
-    pub(super) space: bool,
-    pub(super) leading: bool,
-    pub(super) marks: Vec<Mark>,
-    pub(super) code: Option<(usize, usize, String)>,
-    pub(super) closed: Option<(&'static str, usize)>,
+pub(crate) struct Inline {
+    pub(crate) text: String,
+    pub(crate) space: bool,
+    pub(crate) leading: bool,
+    pub(crate) marks: Vec<Mark>,
+    pub(crate) code: Option<(usize, usize, String)>,
+    pub(crate) closed: Option<(&'static str, usize)>,
 }
 
-pub(super) struct Mark {
-    pub(super) token: &'static str,
-    pub(super) shown: bool,
+pub(crate) struct Mark {
+    pub(crate) token: &'static str,
+    pub(crate) shown: bool,
 }
 
 impl Inline {
-    pub(super) fn space(&mut self) {
+    pub(crate) fn space(&mut self) {
         if self.text.is_empty() {
             self.leading = true;
         } else {
@@ -22,12 +22,19 @@ impl Inline {
         }
     }
 
-    pub(super) fn push_text(&mut self, raw: &str) {
+    pub(crate) fn push_text(&mut self, raw: &str) {
         let mut chars = raw.chars().peekable();
         while let Some(ch) = chars.next() {
             match ch {
                 ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}' => self.space(),
                 '\u{ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}' => {}
+                '_' if chars.clone().take_while(|&next| next == '_').count() >= 2 => {
+                    self.begin();
+                    self.text.push('_');
+                    while chars.next_if_eq(&'_').is_some() {
+                        self.text.push('_');
+                    }
+                }
                 _ => {
                     self.begin();
                     let previous = self.text.chars().next_back();
@@ -40,12 +47,12 @@ impl Inline {
         }
     }
 
-    pub(super) fn push_atom(&mut self, atom: &str) {
+    pub(crate) fn push_atom(&mut self, atom: &str) {
         self.begin();
         self.text.push_str(atom);
     }
 
-    pub(super) fn push_code(&mut self, content: &str) {
+    pub(crate) fn push_code(&mut self, content: &str) {
         if let Some((start, end, held)) = self.code.take()
             && !self.space
             && end == self.text.len()
@@ -63,7 +70,7 @@ impl Inline {
         self.code = Some((start, self.text.len(), content.to_string()));
     }
 
-    pub(super) fn open(&mut self, token: &'static str) {
+    pub(crate) fn open(&mut self, token: &'static str) {
         if let Some((closed, end)) = self.closed.take()
             && closed == token
             && end == self.text.len()
@@ -79,7 +86,7 @@ impl Inline {
         });
     }
 
-    pub(super) fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         let Some(mark) = self.marks.pop() else {
             return;
         };
@@ -98,14 +105,14 @@ impl Inline {
         }
     }
 
-    pub(super) fn line_break(&mut self) {
+    pub(crate) fn line_break(&mut self) {
         if !self.text.is_empty() && !self.text.ends_with('\n') {
             self.text.push('\n');
         }
         self.space = false;
     }
 
-    pub(super) fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         if self.space && !self.text.is_empty() && !self.text.ends_with('\n') {
             self.text.push(' ');
         }
@@ -118,7 +125,7 @@ impl Inline {
         }
     }
 
-    pub(super) fn take(&mut self) -> String {
+    pub(crate) fn take(&mut self) -> String {
         let end = self.text.trim_end().len();
         self.text.truncate(end);
         for mark in self.marks.iter_mut().rev() {
@@ -135,7 +142,7 @@ impl Inline {
     }
 }
 
-pub(super) fn code_span(content: &str) -> String {
+pub(crate) fn code_span(content: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for ch in content.chars() {
@@ -150,7 +157,7 @@ pub(super) fn code_span(content: &str) -> String {
     }
 }
 
-pub(super) fn needs_escape(ch: char, previous: Option<char>, next: Option<char>) -> bool {
+pub(crate) fn needs_escape(ch: char, previous: Option<char>, next: Option<char>) -> bool {
     match ch {
         '\\' => next.is_none_or(|next| next.is_ascii_punctuation()),
         '`' => true,
@@ -169,7 +176,7 @@ pub(super) fn needs_escape(ch: char, previous: Option<char>, next: Option<char>)
     }
 }
 
-pub(super) fn escape_line_starts(text: &str) -> String {
+pub(crate) fn escape_line_starts(text: &str) -> String {
     text.split('\n')
         .map(|line| match block_marker(line) {
             Some(at) => format!("{}\\{}", &line[..at], &line[at..]),
@@ -179,7 +186,7 @@ pub(super) fn escape_line_starts(text: &str) -> String {
         .join("\n")
 }
 
-pub(super) fn block_marker(line: &str) -> Option<usize> {
+pub(crate) fn block_marker(line: &str) -> Option<usize> {
     let first = line.chars().next()?;
     match first {
         '#' => {
@@ -203,5 +210,32 @@ pub(super) fn block_marker(line: &str) -> Option<usize> {
             (digits <= 9 && marker).then_some(digits)
         }
         _ => None,
+    }
+}
+
+pub(crate) fn link_destination(src: &str) -> String {
+    let mut link = String::with_capacity(src.len());
+    for ch in src.chars() {
+        match ch {
+            ' ' => link.push_str("%20"),
+            '(' => link.push_str("%28"),
+            ')' => link.push_str("%29"),
+            '<' => link.push_str("%3C"),
+            '>' => link.push_str("%3E"),
+            ch if ch.is_whitespace() => {}
+            ch => link.push(ch),
+        }
+    }
+    link
+}
+
+pub(crate) fn scripted(text: &str, marker: char) -> String {
+    let bare = text
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '+' | '-' | '*'));
+    if bare {
+        format!("{marker}{text}")
+    } else {
+        format!("{marker}({text})")
     }
 }

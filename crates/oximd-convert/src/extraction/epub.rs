@@ -7,10 +7,11 @@ use epub::doc::{EpubDoc, NavPoint};
 use oximd_core::Error;
 
 use super::MarkupDocument;
+use super::assets::{self, Assets};
 use super::charset::decode_markup;
 use super::css::Stylesheet;
 use super::dom;
-use super::html::{self, Assets, Notes, Page};
+use super::html::{self, Notes, Page};
 use oximd_markdown::Block;
 
 const MAX_TOC_DEPTH: usize = 16;
@@ -93,7 +94,7 @@ pub(crate) fn extract_epub(
         .filter(|(_, item)| item.mime.contains("css"))
         .map(|(id, item)| {
             (
-                html::normalize_path(&item.path.to_string_lossy().replace('\\', "/")),
+                assets::normalize_path(&item.path.to_string_lossy().replace('\\', "/")),
                 id.clone(),
             )
         })
@@ -123,14 +124,14 @@ pub(crate) fn extract_epub(
         if !item.mime.contains("html") && !item.mime.contains("xml") {
             continue;
         }
-        let path = html::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
+        let path = assets::normalize_path(&item.path.to_string_lossy().replace('\\', "/"));
         let Some(page) = parse_chapter(&mut doc, &id) else {
             book.missing_chapters.push(path);
             continue;
         };
         let page = &page;
         let path = path.as_str();
-        let dir = html::parent_dir(path);
+        let dir = assets::parent_dir(path);
         let style = styles.for_page(page, dir, |file| {
             doc.get_resource(css_ids.get(file)?).map(|(bytes, _)| bytes)
         });
@@ -292,7 +293,7 @@ impl ChapterStyles {
                         if !has("stylesheet") || has("alternate") {
                             return None;
                         }
-                        html::resource_path(dir, el.attr("href")?).map(StyleSource::Linked)
+                        assets::resource_path(dir, el.attr("href")?).map(StyleSource::Linked)
                     }
                     _ => None,
                 }
@@ -313,7 +314,7 @@ impl ChapterStyles {
                         let css = load(path)
                             .map(|data| decode_markup(&data).into_owned())
                             .unwrap_or_default();
-                        let children = imports(&css, html::parent_dir(path));
+                        let children = imports(&css, assets::parent_dir(path));
                         (css, children)
                     });
                     pending.extend(children.iter().cloned().map(StyleSource::Linked));
@@ -356,7 +357,7 @@ fn imports(css: &str, dir: &str) -> Vec<String> {
             } else {
                 return None;
             };
-            html::resource_path(dir, quoted.trim_matches(['\'', '"']))
+            assets::resource_path(dir, quoted.trim_matches(['\'', '"']))
         })
         .collect()
 }
@@ -390,7 +391,7 @@ fn toc_titles(
     for point in points {
         let content = point.content.to_string_lossy().replace('\\', "/");
         let (file, fragment) = content.split_once('#').unwrap_or((&content, ""));
-        let path = html::normalize_path(file);
+        let path = assets::normalize_path(file);
         let label = point.label.trim();
         if !path.is_empty() && !label.is_empty() {
             titles.entry(path).or_default().push(html::ContentsTitle {
@@ -425,7 +426,7 @@ mod tests {
         output_md: &str,
         export_images: bool,
     ) -> Result<String, Error> {
-        Ok(extract_epub(input_path, output_md, export_images, false)?.markdown(false))
+        Ok(extract_epub(input_path, output_md, export_images, false)?.markdown(false, false))
     }
 
     #[test]

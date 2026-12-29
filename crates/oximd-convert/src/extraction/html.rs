@@ -1,34 +1,31 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use oximd_core::{Error, is_bullet_glyph};
 use oximd_markdown::Block;
 
 use super::MarkupDocument;
+use super::assets::*;
 use super::charset::decode_markup;
 use super::css::{FontSize, Stylesheet, font_size_of};
 use super::dom::{self, Dom, Element, NodeData, NodeId};
+use super::grid::{Cell, grid_of};
+use super::inline::*;
 use super::mathml;
 
-mod assets;
 mod code_styles;
 mod converter;
 mod elements;
-mod inline;
 mod links;
 mod print_layout;
 pub(crate) use code_styles::CodeStyles;
 pub(crate) use links::Links;
 pub(super) use print_layout::is_print_export;
 
-pub(crate) use assets::{Assets, ImageUse, normalize_path, parent_dir, resource_path};
-
-use assets::*;
 use converter::*;
 use elements::*;
-use inline::*;
 
 const SKIPPED: [&str; 25] = [
     "head", "script", "style", "noscript", "template", "nav", "button", "select", "textarea",

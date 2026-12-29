@@ -76,7 +76,7 @@ pub fn cache_clear_all(cache_dir: &Path) -> io::Result<()> {
         .fold(Ok(()), Result::and)
 }
 
-pub(crate) fn hash_file_full(path: &Path) -> io::Result<String> {
+fn hash_file_full(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = fs::File::open(path)?;
     let mut buffer = vec![0; HASH_BUFFER_BYTES];

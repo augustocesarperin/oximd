@@ -269,7 +269,7 @@ fn write_markup_outputs(
     for chapter in &mut source.chapters {
         clean_markup_prose(chapter);
     }
-    let markdown = source.markdown(options.tidies_the_text());
+    let markdown = source.markdown(options.tidies_the_text(), options.mark_pages);
     let needs_the_structure = options.export_json
         || options.export_chunks
         || options.export_audit
@@ -278,12 +278,7 @@ fn write_markup_outputs(
         fs::write(&request.paths.output_md, &markdown)?;
         return Ok(markdown);
     }
-    let missing = source.incomplete_notice();
-    let document = markup_structure::structured_document_from_blocks(
-        source.chapters.into_iter().flatten(),
-        missing,
-        options,
-    );
+    let document = markup_structure::structured_document(source, options);
     let sidecars = export_sidecars(&document, options)?;
     write_files(request, &markdown, sidecars, &document.metadata.audit)?;
     Ok(markdown)
@@ -298,6 +293,11 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     let read_glyphs = options.ocr_mode != OcrMode::Off && built_in;
     let input = request.input_pdf.as_str();
     let output = request.paths.output_md.as_str();
+    if crate::extraction::office::file_looks_like_office(input) {
+        let source =
+            crate::extraction::office::extract_office(input, output, options.export_images)?;
+        return write_markup_outputs(source, request);
+    }
     if crate::extraction::epub::file_looks_like_epub(input) {
         let source = crate::extraction::epub::extract_epub(
             input,

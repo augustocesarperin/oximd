@@ -28,6 +28,7 @@ pub use extract::{
 };
 pub use outline::PdfOutlineEntry;
 pub use stream::{DecodedStream, decode_stream};
+pub use symbol_fonts::symbol_font_char;
 pub use tables::{
     NativeTable, apply_tables_to_page, detect_tables_on_page, extract_tables_from_pages,
 };

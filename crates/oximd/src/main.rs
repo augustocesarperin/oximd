@@ -12,8 +12,8 @@ use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use oximd_convert::{
     Error, OcrBackendStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
-    cache_store_markdown, convert_path, default_cache_dir, inspect_path, markdown_output_paths,
-    ocr_backends,
+    cache_store_markdown, convert_path, default_cache_dir, inspect_path, is_document,
+    markdown_output_paths, ocr_backends,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 use oximd_search::{Guide, Library, Pictures};
@@ -118,7 +118,6 @@ struct Args {
     audit: bool,
 }
 
-const CONVERTIBLE_EXTENSIONS: &[&str] = &["pdf", "epub", "html", "htm", "xhtml"];
 const MAX_FILES_AT_ONCE: usize = 4;
 const GUIDE: Guide = Guide {
     to_read: "Read one: its document with --read \"line N\".",
@@ -281,7 +280,11 @@ fn print_audits(input: &Path, batch: bool, password: Option<&str>) -> Result<Exi
     }
     let mut reports = Vec::new();
     let mut code = ExitCode::SUCCESS;
-    for path in documents_in(input, &["pdf"])? {
+    let is_pdf = |path: &Path| {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+    };
+    for path in documents_in(input, is_pdf)? {
         match audit(&path) {
             Ok(report) => reports.push(report),
             Err(message) => {
@@ -299,26 +302,18 @@ fn print_json(value: &impl Serialize) -> Result<(), String> {
     print_line(json).map_err(|err| err.to_string())
 }
 
-fn documents_in(folder: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
+fn documents_in(folder: &Path, is_wanted: fn(&Path) -> bool) -> Result<Vec<PathBuf>, String> {
     if !folder.is_dir() {
         return Err("batch mode requires a folder input".to_string());
     }
     let mut documents: Vec<PathBuf> = fs::read_dir(folder)
         .map_err(|err| err.to_string())?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.extension().is_some_and(|extension| {
-                let extension = extension.to_string_lossy();
-                extensions
-                    .iter()
-                    .any(|wanted| extension.eq_ignore_ascii_case(wanted))
-            })
-        })
+        .filter(|path| is_wanted(path))
         .collect();
     documents.sort();
     if documents.is_empty() {
-        let (folder, wanted) = (folder.display(), extensions.join(", "));
-        eprintln!("[WARNING] no {wanted} file in {folder}");
+        eprintln!("[WARNING] no document in {}", folder.display());
     }
     Ok(documents)
 }
@@ -511,7 +506,7 @@ fn run_batch(
     options: &Options,
     args: &Args,
 ) -> Result<ExitCode, String> {
-    let inputs = documents_in(folder, CONVERTIBLE_EXTENSIONS)?;
+    let inputs = documents_in(folder, is_document)?;
     let output_dir = output.map_or_else(|| folder.to_path_buf(), PathBuf::from);
     fs::create_dir_all(&output_dir).map_err(|err| err.to_string())?;
     let jobs: Vec<(&PathBuf, PathBuf)> = inputs

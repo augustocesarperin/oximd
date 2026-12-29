@@ -72,8 +72,10 @@ fn expression(dom: &Dom, id: NodeId, depth: usize) -> String {
     }
 }
 
-fn script(mark: char, text: &str) -> String {
+pub(crate) fn script(mark: char, text: &str) -> String {
+    let is_a_prime = mark == '^' && text.trim_matches('\'').is_empty();
     match text.chars().count() {
+        _ if is_a_prime => text.to_string(),
         0 => String::new(),
         1 => format!("{mark}{text}"),
         _ => format!("{mark}{{{text}}}"),
@@ -98,7 +100,7 @@ fn token(name: &str, text: &str) -> String {
     }
 }
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -133,6 +135,7 @@ mod tests {
             ),
             "x^2+y_{i+1}"
         );
+        assert_eq!(tex_of("<msup><mi>f</mi><mo>'</mo></msup>"), "f'");
         assert_eq!(
             tex_of(
                 "<msubsup><mi>a</mi><mn>0</mn><mi>n</mi></msubsup><msqrt><mi>b</mi><mi>c</mi></msqrt><mroot><mi>z</mi><mn>3</mn></mroot>"

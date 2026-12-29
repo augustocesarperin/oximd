@@ -5,7 +5,7 @@ fn convert_html_to_markdown(
     output_md: &str,
     export_images: bool,
 ) -> Result<String, Error> {
-    Ok(extract_html(input_path, output_md, export_images, false, false)?.markdown(false))
+    Ok(extract_html(input_path, output_md, export_images, false, false)?.markdown(false, false))
 }
 
 #[test]

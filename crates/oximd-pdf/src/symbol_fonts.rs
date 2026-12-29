@@ -103,6 +103,15 @@ impl SymbolFont {
     }
 }
 
+pub fn symbol_font_char(font: &str, code: u32) -> Option<char> {
+    let code = if (0xF020..=0xF0FF).contains(&code) {
+        code - 0xF000
+    } else {
+        code
+    };
+    SymbolFont::of_base_font(font)?.char_for(code)
+}
+
 type GlyphRuns = &'static [(u32, u32)];
 
 const SYMBOL_GLYPH_RUNS: GlyphRuns = &[(3, 0x20), (98, 0xA1)];

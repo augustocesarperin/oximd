@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub use oximd_core::Error;
 use oximd_core::{ConvertPaths, ConvertRequest, DocumentReport, Options, run_bounded};
@@ -14,11 +15,11 @@ mod cache;
 pub mod extraction;
 mod pipeline;
 mod publication;
+use cache::cache_store_folder;
 pub use cache::{
     cache_clear_all, cache_get_markdown, cache_key, cache_store_index, cache_store_markdown,
     cached_index,
 };
-use cache::{cache_store_folder, hash_file_full};
 pub use publication::write_cached_markdown;
 #[cfg(test)]
 mod test_pdf;
@@ -28,12 +29,27 @@ pub use pipeline::time_conversion_phases;
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 const COPY_NAME: &str = "text.md";
 
+pub const DOCUMENT_EXTENSIONS: [&str; 19] = [
+    "pdf", "epub", "html", "htm", "xhtml", "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx",
+    "xltm", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrBackendStatus {
     pub name: &'static str,
     pub available: bool,
     pub detail: String,
     pub languages: Vec<String>,
+}
+
+/// Whether a file of a folder is a document. Office lays a "~$Report.docx" beside an open one.
+pub fn is_document(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    let ending = path.extension().unwrap_or_default();
+    !name.as_encoded_bytes().starts_with(b"~$")
+        && DOCUMENT_EXTENSIONS
+            .iter()
+            .any(|known| ending.eq_ignore_ascii_case(known))
 }
 
 pub fn default_cache_dir() -> PathBuf {
@@ -202,11 +218,15 @@ pub fn markdown_output_paths(inputs: &[PathBuf], output_dir: Option<&Path>) -> V
 pub fn build_fingerprint() -> Option<&'static str> {
     static FINGERPRINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     FINGERPRINT
-        .get_or_init(|| {
-            let program = std::env::current_exe().ok()?;
-            hash_file_full(&program).ok()
-        })
+        .get_or_init(|| fingerprint_of(&std::env::current_exe().ok()?))
         .as_deref()
+}
+
+fn fingerprint_of(program: &Path) -> Option<String> {
+    let about = fs::metadata(program).ok()?;
+    let changed = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let (version, size) = (env!("CARGO_PKG_VERSION"), about.len());
+    Some(format!("{version}-{size}-{}", changed.as_nanos()))
 }
 
 pub fn ocr_backends() -> Vec<OcrBackendStatus> {
@@ -304,6 +324,22 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn documents_are_known_by_their_ending_and_lock_files_are_none() {
+        for name in [
+            "Book.PDF",
+            "a.b/novel.epub",
+            "page.html",
+            "Report.docx",
+            "Sales.XLSX",
+        ] {
+            assert!(is_document(Path::new(name)), "{name}");
+        }
+        for name in ["photo.png", "folder", "~$Report.docx", "text.md", ".pdf"] {
+            assert!(!is_document(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn a_crash_on_a_file_is_an_error_of_that_file() {
         let crashed = guarded(|| -> Result<String, Error> { panic!("broken file") });
 
@@ -315,14 +351,23 @@ mod tests {
     }
 
     #[test]
-    fn the_build_fingerprint_is_the_hash_of_the_running_program() {
-        let program = std::env::current_exe().expect("test program");
+    fn a_program_that_was_built_again_has_another_fingerprint() {
+        let name = format!("oximd-build-{}", std::process::id());
+        let program = std::env::temp_dir().join(name);
+        fs::write(&program, "one").unwrap();
+        let first = fingerprint_of(&program).unwrap();
+        assert_eq!(fingerprint_of(&program).unwrap(), first);
 
-        assert_eq!(
-            build_fingerprint().expect("fingerprint"),
-            hash_file_full(&program).expect("hash")
-        );
-        assert_eq!(build_fingerprint(), build_fingerprint());
+        fs::write(&program, "other").unwrap();
+        let second = fingerprint_of(&program).unwrap();
+        let file = fs::File::options().write(true).open(&program).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+        let third = fingerprint_of(&program).unwrap();
+        fs::remove_file(&program).unwrap();
+
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        assert!(build_fingerprint().is_some());
     }
 
     #[test]

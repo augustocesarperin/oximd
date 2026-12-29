@@ -10,22 +10,6 @@ pub(super) fn is_inline_or_script(src: &str) -> bool {
     scheme.starts_with("data:") || scheme.starts_with("javascript:")
 }
 
-pub(super) fn link_destination(src: &str) -> String {
-    let mut link = String::with_capacity(src.len());
-    for ch in src.chars() {
-        match ch {
-            ' ' => link.push_str("%20"),
-            '(' => link.push_str("%28"),
-            ')' => link.push_str("%29"),
-            '<' => link.push_str("%3C"),
-            '>' => link.push_str("%3E"),
-            ch if ch.is_whitespace() => {}
-            ch => link.push(ch),
-        }
-    }
-    link
-}
-
 pub(super) enum Target {
     External(String),
     Internal(String),
@@ -1120,17 +1104,6 @@ impl<'d> Converter<'d, '_> {
     fn is_mark(&self, id: NodeId, label: usize) -> bool {
         let shown = self.page.notes.marks.get(&label);
         shown.is_some_and(|mark| !mark.is_empty() && note_mark(&self.dom.text_content(id)) == mark)
-    }
-}
-
-fn scripted(text: &str, marker: char) -> String {
-    let bare = text
-        .chars()
-        .all(|ch| ch.is_alphanumeric() || matches!(ch, '+' | '-' | '*'));
-    if bare {
-        format!("{marker}{text}")
-    } else {
-        format!("{marker}({text})")
     }
 }
 

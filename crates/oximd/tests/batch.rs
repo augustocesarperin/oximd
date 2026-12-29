@@ -20,7 +20,7 @@ fn a_folder_asks_for_the_batch_option_and_an_empty_one_is_named() {
     fs::remove_dir_all(&dir).unwrap();
 
     assert!(!alone.0 && alone.1.contains("add --batch"), "{alone:?}");
-    assert!(batch.0 && batch.1.contains("no pdf, epub"), "{batch:?}");
+    assert!(batch.0 && batch.1.contains("no document in"), "{batch:?}");
 }
 
 #[test]

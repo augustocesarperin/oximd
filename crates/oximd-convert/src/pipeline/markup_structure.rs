@@ -1,7 +1,7 @@
 use oximd_core::{
-    AuditSeverity, BlockKind, DocumentAudit, EPUB_MISSING_CHAPTER, HeadingSource, PageAudit,
-    StructuredBlockOut, StructuredDocumentOut, StructuredLineOut, StructuredMetadataOut,
-    StructuredPageOut, StructuredTableOut, TableType,
+    AuditSeverity, BlockKind, DocumentAudit, EPUB_MISSING_CHAPTER, HIDDEN_TEXT, HeadingSource,
+    LeftOutLine, Options, PageAudit, StructuredBlockOut, StructuredDocumentOut, StructuredLineOut,
+    StructuredMetadataOut, StructuredPageOut, StructuredTableOut, TableType,
 };
 
 use oximd_document::detect_encoding_issues;
@@ -9,41 +9,81 @@ use oximd_markdown::{Block, render_blocks};
 
 use super::audit::{audit_warning, warnings_of};
 use super::structured_output::build_document_outline_from_structured_pages;
+use crate::extraction::MarkupDocument;
 
 const LITTLE_TEXT_CHARS: usize = 200;
 
-pub(super) fn structured_document_from_blocks(
-    source: impl IntoIterator<Item = Block>,
+pub(super) fn structured_document(
+    source: MarkupDocument,
+    options: &Options,
+) -> StructuredDocumentOut {
+    let missing = source.incomplete_notice();
+    let pages = if source.pages.is_empty() {
+        vec![(1, source.chapters.into_iter().flatten().collect())]
+    } else {
+        source.pages.into_iter().zip(source.chapters).collect()
+    };
+    structured_pages(pages, missing, source.hidden, options)
+}
+
+fn structured_pages(
+    source: Vec<(usize, Vec<Block>)>,
     missing: Option<String>,
-    options: &oximd_core::Options,
+    hidden: Vec<LeftOutLine>,
+    options: &Options,
 ) -> StructuredDocumentOut {
     let mut sections = Vec::new();
-    let mut blocks = Vec::new();
-    append_blocks(source, &mut sections, &mut blocks, false);
-    let text = blocks
-        .iter()
-        .map(|block| block.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let audit = audit_markup_text(&text, missing);
-    let pages = vec![StructuredPageOut {
-        images: Vec::new(),
-        page: 1,
-        body_size: 0.0,
-        text,
-        blocks,
-    }];
+    let mut pages = Vec::with_capacity(source.len());
+    for (page, source) in source {
+        let mut blocks = Vec::new();
+        append_blocks(source, page, &mut sections, &mut blocks, false);
+        let texts = blocks
+            .iter()
+            .map(|block: &StructuredBlockOut| block.text.as_str());
+        pages.push(StructuredPageOut {
+            images: Vec::new(),
+            page,
+            body_size: 0.0,
+            text: texts.collect::<Vec<_>>().join("\n\n"),
+            blocks,
+        });
+    }
     StructuredDocumentOut {
         metadata: StructuredMetadataOut {
-            page_count: 1,
+            page_count: pages.len(),
             mode: options.mode,
             ocr_mode: options.ocr_mode,
             ocr_backend: options.ocr_backend,
-            audit,
+            audit: audit_pages(&pages, missing, hidden),
             table_of_contents: build_document_outline_from_structured_pages(&pages),
         },
         pages,
     }
+}
+
+fn audit_pages(
+    pages: &[StructuredPageOut],
+    missing: Option<String>,
+    hidden: Vec<LeftOutLine>,
+) -> DocumentAudit {
+    let texts = pages.iter().map(|page| page.text.as_str());
+    let mut audit = audit_markup_text(&texts.collect::<Vec<_>>().join("\n\n"), missing);
+    if pages.len() > 1 {
+        audit.pages = pages
+            .iter()
+            .map(|page| PageAudit {
+                page: page.page,
+                text_chars: page.text.chars().count(),
+                suspicious_encoding: detect_encoding_issues(&page.text),
+                ..PageAudit::default()
+            })
+            .collect();
+    }
+    audit.warnings.extend(hidden.into_iter().map(|line| {
+        let message = format!("Text that a reader cannot see was left out: {}", line.text);
+        audit_warning(HIDDEN_TEXT, AuditSeverity::Info, message, Some(line.page))
+    }));
+    audit
 }
 
 fn audit_markup_text(text: &str, missing: Option<String>) -> DocumentAudit {
@@ -91,16 +131,16 @@ fn audit_markup_text(text: &str, missing: Option<String>) -> DocumentAudit {
 }
 
 fn block(
-    index: usize,
+    (page, index): (usize, usize),
     kind: BlockKind,
     lines: Vec<String>,
     sections: &[(usize, String)],
 ) -> StructuredBlockOut {
     let path: Vec<String> = sections.iter().map(|(_, title)| title.clone()).collect();
     StructuredBlockOut {
-        id: format!("p1-b{index}"),
+        id: format!("p{page}-b{index}"),
         continuation_sources: Vec::new(),
-        page: 1,
+        page,
         block: index,
         kind,
         text: lines.join("\n"),
@@ -126,13 +166,14 @@ fn block(
 }
 
 fn append_blocks(
-    source: impl IntoIterator<Item = Block>,
+    source: Vec<Block>,
+    page: usize,
     sections: &mut Vec<(usize, String)>,
     blocks: &mut Vec<StructuredBlockOut>,
     nested: bool,
 ) {
     for item in source {
-        let index = blocks.len() + 1;
+        let index = (page, blocks.len() + 1);
         let record = match item {
             Block::Heading { text, .. } if nested => {
                 block(index, BlockKind::Paragraph, vec![text], sections)
@@ -172,7 +213,7 @@ fn append_blocks(
                 sections,
             ),
             Block::Quote(inner) | Block::Detail(inner) => {
-                append_blocks(inner, sections, blocks, true);
+                append_blocks(inner, page, sections, blocks, true);
                 continue;
             }
             Block::Paragraph(text) | Block::Term(text) => {
@@ -206,7 +247,7 @@ fn image_only(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oximd_core::DEFAULT_CHUNK_MAX_TOKENS;
+    use oximd_core::{DEFAULT_CHUNK_MAX_TOKENS, LeftOutReason};
 
     #[test]
     fn image_followed_by_measurement_is_not_a_decoration() {
@@ -222,7 +263,7 @@ mod tests {
     fn from_html(html: &str) -> StructuredDocumentOut {
         let blocks =
             crate::extraction::html::page_blocks(html, false, "page.html", false, &mut |_, _| None);
-        structured_document_from_blocks(blocks, None, &oximd_core::Options::default())
+        structured_pages(vec![(1, blocks)], None, Vec::new(), &Options::default())
     }
 
     #[test]
@@ -336,6 +377,44 @@ mod tests {
             "document_little_text"
         );
         assert!(warnings(&BOOK.repeat(3)).is_empty());
+    }
+
+    #[test]
+    fn slides_are_pages_and_the_sections_go_on_from_one_to_the_next() {
+        let slide = |title: &str, text: &str| {
+            let heading = Block::Heading {
+                level: 2,
+                text: title.to_owned(),
+            };
+            vec![heading, Block::Paragraph(text.to_owned())]
+        };
+        let hidden = LeftOutLine {
+            page: 4,
+            text: "secret".to_owned(),
+            reason: LeftOutReason::Hidden,
+        };
+        let source = MarkupDocument {
+            chapters: vec![
+                slide("Plan", "What we do."),
+                vec![Block::Rule],
+                slide("End", "Bye."),
+            ],
+            pages: vec![1, 2, 4],
+            hidden: vec![hidden],
+            ..MarkupDocument::default()
+        };
+        let document = structured_document(source, &Options::default());
+        assert_eq!(document.metadata.page_count, 3);
+        let ids: Vec<&str> = document.pages[2]
+            .blocks
+            .iter()
+            .map(|block| block.id.as_str())
+            .collect();
+        assert_eq!(ids, ["p4-b1", "p4-b2"]);
+        assert_eq!(document.pages[2].page, 4);
+        assert_eq!(document.metadata.audit.pages.len(), 3);
+        assert!(document.metadata.audit.warns_of(HIDDEN_TEXT));
+        assert_eq!(document.metadata.table_of_contents[1].title, "End");
     }
 
     #[test]

@@ -125,6 +125,8 @@ pub struct PageSignals {
     pub composite_figures: Vec<Bbox>,
     #[serde(skip)]
     pub marks: Vec<Mark>,
+    #[serde(skip)]
+    pub hidden_text: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -184,6 +186,7 @@ pub struct DocumentAudit {
 
 pub const IMAGE_TABLE_UNREAD: &str = "image_table_unread";
 pub const OCR_CODE_REVIEW: &str = "ocr_code_review";
+pub const HIDDEN_TEXT: &str = "hidden_text";
 pub const EPUB_MISSING_CHAPTER: &str = "epub_missing_chapter";
 pub const PAGE_EXTRACTION_FAILED: &str = "page_extraction_failed";
 pub const NO_TEXT_EXTRACTED: &str = "no_text_extracted";

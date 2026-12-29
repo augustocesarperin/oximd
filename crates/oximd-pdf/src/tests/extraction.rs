@@ -10,6 +10,11 @@ pub(super) fn extract_stream(stream: &[u8]) -> Vec<Vec<oximd_core::StructuredBlo
     extract_stream_pages(stream, 1)
 }
 
+fn extract_scan(text_layer: &str) -> Vec<Vec<oximd_core::StructuredBlockRecord>> {
+    let picture = "q 612 0 0 792 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /G ID ab EI Q";
+    extract_stream(format!("{picture} {text_layer}").as_bytes())
+}
+
 fn extract_stream_pages(
     stream: &[u8],
     count: usize,
@@ -22,7 +27,7 @@ fn extract_stream_pages(
     )
 }
 
-fn extract_stream_with_page_boxes(
+pub(super) fn extract_stream_with_page_boxes(
     stream: &[u8],
     count: usize,
     page_boxes: Vec<(&str, Vec<Object>)>,
@@ -165,7 +170,10 @@ fn extract_saved(doc: Document, count: usize) -> Vec<Vec<oximd_core::StructuredB
 
 /// Any value of a PDF may be an object of its own (ISO 32000-1, 7.3.10): each document is read as it
 /// is and with every value apart, and must read the same.
-fn with_saved<T: PartialEq + std::fmt::Debug>(doc: Document, read: impl Fn(&str) -> T) -> T {
+pub(super) fn with_saved<T: PartialEq + std::fmt::Debug>(
+    doc: Document,
+    read: impl Fn(&str) -> T,
+) -> T {
     let result = read_saved(doc.clone(), &read);
     assert_eq!(read_saved(with_every_value_apart(doc), &read), result);
     result
@@ -342,7 +350,7 @@ fn text_of(pages: Vec<Vec<oximd_core::StructuredBlockRecord>>) -> String {
         .join("\n")
 }
 
-fn rect(values: [i64; 4]) -> Vec<Object> {
+pub(super) fn rect(values: [i64; 4]) -> Vec<Object> {
     values.into_iter().map(Object::Integer).collect()
 }
 
@@ -766,14 +774,23 @@ fn a_large_title_beside_a_column_of_text_is_a_block_of_its_own() {
           BT /F1 10.5 Tf 307 702 Td (India suffers from rules) Tj 0 -16 Td (that keep getting in) Tj 0 -16 Td (the way of business.) Tj 0 -16 Td (The laws have grown since.) Tj 0 -16 Td (They add uncertainty.) Tj ET",
     );
     let blocks = block_texts(&pages);
+    assert_eq!(blocks[0], "Executive\nSummary");
     assert!(
-        blocks.iter().any(|block| block == "Executive\nSummary"),
+        blocks[1].starts_with("India suffers from rules\nthat keep"),
         "{blocks:?}"
     );
+}
+
+#[test]
+fn a_title_beside_the_text_may_set_its_number_a_little_larger() {
+    let pages = extract_stream(
+        b"BT /F1 36 Tf 99 700 Td (III.) Tj /F1 33 Tf 0 -42 Td (Growing) Tj 0 -42 Td (pains) Tj ET \
+          BT /F1 10.5 Tf 307 703 Td (Every rule that we add) Tj 0 -16 Td (makes the next one harder) Tj 0 -16 Td (to explain to a newcomer.) Tj 0 -16 Td (Some of them could go) Tj 0 -16 Td (and nobody would notice.) Tj 0 -16 Td (The rest should stay) Tj 0 -16 Td (where it can be found.) Tj ET",
+    );
+    let blocks = block_texts(&pages);
+    assert_eq!(blocks[0], "III.\nGrowing\npains", "{blocks:?}");
     assert!(
-        blocks
-            .iter()
-            .any(|block| block.starts_with("India suffers from rules\nthat keep")),
+        blocks[1].starts_with("Every rule that we add\nmakes the next"),
         "{blocks:?}"
     );
 }
@@ -794,8 +811,8 @@ fn a_large_bullet_set_apart_from_its_item_stays_on_its_line() {
 
 #[test]
 fn a_word_of_an_invisible_ocr_layer_set_large_stays_in_its_line() {
-    let pages = extract_stream(
-        b"BT 3 Tr /F1 26 Tf 72 700 Td (Does) Tj /F1 10 Tf 110 0 Td (this plan leave room for everyone?) Tj ET",
+    let pages = extract_scan(
+        "BT 3 Tr /F1 26 Tf 72 700 Td (Does) Tj /F1 10 Tf 110 0 Td (this plan leave room for everyone?) Tj ET",
     );
     let blocks = block_texts(&pages);
     assert_eq!(blocks.len(), 1, "{blocks:?}");
@@ -850,16 +867,8 @@ fn titles_beside_the_text_keep_their_own_lines_and_stay_apart_from_each_other() 
           BT /F1 24 Tf 60 572 Td (WHEREVER WE ACT) Tj ET",
     );
     let blocks = block_texts(&pages);
-    assert!(
-        blocks
-            .iter()
-            .any(|block| block == "OUR IMPACT ON\nTHE GOALS"),
-        "{blocks:?}"
-    );
-    assert!(
-        blocks.iter().any(|block| block == "WHEREVER WE ACT"),
-        "{blocks:?}"
-    );
+    assert_eq!(blocks[0], "OUR IMPACT ON\nTHE GOALS");
+    assert_eq!(blocks[blocks.len() - 1], "WHEREVER WE ACT");
 }
 
 #[test]
@@ -1001,8 +1010,8 @@ fn an_icon_beside_a_note_is_not_glued_into_its_text() {
 
 #[test]
 fn an_invisible_ocr_word_of_an_odd_size_keeps_its_place_in_the_text() {
-    let pages = extract_stream(
-        b"BT 3 Tr /F1 3 Tf 100 500 Td (technical show but for) Tj ET BT 3 Tr /F1 8 Tf 110 500 Td (sake) Tj ET",
+    let pages = extract_scan(
+        "BT 3 Tr /F1 3 Tf 100 500 Td (technical show but for) Tj ET BT 3 Tr /F1 8 Tf 110 500 Td (sake) Tj ET",
     );
     let blocks: Vec<_> = pages
         .into_iter()
@@ -1085,8 +1094,8 @@ fn text_with_a_lowered_index_stays_beside_its_raised_bullet() {
 
 #[test]
 fn the_words_of_a_scan_stay_in_order_where_their_heights_differ() {
-    let pages = extract_stream(
-        b"BT 3 Tr /F1 12 Tf 50 497 Td (The) Tj /F1 10 Tf 30 3 Td (dead) Tj /F1 8 Tf 35 -3.1 Td (came) Tj ET",
+    let pages = extract_scan(
+        "BT 3 Tr /F1 12 Tf 50 497 Td (The) Tj /F1 10 Tf 30 3 Td (dead) Tj /F1 8 Tf 35 -3.1 Td (came) Tj ET",
     );
     assert_eq!(block_texts(&pages).join(" "), "The dead came");
 }
@@ -1116,7 +1125,7 @@ fn the_words_of_a_scan_stay_in_order_where_each_stands_on_the_foot_of_its_box() 
         line(second, 688.0)
     );
 
-    let pages = extract_stream(stream.as_bytes());
+    let pages = extract_scan(&stream);
 
     assert_eq!(block_texts(&pages), [format!("{first}\n{second}")]);
 }
@@ -2665,7 +2674,7 @@ fn three_columns_of_text_are_read_one_after_the_other() {
 
 #[test]
 fn an_invisible_ocr_layer_is_not_code_whatever_its_font_widths() {
-    let pages = extract_stream(b"BT 3 Tr /F3 12 Tf 40 700 Td (The scanned page) Tj ET");
+    let pages = extract_scan("BT 3 Tr /F3 12 Tf 40 700 Td (The scanned page) Tj ET");
     assert!(
         pages[0][0].lines[0]
             .spans
@@ -2679,7 +2688,7 @@ fn an_invisible_ocr_layer_is_not_code_whatever_its_font_widths() {
 #[test]
 fn columns_of_an_invisible_ocr_layer_are_read_one_after_the_other() {
     let stream = side_by_side(6.0, &[(54.0, &HARBOUR), (226.0, &MARKET)]);
-    let pages = extract_stream(stream.replace("/F1", "3 Tr /F3").as_bytes());
+    let pages = extract_scan(&stream.replace("/F1", "3 Tr /F3"));
     assert_eq!(
         block_texts(&pages),
         [HARBOUR, MARKET].map(|lines| lines.join("\n"))
@@ -3211,13 +3220,13 @@ fn justified_gaps_straddling_the_word_threshold_keep_kerning() {
 
 #[test]
 fn invisible_text_positions_do_not_imply_typesetting_adjustments() {
-    let pages = extract_stream(
-        b"BT /F1 10 Tf 3 Tr 40 700 Td [(value)-200(ABCD)-199(EFGH)-200(here)] TJ ET",
-    );
+    let pages =
+        extract_scan("BT /F1 10 Tf 3 Tr 40 700 Td [(value)-200(ABCD)-199(EFGH)-200(here)] TJ ET");
     assert_eq!(text_of(pages), "value ABCDEFGH here");
     let pages = extract_page_with_resources(
-        |_| dictionary! { "Font" => dictionary! { "F1" => helvetica() } },
-        b"BT /F1 10 Tf 3 Tr 40 700 Td [(here )268(now)] TJ ET",
+        image_resources,
+        b"q 612 0 0 792 0 0 cm /Im1 Do Q \
+          BT /F1 10 Tf 3 Tr 40 700 Td [(here )268(now)] TJ ET",
     );
     assert_eq!(text_of(pages), "here now");
 }
@@ -3265,8 +3274,8 @@ fn single_wide_gap_line_is_not_split_into_columns() {
 #[test]
 fn audit_snapshot_preserve_existing_ocr_text() {
     assert_eq!(
-        text_of(extract_stream(
-            b"BT /F1 12 Tf 3 Tr 40 700 Td (existing OCR text) Tj ET"
+        text_of(extract_scan(
+            "BT /F1 12 Tf 3 Tr 40 700 Td (existing OCR text) Tj ET"
         )),
         "existing OCR text"
     );
@@ -3495,7 +3504,7 @@ BT /F1 8 Tf 100 590 Td (Q1) Tj 30 0 Td (Q2) Tj 30 0 Td (Q3) Tj 30 0 Td (Q4) Tj E
     assert!(table_grids(&pages).is_empty());
 }
 
-fn single_page_document(
+pub(super) fn single_page_document(
     resources: impl FnOnce(&mut Document) -> lopdf::Dictionary,
     content: &[u8],
 ) -> (Document, lopdf::ObjectId) {
@@ -3533,7 +3542,7 @@ fn signals_of(
     crate::extract::measure_page_signals(&doc, page, &Default::default()).unwrap()
 }
 
-fn image_resources(doc: &mut Document) -> lopdf::Dictionary {
+pub(super) fn image_resources(doc: &mut Document) -> lopdf::Dictionary {
     let image = doc.add_object(Stream::new(
         dictionary! {
             "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
@@ -3547,7 +3556,7 @@ fn image_resources(doc: &mut Document) -> lopdf::Dictionary {
     }
 }
 
-fn helvetica() -> lopdf::Dictionary {
+pub(super) fn helvetica() -> lopdf::Dictionary {
     dictionary! {
         "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
         "Encoding" => "WinAnsiEncoding",
@@ -3778,8 +3787,8 @@ fn a_clip_of_curves_reaches_as_far_as_they_bend() {
 
 #[test]
 fn a_hidden_text_layer_is_read_whatever_the_clip() {
-    let page = text_of(extract_stream(
-        b"q 0 0 1 1 re W n BT /F1 10 Tf 3 Tr 110 610 Td (Words of a scan) Tj ET Q",
+    let page = text_of(extract_scan(
+        "q 0 0 1 1 re W n BT /F1 10 Tf 3 Tr 110 610 Td (Words of a scan) Tj ET Q",
     ));
     assert_eq!(page, "Words of a scan");
 }
@@ -4713,6 +4722,102 @@ fn a_numbered_listing_uses_the_gutter_to_recover_logical_lines() {
     assert_eq!(page[0].role, Some(BlockRole::Code));
     assert_eq!(page[0].lines[1].spans[0].bbox.unwrap().0, 84.0);
     assert_eq!(page[1].text, "The output is five.");
+}
+
+#[test]
+fn a_line_number_drawn_digit_by_digit_is_still_one_number() {
+    let pages = extract_stream(
+        b"BT /F1 6 Tf 43 700 Td (9) Tj -3 -12 Td (1) Tj 3 0 Td (0) Tj -3 -12 Td (1) Tj 3 0 Td (1) Tj ET \
+          BT /F3 10 Tf 60 700 Td (if ready {) Tj 12 -12 Td (start\\(\\);) Tj -12 -12 Td (}) Tj ET",
+    );
+    assert_eq!(pages[0][0].raw_lines, ["if ready {", "start();", "}"]);
+    assert_eq!(pages[0][0].role, Some(BlockRole::Code));
+}
+
+#[test]
+fn numbers_in_the_face_of_the_code_but_beside_its_columns_are_line_numbers() {
+    let listing = |size: u8, x: f64| {
+        extract_stream(
+            format!(
+                "BT /F3 {size} Tf {x} 700 Td (1) Tj 0 -14 Td (2) Tj 0 -14 Td (3) Tj ET \
+                 BT /F3 10 Tf 72 700 Td (fn run\\(\\) {{) Tj 12 -14 Td (start\\(\\);) Tj \
+                 -12 -14 Td (}}) Tj ET"
+            )
+            .as_bytes(),
+        )
+    };
+    for (size, x) in [(9, 55.8), (10, 55.0)] {
+        let pages = listing(size, x);
+        assert_eq!(pages[0][0].raw_lines, ["fn run() {", "start();", "}"]);
+    }
+    assert!(text_of(listing(10, 54.0)).contains("2 start();"));
+}
+
+#[test]
+fn numbers_written_into_a_listing_with_tabs_stay() {
+    let text = text_of(extract_stream(
+        b"BT /F3 10 Tf 40 700 Td (28 fn keep\\(\\) {) Tj 0 -12 Td (29 ) Tj 0 -12 Td (30 ) Tj \
+          0 -12 Td (31 ) Tj 0 -12 Td (32 }) Tj ET \
+          BT /F3 10 Tf 88 688 Td (let size = count\\(\\);) Tj 0 -12 Td (sizes.insert\\(size\\);) Tj \
+          0 -12 Td (show\\(size\\);) Tj ET",
+    ));
+    for line in [
+        "28 fn keep() {",
+        "29 let size",
+        "30 sizes.insert",
+        "31 show",
+        "32 }",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+}
+
+#[test]
+fn a_listing_loses_all_of_its_numbers_or_none() {
+    let numbered = |first: &str, last: &str| {
+        let row = |y: u32, number: u32, code: &str| {
+            format!(
+                "BT /F3 10 Tf 40 {y} Td ({number}) Tj ET BT /F3 10 Tf 61 {y} Td ({code}) Tj ET "
+            )
+        };
+        let whole = |y: u32, line: &str| format!("BT /F3 10 Tf 40 {y} Td ({line}) Tj ET ");
+        [
+            whole(700, first),
+            row(688, 2, "start\\(\\);"),
+            row(676, 3, "wait\\(\\);"),
+            row(664, 4, "stop\\(\\);"),
+            whole(652, last),
+        ]
+        .concat()
+    };
+    for (first, last) in [("1 fn run\\(\\) {", "S }"), ("fn run\\(\\) {", "5 }")] {
+        let text = text_of(extract_stream(numbered(first, last).as_bytes()));
+        for line in ["2 start();", "3 wait();", "4 stop();"] {
+            assert!(text.contains(line), "{text}");
+        }
+    }
+    let text = text_of(extract_stream(numbered("fn run\\(\\) {", "}").as_bytes()));
+    assert!(text.contains("\nstart();\nwait();\nstop();"), "{text}");
+}
+
+#[test]
+fn numbers_beside_numbers_in_the_face_of_the_code_stay() {
+    for rows in [&["1 2 3"][..], &["1 2 3", "2 4 6", "3 6 9"]] {
+        let table: String = rows
+            .iter()
+            .flat_map(|row| row.split(' '))
+            .enumerate()
+            .map(|(n, cell)| {
+                let (x, y) = (40 + 27 * (n % 3), 700 - 12 * (n / 3));
+                format!("BT /F3 10 Tf {x} {y} Td ({cell}) Tj ET ")
+            })
+            .collect();
+        let code = "BT /F3 10 Tf 40 600 Td (\\(pair 1 \\(pair 2 3\\)\\)) Tj ET";
+        let text = text_of(extract_stream((table + code).as_bytes()));
+        for row in rows {
+            assert!(text.contains(row), "{text}");
+        }
+    }
 }
 
 #[test]

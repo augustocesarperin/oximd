@@ -274,8 +274,15 @@ pub(super) struct Interpreter<'a> {
     pub(super) formula_glyphs: Vec<FormulaGlyph>,
     reads_formulas: bool,
     clip: Option<Bbox>,
+    clip_is_a_box: bool,
     path_clips: bool,
     path_bends: Option<Bbox>,
+    inks: Inks,
+    canvas: Canvas,
+    layers: Layers,
+    layers_switched_off: usize,
+    smallest_readable: f64,
+    pub(super) hidden_text: Vec<String>,
 }
 
 pub(super) struct GraphicsState {
@@ -284,6 +291,8 @@ pub(super) struct GraphicsState {
     plots: usize,
     ctm: [f64; 6],
     clip: Option<Bbox>,
+    clip_is_a_box: bool,
+    inks: Inks,
     text: TextState,
 }
 
@@ -300,11 +309,19 @@ struct TextState {
     rise: f64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PathPaint {
+    Fill,
+    Stroke,
+    FillAndStroke,
+}
+
 #[derive(Default)]
 pub(super) struct MarkedContent {
     pub(super) actual_text: Option<String>,
     pub(super) consumed: bool,
     pub(super) mcid: Option<u32>,
+    is_switched_off: bool,
 }
 
 impl<'a> Interpreter<'a> {
@@ -348,8 +365,15 @@ impl<'a> Interpreter<'a> {
             marks: Vec::new(),
             formula_glyphs: Vec::new(),
             clip: None,
+            clip_is_a_box: true,
             path_clips: false,
             path_bends: None,
+            inks: Inks::default(),
+            canvas: Canvas::default(),
+            layers: Layers::of(doc),
+            layers_switched_off: 0,
+            smallest_readable: smallest_readable_size(doc, page_id),
+            hidden_text: Vec::new(),
         }
     }
 
@@ -360,6 +384,8 @@ impl<'a> Interpreter<'a> {
             plots: self.plots.len(),
             ctm: self.ctm,
             clip: self.clip,
+            clip_is_a_box: self.clip_is_a_box,
+            inks: self.inks.clone(),
             text: self.text.clone(),
         }
     }
@@ -367,6 +393,8 @@ impl<'a> Interpreter<'a> {
     pub(super) fn restore_graphics_state(&mut self, state: GraphicsState) {
         self.ctm = state.ctm;
         self.clip = state.clip;
+        self.clip_is_a_box = state.clip_is_a_box;
+        self.inks = state.inks;
         self.text = state.text;
     }
 
@@ -381,17 +409,26 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(super) fn handle(&mut self, op: &Operation) {
-        match op.operator.as_str() {
-            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => self.end_path(true),
-            "n" => self.end_path(false),
+        let operator = match op.operator.as_str() {
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" if self.is_switched_off() => "n",
+            "sh" | "EI" if self.is_switched_off() => return,
+            operator => operator,
+        };
+        match operator {
+            "S" | "s" => self.end_path(Some(PathPaint::Stroke)),
+            "f" | "F" | "f*" => self.end_path(Some(PathPaint::Fill)),
+            "B" | "B*" | "b" | "b*" => self.end_path(Some(PathPaint::FillAndStroke)),
+            "n" => self.end_path(None),
             "W" | "W*" => self.path_clips = true,
-            "sh" => self
-                .clip
-                .into_iter()
-                .for_each(|clip| self.mark(clip, MarkKind::Straight)),
+            "sh" => {
+                self.canvas.paint(self.clip.unwrap_or(EVERYWHERE), None);
+                self.clip
+                    .into_iter()
+                    .for_each(|clip| self.mark(clip, MarkKind::Straight));
+            }
             _ => {}
         }
-        match op.operator.as_str() {
+        match operator {
             "q" => self.graphics_stack.push(self.save_graphics_state()),
             "Q" => {
                 if let Some(m) = self.graphics_stack.pop() {
@@ -500,11 +537,31 @@ impl<'a> Interpreter<'a> {
             }
             "f" | "F" | "f*" => self.paths.fill(),
             "n" => self.paths.discard(),
-            "EMC" => {
-                self.marked_content.pop();
-            }
-            _ => {}
+            "EMC" => self.leave_marked_content(),
+            _ => self.inks.handle(op, self.doc, self.resources),
         }
+    }
+
+    fn is_switched_off(&self) -> bool {
+        self.layers_switched_off > 0
+    }
+
+    fn leave_marked_content(&mut self) {
+        if let Some(scope) = self.marked_content.pop() {
+            self.layers_switched_off -= usize::from(scope.is_switched_off);
+        }
+    }
+
+    fn layer_is_switched_off(&self, operands: &[Object]) -> bool {
+        let [Object::Name(tag), Object::Name(name)] = operands else {
+            return false;
+        };
+        tag == b"OC"
+            && self
+                .resources
+                .and_then(|resources| dict_at(self.doc, resources, b"Properties"))
+                .and_then(|properties| properties.get(name).ok())
+                .is_some_and(|layer| self.layers.hide(self.doc, layer))
     }
 
     fn start_line(&mut self, x: f64, y: f64) {
@@ -573,7 +630,11 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(super) fn capture_marked_content(&mut self, operands: &[Object]) {
-        let mut scope = MarkedContent::default();
+        let mut scope = MarkedContent {
+            is_switched_off: self.layer_is_switched_off(operands),
+            ..MarkedContent::default()
+        };
+        self.layers_switched_off += usize::from(scope.is_switched_off);
         for op in operands {
             if let Object::Dictionary(dict) = op {
                 if let Ok(Object::Integer(mcid)) = dict.get(b"MCID") {
@@ -714,8 +775,12 @@ impl<'a> Interpreter<'a> {
         let layout = self.lay_out_glyphs(font, glyphs);
         let start_matrix = self.text_matrix;
         self.text_matrix = translate_x(start_matrix, layout.advance);
-        let clipped = self.clip_hides(font, start_matrix, layout.last_glyph_end);
+        let clipped = self.clip_hides(font, start_matrix, (0.0, layout.last_glyph_end));
         let has_replacement = actual_text.is_some();
+        let ink = layout
+            .ink
+            .or(has_replacement.then_some((0.0, layout.last_glyph_end)));
+        let letters = ink.and_then(|ink| self.letters_area(font, start_matrix, ink));
         let length = layout.text.len();
         let mut text = actual_text.unwrap_or_else(|| join_signs_drawn_over(layout.text));
         if text.is_empty() {
@@ -770,6 +835,8 @@ impl<'a> Interpreter<'a> {
         }
         let seq = self.span_seq;
         self.span_seq += 1;
+        let look = self.look_of_letters(font, size);
+        self.canvas.write(&text, letters, look);
         self.spans.push(TextSpanOut {
             callout: matches!(text.trim().chars().next(), Some('❶'..='❿'))
                 && self.fonts.draws_annotations(font),
@@ -869,14 +936,38 @@ impl<'a> Interpreter<'a> {
         self.formula_glyphs.truncate(MAX_FORMULA_GLYPHS);
     }
 
-    fn clip_hides(&self, font: &str, start: [f64; 6], length: f64) -> bool {
+    fn clip_hides(&self, font: &str, start: [f64; 6], ink: (f64, f64)) -> bool {
         let Some(clip) = self.clip.filter(|_| !self.draws_invisibly()) else {
             return false;
         };
+        self.letters_area(font, start, ink)
+            .is_some_and(|letters| bbox_intersection(letters, clip).is_none())
+    }
+
+    fn letters_area(&self, font: &str, start: [f64; 6], (from, to): (f64, f64)) -> Option<Bbox> {
         let em = self.text.font_size * self.fonts.em_scale(font);
         let [bottom, top] = [LETTER_BOTTOM_EM, LETTER_TOP_EM].map(|at| self.text.rise + em * at);
-        box_under(multiply_matrix(self.ctm, start), [0.0, bottom, length, top])
-            .is_some_and(|letters| bbox_intersection(letters, clip).is_none())
+        box_under(multiply_matrix(self.ctm, start), [from, bottom, to, top])
+    }
+
+    fn look_of_letters(&self, font: &str, size: f64) -> Look {
+        if self.is_switched_off() {
+            return Look::Unseen;
+        }
+        if self.fonts.style(font).draws_its_own_glyphs {
+            return Look::Unknown;
+        }
+        match self.inks.look(self.text.render_mode) {
+            Look::Undrawn => Look::Undrawn,
+            _ if size < self.smallest_readable => Look::Unseen,
+            look => look,
+        }
+    }
+
+    pub(super) fn hidden_letters(&self) -> Vec<bool> {
+        let has_every_mark = self.marks.len() < MAX_MARKS;
+        self.canvas
+            .hidden_letters(has_every_mark.then_some(&self.marks))
     }
 
     pub(super) fn draws_invisibly(&self) -> bool {
@@ -990,26 +1081,54 @@ impl<'a> Interpreter<'a> {
         layout
     }
 
-    fn end_path(&mut self, paints: bool) {
+    fn end_path(&mut self, paint: Option<PathPaint>) {
         let path = self.paths.extent();
         let bends = self.path_bends.take();
+        let area = path.into_iter().chain(bends).reduce(bbox_union);
+        let is_a_box = self.paths.is_one_box();
+        if let (Some(paint), Some(area)) = (paint, area) {
+            self.paint_path(paint, area, is_a_box);
+        }
         let kind = if self.paths.take_oblique() {
             MarkKind::Oblique
         } else {
             MarkKind::Straight
         };
-        if paints && let Some(path) = path {
+        if paint.is_some()
+            && let Some(path) = path
+        {
             self.mark(path, kind);
         }
         if std::mem::take(&mut self.path_clips)
-            && let Some(area) = path.into_iter().chain(bends).reduce(bbox_union)
+            && let Some(area) = area
         {
-            self.narrow_clip(area);
+            self.narrow_clip(area, is_a_box);
         }
     }
 
-    fn narrow_clip(&mut self, area: Bbox) {
+    fn paint_path(&mut self, paint: PathPaint, area: Bbox, is_a_box: bool) {
+        if paint != PathPaint::Stroke
+            && let Some(area) = self.shown(area)
+        {
+            let color = self.inks.covering_color();
+            let is_plain = is_a_box && self.clip_is_a_box;
+            self.canvas.paint(area, color.filter(|_| is_plain));
+        }
+        let [a, b, ..] = self.ctm;
+        if paint != PathPaint::Fill
+            && let Some(width) = self.inks.wide_stroke(a.hypot(b))
+        {
+            for (x0, y0, x1, y1) in self.paths.straight_runs() {
+                let reach = width / 2.0;
+                let run = (x0 - reach, y0 - reach, x1 + reach, y1 + reach);
+                self.canvas.paint(run, None);
+            }
+        }
+    }
+
+    fn narrow_clip(&mut self, area: Bbox, is_a_box: bool) {
         self.clip = Some(self.shown(area).unwrap_or_default());
+        self.clip_is_a_box &= is_a_box;
     }
 
     fn shown(&self, bbox: Bbox) -> Option<Bbox> {
@@ -1033,6 +1152,7 @@ impl<'a> Interpreter<'a> {
     pub(super) fn record_image(&mut self) {
         if let Some(bbox) = self.transformed_box([0., 0., 1., 1.]) {
             self.mark(bbox, MarkKind::Picture);
+            self.canvas.paint(bbox, None);
         }
         self.images_drawn += 1;
         self.image_area += (self.ctm[0] * self.ctm[3] - self.ctm[1] * self.ctm[2]).abs();
@@ -1063,13 +1183,19 @@ impl<'a> Interpreter<'a> {
         let Some((id, stream)) = self.xobject(name) else {
             return;
         };
-        if self.form_depth >= MAX_FORM_DEPTH || id.is_some_and(|id| self.active_forms.contains(&id))
-        {
+        if id.is_some_and(|id| self.active_forms.contains(&id)) {
             return;
         }
+        if self.form_depth >= MAX_FORM_DEPTH {
+            self.canvas.paint(EVERYWHERE, None);
+            return;
+        }
+        let layer = stream.dict.get(b"OC").ok();
+        let is_switched_off = layer.is_some_and(|layer| self.layers.hide(self.doc, layer));
+        self.layers_switched_off += usize::from(is_switched_off);
         match name_at(self.doc, &stream.dict, b"Subtype") {
             Some(b"Form") => self.draw_form(id, stream),
-            Some(b"Image") => {
+            Some(b"Image") if !self.is_switched_off() => {
                 self.record_image();
                 if let Some(id) = id {
                     self.place_image(id);
@@ -1077,11 +1203,13 @@ impl<'a> Interpreter<'a> {
             }
             _ => {}
         }
+        self.layers_switched_off -= usize::from(is_switched_off);
     }
 
     fn draw_form(&mut self, id: Option<ObjectId>, stream: &'a lopdf::Stream) {
         let data = decode_stream(self.doc, stream).bytes;
         let Ok(form) = content_stream::decode(&data) else {
+            self.canvas.paint(EVERYWHERE, None);
             return;
         };
         let form_resources = dict_at(self.doc, &stream.dict, b"Resources");
@@ -1107,7 +1235,12 @@ impl<'a> Interpreter<'a> {
         let bounds =
             numbers_at(self.doc, &stream.dict, b"BBox").and_then(|area| self.transformed_box(area));
         if let Some(bounds) = bounds {
-            self.narrow_clip(bounds);
+            let [a, b, c, d, ..] = self.ctm;
+            self.narrow_clip(bounds, a * b == 0.0 && c * d == 0.0);
+        }
+        let group = dict_at(self.doc, &stream.dict, b"Group");
+        if group.is_some_and(|group| name_at(self.doc, group, b"S") == Some(b"Transparency")) {
+            self.inks.enter_group();
         }
         let region =
             bounds.filter(|_| self.form_depth == 1 && self.vector_forms.len() < MAX_PLACED_IMAGES);
@@ -1117,6 +1250,7 @@ impl<'a> Interpreter<'a> {
         let mut ends = Vec::new();
         for op in &form.operations {
             if self.form_operations >= MAX_FORM_OPERATIONS {
+                self.canvas.paint(EVERYWHERE, None);
                 break;
             }
             self.form_operations += 1;
@@ -1133,7 +1267,9 @@ impl<'a> Interpreter<'a> {
             self.vector_forms.push(bbox);
         }
         self.plots.extend(plot);
-        self.marked_content.truncate(marked);
+        while self.marked_content.len() > marked {
+            self.leave_marked_content();
+        }
         self.graphics_stack.truncate(depth + 1);
         if let Some(state) = self.graphics_stack.pop() {
             self.restore_graphics_state(state);

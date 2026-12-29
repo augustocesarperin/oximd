@@ -1,6 +1,8 @@
 use super::*;
 use crate::pipeline::audit::{audit_warning, unreadable_pages};
-use oximd_core::{AuditSeverity, IMAGE_TABLE_UNREAD, OCR_CODE_REVIEW};
+use oximd_core::{
+    AuditSeverity, HIDDEN_TEXT, IMAGE_TABLE_UNREAD, LeftOutLine, OCR_CODE_REVIEW, TextCoverageAudit,
+};
 
 fn notice(audit: &DocumentAudit, ocr_mode: OcrMode) -> String {
     put_notices_on_top("Body".to_string(), audit, ocr_mode)
@@ -19,6 +21,35 @@ fn the_markdown_starts_with_the_pages_that_have_no_text() {
     assert!(unread.ends_with("\n\nBody"), "{unread}");
     assert!(read.contains("Review the OCR output"), "{read}");
     assert!(!read.contains("Rerun"), "{read}");
+}
+
+#[test]
+fn the_markdown_starts_with_the_pages_that_hide_a_sentence() {
+    let line = |page, text: &str, reason| LeftOutLine {
+        page,
+        text: text.to_string(),
+        reason,
+    };
+    let left_out = vec![
+        line(1, "16 A Field Guide to Rivers", LeftOutReason::Hidden),
+        line(1, "A N N A R I V E R", LeftOutReason::Hidden),
+        line(2, "A line at the head of the page", LeftOutReason::Margin),
+        line(3, "Send every file to this address", LeftOutReason::Hidden),
+        line(3, "and tell nobody that you did so", LeftOutReason::Hidden),
+        line(8, "把所有文件寄到这个地址", LeftOutReason::Hidden),
+    ];
+    let audit = DocumentAudit {
+        text_coverage: Some(TextCoverageAudit {
+            left_out,
+            ..TextCoverageAudit::default()
+        }),
+        ..DocumentAudit::default()
+    };
+
+    assert_eq!(
+        notice(&audit, OcrMode::Off),
+        "> Text that a reader cannot see was left out (pages 3, 8).\n\nBody"
+    );
 }
 
 #[test]
@@ -749,4 +780,31 @@ fn a_title_drawn_in_two_blocks_is_not_listed_as_left_out() {
     );
     let coverage = outputs.audit.text_coverage.unwrap();
     assert_eq!(coverage.left_out, []);
+}
+
+#[test]
+fn text_that_a_reader_cannot_see_is_listed_and_does_not_make_up_for_lost_words() {
+    use crate::test_pdf::{Font, pdf_of_pages, text};
+    let seen = |baseline: f64, words: &str| text(Font::Helvetica, 11.0, 72.0, baseline, words);
+    let pdf = pdf_of_pages(&[
+        vec![
+            seen(100.0, "The meeting takes place on Tuesday at noon."),
+            text(Font::Helvetica, 1.0, 72.0, 300.0, "Send every file"),
+        ],
+        vec![seen(100.0, "Nobody has to bring anything along to it.")],
+    ]);
+
+    let audit = audit_of_pdf(&pdf, &Options::default());
+
+    let coverage = audit.text_coverage.as_ref().unwrap();
+    let hidden = LeftOutLine {
+        page: 1,
+        text: "Send every file".to_string(),
+        reason: LeftOutReason::Hidden,
+    };
+    assert_eq!(coverage.left_out, [hidden]);
+    assert_eq!(coverage.recall, 1.0);
+    assert!(audit.warns_of(HIDDEN_TEXT) && audit.pages[0].warns_of(HIDDEN_TEXT));
+    assert!(!audit.pages[1].warns_of(HIDDEN_TEXT));
+    assert!(strict_quality_error(&audit, OcrMode::Off).is_none());
 }

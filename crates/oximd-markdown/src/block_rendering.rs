@@ -744,16 +744,22 @@ fn size_of_most_characters(lines: &[StructuredLineRecord]) -> Option<f64> {
 const LISTING_SIZE_TOLERANCE: f64 = 0.05;
 
 fn monospace_advance(lines: &[StructuredLineRecord]) -> Option<f64> {
-    let mut advances: Vec<f64> = lines
-        .iter()
-        .flat_map(|line| &line.spans)
-        .filter(|span| span.is_monospace)
-        .filter_map(|span| {
-            let (left, _, right, _) = span.bbox?;
-            let chars = span.text.trim_end().chars().count();
-            (chars >= 2 && right > left).then_some((right - left) / chars as f64)
-        })
-        .collect();
+    let advances_in_spans_of = |least: usize| -> Vec<f64> {
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .filter(|span| span.is_monospace)
+            .filter_map(|span| {
+                let (left, _, right, _) = span.bbox?;
+                let chars = span.text.trim_end().chars().count();
+                (chars >= least && right > left).then_some((right - left) / chars as f64)
+            })
+            .collect()
+    };
+    let mut advances = advances_in_spans_of(2);
+    if advances.is_empty() && lines.iter().any(|line| line_monospace_ratio(line) >= 0.5) {
+        advances = advances_in_spans_of(1);
+    }
     if advances.is_empty() {
         return None;
     }

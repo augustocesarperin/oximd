@@ -1,9 +1,11 @@
 use super::audit::unreadable_pages;
 use oximd_core::{
-    AuditSeverity, DocumentAudit, IMAGE_TABLE_UNREAD, NO_TEXT_EXTRACTED, OCR_CODE_REVIEW, OcrMode,
+    AuditSeverity, DocumentAudit, IMAGE_TABLE_UNREAD, LeftOutReason, NO_TEXT_EXTRACTED,
+    OCR_CODE_REVIEW, OcrMode, writes_without_spaces,
 };
 
 const PAGES_NAMED: usize = 12;
+const MIN_WORDS_OF_A_SENTENCE: usize = 5;
 const RERUN_WITH_OCR: &str = "Rerun with `--ocr auto`.";
 const READER_LANGUAGES: &str = "The built-in reader knows the Latin script and Chinese; for any \
     other language install Tesseract and name it, as in `--ocr-lang rus`.";
@@ -70,6 +72,13 @@ fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
             "> OCR code ({pages}): verify symbols and indentation against the original image before use."
         ));
     }
+    let hiding = pages_that_hide_a_sentence(audit);
+    if !hiding.is_empty() {
+        let pages = list_of_pages(&hiding);
+        notices.push(format!(
+            "> Text that a reader cannot see was left out ({pages})."
+        ));
+    }
     if audit.ocr_recommended {
         let pages = list_of_pages(&unreadable_pages(&audit.pages));
         let action = if ocr_mode.reads_pages() {
@@ -82,6 +91,23 @@ fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
         ));
     }
     notices
+}
+
+fn pages_that_hide_a_sentence(audit: &DocumentAudit) -> Vec<usize> {
+    let left_out = audit.text_coverage.iter().flat_map(|text| &text.left_out);
+    let mut pages: Vec<usize> = left_out
+        .filter(|line| line.reason == LeftOutReason::Hidden && is_a_sentence(&line.text))
+        .map(|line| line.page)
+        .collect();
+    pages.dedup();
+    pages
+}
+
+fn is_a_sentence(text: &str) -> bool {
+    let is_a_word = |word: &&str| word.chars().filter(|ch| ch.is_alphabetic()).count() > 1;
+    let words = text.split_whitespace().filter(is_a_word).count();
+    let signs = text.chars().filter(|&ch| writes_without_spaces(ch)).count();
+    words.max(signs) >= MIN_WORDS_OF_A_SENTENCE
 }
 
 fn list_of_pages(pages: &[usize]) -> String {

@@ -30,12 +30,17 @@ pub(super) fn spans_to_blocks(
             spans.map(|span| ink_box(span, page_top)).reduce(bbox_union)
         })
         .collect();
+    let mut opening_titles = Vec::with_capacity(regions.len());
     let mut side_titles = Vec::new();
     for Region { rows, .. } in &mut regions {
         for (_, line) in rows.iter_mut() {
             limits::put_sign_first(line, &stacks);
         }
-        side_titles.extend(take_side_titles(rows, body));
+        let (opening, others): (Vec<_>, Vec<_>) = take_side_titles(rows, body)
+            .into_iter()
+            .partition(|title| opens(title, rows));
+        opening_titles.push(opening);
+        side_titles.extend(others);
     }
 
     let mut builder = BlockBuilder {
@@ -45,15 +50,11 @@ pub(super) fn spans_to_blocks(
         link_targets,
         ..BlockBuilder::default()
     };
-    for region in &regions {
+    for (region, titles) in regions.iter().zip(&opening_titles) {
+        push_titles(&mut builder, titles);
         push_region(&mut builder, region);
     }
-    for title in &side_titles {
-        for (y, line) in title {
-            builder.push_line(*y, line);
-        }
-        builder.flush();
-    }
+    push_titles(&mut builder, &side_titles);
     let flow_blocks = builder.blocks.len();
     for span in ornaments {
         builder.push_line(span.y, &[span]);
@@ -69,6 +70,24 @@ pub(super) fn spans_to_blocks(
     blocks.append(&mut left_out);
     number_blocks(&mut blocks);
     (blocks, columns)
+}
+
+fn opens(title: &[Row], rows: &[Row]) -> bool {
+    let [(baseline, line), ..] = title else {
+        return false;
+    };
+    let height = line.iter().map(|span| span.size).fold(0.0, f64::max) * CAP_HEIGHT_EM;
+    rows.first()
+        .is_none_or(|(first, _)| baseline + height >= *first)
+}
+
+fn push_titles(builder: &mut BlockBuilder, titles: &[Vec<Row>]) {
+    for title in titles {
+        for (y, line) in title {
+            builder.push_line(*y, line);
+        }
+        builder.flush();
+    }
 }
 
 fn push_region(builder: &mut BlockBuilder, region: &Region) {

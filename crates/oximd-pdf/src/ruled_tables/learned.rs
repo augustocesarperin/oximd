@@ -22,6 +22,8 @@ const MAX_LOOSE_SHARE: f64 = 0.2;
 const MIN_CONTENTS_ENTRIES: usize = 5;
 const MIN_CONTENTS_SHARE: f64 = 0.6;
 const MIN_RISING_SHARE: f64 = 0.9;
+const MIN_WORDS_OF_AN_ITEM: usize = 5;
+const MAX_WAY_TO_ITS_CELL_EM: f64 = 1.25;
 const MIN_FULL_ROWS: usize = 2;
 const MIN_FULL_ROW_SHARE: f64 = 0.3;
 const MAX_CROSSED_SHARE: f64 = 0.2;
@@ -472,7 +474,7 @@ fn table_of(seen: &SeenTable, runs: &[Run], pieces: &[TextPiece]) -> Option<Nati
     if crossed.count() as f64 > full as f64 * MAX_CROSSED_SHARE {
         return None;
     }
-    take_in_loose_pieces(&mut cells, pieces)?;
+    take_in_loose_texts(&mut cells, runs, pieces)?;
     let bbox = extent_of_cells(&cells);
     let letters = |piece: &&TextPiece| piece.text.trim().chars().count();
     let all: usize = cells.iter().flatten().flatten().map(letters).sum();
@@ -490,7 +492,7 @@ fn table_of(seen: &SeenTable, runs: &[Run], pieces: &[TextPiece]) -> Option<Nati
         .collect();
     let refers_to_pages =
         lists_page_numbers(&cells) || ends_in_rising_pages(&cells) || is_book_index(&cells);
-    (!refers_to_pages).then_some(NativeTable {
+    (!refers_to_pages && !is_a_numbered_list(&cells)).then_some(NativeTable {
         bbox: Some(bbox),
         cells,
         score: (seen.certainty * 100.0).round() / 100.0,
@@ -527,56 +529,186 @@ fn opens_with_a_running_title(cells: &[Vec<Run>], pieces: &[TextPiece]) -> bool 
 }
 
 fn ends_in_rising_pages(cells: &[Vec<String>]) -> bool {
-    let pages: Vec<u32> = cells
+    let pages: Vec<(u32, u32)> = cells
         .iter()
         .filter_map(|row| {
             let last = row.iter().rfind(|cell| !cell.trim().is_empty())?;
-            let page = last.split_whitespace().next_back()?;
-            (page.len() <= MAX_PAGE_NUMBER_DIGITS).then(|| page.parse().ok())?
+            chapter_and_page(last.split_whitespace().next_back()?)
         })
         .collect();
     let rising = pages.windows(2).filter(|pair| pair[0] <= pair[1]).count();
+    let mut neighbours = pages.windows(2);
     pages.len() >= MIN_CONTENTS_ENTRIES
         && pages.first() < pages.last()
+        && neighbours.any(|pair| pair[0].0 == pair[1].0)
         && pages.len() as f64 >= cells.len() as f64 * MIN_CONTENTS_SHARE
         && rising as f64 >= (pages.len() - 1) as f64 * MIN_RISING_SHARE
 }
 
-fn take_in_loose_pieces<'p>(cells: &mut [Vec<Run<'p>>], pieces: &'p [TextPiece<'p>]) -> Option<()> {
-    let bbox = extent_of_cells(cells);
-    let held = |piece: &TextPiece| {
-        let mut held = cells.iter().flatten().flatten();
-        held.any(|other| std::ptr::eq(*other, piece))
+fn chapter_and_page(reference: &str) -> Option<(u32, u32)> {
+    let number = |digits: &str| -> Option<u32> {
+        (digits.len() <= MAX_PAGE_NUMBER_DIGITS).then(|| digits.parse().ok())?
     };
-    let loose: Vec<&TextPiece> = pieces
+    let reference = reference.trim_start_matches('.');
+    let Some((chapter, page)) = reference.split_once(['-', '–']) else {
+        return Some((0, number(reference)?));
+    };
+    let mut letters = chapter.chars();
+    let chapter = match (letters.next(), letters.next()) {
+        (Some(appendix @ 'A'..='Z'), None) => u32::from(appendix) + 10_u32.pow(4),
+        _ => number(chapter)?,
+    };
+    Some((chapter, number(page)?))
+}
+
+fn is_a_numbered_list(cells: &[Vec<String>]) -> bool {
+    let numbers = cells
         .iter()
-        .filter(|piece| is_visible(piece) && contains(bbox, piece.bbox) && !held(piece))
-        .collect();
+        .flat_map(|row| row[0].split_whitespace())
+        .map(item_number)
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
+    let items = cells.iter().filter(|row| !row[0].trim().is_empty());
+    let sentences = items
+        .clone()
+        .filter(|row| row[1].split_whitespace().count() >= MIN_WORDS_OF_AN_ITEM);
+    cells[0].len() == 2
+        && numbers.len() >= 2
+        && numbers.windows(2).all(|pair| follows(&pair[0], &pair[1]))
+        && sentences.count() * 2 >= items.count()
+}
+
+fn item_number(label: &str) -> Option<Vec<u32>> {
+    let number = label.trim_matches(['(', ')', '[', ']', '.', ':']);
+    number.split('.').map(|part| part.parse().ok()).collect()
+}
+
+fn follows(before: &[u32], after: &[u32]) -> bool {
+    match (before, after) {
+        ([before], [after]) => after.checked_sub(*before) == Some(1),
+        _ => before < after,
+    }
+}
+
+fn take_in_loose_texts<'p>(
+    cells: &mut Vec<Vec<Run<'p>>>,
+    runs: &[Run<'p>],
+    pieces: &'p [TextPiece<'p>],
+) -> Option<()> {
+    let loose = texts_left_out(cells, runs, pieces);
     let count = cells.iter().flatten().flatten().count();
-    if loose.len() as f64 > count as f64 * MAX_LOOSE_SHARE {
+    if loose.iter().map(Vec::len).sum::<usize>() as f64 > count as f64 * MAX_LOOSE_SHARE {
         return None;
     }
-    let places: Vec<(usize, usize, Bbox)> = cells
-        .iter()
-        .enumerate()
-        .flat_map(|(row, cells)| {
-            cells
-                .iter()
-                .enumerate()
-                .map(move |(col, cell)| (row, col, cell))
-        })
-        .filter(|(_, _, cell)| !cell.is_empty())
-        .map(|(row, col, cell)| (row, col, extent(cell.iter().map(|piece| piece.bbox))))
+    let mut filled = filled_cells(cells);
+    let mut lines: Vec<Vec<Run>> = loose
+        .chunk_by(|a, b| same_line(a[0], b[0]))
+        .map(<[_]>::to_vec)
         .collect();
-    for piece in loose {
-        let (x, y) = center(piece.bbox);
-        let away = |bbox: &Bbox| {
-            (bbox.0 - x).max(x - bbox.2).max(0.0) + (bbox.1 - y).max(y - bbox.3).max(0.0)
-        };
-        let (row, col, _) = places
-            .iter()
-            .min_by(|a, b| away(&a.2).total_cmp(&away(&b.2)))?;
-        cells[*row][*col].push(piece);
+    while let Some(at) = lines.iter().position(|line| !stands_apart(line, &filled)) {
+        for run in lines.remove(at) {
+            let area = box_of(&run);
+            let nearest = nearest_cell(&filled, |cell| way_between(area, cell))?;
+            let (row, col) = (nearest.row, nearest.col);
+            cells[row][col].extend(run);
+            filled.push(FilledCell { row, col, area });
+        }
+    }
+    for line in lines.into_iter().rev() {
+        let (at, row) = row_of_its_own(line, &filled, cells[0].len())?;
+        cells.insert(at, row);
     }
     Some(())
+}
+
+fn row_of_its_own<'p>(
+    line: Vec<Run<'p>>,
+    filled: &[FilledCell],
+    columns: usize,
+) -> Option<(usize, Vec<Run<'p>>)> {
+    let (_, y) = center(box_of(&line[0]));
+    let above = filled.iter().filter(|cell| center(cell.area).1 < y);
+    let at = above.map(|cell| cell.row + 1).max().unwrap_or_default();
+    let mut row = vec![Run::new(); columns];
+    for run in line {
+        let start = run_extent(&run).0;
+        let nearest = nearest_cell(filled, |cell| outside(start, cell.0, cell.2))?;
+        row[nearest.col].extend(run);
+    }
+    Some((at, row))
+}
+
+fn texts_left_out<'p>(
+    cells: &[Vec<Run<'p>>],
+    runs: &[Run<'p>],
+    pieces: &'p [TextPiece<'p>],
+) -> Vec<Run<'p>> {
+    let bbox = extent_of_cells(cells);
+    let is_loose = |piece: &&TextPiece| {
+        let mut held = cells.iter().flatten().flatten();
+        is_visible(piece)
+            && contains(bbox, piece.bbox)
+            && !held.any(|&other| std::ptr::eq(other, *piece))
+    };
+    let level = runs
+        .iter()
+        .map(|run| run.iter().copied().filter(is_loose).collect());
+    let sideways = pieces
+        .iter()
+        .filter(|piece| piece.sideways.is_some() && is_loose(piece))
+        .map(|piece| vec![piece]);
+    level
+        .chain(sideways)
+        .filter(|run: &Run| !run.is_empty())
+        .collect()
+}
+
+struct FilledCell {
+    row: usize,
+    col: usize,
+    area: Bbox,
+}
+
+fn filled_cells(cells: &[Vec<Run>]) -> Vec<FilledCell> {
+    let place = |row: usize, col: usize| FilledCell {
+        row,
+        col,
+        area: box_of(&cells[row][col]),
+    };
+    (0..cells.len())
+        .flat_map(|row| (0..cells[row].len()).map(move |col| (row, col)))
+        .filter(|&(row, col)| !cells[row][col].is_empty())
+        .map(|(row, col)| place(row, col))
+        .collect()
+}
+
+fn stands_apart(line: &[Run], filled: &[FilledCell]) -> bool {
+    let first = box_of(&line[0]);
+    let y = center(first).1;
+    let is_level = line[0][0].sideways.is_none();
+    let shares_its_height = filled
+        .iter()
+        .any(|cell| outside(y, cell.area.1, cell.area.3) == 0.0);
+    let is_away = |cell: &FilledCell| {
+        way_between(first, cell.area) > line[0][0].size * MAX_WAY_TO_ITS_CELL_EM
+    };
+    is_level && !shares_its_height && (line.len() > 1 || filled.iter().all(is_away))
+}
+
+fn nearest_cell(filled: &[FilledCell], way: impl Fn(Bbox) -> f64) -> Option<&FilledCell> {
+    let by_way = |a: &&FilledCell, b: &&FilledCell| way(a.area).total_cmp(&way(b.area));
+    filled.iter().min_by(by_way)
+}
+
+fn way_between(text: Bbox, cell: Bbox) -> f64 {
+    let across = (cell.0 - text.2).max(text.0 - cell.2).max(0.0);
+    across + outside(center(text).1, cell.1, cell.3)
+}
+
+fn outside(at: f64, start: f64, end: f64) -> f64 {
+    (start - at).max(at - end).max(0.0)
+}
+
+fn box_of(run: &Run) -> Bbox {
+    extent(run.iter().map(|piece| piece.bbox))
 }

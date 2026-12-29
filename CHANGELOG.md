@@ -26,6 +26,8 @@ A rewrite in Rust that replaces the Python 1.x package.
 - The MCP server searches one document or a folder of them and gives a section, a figure or a page
   with its pictures. An index of the folder answers in a few hundredths of a second, also for
   hundreds of books.
+- Text that a page hides from its reader, such as white letters on white paper or letters under a box,
+  is left out, and the audit lists it. Some PDFs give orders to an AI that way.
 - `check_quote` tells whether a quote stands word for word in a document or a folder, and where.
 - `--search`, `--read` and `--quote` give the same answers in the terminal.
 - `--skill` writes a skill for Claude Code, Codex and other AI programs from a folder of books, with

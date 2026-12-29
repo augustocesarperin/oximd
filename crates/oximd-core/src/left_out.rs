@@ -9,11 +9,12 @@ pub enum LeftOutReason {
     RunningTitle,
     Margin,
     DetachedScript,
+    Hidden,
 }
 
 impl LeftOutReason {
-    pub fn is_lost_text(self) -> bool {
-        self == Self::DetachedScript
+    pub fn explains_missing_words(self) -> bool {
+        !matches!(self, Self::DetachedScript | Self::Hidden)
     }
 }
 

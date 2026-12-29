@@ -375,6 +375,32 @@ fn a_listing_indented_by_position_keeps_its_indentation() {
 }
 
 #[test]
+fn a_listing_drawn_letter_by_letter_keeps_its_indentation() {
+    let line = |text: &str, x: f64, top: f64| StructuredLineRecord {
+        text: text.to_string(),
+        spans: (0_u32..)
+            .zip(text.chars())
+            .map(|(column, letter)| {
+                let left = x + 6.0 * f64::from(column);
+                StructuredSpanRecord {
+                    text: letter.to_string(),
+                    size: 10.0,
+                    is_monospace: true,
+                    bbox: Some((left, top, left + 6.0, top + 10.0)),
+                    ..Default::default()
+                }
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let lines = [
+        line("for tree in forest:", 72.0, 100.0),
+        line("water(tree)", 96.0, 112.0),
+    ];
+    assert_eq!(listing_indents(&lines), [0, 4]);
+}
+
+#[test]
 fn listings_without_measurable_offsets_are_left_as_written() {
     let render = |lines: &[StructuredLineRecord]| {
         render_structured_payload_markdown(BlockKind::Code, None, 0, lines, None).join("\n")

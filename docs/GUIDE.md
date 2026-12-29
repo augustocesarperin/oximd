@@ -14,13 +14,22 @@
 
 `--ai-rag` writes the last three together, and leaves the contents and index pages out of the Markdown.
 
-When some pages need OCR the Markdown opens with a line that says so. The other warnings are in the
-audit. `--strict-quality` makes the command fail when the audit asks for a review, and `--audit`
+When some pages need OCR, or hid a sentence from the reader, the Markdown opens with a line that says
+so. The other warnings are in the audit. `--strict-quality` makes the command fail when the audit asks for a review, and `--audit`
 checks a PDF without converting it.
 
 `--mark-pages` writes `<!-- page 12 -->` where page 12 starts.
 
 EPUB and HTML have no pages. Their JSON and chunks come as one page.
+
+## Hidden text
+
+A PDF can carry text that nobody sees on the page, such as white letters on white paper, and some of it
+is there to give orders to an AI. OxiMD leaves out letters in the color of their background, under a
+box, in a layer that is switched off, transparent or too small to read. The audit lists each piece
+with the reason `hidden`.
+
+Invisible text over a picture stays, because scanned pages keep their words that way.
 
 ## Chunks
 

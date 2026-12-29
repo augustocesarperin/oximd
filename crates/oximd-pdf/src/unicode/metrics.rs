@@ -173,7 +173,10 @@ pub(super) fn detect_style(
     dict: &lopdf::Dictionary,
     widths: &FxHashMap<u32, f64>,
 ) -> FontStyle {
-    let mut style = FontStyle::default();
+    let mut style = FontStyle {
+        draws_its_own_glyphs: name_at(doc, dict, b"Subtype") == Some(b"Type3"),
+        ..FontStyle::default()
+    };
 
     if let Some(name) = name_at(doc, dict, b"BaseFont") {
         let name = String::from_utf8_lossy(name);

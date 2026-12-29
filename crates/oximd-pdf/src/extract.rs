@@ -28,6 +28,7 @@ mod flow;
 mod formulas;
 mod fractions;
 mod gutters;
+mod hidden_text;
 mod index_entries;
 mod interpreter;
 mod limits;
@@ -50,6 +51,7 @@ use blocks::*;
 use flow::*;
 use formulas::FormulaGlyph;
 use gutters::{COLUMN_MARGIN_TOLERANCE_EM, DrawnLines, PageLayout, Region};
+use hidden_text::{Canvas, EVERYWHERE, Inks, Layers, Look, smallest_readable_size};
 use index_entries::*;
 use interpreter::*;
 use rows::*;
@@ -350,6 +352,7 @@ fn extract_page(
                         .then(|| (screen_down_bbox(s, page_top), font))
                 })
                 .collect(),
+            hidden_text: interpreter.hidden_text,
             ..images
         },
     })
@@ -560,7 +563,8 @@ fn interpret_page<'a>(
     {
         return Err("could not decode the PDF page content stream".into());
     }
-    drop_hidden_lines(&mut interpreter.spans);
+    let hidden = interpreter.hidden_letters();
+    interpreter.hidden_text = take_hidden_text(&mut interpreter.spans, &hidden);
     Ok((interpreter, page.inline_images))
 }
 

@@ -173,7 +173,7 @@ pub(super) fn continues_title(row: &Row, title: &Row) -> bool {
         && (y - title.0).abs() <= size * TITLE_LINE_PITCH_EM
 }
 
-pub(super) const TITLE_SIZE_TOLERANCE: f64 = 0.05;
+pub(super) const TITLE_SIZE_TOLERANCE: f64 = 0.1;
 pub(super) const TITLE_LINE_PITCH_EM: f64 = 1.6;
 pub(super) const TITLE_CLEAR_BENEATH_EM: f64 = 3.0;
 

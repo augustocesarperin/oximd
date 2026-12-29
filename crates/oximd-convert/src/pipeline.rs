@@ -590,7 +590,12 @@ fn compile_prepared_document_outputs(
     }
     audit.outline_applied = outline_applied;
     audit.struct_tree_used = struct_tree_used;
-    let left_out = text_coverage::lines_left_out(&processed, &plan, prepared.taken_from_blocks);
+    let left_out = text_coverage::lines_left_out(
+        &processed,
+        &plan,
+        &prepared.page_images,
+        prepared.taken_from_blocks,
+    );
     if let Some(coverage) = text_coverage::measure_text_coverage(
         prepared.source_pages.as_slice(),
         &navigation,

@@ -108,6 +108,7 @@ pub struct FontStyle {
     pub monospace: bool,
     pub math: bool,
     pub picture: bool,
+    pub(crate) draws_its_own_glyphs: bool,
     pub family: u64,
     pub(crate) unmapped_subset: Option<ObjectId>,
 }

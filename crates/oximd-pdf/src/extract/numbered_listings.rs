@@ -11,6 +11,8 @@ const MAX_OVERFULL_SHARE: f64 = 0.1;
 
 const OFF_COLUMN: f64 = 0.1;
 
+const OTHER_SIZE: f64 = 0.05;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Gutter {
     Number,
@@ -27,33 +29,37 @@ pub(super) fn push_listing(builder: &mut BlockBuilder, rows: &[Row]) -> Option<u
     {
         return Some(count);
     }
-    let first_number = number(first)?;
-    let code = *rows.iter().find_map(|(_, spans)| spans.get(1))?;
+    let LineNumber {
+        number: first_number,
+        end: edge,
+        ..
+    } = line_number(&rows.first()?.1)?;
+    let code = *rows
+        .iter()
+        .find_map(|(_, spans)| line_number(spans)?.after.first())?;
     let size = code.size;
-    let edge = span_end(first);
     let gutter = first.size * GUTTER_EM;
     let small = first.size <= size * SCRIPT_MAX_SIZE_RATIO;
-    if !small && (first.monospace || !code.monospace || code.x - edge < gutter) {
+    let alike = first.monospace && (first.size - size).abs() <= size * OTHER_SIZE;
+    if !small
+        && (alike && shares_its_columns(first, code) || !code.monospace || code.x - edge < gutter)
+    {
         return push_spaced_listing(builder, rows, first_number, size);
     }
-    let in_gutter = |label: &TextSpanOut| {
-        (span_end(label) - edge).abs() <= first.size * COLUMN_MARGIN_TOLERANCE_EM
-    };
+    let in_gutter =
+        |label: &LineNumber| (label.end - edge).abs() <= first.size * COLUMN_MARGIN_TOLERANCE_EM;
     let mut next = first_number;
     let mut parts = Vec::new();
     let mut previous = rows[0].0;
     for (y, spans) in rows {
-        if (previous - y).abs() > size * 2.0 {
+        if spans.is_empty() || (previous - y).abs() > size * 2.0 {
             break;
         }
-        let Some((label, rest)) = spans.split_first() else {
-            break;
-        };
-        let (mark, text) = if let Some(line) = number(label).filter(|_| in_gutter(label)) {
-            if line != next || label.size != first.size {
+        let (mark, text) = if let Some(label) = line_number(spans).filter(in_gutter) {
+            if label.number != next || label.size != first.size {
                 break;
             }
-            (Gutter::Number, rest)
+            (Gutter::Number, label.after)
         } else if let Some(text) = after_arrow(spans, size) {
             (Gutter::Arrow, text)
         } else if code.monospace {
@@ -80,19 +86,32 @@ pub(super) fn push_listing(builder: &mut BlockBuilder, rows: &[Row]) -> Option<u
     }
     let goes_on_as_a_list = rows
         .get(parts.len())
-        .and_then(|(_, spans)| spans.first())
-        .is_some_and(|label| number(label) == Some(next) && in_gutter(label));
+        .and_then(|(_, spans)| line_number(spans))
+        .is_some_and(|label| label.number == next && in_gutter(&label));
+    let count_above = builder
+        .lines
+        .last()
+        .and_then(|line| leading_number(&line.record.text));
+    let count_below = rows.get(parts.len()).and_then(|(_, spans)| count_of(spans));
+    let counts_beyond = count_above.is_some_and(|count| count.checked_add(1) == Some(first_number))
+        || count_below == Some(next);
+    if first.monospace && counts_beyond {
+        return None;
+    }
     let ends_the_page_before = first_number > 1 && builder.is_at_the_page_top();
     let starts_here = first_number == 1 && code.x - edge <= first.size * SHORT_LISTING_GUTTER_EM;
-    let short =
-        !small && !first.bold && !goes_on_as_a_list && (starts_here || ends_the_page_before);
+    let short = !small
+        && !alike
+        && !first.bold
+        && !goes_on_as_a_list
+        && (starts_here || ends_the_page_before);
     parts.truncate(rows_held_together(&parts, code.x + code.leading_space));
     let numbered = || parts.iter().filter(|(mark, _)| *mark == Gutter::Number);
     let long =
         numbered().count() >= 3 && numbered().filter(|(_, text)| !text.is_empty()).count() >= 2;
     if !(long || short)
         || !code.monospace && !structured_source(&parts)
-        || !small && lists_names(&parts)
+        || !small && lists_values(&parts)
     {
         return None;
     }
@@ -227,6 +246,48 @@ fn number(span: &TextSpanOut) -> Option<u32> {
     text.parse().ok()
 }
 
+struct LineNumber<'a> {
+    number: u32,
+    size: f64,
+    end: f64,
+    after: &'a [&'a TextSpanOut],
+}
+
+fn line_number<'a>(row: &'a [&'a TextSpanOut]) -> Option<LineNumber<'a>> {
+    let first = *row.first()?;
+    number(first)?;
+    let is_its_next_digit = |pair: &&[&TextSpanOut]| {
+        let gap = pair[1].x + pair[1].leading_space - span_end(pair[0]);
+        pair[1].size == first.size
+            && number(pair[1]).is_some()
+            && gap <= first.size * COLUMN_MARGIN_TOLERANCE_EM
+    };
+    let more = row.windows(2).take_while(is_its_next_digit).count();
+    let (digits, after) = row.split_at(more + 1);
+    let text: String = digits.iter().map(|span| span.text.trim()).collect();
+    Some(LineNumber {
+        number: text.parse().ok()?,
+        size: first.size,
+        end: span_end(digits[more]),
+        after,
+    })
+}
+
+fn count_of(row: &[&TextSpanOut]) -> Option<u32> {
+    line_number(row)
+        .map(|label| label.number)
+        .or_else(|| leading_number(&row.first()?.text))
+}
+
+fn leading_number(text: &str) -> Option<u32> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+fn shares_its_columns(label: &TextSpanOut, code: &TextSpanOut) -> bool {
+    let column = (span_end(label) - label.x) / label.text.chars().count() as f64;
+    !is_off_column(code.x + code.leading_space - label.x, column)
+}
+
 fn after_arrow<'a>(spans: &'a [&'a TextSpanOut], size: f64) -> Option<&'a [&'a TextSpanOut]> {
     let split = spans.iter().position(|span| span.monospace)?;
     let (prefix, text) = spans.split_at(split);
@@ -272,10 +333,13 @@ fn column_width(rows: &[(Gutter, &[&TextSpanOut])]) -> Option<f64> {
 }
 
 fn starts_off_column(row: &[&TextSpanOut], left: f64, column: f64) -> bool {
-    row.first().is_some_and(|first| {
-        let columns = (first.x + first.leading_space - left) / column;
-        (columns - columns.round()).abs() > OFF_COLUMN
-    })
+    row.first()
+        .is_some_and(|first| is_off_column(first.x + first.leading_space - left, column))
+}
+
+fn is_off_column(way: f64, column: f64) -> bool {
+    let columns = way / column;
+    (columns - columns.round()).abs() > OFF_COLUMN
 }
 
 fn has_room_for(above: &[&TextSpanOut], below: &[&TextSpanOut], right: f64) -> bool {
@@ -293,10 +357,12 @@ fn breaks_unspaced(left: &str, right: &str) -> bool {
     ]) || right.starts_with([',', ';', ':', '.', ')', ']', '}', '?', '!', '('])
 }
 
-fn lists_names(rows: &[(Gutter, &[&TextSpanOut])]) -> bool {
-    rows.iter().all(|(_, spans)| {
-        matches!(spans, [name] if name.text.trim().chars().all(|c| c.is_alphanumeric() || c == '_'))
-    })
+fn lists_values(rows: &[(Gutter, &[&TextSpanOut])]) -> bool {
+    let is_a_name = |text: &str| text.trim().chars().all(|c| c.is_alphanumeric() || c == '_');
+    let mut spans = rows.iter().flat_map(|(_, spans)| *spans);
+    rows.iter()
+        .all(|(_, spans)| matches!(spans, [name] if is_a_name(&name.text)))
+        || spans.all(|span| number(span).is_some())
 }
 
 fn structured_source(rows: &[(Gutter, &[&TextSpanOut])]) -> bool {

@@ -319,6 +319,64 @@ fn contents_of_which_a_line_was_read_wrong_are_still_no_table() {
 }
 
 #[test]
+fn a_list_of_figures_with_pages_counted_by_chapter_is_no_table() {
+    let entries = |texts: &[&str]| -> Vec<Vec<String>> {
+        let row = |(at, text): (usize, &&str)| vec![format!("Figure {at}."), text.to_string()];
+        texts.iter().enumerate().map(row).collect()
+    };
+    let figures = entries(&[
+        "Order of the bytes ........ 1-6",
+        "The registers ........ 2-9",
+        "The stack ........ 2-11",
+        "How a call returns ........ 10-3",
+        "The flags ........A-2",
+    ]);
+    let ages = entries(&["0-1", "2-3", "4-12", "13-19", "20-64"]);
+
+    assert!(ends_in_rising_pages(&figures));
+    assert!(!ends_in_rising_pages(&ages));
+}
+
+#[test]
+fn a_list_of_numbered_exercises_is_no_table() {
+    let cells = |rows: &[[&str; 2]]| -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.map(str::to_string).to_vec())
+            .collect()
+    };
+    let exercises = cells(&[
+        ["", "and say why it is so."],
+        ["4.10", "Write a program that counts the leaves of a tree."],
+        [
+            "4.11 4.12",
+            "Show that every tree has as many roots as it needs.",
+        ],
+        ["5.1", "Plant one."],
+    ]);
+    let steps = cells(&[
+        ["1.", "Dig a hole as deep as the roots."],
+        ["2.", "Put the tree in and fill the hole."],
+    ]);
+    let ports = cells(&[
+        ["21", "FTP, a service that moves files"],
+        ["22", "SSH, a service that opens a remote shell"],
+        ["25", "SMTP, a service that sends mail"],
+    ]);
+    let titled = cells(&[
+        ["Case", "What it tests"],
+        ["1", "A forest without any tree in it"],
+        ["2", "A forest with only one tree in it"],
+    ]);
+    let heights = cells(&[["1.5", "20 m"], ["1.7", "24 m"], ["1.9", "31 m"]]);
+
+    assert!(is_a_numbered_list(&exercises));
+    assert!(is_a_numbered_list(&steps));
+    assert!(!is_a_numbered_list(&ports));
+    assert!(!is_a_numbered_list(&titled));
+    assert!(!is_a_numbered_list(&heights));
+}
+
+#[test]
 fn a_page_with_more_texts_than_the_model_takes_is_left_to_the_rules() {
     let at = |count: usize| -> Vec<TextPiece<'static>> {
         (0..count)
@@ -428,7 +486,7 @@ fn trees() -> Vec<TextPiece<'static>> {
 }
 
 fn read_as_trees(pieces: &[TextPiece]) -> Option<NativeTable> {
-    let runs: Vec<Run> = pieces[..6].iter().map(|piece| vec![piece]).collect();
+    let runs: Vec<Run> = pieces.iter().map(|piece| vec![piece]).collect();
     let seen = SeenTable {
         bbox: extent(pieces[..6].iter().map(|piece| piece.bbox)),
         cells: (0..3)
@@ -451,6 +509,88 @@ fn what_the_model_leaves_out_of_a_table_goes_to_the_nearest_cell() {
         table.cells,
         [["Name", "Size"], ["Oak", "20 m"], ["Birch", "15"]]
     );
+}
+
+fn read_as_a_list_of_trees(baselines: [f64; 6], left_out: [TextPiece<'static>; 2]) -> NativeTable {
+    let names = ["Name", "Oak", "Ash", "Elm", "Birch", "Pine"];
+    let sizes = ["Size", "20", "18", "21", "15", "31"];
+    let mut pieces: Vec<TextPiece> = baselines
+        .iter()
+        .zip(names.iter().zip(sizes))
+        .flat_map(|(&y, (name, size))| [placed(name, 72.0, y), placed(size, 200.0, y)])
+        .collect();
+    pieces.extend(left_out);
+    let seen = SeenTable {
+        bbox: extent(pieces[..12].iter().map(|piece| piece.bbox)),
+        cells: (0..6)
+            .map(|row| vec![vec![2 * row], vec![2 * row + 1]])
+            .collect(),
+        heading_rows: 1,
+        certainty: 0.9,
+    };
+    let runs: Vec<Run> = lines_of(&pieces, &[]).concat();
+    let place = |piece: usize| {
+        let holds = |run: &Run| run.iter().any(|&held| std::ptr::eq(held, &pieces[piece]));
+        runs.iter().position(holds).expect("a run")
+    };
+    let cells = seen
+        .cells
+        .iter()
+        .map(|row| row.iter().map(|cell| vec![place(cell[0])]).collect())
+        .collect();
+    table_of(&SeenTable { cells, ..seen }, &runs, &pieces).expect("a table")
+}
+
+#[test]
+fn a_line_the_model_leaves_out_between_two_rows_is_a_row_of_its_own() {
+    let table = read_as_a_list_of_trees(
+        [100.0, 115.0, 130.0, 180.0, 195.0, 210.0],
+        [
+            placed("Trees that ", 72.0, 155.0),
+            placed("lose their leaves", 127.0, 155.0),
+        ],
+    );
+
+    assert_eq!(table.cells[2], ["Ash", "18"]);
+    assert_eq!(table.cells[3], ["Trees that lose their leaves", ""]);
+    assert_eq!(table.cells[4], ["Elm", "21"]);
+}
+
+#[test]
+fn a_row_the_model_leaves_out_keeps_its_columns() {
+    let table = read_as_a_list_of_trees(
+        [100.0, 115.0, 130.0, 160.0, 175.0, 190.0],
+        [placed("Lime", 72.0, 145.0), placed("28", 200.0, 145.0)],
+    );
+
+    assert_eq!(table.cells[3], ["Lime", "28"]);
+}
+
+#[test]
+fn a_note_of_two_lines_the_model_leaves_out_stays_together() {
+    let table = read_as_a_list_of_trees(
+        [100.0, 115.0, 130.0, 160.0, 175.0, 190.0],
+        [
+            placed("grows", 100.0, 130.0),
+            placed("slowly", 100.0, 141.0),
+        ],
+    );
+
+    assert_eq!(table.cells[2], ["Ash grows slowly", "18"]);
+}
+
+#[test]
+fn a_wrapped_line_the_model_leaves_out_stays_with_its_cell() {
+    let table = read_as_a_list_of_trees(
+        [100.0, 115.0, 130.0, 160.0, 175.0, 190.0],
+        [
+            placed("of the ", 72.0, 142.0),
+            placed("north", 107.0, 142.0),
+        ],
+    );
+
+    assert_eq!(table.cells[2], ["Ash of the north", "18"]);
+    assert_eq!(table.cells[3], ["Elm", "21"]);
 }
 
 #[test]

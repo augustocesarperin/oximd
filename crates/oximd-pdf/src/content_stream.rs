@@ -25,7 +25,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<PageOperations, String> {
 const INLINE_IMAGE_MARKER: &[u8] = b"EI";
 /// An image covers the unit square, so one of a single pixel fills it. Ghostscript paints the
 /// rules of a page this way.
-const FILLED_UNIT_SQUARE: &[u8] = b" 0 0 1 1 re f";
+const FILLED_UNIT_SQUARE: &[u8] = b"0 0 1 1 re f ";
 
 fn within_operation_limit(bytes: Cow<'_, [u8]>, max: usize) -> Cow<'_, [u8]> {
     if bytes.len() / 2 <= max {
@@ -70,12 +70,12 @@ fn strip_inline_images(data: &[u8]) -> (Cow<'_, [u8]>, usize) {
             continue;
         }
         out.extend_from_slice(&data[copied..start]);
-        out.extend_from_slice(INLINE_IMAGE_MARKER);
         images += 1;
         let image = lexer.skip_inline_image();
         if image.is_some_and(|(dictionary, _)| is_one_pixel(dictionary)) {
             out.extend_from_slice(FILLED_UNIT_SQUARE);
         }
+        out.extend_from_slice(INLINE_IMAGE_MARKER);
         copied = image.map_or(data.len(), |(_, end)| end);
         lexer.pos = copied;
     }
@@ -231,7 +231,7 @@ mod tests {
             let data = format!("q 90 0 0 .5 72 700 cm BI /IM true {size} /BPC 1 ID \0 EI Q");
             assert_eq!(
                 stripped(data.as_bytes()),
-                ("q 90 0 0 .5 72 700 cm EI 0 0 1 1 re f Q".to_string(), 1)
+                ("q 90 0 0 .5 72 700 cm 0 0 1 1 re f EI Q".to_string(), 1)
             );
         }
         for size in ["/W 1 /H 12", "/W 8 /H 1", "/H 1 /BPC 1"] {

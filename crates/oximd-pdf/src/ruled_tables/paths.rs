@@ -207,6 +207,30 @@ impl PathCollector {
             .reduce(bbox_union)
     }
 
+    pub(crate) fn is_one_box(&self) -> bool {
+        let [path] = self.subpaths.as_slice() else {
+            return false;
+        };
+        let (x0, y0, x1, y1) = extent(path);
+        let at_a_corner = |&(x, y): &Point| (x == x0 || x == x1) && (y == y0 || y == y1);
+        let next = path.points.iter().cycle().skip(1);
+        let turns = path
+            .points
+            .iter()
+            .zip(next)
+            .map(|((x, y), (u, v))| x * v - u * y);
+        let doubled = turns.sum::<f64>().abs();
+        path.points.iter().all(at_a_corner)
+            && (doubled - 2.0 * (x1 - x0) * (y1 - y0)).abs() <= 0.01 * doubled
+    }
+
+    pub(crate) fn straight_runs(&self) -> impl Iterator<Item = Bbox> + '_ {
+        self.subpaths.iter().flat_map(edges).map(|run| {
+            let ((x, y), (u, v)) = (run.from, run.to);
+            (x.min(u), y.min(v), x.max(u), y.max(v))
+        })
+    }
+
     pub(crate) fn take_dot(&mut self) {
         if !std::mem::take(&mut self.curved) || self.dots_overflowed {
             return;

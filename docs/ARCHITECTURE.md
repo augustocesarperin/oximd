@@ -63,6 +63,12 @@ which the clip shows nothing, as the page behind a cropped figure, is left out; 
 is read whole. Print turned by a quarter never enters those lines: it is read apart, as blocks of
 figure text or as print of the margin (`extract/turned.rs`).
 
+Text that the page does not show is taken out before the lines are built, and the audit lists it
+(`extract/hidden_text.rs`): letters in the color of what lies under them, letters under a box painted
+later, in a layer that is switched off, wholly transparent, or smaller than 1.5 points. Invisible
+letters stay where a picture or an outline can show them, because a scan keeps its words that way. A
+page with more drawings than the rule follows keeps all its text.
+
 The lines are built inside the columns of the page (`extract/gutters.rs`). A gutter is a clear
 stretch between words, followed from row to row (`gutters/follow.rs`) until a line of text or a
 drawn line runs across it (`across.rs`, `drawn_lines.rs`). It parts columns when the two sides are

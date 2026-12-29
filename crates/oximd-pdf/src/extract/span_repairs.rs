@@ -3,7 +3,10 @@ use super::*;
 const SAME_LINE_MAX_GAP_EM: f64 = 1.0;
 const SAME_LINE_MAX_RISE_EM: f64 = 0.5;
 
-pub(super) fn drop_hidden_lines(spans: &mut Vec<TextSpanOut>) {
+pub(super) fn take_hidden_text(
+    spans: &mut Vec<TextSpanOut>,
+    hidden_letters: &[bool],
+) -> Vec<String> {
     let goes_on = |before: &TextSpanOut, next: &TextSpanOut| {
         let (across, up) = (next.x - before.end_x, next.y - before.end_y);
         let (gap, rise) = match next.sideways {
@@ -13,12 +16,41 @@ pub(super) fn drop_hidden_lines(spans: &mut Vec<TextSpanOut>) {
         gap.abs() <= next.size * SAME_LINE_MAX_GAP_EM
             && rise.abs() <= next.size * SAME_LINE_MAX_RISE_EM
     };
-    let shows: Vec<bool> = spans
-        .chunk_by(goes_on)
-        .flat_map(|line| std::iter::repeat_n(line.iter().any(|span| !span.clipped), line.len()))
-        .collect();
+    let is_blank = |span: &TextSpanOut| span.text.trim().is_empty();
+    let is_hidden = |span: &TextSpanOut| hidden_letters.get(span.seq) == Some(&true);
+    let mut shows = Vec::with_capacity(spans.len());
+    let mut passages = Vec::new();
+    let mut passage = String::new();
+    for line in spans.chunk_by(goes_on) {
+        if line.iter().all(|span| span.clipped) {
+            shows.extend(iter::repeat_n(false, line.len()));
+            continue;
+        }
+        let hides = line.iter().any(is_hidden);
+        let is_seen = !hides || line.iter().any(|span| !is_blank(span) && !is_hidden(span));
+        shows.extend(line.iter().map(|span| is_seen && !is_hidden(span)));
+        let mut end = f64::MAX;
+        for span in line {
+            if is_hidden(span) || is_blank(span) {
+                if span.x - end > WORD_GAP_EM * span.size {
+                    passage.push(' ');
+                }
+                passage.push_str(&span.text);
+                end = span.end_x;
+            } else {
+                passages.push(std::mem::take(&mut passage));
+            }
+        }
+        passage.push(' ');
+    }
+    passages.push(passage);
     let mut shows = shows.into_iter();
     spans.retain(|_| shows.next().unwrap_or(true));
+    passages
+        .iter()
+        .map(|passage| passage.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|passage| !passage.is_empty())
+        .collect()
 }
 
 pub(super) fn drop_overprinted_spans(spans: &mut Vec<TextSpanOut>) {

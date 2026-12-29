@@ -3,7 +3,8 @@ use std::sync::LazyLock;
 
 use oximd_core::{
     AuditSeverity, AuditWarning, BlockKind, CodeFences, DocumentAudit, LeftOutLine, LeftOutReason,
-    StructuredBlockRecord, StructuredPageRecord, TextCoverageAudit, letters_shown, marked_page,
+    PageSignals, StructuredBlockRecord, StructuredPageRecord, TextCoverageAudit, letters_shown,
+    marked_page,
 };
 use regex::Regex;
 use unicode_normalization::char::{decompose_compatible, is_combining_mark};
@@ -172,9 +173,17 @@ impl ShownText {
 pub(super) fn lines_left_out(
     pages: &[StructuredPageRecord],
     plan: &DocumentPlan,
+    signals: &[PageSignals],
     taken_from_blocks: Vec<LeftOutLine>,
 ) -> Vec<LeftOutLine> {
     let mut lines = taken_from_blocks;
+    for (index, signals) in signals.iter().enumerate() {
+        lines.extend(signals.hidden_text.iter().map(|text| LeftOutLine {
+            page: index + 1,
+            text: text.clone(),
+            reason: LeftOutReason::Hidden,
+        }));
+    }
     for (index, (page, planned)) in pages.iter().zip(plan).enumerate() {
         let furniture = page
             .iter()
@@ -222,7 +231,10 @@ pub(super) fn measure_text_coverage(
     markdown: &str,
 ) -> Option<TextCoverageAudit> {
     let mut left_out_words: HashMap<usize, HashMap<String, usize>> = HashMap::new();
-    for line in left_out.iter().filter(|line| !line.reason.is_lost_text()) {
+    let left_out_on_purpose = left_out
+        .iter()
+        .filter(|line| line.reason.explains_missing_words());
+    for line in left_out_on_purpose {
         let on_page = left_out_words.entry(line.page).or_default();
         for word in words(&line.text) {
             *on_page.entry(word).or_insert(0) += 1;
@@ -402,6 +414,19 @@ mod tests {
         assert_eq!(recall(typed, &format!("```\n{typed}\n```")), 1.0);
         assert!(recall(typed, "It is $\\sum_{i} i$ here") < 1.0);
         assert!(recall("The sum is $1$ here", "The is $1$ here") < 1.0);
+    }
+
+    #[test]
+    fn hidden_words_do_not_make_up_for_lost_words_that_are_the_same() {
+        let source = pages(&[&[PARAGRAPH]]);
+        let hidden = LeftOutLine {
+            reason: LeftOutReason::Hidden,
+            ..left_out(1, PARAGRAPH)
+        };
+
+        let coverage = measure_text_coverage(&source, &[], vec![hidden], "").unwrap();
+
+        assert_eq!(coverage.recall, 0.0);
     }
 
     #[test]

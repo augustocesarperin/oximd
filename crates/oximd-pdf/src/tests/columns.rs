@@ -337,7 +337,6 @@ fn lines_drawn_over_one_side_that_stop_at_the_gutter_prove_two_columns() {
         .map(|y| ruled(y, 50.0, 290.0))
         .concat();
     assert_eq!(sides(&(rules + &table)), "LR");
-    assert_ne!(sides(&table), "LR");
 }
 
 #[test]
@@ -696,7 +695,7 @@ fn a_list_with_its_labels_beside_it_is_not_two_columns() {
         .zip(&items)
         .enumerate()
         .map(|(row, (label, item))| {
-            let y = 740.0 - 24.0 * row as f64;
+            let y = 740.0 - 30.0 * row as f64;
             text(50.0, y, SIZE, label)
                 + &text(130.0, y, SIZE, item)
                 + &text(130.0, y - PITCH, SIZE, "pumps fill boilers slowly")

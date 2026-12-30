@@ -685,6 +685,21 @@ fn adjacent_fragment_assembly_merges_heading_fragments_before_classification() {
 }
 
 #[test]
+fn a_line_with_a_formula_is_no_half_of_a_title() {
+    let line = |text: &str, top: f64| StructuredBlockRecord {
+        bbox: Some((24.0, top, 170.0, top + 20.0)),
+        ..StructuredBlockRecord::of_plain_lines(vec![text.to_string()], 18.0)
+    };
+    let mut formula = line("The L2 Norm", 42.0);
+    formula.lines[0].spans[0].tex = Some("L^{2}".to_string());
+
+    let page = assemble_adjacent_page_fragments(vec![line("Bounds for", 20.0), formula.clone()]);
+
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[1].lines, formula.lines);
+}
+
+#[test]
 fn lpi_like_prose_fragment_is_not_classified_as_heading() {
     let text = "80386 was the primary goal of the Linux kernel developers-";
     let semantics = classify_test_block(text, &[String::from(text)], &[11.0], 11.0, 50);

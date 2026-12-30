@@ -130,6 +130,7 @@ pub(super) fn numbered(page: &ReadPage, pixels: Option<&RgbImage>) -> Option<Num
             end_baseline: baseline(i),
             size: anchor.size,
             turn: TextTurn::Level,
+            code: false,
         });
     }
     let independent = strong >= 2 && strong * 4 >= written;
@@ -171,6 +172,7 @@ pub(super) fn numbered(page: &ReadPage, pixels: Option<&RgbImage>) -> Option<Num
             width: page.width,
             height: page.height,
             texts,
+            signs: Vec::new(),
             rules: Vec::new(),
         },
     })
@@ -297,6 +299,7 @@ mod tests {
                 end_baseline: baseline,
                 size: 18.0,
                 turn: TextTurn::Level,
+                code: false,
             });
             let content = line.trim_start();
             if !content.is_empty() {
@@ -309,6 +312,7 @@ mod tests {
                     end_baseline: baseline + 1.0,
                     size: 18.0,
                     turn: TextTurn::Level,
+                    code: false,
                 });
             }
         }
@@ -316,6 +320,7 @@ mod tests {
             width: 700.0,
             height: 25.0 * rows.len() as f64,
             texts,
+            signs: Vec::new(),
             rules: Vec::new(),
         }
     }
@@ -439,6 +444,7 @@ mod tests {
             end_baseline: 80.,
             size: 17.,
             turn: TextTurn::Down,
+            code: false,
         });
         let listing = read(&page, None).expect("the fold controls are outside the listing");
         assert!(listing.texts[1].text.is_empty());

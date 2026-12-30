@@ -9,11 +9,13 @@ use super::{
     PreparedDocumentRecords, compile_document_outputs, compile_prepared_document_outputs,
     create_temp_dir, export_page_images, prepare_document_records, read_document, write_outputs,
 };
-use crate::extraction::ocr::{OcrOptions, read_pages};
+use crate::extraction::ocr::{OcrOptions, pages_that_show_formulas, read_pages};
 
 const PROBED_PAGES: usize = 3;
 const NEARLY_EMPTY_MAX_CHARS: usize = 20;
 const MAX_NEARLY_EMPTY_PAGES: usize = 3;
+const MIN_FORMULA_SIGNS: usize = 3;
+const MAX_GLANCES: usize = 6;
 
 pub(super) fn compile_with_ocr_on_every_page(request: &ConvertRequest) -> Result<String, Error> {
     let ConvertRequest {
@@ -24,25 +26,27 @@ pub(super) fn compile_with_ocr_on_every_page(request: &ConvertRequest) -> Result
     } = request;
     let pdf_password = pdf_password.as_deref();
     let tmpdir = create_temp_dir()?;
-    let pages: Vec<_> = read_pages(
+    let sheets = read_pages(
         input_pdf,
         pdf_password,
         None,
         tmpdir.path(),
         &OcrOptions::of(options),
-    )?
-    .into_iter()
-    .map(|(_, blocks)| super::listings::join_scanned_code(blocks))
-    .collect();
+    )?;
     let mut page_signals = if options.export_images {
         read_document(input_pdf, pdf_password, options)?.page_signals
     } else {
         Vec::new()
     };
-    page_signals.resize_with(pages.len(), PageSignals::default);
-    for page in &mut page_signals {
-        page.text_from_ocr = true;
+    page_signals.resize_with(sheets.len(), PageSignals::default);
+    for (signals, sheet) in page_signals.iter_mut().zip(&sheets) {
+        signals.text_from_ocr = true;
+        signals.unread_text = sheet.unread_text;
     }
+    let pages: Vec<_> = sheets
+        .into_iter()
+        .map(|sheet| super::listings::join_scanned_code(sheet.blocks))
+        .collect();
     let images = export_page_images(request, &page_signals)?;
     let document = NativeDocument {
         pages,
@@ -116,9 +120,19 @@ fn pages_to_read_with_ocr(
         prepared.body_sizes.as_slice(),
         signals,
     );
-    let unreadable = unreadable_pages(&audit.pages);
-    if !unreadable.is_empty() {
-        return Ok(unreadable.into_iter().map(|page| page - 1).collect());
+    let mut wanted: Vec<usize> = unreadable_pages(&audit.pages)
+        .into_iter()
+        .map(|page| page - 1)
+        .chain(scans_with_formulas(
+            request,
+            &prepared.transformed,
+            signals,
+        )?)
+        .collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    if !wanted.is_empty() {
+        return Ok(wanted);
     }
     let password = request.pdf_password.as_deref();
     if !needs_ocr_probe(&request.input_pdf, password, PROBED_PAGES)? {
@@ -136,6 +150,45 @@ fn pages_to_read_with_ocr(
         .collect())
 }
 
+fn scans_with_formulas(
+    request: &ConvertRequest,
+    pages: &[StructuredPageRecord],
+    signals: &[PageSignals],
+) -> Result<Vec<usize>, Error> {
+    if !OcrOptions::of(&request.options).built_in_reader_will_do() {
+        return Ok(Vec::new());
+    }
+    let scans: Vec<usize> = pages
+        .iter()
+        .zip(signals)
+        .enumerate()
+        .filter(|(_, (page, signals))| signals.text_behind_a_picture && has_signs_of_formulas(page))
+        .map(|(index, _)| index)
+        .collect();
+    let glances = scans.len().min(MAX_GLANCES);
+    let looked_at: Vec<usize> = (0..glances)
+        .map(|at| scans[at * scans.len() / glances])
+        .collect();
+    if looked_at.is_empty() {
+        return Ok(Vec::new());
+    }
+    let password = request.pdf_password.as_deref();
+    let shown = pages_that_show_formulas(&request.input_pdf, password, &looked_at)?;
+    Ok(if shown * 2 > glances {
+        scans
+    } else {
+        Vec::new()
+    })
+}
+
+fn has_signs_of_formulas(page: &StructuredPageRecord) -> bool {
+    let signs = page.iter().flat_map(|block| block.text.chars());
+    signs
+        .filter(|sign| "=+<>^|\\\u{221A}\u{222B}\u{2211}\u{D7}\u{B1}".contains(*sign))
+        .count()
+        >= MIN_FORMULA_SIGNS
+}
+
 fn replace_pages_with_ocr(
     native: &mut NativeDocument,
     selected_page_indexes: &[usize],
@@ -145,23 +198,48 @@ fn replace_pages_with_ocr(
     if selected_page_indexes.is_empty() {
         return Ok(());
     }
-    let ocr_pages = read_pages(
+    let sheets = read_pages(
         &request.input_pdf,
         request.pdf_password.as_deref(),
         Some(selected_page_indexes),
         tmpdir,
         &OcrOptions::of(&request.options),
     )?;
-    for (page_index, page_struct) in ocr_pages {
-        if page_struct.is_empty() {
+    for sheet in sheets {
+        let (Some(page), Some(signals)) = (
+            native.pages.get_mut(sheet.page),
+            native.page_signals.get_mut(sheet.page),
+        ) else {
             continue;
-        }
-        if let Some(native_page) = native.pages.get_mut(page_index) {
-            *native_page = super::listings::join_scanned_code(page_struct);
-            if let Some(signals) = native.page_signals.get_mut(page_index) {
-                signals.text_from_ocr = true;
-            }
+        };
+        signals.unread_text = sheet.unread_text;
+        if !sheet.blocks.is_empty() {
+            *page = super::listings::join_scanned_code(sheet.blocks);
+            signals.text_from_ocr = true;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oximd_core::StructuredBlockRecord;
+
+    #[test]
+    fn the_hidden_text_of_a_scan_shows_signs_of_formulas_and_a_plain_page_does_not() {
+        let page = |lines: &[&str]| {
+            let lines = lines.iter().map(ToString::to_string).collect();
+            vec![StructuredBlockRecord::of_plain_lines(lines, 10.0)]
+        };
+
+        let formula = page(&["Hence we find", "f(x) = x2 + 1 < 2 (3)"]);
+        let sentence = page(&[
+            "The rate was 3 % in May",
+            "and more than 4 % in June = record",
+        ]);
+
+        assert!(has_signs_of_formulas(&formula));
+        assert!(!has_signs_of_formulas(&sentence));
+    }
 }

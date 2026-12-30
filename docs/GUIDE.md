@@ -68,13 +68,14 @@ table opens with its header. Each entry of `chunks` has:
 screenshots, tables pasted as images. A table in a picture becomes a Markdown table. `--ocr force`
 reads every page as an image.
 
-The reader is inside the program and runs on the processor. It knows the languages written in the
-Latin script and Chinese. For any other, install Tesseract and name the language, as in
-`--ocr-lang rus`. `oximd --ocr-doctor` tells what is available.
+The reader is inside the program and runs on the processor. It knows Latin letters, printed or
+written by hand, and formulas, which it writes as LaTeX. For other letters, install Tesseract and name
+the language, as in `--ocr-lang ara`. What it cannot read is left out, and a note at the top names the
+pages. `oximd --ocr-doctor` tells what is available.
 
 ## MCP server
 
-`oximd-mcp` gives an AI program seven tools:
+`oximd --mcp` gives an AI program seven tools:
 
 | Tool | What it does |
 |---|---|
@@ -92,7 +93,7 @@ all of it searched when the question names no document:
 ```json
 {
   "mcpServers": {
-    "oximd": { "command": "/path/to/oximd-mcp", "args": ["/path/to/library"] }
+    "oximd": { "command": "/path/to/oximd", "args": ["--mcp", "/path/to/library"] }
   }
 }
 ```

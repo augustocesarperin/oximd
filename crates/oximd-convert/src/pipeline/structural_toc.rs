@@ -377,7 +377,7 @@ fn is_tail_of_dotted_number(before_page: &str) -> bool {
 }
 
 pub(super) fn structured_block_is_toc_heading(block: &StructuredBlockRecord) -> bool {
-    if block.table_grid.is_some() {
+    if block.table_grid.is_some() || image_ocr::is_figure_text(block) {
         return false;
     }
     let text = squeeze_spaces(block.text.as_str());
@@ -507,6 +507,16 @@ mod tests {
             assert_eq!(rebuilt[0].text, title);
             assert!(rebuilt[1].text.contains("Introdução"));
         }
+    }
+
+    #[test]
+    fn a_label_of_a_diagram_is_no_title_of_a_contents_page() {
+        let mut label = page_of_lines(&["Contents"]).remove(0);
+        assert!(structured_block_is_toc_heading(&label));
+
+        label.role = Some(BlockRole::FigureText);
+
+        assert!(!structured_block_is_toc_heading(&label));
     }
 
     #[test]

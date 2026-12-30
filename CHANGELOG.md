@@ -18,8 +18,9 @@ A rewrite in Rust that replaces the Python 1.x package.
   page. Rules read them first, and a small model trained for OxiMD fills in what they leave open.
 - Pages with several columns, notes in the margin and Arabic, Hebrew, Chinese and Japanese text, read
   in their order.
-- OCR built into the program, for pages without text and for large pictures. It reads the Latin
-  scripts and Chinese; other languages go through Tesseract.
+- OCR built into the program, for pages without text and for large pictures. It reads Latin
+  letters, printed or written by hand, formulas and listings of code, and turns a page that was
+  scanned on its side or upside down. Other letters go through Tesseract.
 - `--export-images` saves each figure whole, as the page shows it, drawings with their labels
   included.
 - `--mark-pages` writes `<!-- page 12 -->` above the first line that starts on page 12.
@@ -27,22 +28,22 @@ A rewrite in Rust that replaces the Python 1.x package.
   for retrieval and what to check in the conversion; `--ai-rag` writes all three.
 - `--audit` tells which pages of a PDF to check, and `--strict-quality` fails the run when the audit
   finds damaged or missing text.
-- The MCP server searches one document or a folder of them and gives a section, a figure or a page
-  with its pictures. An index of the folder answers in a few hundredths of a second, also for
-  hundreds of books.
+- The MCP server, `oximd --mcp`, searches one document or a folder of them and gives a section, a
+  figure or a page with its pictures. An index of the folder answers in a few hundredths of a second,
+  also for hundreds of books.
 - Text that a page hides from its reader, such as white letters on white paper or letters under a box,
   is left out, and the audit lists it. Some PDFs give orders to an AI that way.
 - `check_quote` tells whether a quote stands word for word in a document or a folder, and where.
 - `--search`, `--read` and `--quote` give the same answers in the terminal.
 - `--skill` writes a skill for Claude Code, Codex and other AI programs from a folder of books, with
   its subjects, books and chapters.
-- Programs ready to run on GitHub, pip and npm. The Linux ones need glibc 2.17 or later, and the
-  Windows ones no Visual C++ runtime.
+- One program, ready to run, on GitHub, pip and npm. On Linux it needs glibc 2.17 or later, and on
+  Windows no Visual C++ runtime.
 
 ### Changed
 
-- The programs are native binaries. The 1.x options and `oximd setup` still work, and so does
-  `from oximd import convert`.
+- The program is a native binary. The 1.x options and `oximd setup` still work, and so do
+  `from oximd import convert` and `python -m oximd.mcp_server`.
 - The classes `PDFExtractor` and `PDFConverter` are gone, and so are Docling and the other Python
   libraries.
 - OCR is off unless you ask for it.

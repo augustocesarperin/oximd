@@ -139,6 +139,7 @@ mod tests {
                 end: 78.,
             }],
             confidence: 0.95,
+            code: false,
         }
     }
 

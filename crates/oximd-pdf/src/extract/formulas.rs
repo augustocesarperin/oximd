@@ -225,7 +225,7 @@ fn glyph_offsets(spans: &[TextSpanOut], glyphs: &[FormulaGlyph]) -> Vec<Option<(
                         found.push(Some((at, at + length + marks)));
                         at += length + marks;
                     }
-                    None if is_accent_glyph(&glyph.text) => found.push(None),
+                    None if is_an_accent(&glyph.text) => found.push(None),
                     None => break,
                 }
             }
@@ -254,7 +254,7 @@ fn is_combining_mark(ch: char) -> bool {
     matches!(ch, '\u{0300}'..='\u{036F}' | '\u{20D0}'..='\u{20FF}')
 }
 
-fn is_accent_glyph(text: &str) -> bool {
+pub(super) fn is_an_accent(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()

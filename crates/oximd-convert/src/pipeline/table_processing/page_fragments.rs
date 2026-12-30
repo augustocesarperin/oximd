@@ -328,7 +328,7 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
     left_lines: &[String],
     right_lines: &[String],
 ) -> bool {
-    if left_lines.len() + right_lines.len() > 3 {
+    if left_lines.len() + right_lines.len() > 3 || holds_a_formula(left) || holds_a_formula(right) {
         return false;
     }
 
@@ -359,6 +359,11 @@ pub(in crate::pipeline) fn should_merge_heading_fragments(
     }
 
     looks_like_heading_line_normalized(&merged) || looks_numbered_heading_normalized(&merged)
+}
+
+fn holds_a_formula(block: &StructuredBlockRecord) -> bool {
+    let mut spans = block.lines.iter().flat_map(|line| &line.spans);
+    spans.any(|span| span.tex.is_some())
 }
 
 pub(in crate::pipeline) fn looks_letter_spaced_heading_run(text: &str) -> bool {
@@ -480,6 +485,8 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
     } else {
         Some(NoTitle::PartOfAText)
     };
+    let role = (image_ocr::is_figure_text(left) && image_ocr::is_figure_text(right))
+        .then_some(BlockRole::FigureText);
     if matches!(kind, AdjacentFragmentMergeKind::Heading)
         && left_lines.len() <= 1
         && right_lines.len() <= 1
@@ -504,6 +511,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         let mut block = rebuild_plain_block_text(left, fused);
         block.line_sizes = vec![size];
         block.no_title = no_title;
+        block.role = role;
         if let Some(bbox) = merged_bbox(left.bbox, right.bbox) {
             block.bbox = Some(bbox);
         }
@@ -534,6 +542,7 @@ pub(in crate::pipeline) fn merge_adjacent_plain_blocks(
         bbox: merged_bbox(left.bbox, right.bbox),
         table_score: left.table_score.max(right.table_score),
         no_title,
+        role,
         ..Default::default()
     }
 }

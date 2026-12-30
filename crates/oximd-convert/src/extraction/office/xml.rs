@@ -9,6 +9,7 @@ use quick_xml::{NsReader, XmlVersion};
 
 use crate::extraction::charset::decode_markup;
 
+const MAX_DEPTH: usize = 50_000;
 const UNDERSTOOD: [&str; 6] = ["a14", "cx", "sle15", "wpc", "wpg", "wps"];
 
 fn usual_prefix(namespace: &str) -> &'static str {
@@ -77,6 +78,9 @@ impl Tree {
         loop {
             match reader.read_event().map_err(damaged)? {
                 Event::Start(start) => {
+                    if builder.open.len() >= MAX_DEPTH {
+                        return Err(damaged("too many elements stand inside one another"));
+                    }
                     if !builder.open(&start, reader.resolver()) {
                         reader.read_to_end(start.name()).map_err(damaged)?;
                     }
@@ -472,6 +476,6 @@ mod tests {
         assert!(Tree::parse(b"not xml").is_err());
         assert!(Tree::parse(b"<a><b></a>").is_err());
         let deep = "<a>".repeat(200_000);
-        let _ = Tree::parse(deep.as_bytes());
+        assert!(Tree::parse(deep.as_bytes()).is_err());
     }
 }

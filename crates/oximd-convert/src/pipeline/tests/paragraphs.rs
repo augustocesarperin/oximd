@@ -523,6 +523,25 @@ fn a_text_joined_with_a_label_of_a_drawing_is_no_label() {
 }
 
 #[test]
+fn labels_of_a_figure_are_still_its_labels_when_they_are_joined() {
+    let block = |role| StructuredBlockRecord {
+        role,
+        ..StructuredBlockRecord::of_plain_lines(vec!["Content".to_owned()], 10.0)
+    };
+    let label = Some(BlockRole::FigureText);
+
+    for kind in [
+        AdjacentFragmentMergeKind::Heading,
+        AdjacentFragmentMergeKind::Continuation,
+    ] {
+        let joined = |above, below| merge_adjacent_plain_blocks(&block(above), &block(below), kind);
+
+        assert_eq!(joined(label, label).role, label);
+        assert_eq!(joined(None, label).role, None);
+    }
+}
+
+#[test]
 fn squeeze_spaces_agrees_with_a_char_by_char_squeeze() {
     let alphabet = [
         ' ', ' ', 'a', 'Z', '7', '.', '\t', '\n', '\r', '\u{0B}', '\u{0C}', '\u{1F}', '\u{7F}',

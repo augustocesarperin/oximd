@@ -36,6 +36,7 @@ mod numbered_listings;
 mod page_edges;
 mod plots;
 mod read_page;
+mod read_signs;
 mod rows;
 mod span_repairs;
 mod turned;
@@ -46,6 +47,7 @@ pub(crate) use blocks::WordGaps;
 pub(crate) use interpreter::{clean_glyph_text, without_textless_marks};
 pub use page_edges::{mark_page_edges, page_body_size, reads_as_a_sentence};
 pub use read_page::{ReadPage, ReadText, TextTurn, lay_out_read_page};
+pub use read_signs::ReadSign;
 
 use blocks::*;
 use flow::*;
@@ -64,6 +66,8 @@ const LETTER_PAGE_AREA: f64 = 612.0 * 792.0;
 const MIN_NATIVE_TEXT_CHARS: usize = 40;
 const GARBLED_TEXT_RATIO: f64 = 0.20;
 const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
+const WHOLE_PAGE_COVERAGE: f64 = 0.9;
+const MIN_INVISIBLE_SHARE: f64 = 0.9;
 const MIN_OUTLINED_TEXT_CURVES: usize = 3000;
 const WORD_GAP_EM: f64 = 0.2;
 const MIN_WORD_GAP_EM: f64 = 0.08;
@@ -326,6 +330,7 @@ fn extract_page(
         page_top,
         page_area,
         &urls,
+        None,
     );
     plots::insert(&mut blocks, plots);
     if let Some(sheet) = page_area {
@@ -352,6 +357,8 @@ fn extract_page(
                         .then(|| (screen_down_bbox(s, page_top), font))
                 })
                 .collect(),
+            text_behind_a_picture: images.image_coverage >= WHOLE_PAGE_COVERAGE
+                && mostly_invisible(&interpreter.spans),
             hidden_text: interpreter.hidden_text,
             ..images
         },
@@ -365,8 +372,10 @@ fn blocks_with_tables(
     page_top: f64,
     page_area: Option<Bbox>,
     link_targets: &[&str],
+    code_pitch_em: Option<f64>,
 ) -> (Vec<oximd_core::StructuredBlockRecord>, Option<String>) {
-    let (blocks, columns) = spans_to_blocks(spans, tags, paths, page_top, link_targets);
+    let (blocks, columns) =
+        spans_to_blocks(spans, tags, paths, page_top, link_targets, code_pitch_em);
     let pieces: Vec<TextPiece> = spans
         .iter()
         .map(|span| piece_of(span, screen_down_bbox(span, page_top), &span.text))
@@ -441,6 +450,15 @@ fn cover_whole_strings(table: &mut NativeTable, spans: &[TextSpanOut], page_top:
         .map(|span| screen_down_bbox(span, page_top))
         .chain([area])
         .reduce(bbox_union);
+}
+
+fn mostly_invisible(spans: &[TextSpanOut]) -> bool {
+    let letters = |invisible: bool| -> usize {
+        let of_kind = spans.iter().filter(|span| span.invisible == invisible);
+        of_kind.map(|span| span.text.trim().chars().count()).sum()
+    };
+    let (unseen, seen) = (letters(true), letters(false));
+    unseen > 0 && unseen as f64 >= MIN_INVISIBLE_SHARE * (unseen + seen) as f64
 }
 
 fn image_signals(interpreter: &Interpreter<'_>, doc: &Document, page_id: ObjectId) -> PageSignals {

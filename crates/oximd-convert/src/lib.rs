@@ -233,7 +233,7 @@ pub fn ocr_backends() -> Vec<OcrBackendStatus> {
     let built_in = OcrBackendStatus {
         name: "built-in",
         available: true,
-        detail: "Latin scripts and Chinese, nothing to install".to_string(),
+        detail: "Latin letters, nothing to install".to_string(),
         languages: oximd_ocr::LANGUAGES.map(str::to_string).to_vec(),
     };
     vec![built_in, tesseract_status()]

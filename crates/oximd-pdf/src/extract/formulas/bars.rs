@@ -412,7 +412,8 @@ fn fraction_on(items: &[Item], bar: Bar) -> Folded {
         return None;
     }
     let centre = (bar.x0 + bar.x1) / 2.0;
-    let centred = |low: f64, high: f64| ((low + high) / 2.0 - centre).abs() <= 0.3 * size;
+    let centred =
+        |low: f64, high: f64| bar.is_seen || ((low + high) / 2.0 - centre).abs() <= 0.3 * size;
     if !centred(n0, n1) || !centred(d0, d1) {
         return None;
     }

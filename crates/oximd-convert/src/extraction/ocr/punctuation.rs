@@ -106,7 +106,7 @@ fn verify_operator(line: &mut ReadLine, image: &RgbImage) {
                 ']' => open = None,
                 _ => {}
             }
-            if matches!(ch, 'l' | 'I' | '1')
+            if matches!(ch, 'l' | 'I' | '1' | 'i')
                 && word.text[at + 1..].starts_with('=')
                 && (depth > 0 || open.is_some())
                 && previous.is_some_and(|prev: char| {
@@ -320,6 +320,7 @@ fn read_cells(ink: &[Ink], pitch: f32, word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oximd_ocr::ReadWord;
 
     #[test]
     fn both_quotes_and_both_strokes_have_to_be_printed() {
@@ -339,6 +340,42 @@ mod tests {
         assert_eq!(read_cells(&ink[1..], 20., "11"), None);
         ink[2].width = 12.;
         assert_eq!(read_cells(&ink, 20., "11"), None);
+    }
+
+    #[test]
+    fn an_exclamation_mark_read_as_a_letter_is_put_right() {
+        let mut page = RgbImage::from_pixel(240, 50, image::Rgb([255; 3]));
+        let stem_and_dot = [(60..64, 10..26), (60..64, 30..36)];
+        let bars = [(76..92, 20..22), (76..92, 27..29)];
+        for (columns, rows) in stem_and_dot.into_iter().chain(bars) {
+            for x in columns {
+                rows.clone()
+                    .for_each(|y| page.put_pixel(x, y, image::Rgb([0; 3])));
+            }
+        }
+        for sign in ["l=", "I=", "1=", "i="] {
+            let word = |(text, start, end): (&str, f32, f32)| ReadWord {
+                text: text.into(),
+                start,
+                end,
+            };
+            let words = [("(c", 0.0, 40.0), (sign, 55.0, 100.0), ("b)", 110.0, 150.0)];
+            let mut lines = [ReadLine {
+                place: LineBox {
+                    center: (120.0, 25.0),
+                    along: (1.0, 0.0),
+                    length: 240.0,
+                    height: 45.0,
+                },
+                words: words.map(word).into(),
+                confidence: 0.9,
+                code: true,
+            }];
+
+            verify(&mut lines, &page);
+
+            assert_eq!(lines[0].text(), "(c != b)");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::{SeenTable, Sheet};
 
 const LIKELY: f32 = 0.5;
 const MIN_TEXTS: usize = 4;
+const MIN_BLANK_BETWEEN_COLUMNS: f64 = 1.2;
 
 pub(crate) struct Relations {
     pub pairs: NdTensor<f32, 4>,
@@ -86,20 +87,50 @@ impl Axis {
 }
 
 pub(crate) fn tables(sheet: &Sheet, told: &Relations) -> Vec<SeenTable> {
-    let inside: Vec<usize> = (0..sheet.texts.len())
-        .filter(|&text| told.in_table(text) > LIKELY)
-        .collect();
-    grouped(&inside, |a, b| told.one_table(a, b), |_, _| false)
+    let (inside, outside): (Vec<usize>, Vec<usize>) =
+        (0..sheet.texts.len()).partition(|&text| told.in_table(text) > LIKELY);
+    let mut found = grouped(&inside, |a, b| told.one_table(a, b), |_, _| false);
+    for text in outside {
+        if let Some(texts) = found
+            .iter_mut()
+            .find(|texts| stands_between_cells(sheet, told, texts, text))
+        {
+            texts.push(text);
+        }
+    }
+    found
         .into_iter()
         .filter(|texts| texts.len() >= MIN_TEXTS)
         .filter_map(|texts| table_of(sheet, told, &texts))
         .collect()
 }
 
+fn stands_between_cells(sheet: &Sheet, told: &Relations, table: &[usize], text: usize) -> bool {
+    let place = sheet.texts[text].bbox;
+    let level = Axis::Rows.middle(place);
+    let mut row = table
+        .iter()
+        .filter(|&&other| told.one_band(Axis::Rows, text, other) > LIKELY)
+        .map(|&other| sheet.texts[other].bbox)
+        .filter(|other| other.1 < level && level < other.3);
+    row.clone().any(|other| other.2 <= place.0) && row.any(|other| place.2 <= other.0)
+}
+
 fn table_of(sheet: &Sheet, told: &Relations, texts: &[usize]) -> Option<SeenTable> {
     let rows = bands(sheet, told, texts, Axis::Rows);
     let columns = bands(sheet, told, texts, Axis::Columns);
-    let cells: Vec<Cell> = grouped(texts, |a, b| told.one_cell(a, b), |_, _| false)
+    let mut row_of = vec![None; sheet.texts.len()];
+    for (row, texts) in rows.iter().enumerate() {
+        for &text in texts {
+            row_of[text] = Some(row);
+        }
+    }
+    let in_two_rows = |a: usize, b: usize| {
+        let rows = row_of[a].zip(row_of[b]);
+        rows.is_some_and(|(one, other)| one != other) && !(told.is_heading(a) && told.is_heading(b))
+    };
+    let in_two_cells = |a, b| in_two_rows(a, b) || stand_side_by_side(sheet, a, b);
+    let cells: Vec<Cell> = grouped(texts, |a, b| told.one_cell(a, b), in_two_cells)
         .into_iter()
         .map(|texts| Cell {
             rows: first_and_last_band(sheet, told, &texts, &rows, Axis::Rows),
@@ -135,14 +166,27 @@ fn bands(sheet: &Sheet, told: &Relations, texts: &[usize], axis: Axis) -> Vec<Ve
     if single.is_empty() {
         single = texts.to_vec();
     }
-    let found = grouped(&single, |a, b| told.one_band(axis, a, b), |_, _| false);
+    let in_two_bands = |a, b| matches!(axis, Axis::Columns) && stand_side_by_side(sheet, a, b);
+    let found = grouped(&single, |a, b| told.one_band(axis, a, b), in_two_bands);
     let mut bands = without_doubles(
         found,
         |text| axis.reach(place(text)),
-        |a, b| told.two_cells_across(axis, a, b),
+        |a, b| in_two_bands(a, b) || told.two_cells_across(axis, a, b),
     );
     bands.sort_by(|a, b| middle_of(sheet, a, axis).total_cmp(&middle_of(sheet, b, axis)));
     bands
+}
+
+fn stand_side_by_side(sheet: &Sheet, a: usize, b: usize) -> bool {
+    let (one, other) = (sheet.texts[a].bbox, sheet.texts[b].bbox);
+    let height = (one.3 - one.1).min(other.3 - other.1);
+    let shared = one.3.min(other.3) - one.1.max(other.1);
+    let blank = one.0.max(other.0) - one.2.min(other.2);
+    let says_something = |text: usize| sheet.texts[text].text.contains(char::is_alphanumeric);
+    shared > height / 2.0
+        && blank > height * MIN_BLANK_BETWEEN_COLUMNS
+        && says_something(a)
+        && says_something(b)
 }
 
 fn middle_of(sheet: &Sheet, texts: &[usize], axis: Axis) -> f64 {
@@ -161,33 +205,26 @@ fn first_and_last_band(
     bands: &[Vec<usize>],
     axis: Axis,
 ) -> (usize, usize) {
-    let stands_in = |band: &Vec<usize>| {
-        let sure: f32 = cell
-            .iter()
-            .flat_map(|&a| band.iter().map(move |&b| (a, b)))
-            .map(|(a, b)| {
-                if a == b {
-                    0.0
-                } else {
-                    told.one_band(axis, a, b)
-                }
-            })
-            .sum();
-        cell.iter().any(|text| band.contains(text))
-            || sure / (cell.len() * band.len()) as f32 > LIKELY
+    let held_by = |stands_in: &dyn Fn(&Vec<usize>) -> bool| {
+        let first = bands.iter().position(stands_in);
+        first.zip(bands.iter().rposition(stands_in))
     };
-    let mut held = (0..bands.len()).filter(|&band| stands_in(&bands[band]));
-    match held.next() {
-        Some(first) => (first, held.next_back().unwrap_or(first)),
-        None => {
+    let has_a_text_in = |band: &Vec<usize>| cell.iter().any(|text| band.contains(text));
+    let goes_with = |band: &Vec<usize>| {
+        let pairs = cell.iter().flat_map(|&a| band.iter().map(move |&b| (a, b)));
+        let sure: f32 = pairs.map(|(a, b)| told.one_band(axis, a, b)).sum();
+        sure / (cell.len() * band.len()) as f32 > LIKELY
+    };
+    held_by(&has_a_text_in)
+        .or_else(|| held_by(&goes_with))
+        .unwrap_or_else(|| {
             let middle = middle_of(sheet, cell, axis);
             let away = |band: &usize| (middle_of(sheet, &bands[*band], axis) - middle).abs();
             let nearest = (0..bands.len())
                 .min_by(|a, b| away(a).total_cmp(&away(b)))
                 .unwrap_or(0);
             (nearest, nearest)
-        }
-    }
+        })
 }
 
 fn laid_out(
@@ -275,4 +312,93 @@ fn without_empty_bands(
         row.retain(|_| *used.next().unwrap_or(&true));
     }
     (grid, headings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlacedText;
+
+    fn told_of(rows: usize, columns: usize) -> (Sheet, Relations) {
+        let count = rows * columns;
+        let texts = (0..count).map(|at| {
+            let (left, top) = (100.0 * (at % columns) as f64, 20.0 * (at / columns) as f64);
+            PlacedText {
+                bbox: (left, top, left + 40.0, top + 10.0),
+                text: at.to_string(),
+            }
+        });
+        let sheet = Sheet {
+            width: 400.0,
+            height: 200.0,
+            texts: texts.collect(),
+            ..Sheet::default()
+        };
+        let mut told = Relations {
+            pairs: NdTensor::zeros([1, 4, count, count]),
+            kinds: NdTensor::zeros([1, count, 4]),
+        };
+        let likely = |holds: bool| if holds { 0.99 } else { 0.01 };
+        for a in 0..count {
+            told.kinds[[0, a, 0]] = 0.99;
+            for b in 0..count {
+                told.pairs[[0, 0, a, b]] = 0.99;
+                told.pairs[[0, 1, a, b]] = likely(a % columns == b % columns);
+                told.pairs[[0, 2, a, b]] = likely(a / columns == b / columns);
+            }
+        }
+        (sheet, told)
+    }
+
+    #[test]
+    fn texts_of_two_rows_are_two_cells_unless_they_are_the_lines_of_a_heading() {
+        let (sheet, mut told) = told_of(3, 2);
+        (told.pairs[[0, 3, 0, 2]], told.pairs[[0, 3, 2, 0]]) = (0.9, 0.9);
+
+        let rows = tables(&sheet, &told);
+        (told.kinds[[0, 0, 1]], told.kinds[[0, 2, 1]]) = (1.0, 1.0);
+        let under_a_heading = tables(&sheet, &told);
+
+        let row = |a: usize, b: usize| vec![vec![a], vec![b]];
+        assert_eq!(rows[0].cells, [row(0, 1), row(2, 3), row(4, 5)]);
+        assert_eq!(under_a_heading[0].cells[0], [vec![0, 2], vec![1]]);
+    }
+
+    #[test]
+    fn two_numbers_far_apart_on_one_line_stand_in_two_columns_and_a_dollar_sign_in_one() {
+        let (mut sheet, mut told) = told_of(3, 3);
+        for (a, b) in (0..9).flat_map(|a| (0..9).map(move |b| (a, b))) {
+            if a % 3 > 0 && b % 3 > 0 {
+                told.pairs[[0, 1, a, b]] = 0.9;
+                told.pairs[[0, 3, a, b]] = if a / 3 == b / 3 { 0.9 } else { 0.0 };
+            }
+        }
+
+        let numbers = tables(&sheet, &told);
+        for at in [1, 4, 7] {
+            sheet.texts[at].text = "$".to_string();
+        }
+        let prices = tables(&sheet, &told);
+
+        assert_eq!(numbers[0].cells[0], [vec![0], vec![1], vec![2]]);
+        assert_eq!(prices[0].cells[0], [vec![0], vec![1, 2]]);
+    }
+
+    #[test]
+    fn a_text_between_two_cells_of_a_row_is_in_the_table_and_one_beside_it_is_not() {
+        let (mut sheet, mut told) = told_of(3, 4);
+        sheet.texts[10].bbox = (200.0, 150.0, 240.0, 160.0);
+        for text in [1, 7, 10] {
+            told.kinds[[0, text, 0]] = 0.1;
+        }
+        for other in 0..12 {
+            told.pairs[[0, 2, 10, other]] = 0.99;
+        }
+
+        let seen = tables(&sheet, &told);
+
+        assert_eq!(seen[0].cells[0], [vec![0], vec![1], vec![2], vec![3]]);
+        assert_eq!(seen[0].cells[1], [vec![4], vec![5], vec![6], vec![]]);
+        assert_eq!(seen[0].cells[2], [vec![8], vec![9], vec![], vec![11]]);
+    }
 }

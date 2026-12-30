@@ -53,6 +53,41 @@ fn the_markdown_starts_with_the_pages_that_hide_a_sentence() {
 }
 
 #[test]
+fn the_markdown_starts_with_the_pages_that_hold_writing_no_reader_knows() {
+    let blocks = record_block(0, "Dear Sir", vec!["Dear Sir"], None, None, 0.0);
+    let notice_of = |signals: PageSignals| {
+        let audit = build_document_audit_records_with_images(
+            &[vec![blocks.clone()], vec![blocks.clone()]],
+            &[10.0, 10.0],
+            &[PageSignals::default(), signals],
+        );
+        notice(&audit, OcrMode::Auto)
+    };
+
+    let unread = notice_of(PageSignals {
+        unread_text: true,
+        ..PageSignals::default()
+    });
+
+    assert!(unread.starts_with("> Handwriting or text in other letters was not read (page 2)."));
+    assert!(unread.contains("--ocr-lang ara"));
+}
+
+#[test]
+fn a_scan_in_letters_no_reader_knows_gets_one_notice_that_says_so() {
+    let signals = PageSignals {
+        unread_text: true,
+        ..PageSignals::default()
+    };
+    let audit = build_document_audit_records_with_images(&[vec![]], &[10.0], &[signals]);
+
+    let notice = put_notices_on_top(String::new(), &audit, OcrMode::Auto);
+
+    assert!(notice.starts_with("> Handwriting or text in other letters was not read (page 1)."));
+    assert_eq!(notice.lines().count(), 1);
+}
+
+#[test]
 fn a_doubt_about_the_layout_stays_in_the_audit() {
     let doubt = |code, severity| DocumentAudit {
         warnings: vec![audit_warning(code, severity, "Look again.", None)],

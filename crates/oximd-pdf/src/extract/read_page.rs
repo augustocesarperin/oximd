@@ -1,8 +1,12 @@
 use oximd_core::StructuredBlockRecord;
 
+use super::read_signs::{ReadSign, with_formulas};
 use super::{SidewaysText, TextSpanOut, blocks_with_tables};
 use crate::ruled_tables::{Bbox, PathCollector};
 use crate::tables::{apply_tables_to_page, detect_tables_on_page};
+
+const NEXT_LINE_EM: std::ops::RangeInclusive<f64> = 0.8..=3.0;
+const MIN_CODE_PITCHES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TextTurn {
@@ -11,6 +15,7 @@ pub enum TextTurn {
     Down,
 }
 
+#[derive(Debug, Clone)]
 pub struct ReadText {
     pub text: String,
     pub left: f64,
@@ -19,51 +24,59 @@ pub struct ReadText {
     pub end_baseline: f64,
     pub size: f64,
     pub turn: TextTurn,
+    pub code: bool,
 }
 
 pub struct ReadPage {
     pub width: f64,
     pub height: f64,
     pub texts: Vec<ReadText>,
+    pub signs: Vec<ReadSign>,
     pub rules: Vec<Bbox>,
 }
 
+pub(super) fn span_of(read: &ReadText, page_height: f64, seq: usize) -> TextSpanOut {
+    TextSpanOut {
+        text: read.text.clone(),
+        x: read.left,
+        ink_x: read.left,
+        ink_end_x: read.right,
+        leading_space: 0.0,
+        y: page_height - read.baseline,
+        level: page_height - read.baseline,
+        end_x: read.right,
+        end_y: page_height - read.end_baseline,
+        sideways: match read.turn {
+            TextTurn::Level => None,
+            TextTurn::Up => Some(SidewaysText::RunsUp),
+            TextTurn::Down => Some(SidewaysText::RunsDown),
+        },
+        size: read.size,
+        callout: false,
+        bold: false,
+        italic: false,
+        monospace: read.code,
+        math: false,
+        family: 0,
+        unmapped_subset: None,
+        invisible: false,
+        clipped: false,
+        mcid: None,
+        seq,
+        tex: None,
+        blanks: Vec::new(),
+    }
+}
+
 pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
-    let mut spans: Vec<TextSpanOut> = page
-        .texts
-        .iter()
-        .enumerate()
-        .map(|(seq, read)| TextSpanOut {
-            text: read.text.clone(),
-            x: read.left,
-            ink_x: read.left,
-            ink_end_x: read.right,
-            leading_space: 0.0,
-            y: page.height - read.baseline,
-            level: page.height - read.baseline,
-            end_x: read.right,
-            end_y: page.height - read.end_baseline,
-            sideways: match read.turn {
-                TextTurn::Level => None,
-                TextTurn::Up => Some(SidewaysText::RunsUp),
-                TextTurn::Down => Some(SidewaysText::RunsDown),
-            },
-            size: read.size,
-            callout: false,
-            bold: false,
-            italic: false,
-            monospace: false,
-            math: false,
-            family: 0,
-            unmapped_subset: None,
-            invisible: false,
-            clipped: false,
-            mcid: None,
-            seq,
-            tex: None,
-            blanks: Vec::new(),
-        })
-        .collect();
+    let mut spans: Vec<TextSpanOut> = if page.signs.is_empty() {
+        let texts = page.texts.iter().enumerate();
+        texts
+            .map(|(seq, read)| span_of(read, page.height, seq))
+            .collect()
+    } else {
+        with_formulas(page)
+    };
     let mut paths = PathCollector::default();
     for &(x0, y0, x1, y1) in &page.rules {
         paths.move_to((x0, page.height - y0));
@@ -71,13 +84,38 @@ pub fn lay_out_read_page(page: &ReadPage) -> Vec<StructuredBlockRecord> {
     }
     paths.stroke();
     let area = (0.0, 0.0, page.width, page.height);
-    let (blocks, _) = blocks_with_tables(&mut spans, None, &paths, page.height, Some(area), &[]);
+    let (blocks, _) = blocks_with_tables(
+        &mut spans,
+        None,
+        &paths,
+        page.height,
+        Some(area),
+        &[],
+        usual_code_pitch_em(&page.texts),
+    );
     let tables = detect_tables_on_page(&blocks);
     if tables.is_empty() {
         blocks
     } else {
         apply_tables_to_page(&blocks, &tables)
     }
+}
+
+fn usual_code_pitch_em(texts: &[ReadText]) -> Option<f64> {
+    let of_code = |text: &&ReadText| text.code && text.turn == TextTurn::Level;
+    let code = texts.iter().filter(of_code);
+    let mut lines: Vec<(f64, f64)> = code.map(|text| (text.baseline, text.size)).collect();
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let pitches = lines
+        .array_windows()
+        .map(|[above, line]| (line.0 - above.0) / line.1);
+    let mut pitches: Vec<f64> = pitches.filter(|em| NEXT_LINE_EM.contains(em)).collect();
+    if pitches.len() < MIN_CODE_PITCHES {
+        return None;
+    }
+    let low = pitches.len() / 4;
+    let (_, pitch, _) = pitches.select_nth_unstable_by(low, f64::total_cmp);
+    Some(*pitch)
 }
 
 #[cfg(test)]
@@ -102,6 +140,7 @@ mod tests {
                     end_baseline: baseline,
                     size: SIZE,
                     turn: TextTurn::Level,
+                    code: false,
                 };
                 x += width + SIZE * 0.15;
                 read
@@ -114,6 +153,7 @@ mod tests {
             width: 600.0,
             height: 800.0,
             texts,
+            signs: Vec::new(),
             rules,
         })
     }
@@ -130,6 +170,27 @@ mod tests {
         let blocks = page(words("A short line of text", 50.0, 100.0), Vec::new());
 
         assert_eq!(blocks[0].text, "A short line of text");
+    }
+
+    #[test]
+    fn a_listing_with_its_lines_far_apart_is_one_block_without_empty_lines() {
+        let code = [
+            "int count;",
+            "while (next())",
+            "count = count + 1;",
+            "}",
+            "print(count);",
+        ];
+        let rows = code.iter().enumerate().flat_map(|(row, line)| {
+            let line = words(line, 50.0, 100.0 + row as f64 * SIZE * 2.5).into_iter();
+            line.map(|word| ReadText { code: true, ..word })
+        });
+
+        let blocks = page(rows.collect(), Vec::new());
+
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, code.join("\n"));
+        assert!(blocks[0].lines[0].spans[0].is_monospace);
     }
 
     #[test]

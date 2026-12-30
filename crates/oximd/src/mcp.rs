@@ -15,9 +15,6 @@ use serde_json::{Value, json};
 mod window;
 use window::WindowedText;
 
-#[global_allocator]
-static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_READ_CHARS: usize = 36_000;
 const MAX_READ_CHARS: usize = 400_000;
@@ -77,8 +74,8 @@ impl From<Error> for ToolFailure {
     }
 }
 
-fn main() -> io::Result<()> {
-    let library = Arc::new(Library::new(std::env::args_os().nth(1).map(PathBuf::from)));
+pub(super) fn run(library: Option<PathBuf>) -> io::Result<()> {
+    let library = Arc::new(Library::new(library));
     let prepared = Arc::clone(&library);
     thread::spawn(move || prepared.prepare());
     serve(io::stdin().lock(), io::stdout(), &library)

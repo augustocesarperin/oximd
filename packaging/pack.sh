@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pack.sh <folder with the archives of a release> <new folder>: the same programs as packages for pip and npm
+# pack.sh <folder with the archives of a release> <new folder>: the same program as packages for pip and npm
 set -euo pipefail
 
 archives=$(cd "$1" && pwd)
@@ -31,7 +31,8 @@ pack_wheel() {
   mkdir -p "$wheel/oximd" "$info/licenses" "$scripts"
   cp "$root"/packaging/pip/*.py "$wheel/oximd/"
   cp "$programs"/LICENSE* "$info/licenses/"
-  install -m 755 "$programs/oximd$suffix" "$programs/oximd-mcp$suffix" "$scripts/"
+  install -m 755 "$programs/oximd$suffix" "$scripts/"
+  printf '[console_scripts]\noximd-mcp = oximd.mcp_server:main\n' >"$info/entry_points.txt"
   cat >"$info/WHEEL" <<WHEEL
 Wheel-Version: 1.0
 Generator: packaging/pack.sh
@@ -46,8 +47,6 @@ Summary: $summary
 Keywords: pdf,markdown,docx,xlsx,pptx,epub,rag,mcp,ocr
 License-Expression: AGPL-3.0-or-later
 License-File: LICENSE
-License-File: LICENSE-ocr-models
-License-File: LICENSE-table-model
 Requires-Python: >=3.10
 Project-URL: Repository, $page
 Project-URL: Changelog, $page/blob/v$version/CHANGELOG.md
@@ -71,12 +70,12 @@ pack_npm() {
   local package=$work/npm-$system
   mkdir -p "$package/bin"
   cp "$programs"/LICENSE* "$package/"
-  install -m 755 "$programs/oximd$suffix" "$programs/oximd-mcp$suffix" "$package/bin/"
+  install -m 755 "$programs/oximd$suffix" "$package/bin/"
   cat >"$package/package.json" <<JSON
 {
   "name": "oximd-$system",
   "version": "$version",
-  "description": "The OxiMD programs for $system, which the package oximd installs",
+  "description": "The OxiMD program for $system, which the package oximd installs",
   "license": "AGPL-3.0-or-later",
   "repository": { "type": "git", "url": "git+$page.git" },
   "os": ["${system%-*}"],
@@ -89,10 +88,8 @@ JSON
 pack_npm_launcher() {
   local package=$work/npm
   mkdir -p "$package/bin"
-  cp "$root/LICENSE" "$root/README.md" "$root/packaging/npm/run.js" "$package/"
-  for name in oximd oximd-mcp; do
-    printf '#!/usr/bin/env node\nrequire("../run.js")("%s");\n' "$name" >"$package/bin/$name.js"
-  done
+  cp "$root/LICENSE" "$root/README.md" "$package/"
+  cp "$root/packaging/npm/oximd.js" "$package/bin/"
   cat >"$package/package.json" <<JSON
 {
   "name": "oximd",
@@ -101,7 +98,7 @@ pack_npm_launcher() {
   "keywords": ["pdf", "markdown", "docx", "xlsx", "pptx", "epub", "rag", "mcp", "ocr"],
   "license": "AGPL-3.0-or-later",
   "repository": { "type": "git", "url": "git+$page.git" },
-  "bin": { "oximd": "bin/oximd.js", "oximd-mcp": "bin/oximd-mcp.js" },
+  "bin": { "oximd": "bin/oximd.js" },
   "engines": { "node": ">=18" },
   "optionalDependencies": {
 $(printf "    \"oximd-%s\": \"$version\"\n" "$@" | sed '$!s/$/,/')

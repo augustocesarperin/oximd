@@ -88,7 +88,12 @@ impl Page {
     }
 
     fn bar(&mut self, x0: f64, x1: f64, y: f64) {
-        self.bars.push(Bar { x0, x1, y });
+        self.bars.push(Bar {
+            x0,
+            x1,
+            y,
+            is_seen: false,
+        });
     }
 
     fn wall(&mut self, x: f64, y0: f64, y1: f64) {
@@ -151,6 +156,7 @@ fn a_bar_between_two_rows_reads_as_a_fraction() {
         x0: 99.0,
         x1: 106.0,
         y: 101.0,
+        is_seen: false,
     });
     assert_eq!(page.formulas(), ["x=\\frac{a}{b}"]);
 }
@@ -363,6 +369,7 @@ fn a_fraction_reads_its_denominator_from_the_sum_whose_script_nears_the_bar() {
         x0: 100.0,
         x1: 144.0,
         y: 103.0,
+        is_seen: false,
     });
     assert_eq!(page.formulas(), ["\\frac{m_{ij}}{\\sum_{k=1}^{n}m_{ik}}"]);
 }
@@ -528,6 +535,7 @@ fn a_fraction_of_text_letters_reads_by_the_sign_on_its_axis_past_the_letter_besi
         x0: 85.5,
         x1: 91.5,
         y: 102.5,
+        is_seen: false,
     });
     let formulas = page.formulas();
     assert!(

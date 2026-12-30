@@ -9,11 +9,11 @@ preparation: readers of their own turn them into blocks, which join the shared r
 ## Crates
 
 ```
-oximd   oximd-mcp   oximd-bench        programs
-    \        |         /
-     oximd-search |             |            /                  search and reading
-              \      |             |           /
-                 oximd-convert                                  the pipeline
+oximd        oximd-bench                  programs
+      |                      |        /
+oximd-search              |       /                             search and reading, for the CLI
+             \               |      /
+              oximd-convert                                     the pipeline
        /              |               \            \
 oximd-document   oximd-markdown   oximd-layout   oximd-ocr
       |
@@ -29,7 +29,7 @@ oximd-tables
 | `oximd-pdf` | PDF engine on `lopdf`: content streams, fonts and encodings, glyph spacing, lines and blocks, ruled tables, tagged structure, bookmarks |
 | `oximd-tables` | A small model that tells from the places of the texts and drawn lines which stand in one table, row, column and cell |
 | `oximd-document` | Metadata, page images and OCR input around the native engine |
-| `oximd-ocr` | Reads page images: finds the lines, reads their letters, finds drawn rules; a layout model finds running titles and page numbers |
+| `oximd-ocr` | Reads page images: finds the lines, reads their letters and the signs of formulas, tells code, finds drawn rules, running titles and page numbers |
 | `oximd-layout` | XY-cut reading order; where a line goes on with the text of the one above (`line_flow.rs`) |
 | `oximd-convert` | The pipeline, the audit, OCR routing, EPUB, HTML and Office, JSON and chunks, the cache |
 | `oximd-markdown` | Markdown: headings, lists, code fences and their language, tables, inline math |
@@ -108,9 +108,9 @@ text it opens, or stands where the text of other pages does without heading page
 title, and stays, where it is set large, where the page has its number elsewhere, or where other
 pages have no number at its height. A series of titles numbered one after another is not furniture
 either. A line alone in the top or bottom margin is taken for a running title or page number, unless
-it reads as a sentence, a caption or a heading. Short documents, where nothing repeats, also ask a
-small layout model built into the program (`pipeline/seen_edges.rs`) which text sits at the page
-edge. `--keep-headers-footers` keeps all of it.
+it reads as a sentence, a caption or a heading. In short documents, where nothing repeats, the line
+finder of the OCR also looks at the drawn page (`pipeline/seen_edges.rs`) and tells which lines are
+running titles or page numbers. `--keep-headers-footers` keeps all of it.
 
 ## 2. Preparation (`prepare_document_records`)
 
@@ -204,19 +204,35 @@ and formulas.
 Native text comes first. `--ocr auto` reads pages without usable text, and large pictures on pages
 that have text; `--ocr force` reads every page.
 
-`oximd-document/src/page_images.rs` draws the page, `oximd-ocr` finds and reads its lines with two
-small models embedded in the program, and `oximd-convert/src/extraction/read_page.rs` sets the
-page upright and turns the lines into placed words. From there `lay_out_read_page` sends them
-through the same columns, tables and page edges as the text of any other PDF. Tesseract takes the
-place of `oximd-ocr` for languages its models have no letters for.
+`oximd-document/src/page_images.rs` draws the page and `oximd-ocr` reads it with small models
+embedded in the program:
+
+- `upright.rs` turns a page that lies on its side. `find.rs` finds the lines of a page, the formulas,
+  and the running titles and page numbers. `sideways.rs` puts together a label that runs up the side
+  of a chart.
+- `read.rs` reads the letters of a line, and `letters.rs` settles them by the rest of the word and of
+  the page. Where the reader of print is not sure, the reader of handwriting looks at the line too,
+  and the surer of the two counts.
+- `formula_signs.rs` finds the signs of a formula: what each is, where it stands, how large.
+- `code.rs` tells the lines of a program by letters of one width, as code fonts have them, and by
+  signs of code. The finder of signs reads these lines a second time, and `code/two_readings.rs`
+  settles them sign by sign. `lone_signs.rs` reads the braces the finder missed between them.
+
+`oximd-convert/src/extraction/read_page.rs` sets the page upright and turns the lines into placed
+words. From there `lay_out_read_page` sends them through the same columns, tables, listings and page
+edges as the text of any other PDF, and the signs of a formula through the same code that writes the
+LaTeX of any other formula (`oximd-pdf/src/extract/read_signs.rs`). Handwriting that cannot be
+made out and lines in letters that the readers do not know are left out, with a note. In a picture on
+a page only listings and the lines read with certainty count as text, since the strokes of a drawing
+look like letters too. Tesseract takes the place of `oximd-ocr` when `--ocr-lang` names a language
+its models have no letters for.
 
 ## Search and reading (`oximd-search`)
 
-`oximd-mcp` and the options `--search`, `--read`, `--quote` and `--skill` of `oximd` answer
-from Markdown. `library.rs` lists the texts of a folder, and turns any other
-document into a copy with pictures and page marks that the cache keeps. `document.rs` parts a text
-into sections by its titles and into blocks by its blank lines, and knows the line and the page of
-each.
+The options `--mcp`, `--search`, `--read`, `--quote` and `--skill` of `oximd` answer from Markdown.
+`library.rs` lists the texts of a folder, and turns any other document into a copy with pictures and
+page marks that the cache keeps. `document.rs` parts a text into sections by its titles and into
+blocks by its blank lines, and knows the line and the page of each.
 
 `index.rs` holds which words stand where in the texts of a folder. The cache keeps it in one file,
 about a third as large as the texts. Each search lists the folder, reads only the texts that came or

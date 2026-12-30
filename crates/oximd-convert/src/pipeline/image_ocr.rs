@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::block_semantics::BlockSemantics;
-use crate::extraction::ocr::{OcrOptions, on_threads, read_image};
+use crate::extraction::ocr::{OcrOptions, on_threads, read_figure};
 pub(super) use glyphs::recover_unmapped_runs;
 use oximd_core::{
     Bbox, BlockKind, BlockRole, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord,
     number_blocks,
 };
-use oximd_pdf::{ReadPage, ReadText, lay_out_read_page};
+use oximd_pdf::{ReadPage, ReadSign, ReadText, lay_out_read_page};
 
 const MIN_OCR_IMAGE_AREA: f64 = 7200.0;
 const MIN_IMAGE_WORDS: usize = 6;
@@ -56,7 +56,7 @@ pub(super) fn read_text_in_page_images(
     let reader = OcrOptions::of(options);
     let readings = on_threads(&paths, |path| {
         let pixels = image::open(path).ok()?.into_rgb8();
-        let reading = read_image(&pixels, 1.0, path, &reader).ok()?;
+        let reading = read_figure(&pixels, path, &reader).ok()?;
         if reading.texts.len() < MIN_IMAGE_WORDS || !reads_as_words(&reading.texts) {
             return None;
         }
@@ -103,19 +103,20 @@ pub(super) fn read_text_in_page_images(
             .iter()
             .position(|block| follows(block, image.bbox))
             .unwrap_or(page.len());
-        page.splice(
-            at..at,
-            blocks.into_iter().map(|mut block| {
-                block.role.get_or_insert(BlockRole::FigureText);
-                block
-            }),
-        );
+        page.splice(at..at, blocks.into_iter().map(as_figure_text));
         read += 1;
     }
     for page in pages.iter_mut() {
         number_blocks(page);
     }
     Ok(read)
+}
+
+fn as_figure_text(mut block: StructuredBlockRecord) -> StructuredBlockRecord {
+    if block.left_out.take().is_some() || block.role.is_none() {
+        block.role = Some(BlockRole::FigureText);
+    }
+    block
 }
 
 fn follows(block: &StructuredBlockRecord, (left, top, right, _): Bbox) -> bool {
@@ -204,6 +205,20 @@ fn placed(read: &ReadPage, area: Bbox) -> ReadPage {
                 end_baseline: y(word.end_baseline),
                 size: word.size * scale_y,
                 turn: word.turn,
+                code: word.code,
+            })
+            .collect(),
+        signs: read
+            .signs
+            .iter()
+            .map(|sign| ReadSign {
+                left: x(sign.left),
+                right: x(sign.right),
+                top: y(sign.top),
+                baseline: y(sign.baseline),
+                bottom: y(sign.bottom),
+                size: sign.size * scale_y,
+                ..sign.clone()
             })
             .collect(),
         rules: read
@@ -241,6 +256,7 @@ mod tests {
             end_baseline: 70.0,
             size: 20.0,
             turn: TextTurn::Level,
+            code: false,
         }
     }
 
@@ -250,6 +266,7 @@ mod tests {
             width: 1000.0,
             height: 500.0,
             texts: vec![word("Alpha")],
+            signs: Vec::new(),
             rules: vec![(0.0, 100.0, 1000.0, 100.0)],
         };
 
@@ -259,6 +276,38 @@ mod tests {
         assert_eq!((alpha.left, alpha.right), (120.0, 136.0));
         assert_eq!((alpha.baseline, alpha.size), (214.0, 4.0));
         assert_eq!(page.rules, [(100.0, 220.0, 300.0, 220.0)]);
+    }
+
+    #[test]
+    fn a_label_that_runs_up_beside_a_chart_belongs_to_it() {
+        let row = |at: f64| ReadText {
+            baseline: at,
+            end_baseline: at,
+            ..word("Words of the chart")
+        };
+        let label = ReadText {
+            left: 30.0,
+            right: 30.0,
+            baseline: 260.0,
+            end_baseline: 120.0,
+            turn: TextTurn::Up,
+            ..word("Share of it")
+        };
+        let chart = ReadPage {
+            width: 400.0,
+            height: 300.0,
+            texts: vec![row(100.0), row(180.0), row(260.0), label],
+            signs: Vec::new(),
+            rules: Vec::new(),
+        };
+
+        let blocks = lay_out_read_page(&chart);
+        assert!(blocks.iter().any(|block| block.left_out.is_some()));
+        let blocks: Vec<_> = blocks.into_iter().map(as_figure_text).collect();
+
+        assert!(blocks.iter().any(|block| block.text == "Share of it"));
+        assert!(blocks.iter().all(is_figure_text));
+        assert!(blocks.iter().all(|block| block.left_out.is_none()));
     }
 
     #[test]

@@ -6,13 +6,28 @@ const INK_CONTRAST: u16 = 60;
 
 pub type Rule = (f32, f32, f32, f32);
 
-struct Stroke {
-    first: usize,
-    last: usize,
+pub(crate) struct Stroke {
+    pub(crate) first: usize,
+    pub(crate) last: usize,
     lane: usize,
-    start: (usize, f32),
-    end: (usize, f32),
+    pub(crate) start: (usize, f32),
+    pub(crate) end: (usize, f32),
     ink: usize,
+}
+
+impl Stroke {
+    pub(crate) fn thickness(&self) -> f32 {
+        self.ink as f32 / (self.last - self.first + 1) as f32
+    }
+}
+
+pub(crate) struct Limits {
+    pub(crate) min_length: usize,
+    pub(crate) max_thickness: usize,
+    pub(crate) max_break: usize,
+    pub(crate) max_crossing: usize,
+    pub(crate) contrast: u16,
+    pub(crate) parts_close_lines: bool,
 }
 
 pub fn find_rules(image: &RgbImage) -> Vec<Rule> {
@@ -24,14 +39,17 @@ pub fn find_rules(image: &RgbImage) -> Vec<Rule> {
         })
         .collect();
     let side = width.max(height) as f32;
-    let min_length = (side * MIN_LENGTH_SHARE).ceil() as usize;
     let max_thickness = (side * MAX_THICKNESS_SHARE).max(2.0).ceil() as usize;
-    let across = strokes(height, width, min_length, max_thickness, |lane, at| {
-        light[lane * width + at]
-    });
-    let down = strokes(width, height, min_length, max_thickness, |lane, at| {
-        light[at * width + lane]
-    });
+    let limits = Limits {
+        min_length: (side * MIN_LENGTH_SHARE).ceil() as usize,
+        max_thickness,
+        max_break: max_thickness * 3,
+        max_crossing: 0,
+        contrast: INK_CONTRAST,
+        parts_close_lines: false,
+    };
+    let across = strokes(height, width, &limits, |lane, at| light[lane * width + at]);
+    let down = strokes(width, height, &limits, |lane, at| light[at * width + lane]);
     let middle = |(at, lane): (usize, f32)| (at as f32 + 0.5, lane + 0.5);
     let across = across.into_iter().map(|stroke| {
         let ((x0, y0), (x1, y1)) = (middle(stroke.start), middle(stroke.end));
@@ -44,24 +62,39 @@ pub fn find_rules(image: &RgbImage) -> Vec<Rule> {
     across.chain(down).collect()
 }
 
-fn strokes(
+pub(crate) fn strokes(
     lanes: usize,
     length: usize,
-    min_length: usize,
-    max_thickness: usize,
+    limits: &Limits,
     light_at: impl Fn(usize, usize) -> u8,
 ) -> Vec<Stroke> {
+    let &Limits {
+        min_length,
+        max_thickness,
+        max_break,
+        max_crossing,
+        contrast,
+        parts_close_lines,
+    } = limits;
     let dark = |lane: usize, at: usize| {
-        let own = u16::from(light_at(lane, at));
-        let beside = |lane: Option<usize>| {
-            lane.filter(|&lane| lane < lanes)
-                .map_or(255, |lane| u16::from(light_at(lane, at)))
+        let light = u16::from(light_at(lane, at)) + contrast;
+        let is_light = |lane: Option<usize>| {
+            let beside = lane.filter(|&lane| lane < lanes);
+            light <= beside.map_or(255, |lane| u16::from(light_at(lane, at)))
         };
         let reach = max_thickness + 1;
-        own + INK_CONTRAST <= beside(lane.checked_sub(reach))
-            && own + INK_CONTRAST <= beside(Some(lane + reach))
+        if !parts_close_lines {
+            return is_light(lane.checked_sub(reach)) && is_light(Some(lane + reach));
+        }
+        let above = (1..reach).find(|&step| is_light(lane.checked_sub(step)));
+        let below = (1..reach).find(|&step| is_light(Some(lane + step)));
+        above
+            .zip(below)
+            .is_some_and(|(above, below)| above + below <= reach)
     };
-    let max_break = max_thickness * 3;
+    let is_as_dark = |lane: usize, line: usize, at: usize| {
+        u16::from(light_at(lane, at)) <= u16::from(light_at(lane, line)) + contrast / 2
+    };
     let mut done = Vec::new();
     let mut open: Vec<Stroke> = Vec::new();
     for lane in 0..lanes {
@@ -73,9 +106,13 @@ fn strokes(
             }
             let first = at;
             let mut last = at;
-            while at < length && at - last <= max_break {
+            let mut crossed = 0;
+            while at < length && at - last <= max_break + crossed {
                 if dark(lane, at) {
                     last = at;
+                    crossed = 0;
+                } else if crossed < max_crossing && is_as_dark(lane, last, at) {
+                    crossed += 1;
                 }
                 at += 1;
             }
@@ -102,7 +139,7 @@ fn strokes(
                         && (first..=last)
                             .filter(|&x| {
                                 let adjacent = light_at(lane - 1, x).max(light_at(lane + 1, x));
-                                u16::from(light_at(lane, x)) >= u16::from(adjacent) + INK_CONTRAST
+                                u16::from(light_at(lane, x)) >= u16::from(adjacent) + contrast
                             })
                             .count()
                             > width / 2;

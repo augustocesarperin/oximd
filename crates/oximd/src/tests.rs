@@ -25,17 +25,13 @@ fn base_args() -> Args {
 }
 
 #[test]
-fn setup_prefers_the_bundled_server_over_another_installation() {
-    let dir = temp_output_dir("oximd setup");
-    let cli = dir.join("oximd");
-    let server = dir.join(format!("oximd-mcp{}", std::env::consts::EXE_SUFFIX));
-    assert_eq!(mcp_entry(Some(&cli))["oximd"]["command"], "oximd-mcp");
-    fs::write(&server, b"test").unwrap();
+fn setup_names_this_very_program_as_the_server() {
+    let here = Path::new("/opt/think pdf/oximd");
     assert_eq!(
-        mcp_entry(Some(&cli))["oximd"]["command"],
-        server.to_str().unwrap()
+        mcp_entry(Some(here)),
+        serde_json::json!({ "oximd": { "command": here, "args": ["--mcp"] } })
     );
-    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(mcp_entry(None)["oximd"]["command"], "oximd");
 }
 
 #[test]

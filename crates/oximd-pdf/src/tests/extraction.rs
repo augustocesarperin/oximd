@@ -291,6 +291,20 @@ fn an_image_painted_mirrored_or_on_its_side_is_not_upright() {
 }
 
 #[test]
+fn a_scan_with_its_text_behind_the_picture_is_told_from_a_page_with_a_photo() {
+    let behind = |image: &str, text: &str| {
+        let content = format!("q {image} cm /Im1 Do Q BT /F1 10 Tf 72 700 Td {text} ET");
+        signals_of_a_page_shown_turned(0, &content).text_behind_a_picture
+    };
+    let whole_page = "612 0 0 792 0 0";
+
+    assert!(behind(whole_page, "3 Tr (Words of a scan) Tj"));
+    assert!(!behind(whole_page, "0 Tr (Words of a scan) Tj"));
+    assert!(!behind("300 0 0 400 0 0", "3 Tr (Words of a scan) Tj"));
+    assert!(!behind(whole_page, ""));
+}
+
+#[test]
 fn a_page_with_little_text_is_read_as_it_is_shown() {
     let image = "q 200 0 0 100 50 600 cm /Im1 Do Q";
     let placed = |rotate, content: &str| {

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use half::f16;
 use oximd_core::Error;
 use rten::{Model, ModelOptions, OpRegistry, RunOptions, ThreadPool, op_types};
 use rten_tensor::NdTensor;
@@ -13,7 +12,7 @@ use crate::{SeenTable, Sheet};
 pub const MAX_TEXTS: usize = 700;
 const WIDTH: usize = 192;
 static MODEL: &[u8] = include_bytes!("../models/tables.onnx");
-static LETTERS: &[u8] = include_bytes!("../models/letters.f16");
+static LETTERS: &[u8] = include_bytes!("../models/letters.i8");
 
 thread_local! {
     static OWN_THREAD: Arc<ThreadPool> = Arc::new(ThreadPool::with_num_threads(1));
@@ -35,6 +34,7 @@ impl TableReader {
             &op_types::Cast,
             &op_types::Clip,
             &op_types::Concat,
+            &op_types::DequantizeLinear,
             &op_types::Div,
             &op_types::Erf,
             &op_types::Gather,
@@ -56,12 +56,7 @@ impl TableReader {
             .prepack_weights(true)
             .load_static_slice(MODEL)
             .map_err(failed)?;
-        let letters = LETTERS
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&bytes| f16::from_le_bytes(bytes).to_f32())
-            .collect();
+        let letters = unpacked(LETTERS);
         Ok(Self { model, letters })
     }
 
@@ -109,6 +104,19 @@ impl TableReader {
         }
         mean
     }
+}
+
+fn unpacked(letters: &[u8]) -> Vec<f32> {
+    let (scales, rows) = letters.split_at(LETTER_GROUPS * size_of::<f32>());
+    let rows = rows.as_chunks::<WIDTH>().0;
+    rows.iter()
+        .zip(scales.as_chunks().0)
+        .flat_map(|(row, &scale)| {
+            let scale = f32::from_le_bytes(scale);
+            row.iter()
+                .map(move |&value| f32::from(value.cast_signed()) * scale)
+        })
+        .collect()
 }
 
 fn on_its_own_thread<T: Send>(work: impl FnOnce(Arc<ThreadPool>) -> T + Send) -> T {

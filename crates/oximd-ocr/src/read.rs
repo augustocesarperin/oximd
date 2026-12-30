@@ -1,85 +1,103 @@
-use image::RgbImage;
+use image::GrayImage;
 use oximd_core::Error;
 use rten::Model;
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
 
-use crate::letters::{Alphabet, Step};
-use crate::{LineBox, failed};
+use crate::letters::{Allowed, Alphabet, Sign, Step, words};
+use crate::{LineBox, ReadWord, failed, paper, read_model};
 
-const LINE_HEIGHT: usize = 48;
-const MIN_LINE_WIDTH: usize = 320;
-const MAX_LINE_WIDTH: usize = 3200;
+const PRINT_HEIGHT: usize = 40;
+const HANDWRITING_HEIGHT: usize = 56;
+const MARGIN: f32 = 0.09;
+const WIDTH_STEP: usize = 4;
+const MAX_LINE_WIDTH: f32 = 8192.0;
 
-pub(crate) struct Glance {
+pub(crate) struct LineReader {
+    model: Model,
+    pub(crate) alphabet: Alphabet,
+    line_height: usize,
+}
+
+pub(crate) struct Glance<'a> {
+    pub(crate) alphabet: &'a Alphabet,
     pub(crate) steps: Vec<Step>,
     pub(crate) step_length: f32,
+    pub(crate) margin: f32,
 }
 
-pub(crate) fn look_at_line(
-    model: &Model,
-    alphabet: &Alphabet,
-    image: &RgbImage,
-    place: &LineBox,
-) -> Result<Glance, Error> {
-    let width = (place.length / place.height * LINE_HEIGHT as f32).ceil() as usize;
-    let width = width.clamp(1, MAX_LINE_WIDTH);
-    let input = straightened(image, place, width);
-    let output: NdTensor<f32, 3> = model
-        .run_one(input.view().into(), None)
-        .map_err(|err| failed("reading a line", err))?
-        .try_into()
-        .map_err(|err| failed("reading a line", err))?;
-    let [_, steps, classes] = output.shape();
-    Ok(Glance {
-        steps: alphabet.steps(&output.into_data(), classes),
-        step_length: width.max(MIN_LINE_WIDTH) as f32 / steps as f32 * place.length / width as f32,
-    })
-}
-
-fn straightened(image: &RgbImage, place: &LineBox, width: usize) -> NdTensor<f32, 4> {
-    let (step_x, step_y) = (
-        place.length / width as f32,
-        place.height / LINE_HEIGHT as f32,
-    );
-    let samples = step_x.max(step_y).ceil().clamp(1.0, 8.0) as usize;
-    let mut input = NdTensor::zeros([1, 3, LINE_HEIGHT, width.max(MIN_LINE_WIDTH)]);
-    for y in 0..LINE_HEIGHT {
-        for x in 0..width {
-            let mut total = [0.0f32; 3];
-            for sub_y in 0..samples {
-                for sub_x in 0..samples {
-                    let inside = |index: usize, sub: usize, step: f32| {
-                        (index as f32 + (sub as f32 + 0.5) / samples as f32) * step
-                    };
-                    let point = place.at(inside(x, sub_x, step_x), inside(y, sub_y, step_y));
-                    for (total, value) in total.iter_mut().zip(color_at(image, point)) {
-                        *total += value;
-                    }
-                }
-            }
-            for channel in 0..3 {
-                let value = total[2 - channel] / (samples * samples) as f32 / 255.0;
-                input[[0, channel, y, x]] = (value - 0.5) / 0.5;
-            }
-        }
+impl Glance<'_> {
+    pub(crate) fn certainty(&self, allowed: Allowed) -> f32 {
+        self.alphabet.confidence(&self.steps, allowed)
     }
-    input
+
+    pub(crate) fn signs(&self, allowed: Allowed) -> Vec<Sign> {
+        self.alphabet
+            .signs(&self.steps, allowed, self.step_length, self.margin)
+    }
+
+    pub(crate) fn words(&self, allowed: Allowed, length: f32) -> Vec<ReadWord> {
+        words(&self.signs(allowed), self.step_length, length)
+    }
 }
 
-fn color_at(image: &RgbImage, (x, y): (f32, f32)) -> [f32; 3] {
-    let (width, height) = image.dimensions();
-    let x = (x - 0.5).clamp(0.0, width as f32 - 1.0);
-    let y = (y - 0.5).clamp(0.0, height as f32 - 1.0);
-    let (left, top) = (x as u32, y as u32);
-    let (right, bottom) = ((left + 1).min(width - 1), (top + 1).min(height - 1));
-    let (across, down) = (x - left as f32, y - top as f32);
-    let corner = |x: u32, y: u32| image.get_pixel(x, y).0.map(f32::from);
-    let (a, b) = (corner(left, top), corner(right, top));
-    let (c, d) = (corner(left, bottom), corner(right, bottom));
-    std::array::from_fn(|channel| {
-        let upper = a[channel] * (1.0 - across) + b[channel] * across;
-        let lower = c[channel] * (1.0 - across) + d[channel] * across;
-        upper * (1.0 - down) + lower * down
-    })
+impl LineReader {
+    pub(crate) fn of_print() -> Result<Self, Error> {
+        Self::load(include_bytes!("../models/line-reader.onnx"), PRINT_HEIGHT)
+    }
+
+    pub(crate) fn of_handwriting() -> Result<Self, Error> {
+        Self::load(
+            include_bytes!("../models/hand-reader.onnx"),
+            HANDWRITING_HEIGHT,
+        )
+    }
+
+    fn load(model: &'static [u8], line_height: usize) -> Result<Self, Error> {
+        let signs = include_str!("../models/line-reader.txt").lines();
+        Ok(Self {
+            model: read_model(model)?,
+            alphabet: Alphabet::new(["", ""].into_iter().chain(signs)),
+            line_height,
+        })
+    }
+
+    pub(crate) fn look(&self, page: &GrayImage, place: &LineBox) -> Result<Glance<'_>, Error> {
+        let margin = MARGIN * place.height;
+        let place = place.with_margin(margin);
+        let width = (place.length / place.height * self.line_height as f32).round();
+        let width = width.clamp(WIDTH_STEP as f32, MAX_LINE_WIDTH) as usize;
+        let size = (width, self.line_height);
+        let input = paper::laid_flat(page, &place, size, width.next_multiple_of(WIDTH_STEP));
+        let widths = NdTensor::from_data([1], vec![width as i32]);
+        let inputs = self.model.input_ids();
+        let outputs = self.model.output_ids();
+        let [scores, steps] = self
+            .model
+            .run_n(
+                vec![
+                    (inputs[0], input.view().into()),
+                    (inputs[1], widths.view().into()),
+                ],
+                [outputs[0], outputs[1]],
+                None,
+            )
+            .map_err(|err| failed("reading a line", err))?;
+        let scores: NdTensor<f32, 3> = scores
+            .try_into()
+            .map_err(|err| failed("reading a line", err))?;
+        let steps: NdTensor<i32, 1> = steps
+            .try_into()
+            .map_err(|err| failed("reading a line", err))?;
+        let classes = scores.size(2);
+        let steps = (steps[[0]].max(0) as usize).min(scores.size(1));
+        Ok(Glance {
+            alphabet: &self.alphabet,
+            steps: self
+                .alphabet
+                .steps(&scores.into_data()[..steps * classes], classes),
+            step_length: place.length / steps.max(1) as f32,
+            margin,
+        })
+    }
 }

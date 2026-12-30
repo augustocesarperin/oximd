@@ -22,7 +22,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use extract::extract_document_bundle;
 pub use extract::{
-    ExtractedDocument, ExtractedPage, PageExtractSignals, ReadPage, ReadText, TextTurn,
+    ExtractedDocument, ExtractedPage, PageExtractSignals, ReadPage, ReadSign, ReadText, TextTurn,
     extract_document, lay_out_read_page, mark_page_edges, page_body_size, probe_page_signals,
     reads_as_a_sentence, sample_needs_ocr,
 };

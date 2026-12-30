@@ -157,6 +157,7 @@ mod tests {
                 })
                 .collect(),
             confidence,
+            code: false,
         }
     }
 

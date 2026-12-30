@@ -1,13 +1,13 @@
 use super::audit::unreadable_pages;
 use oximd_core::{
     AuditSeverity, DocumentAudit, IMAGE_TABLE_UNREAD, LeftOutReason, NO_TEXT_EXTRACTED,
-    OCR_CODE_REVIEW, OcrMode,
+    OCR_CODE_REVIEW, OcrMode, TEXT_UNREAD,
 };
 
 const PAGES_NAMED: usize = 12;
 const RERUN_WITH_OCR: &str = "Rerun with `--ocr auto`.";
-const READER_LANGUAGES: &str = "The built-in reader knows the Latin script and Chinese; for any \
-    other language install Tesseract and name it, as in `--ocr-lang rus`.";
+const READER_LANGUAGES: &str = "The built-in reader knows Latin letters; \
+    for others install Tesseract and name the language, as in `--ocr-lang ara`.";
 
 pub(super) fn strict_quality_error(audit: &DocumentAudit, ocr_mode: OcrMode) -> Option<String> {
     let problems = audit.warnings.iter();
@@ -45,14 +45,17 @@ pub(super) fn put_notices_on_top(
 }
 
 fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
+    let warned = |code| -> Vec<usize> {
+        let pages = audit.pages.iter().filter(|page| page.warns_of(code));
+        pages.map(|page| page.page).collect()
+    };
+    let unread = warned(TEXT_UNREAD);
     let mut warnings = audit.warnings.iter();
-    if let Some(warning) = warnings.find(|warning| warning.code == NO_TEXT_EXTRACTED) {
+    let no_text = warnings.find(|warning| warning.code == NO_TEXT_EXTRACTED);
+    if let Some(warning) = no_text.filter(|_| unread.is_empty()) {
         return vec![format!("> OxiMD: {}", warning.message)];
     }
-    let pages_that_warn_of = |code| {
-        let pages = audit.pages.iter().filter(|page| page.warns_of(code));
-        list_of_pages(&pages.map(|page| page.page).collect::<Vec<_>>())
-    };
+    let pages_that_warn_of = |code| list_of_pages(&warned(code));
     let mut notices = Vec::new();
     if audit.warns_of(IMAGE_TABLE_UNREAD) {
         let pages = pages_that_warn_of(IMAGE_TABLE_UNREAD);
@@ -71,6 +74,12 @@ fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
             "> OCR code ({pages}): verify symbols and indentation against the original image before use."
         ));
     }
+    if !unread.is_empty() {
+        let pages = list_of_pages(&unread);
+        notices.push(format!(
+            "> Handwriting or text in other letters was not read ({pages}). {READER_LANGUAGES}"
+        ));
+    }
     let hiding = pages_that_hide_a_sentence(audit);
     if !hiding.is_empty() {
         let pages = list_of_pages(&hiding);
@@ -78,8 +87,10 @@ fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
             "> Text that a reader cannot see was left out ({pages})."
         ));
     }
-    if audit.ocr_recommended {
-        let pages = list_of_pages(&unreadable_pages(&audit.pages));
+    let mut damaged = unreadable_pages(&audit.pages);
+    damaged.retain(|page| !unread.contains(page));
+    if audit.ocr_recommended && !damaged.is_empty() {
+        let pages = list_of_pages(&damaged);
         let action = if ocr_mode.reads_pages() {
             "Review the OCR output of these pages."
         } else {

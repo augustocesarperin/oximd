@@ -5,6 +5,7 @@ pub(super) struct Bar {
     pub(super) x0: f64,
     pub(super) x1: f64,
     pub(super) y: f64,
+    pub(super) is_seen: bool,
 }
 
 impl Bar {
@@ -47,7 +48,29 @@ impl Rules {
         let bars = paths.formula_bars().chain(images);
         let walls = paths.vertical_strokes();
         Self::new(
-            bars.map(|(y, x0, x1)| Bar { x0, x1, y }).collect(),
+            bars.map(|(y, x0, x1)| Bar {
+                x0,
+                x1,
+                y,
+                is_seen: false,
+            })
+            .collect(),
+            walls.map(|(x, y0, y1)| Wall { x, y0, y1 }).collect(),
+        )
+    }
+
+    pub(in crate::extract) fn seen(
+        bars: impl Iterator<Item = (f64, f64, f64)>,
+        walls: impl Iterator<Item = (f64, f64, f64)>,
+    ) -> Self {
+        Self::new(
+            bars.map(|(x0, x1, y)| Bar {
+                x0,
+                x1,
+                y,
+                is_seen: true,
+            })
+            .collect(),
             walls.map(|(x, y0, y1)| Wall { x, y0, y1 }).collect(),
         )
     }

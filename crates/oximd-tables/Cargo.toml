@@ -6,13 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Reads the tables of a page from where its texts stand, for OxiMD"
+readme = "models/README.md"
 
 [lints]
 workspace = true
 
 [dependencies]
 crc32fast = "1.5"
-half = "2.7"
 rayon.workspace = true
 rten = "0.28"
 rten-tensor = "0.28"

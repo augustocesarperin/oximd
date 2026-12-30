@@ -143,6 +143,7 @@ mod tests {
                 height: 45.,
             },
             confidence: 0.96,
+            code: false,
             words: text
                 .split_whitespace()
                 .map(|s| ReadWord {

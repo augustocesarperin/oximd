@@ -20,6 +20,8 @@ use oximd_search::{Guide, Library, Pictures};
 use rayon::prelude::*;
 use serde::Serialize;
 
+mod mcp;
+
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -56,6 +58,9 @@ struct Args {
     /// Write a skill for AI agents that find, read and quote the texts of the input folder, such as ~/.claude/skills/library
     #[arg(long, value_name = "FOLDER")]
     skill: Option<PathBuf>,
+    /// Serve AI programs over MCP on standard input and output; the input folder is the library they search
+    #[arg(long)]
+    mcp: bool,
     /// Convert again instead of reusing a cached result
     #[arg(long)]
     no_cache: bool,
@@ -107,7 +112,7 @@ struct Args {
     /// Delete the conversion cache and exit
     #[arg(long)]
     clear_cache: bool,
-    /// Print an MCP client entry for oximd-mcp and exit
+    /// Print the entry for an MCP client and exit
     #[arg(long)]
     setup: bool,
     /// Report which OCR engines are available and exit
@@ -145,15 +150,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn mcp_entry(cli: Option<&Path>) -> serde_json::Value {
-    let sibling =
-        cli.map(|path| path.with_file_name(format!("oximd-mcp{}", std::env::consts::EXE_SUFFIX)));
-    let command = sibling
-        .as_deref()
-        .filter(|p| p.is_file())
+fn mcp_entry(program: Option<&Path>) -> serde_json::Value {
+    let command = program
         .and_then(Path::to_str)
-        .unwrap_or("oximd-mcp");
-    serde_json::json!({ "oximd": { "command": command } })
+        .unwrap_or(env!("CARGO_PKG_NAME"));
+    serde_json::json!({ "oximd": { "command": command, "args": ["--mcp"] } })
 }
 
 fn print_line(line: impl Display) -> io::Result<()> {
@@ -173,6 +174,10 @@ fn run() -> Result<ExitCode, String> {
     if args.setup || setup_command {
         let entry = mcp_entry(std::env::current_exe().ok().as_deref());
         print_line(format_args!("{entry:#}")).map_err(|err| err.to_string())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.mcp {
+        mcp::run(args.input.map(PathBuf::from)).map_err(|err| err.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     if args.clear_cache {

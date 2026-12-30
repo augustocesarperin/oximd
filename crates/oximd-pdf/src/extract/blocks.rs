@@ -26,6 +26,7 @@ pub(super) struct BlockBuilder<'a> {
     pub(super) prev_style: Option<LineStyle>,
     pub(super) page_top: f64,
     pub(super) prose_pitch_em: Option<f64>,
+    pub(super) code_pitch_em: Option<f64>,
     pub(super) code_pitch: Option<f64>,
     pub(super) index_entries: bool,
 }
@@ -321,11 +322,13 @@ impl BlockBuilder<'_> {
         if gap <= size * MAX_LINE_PITCH_EM {
             return None;
         }
-        let pitch = self.code_pitch.unwrap_or(size * DEFAULT_CODE_PITCH_EM);
+        let usual_em = self.code_pitch_em.unwrap_or(DEFAULT_CODE_PITCH_EM);
+        let pitch = self.code_pitch.unwrap_or(size * usual_em);
         let steps = (gap / pitch).round();
         let whole = (gap - steps * pitch).abs() <= pitch * LISTING_PITCH_TOLERANCE;
         let blank = (steps as usize).checked_sub(1)?;
-        (whole && (1..=MAX_LISTING_BLANK_LINES).contains(&blank)).then_some(blank)
+        let fewest = usize::from(self.code_pitch_em.is_none());
+        (whole && (fewest..=MAX_LISTING_BLANK_LINES).contains(&blank)).then_some(blank)
     }
 
     pub(super) fn push_blank_lines(&mut self, count: usize, size: f64) {

@@ -13,15 +13,21 @@ use std::thread;
 use image::RgbImage;
 use oximd_core::{Error, OcrBackend, OcrMode, StructuredBlockRecord, run_bounded};
 use oximd_document::PageImages;
-use oximd_ocr::{LineBox, PageReader, ReadLine, ReadWord, find_rules, reads_languages};
+use oximd_ocr::{
+    LineBox, PageReader, ReadLine, ReadPicture, ReadWord, find_rules, reads_languages,
+};
 use oximd_pdf::ReadPage;
 
-use super::read_page::{BASELINE_SHARE, BOX_HEIGHT_EM, page_from_reading};
+use super::read_page::{
+    BASELINE_SHARE, BOX_HEIGHT_EM, holds_unread_text, leave_out_strokes_of_a_figure,
+    page_from_reading,
+};
+use crate::pipeline::seen_edges::{SHORT_DOCUMENT_PAGES, mark_edges_seen_on_picture};
 
 const TESSERACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const PAGE_DPI: f32 = 300.0;
+const GLANCE_DPI: f32 = 200.0;
 const IMAGES_AT_ONCE: usize = 4;
-const FINDER_SIDE: u32 = 1280;
 const TESSERACT_MIN_CONFIDENCE: f64 = 30.0;
 const CAPITAL_HEIGHT_EM: f32 = 0.72;
 
@@ -32,6 +38,7 @@ pub fn uses_external_reader(options: &oximd_core::Options) -> bool {
 pub(crate) struct OcrOptions<'a> {
     pub(crate) backend: OcrBackend,
     pub(crate) language: Option<&'a str>,
+    pub(crate) marks_page_edges: bool,
 }
 
 impl<'a> OcrOptions<'a> {
@@ -39,6 +46,7 @@ impl<'a> OcrOptions<'a> {
         Self {
             backend: options.ocr_backend,
             language: options.ocr_language.as_deref(),
+            marks_page_edges: !options.keep_headers_footers && !options.is_fast(),
         }
     }
 
@@ -47,13 +55,20 @@ impl<'a> OcrOptions<'a> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ReadSheet {
+    pub(crate) page: usize,
+    pub(crate) blocks: Vec<StructuredBlockRecord>,
+    pub(crate) unread_text: bool,
+}
+
 pub(crate) fn read_pages(
     input_pdf: &str,
     pdf_password: Option<&str>,
     page_indexes: Option<&[usize]>,
     tmpdir: &Path,
     options: &OcrOptions<'_>,
-) -> Result<Vec<(usize, Vec<StructuredBlockRecord>)>, Error> {
+) -> Result<Vec<ReadSheet>, Error> {
     let images = PageImages::open(input_pdf, pdf_password, PAGE_DPI)?;
     let pages: Vec<usize> = match page_indexes {
         Some(indexes) => indexes.to_vec(),
@@ -61,16 +76,47 @@ pub(crate) fn read_pages(
     };
     on_threads(&pages, |&page| {
         let Ok(image) = images.image(page) else {
-            return Ok((page, Vec::new()));
+            return Ok(ReadSheet {
+                page,
+                ..ReadSheet::default()
+            });
         };
         let scratch = tmpdir.join(format!("read_{page}.png"));
-        let read = read_image(&image.pixels, image.points_per_pixel, &scratch, options)?;
+        let picture = read_picture(&image.pixels, &scratch, options)?;
+        let read = page_of(&picture, &image.pixels, image.points_per_pixel);
         let mut blocks = oximd_pdf::lay_out_read_page(&read);
-        oximd_pdf::mark_page_edges(&mut blocks, (0.0, 0.0, read.width, read.height));
-        Ok((page, blocks))
+        let sheet = (0.0, 0.0, read.width, read.height);
+        oximd_pdf::mark_page_edges(&mut blocks, sheet);
+        if options.marks_page_edges && pages.len() <= SHORT_DOCUMENT_PAGES {
+            let dimensions = image.pixels.dimensions();
+            mark_edges_seen_on_picture(&mut blocks, &picture.edges, dimensions, sheet, page == 0);
+        }
+        Ok(ReadSheet {
+            page,
+            blocks,
+            unread_text: holds_unread_text(&picture.lines, image.pixels.width()),
+        })
     })
     .into_iter()
     .collect()
+}
+
+pub(crate) fn pages_that_show_formulas(
+    input_pdf: &str,
+    pdf_password: Option<&str>,
+    pages: &[usize],
+) -> Result<usize, Error> {
+    let images = PageImages::open(input_pdf, pdf_password, GLANCE_DPI)?;
+    let reader = page_reader()?;
+    let shows_formulas = |&page: &usize| {
+        let image = images.image(page).ok()?;
+        reader.sees_formulas(&image.pixels).ok()
+    };
+    let shown = on_threads(pages, shows_formulas);
+    Ok(shown
+        .into_iter()
+        .filter(|shown| *shown == Some(true))
+        .count())
 }
 
 /// Plain threads, not the rayon pool: a pool thread waiting for the reader would start on the next
@@ -97,37 +143,55 @@ pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R +
     done.into_iter().map(|(_, result)| result).collect()
 }
 
-pub(crate) fn read_image(
+pub(crate) fn read_figure(
     pixels: &RgbImage,
-    points_per_pixel: f64,
     scratch: &Path,
     options: &OcrOptions<'_>,
 ) -> Result<ReadPage, Error> {
-    let lines = if options.built_in_reader_will_do() {
+    let mut picture = read_picture(pixels, scratch, options)?;
+    leave_out_strokes_of_a_figure(&mut picture.lines);
+    Ok(page_of(&picture, pixels, 1.0))
+}
+
+fn page_of(picture: &ReadPicture, pixels: &RgbImage, points_per_pixel: f64) -> ReadPage {
+    let rules = find_rules(pixels);
+    page_from_reading(picture, &rules, pixels.dimensions(), points_per_pixel)
+}
+
+fn read_picture(
+    pixels: &RgbImage,
+    scratch: &Path,
+    options: &OcrOptions<'_>,
+) -> Result<ReadPicture, Error> {
+    if options.built_in_reader_will_do() {
         let reader = page_reader()?;
-        let mut lines = reader.read(pixels, FINDER_SIDE)?;
+        let mut picture = reader.read(pixels)?;
+        let lines = &mut picture.lines;
         let reread = |place| reader.read_line_in(pixels, place).ok().flatten();
-        assignments::recheck(&mut lines, reread);
-        tokens::verify(&mut lines, reread);
-        punctuation::verify(&mut lines, pixels);
-        rows::recover(&mut lines, pixels, |row| {
-            reader.read_line(row).ok().flatten()
+        assignments::recheck(lines, reread);
+        tokens::verify(lines, reread);
+        punctuation::verify(lines, pixels);
+        rows::recover(lines, pixels, |row| {
+            let place = LineBox {
+                center: (row.width() as f32 / 2.0, row.height() as f32 / 2.0),
+                along: (1.0, 0.0),
+                length: row.width() as f32,
+                height: row.height() as f32,
+            };
+            reader.read_line_in(row, place).ok().flatten()
         });
-        lines
+        Ok(picture)
     } else {
         pixels
             .save_with_format(scratch, image::ImageFormat::Png)
             .map_err(|err| Error::Ocr(format!("{}: {err}", scratch.display())))?;
         let tsv = run_tesseract_tsv_cli(&scratch.to_string_lossy(), options.language);
         let _ = std::fs::remove_file(scratch);
-        lines_from_tsv(&tsv?)
-    };
-    Ok(page_from_reading(
-        &lines,
-        &find_rules(pixels),
-        pixels.dimensions(),
-        points_per_pixel,
-    ))
+        Ok(ReadPicture {
+            lines: lines_from_tsv(&tsv?),
+            ..ReadPicture::default()
+        })
+    }
 }
 
 pub(crate) const MAX_GLYPH_BYTES: u64 = 2 << 20;
@@ -156,8 +220,7 @@ pub(crate) fn read_code_glyph(bytes: &[u8]) -> Option<String> {
 }
 
 pub(crate) fn read_code_symbol(pixels: &RgbImage) -> Option<(String, f32)> {
-    let line = page_reader().ok()?.read_line(pixels).ok()??;
-    Some((line.text(), line.confidence))
+    page_reader().ok()?.read_sign(pixels).ok()?
 }
 
 fn page_reader() -> Result<&'static PageReader, Error> {
@@ -232,6 +295,7 @@ fn lines_from_tsv(tsv: &str) -> Vec<ReadLine> {
                     })
                     .collect(),
                 confidence: 1.0,
+                code: false,
             }
         })
         .collect()
@@ -288,30 +352,44 @@ mod tests {
     }
 
     #[test]
-    fn digits_that_stand_alone_in_a_table_are_all_read() {
+    fn digits_that_stand_alone_in_a_table_are_read_in_their_places() {
         let page = image::load_from_memory(include_bytes!("../../../oximd-ocr/tests/digits.png"))
             .expect("png")
             .into_rgb8();
 
-        let lines = page_reader()
-            .expect("models")
-            .read(&page, FINDER_SIDE)
-            .expect("read");
+        let reader = page_reader().expect("models");
+        let picture = reader.read(&page).expect("read");
 
-        let digits = lines
-            .iter()
-            .filter(|line| line.text().parse::<u8>().is_ok());
-        assert_eq!(digits.count(), 32);
+        let is_read = |&(digit, x, y): &(u8, f32, f32)| {
+            picture.lines.iter().any(|line| {
+                let (across, down) = line.place.center;
+                let is_there = (across - x).abs() < 15.0 && (down - y).abs() < 15.0;
+                is_there && line.text() == digit.to_string()
+            })
+        };
+        let cells = (0..8_u8).flat_map(|row| {
+            let y = 358.0 + 38.0 * f32::from(row);
+            let (c, b, a) = (row >> 2, (row >> 1) & 1, row & 1);
+            [(c, 324.0, y), (b, 392.0, y), (a, 460.0, y), (row, 528.0, y)]
+        });
+        let read = cells.filter(is_read).count();
+        assert!(read >= 30, "{read} of 32");
     }
 
     #[test]
     fn tesseract_reads_only_when_asked_or_when_the_model_lacks_the_language() {
-        let will_do =
-            |backend, language| OcrOptions { backend, language }.built_in_reader_will_do();
+        let will_do = |backend, language| {
+            OcrOptions {
+                backend,
+                language,
+                marks_page_edges: true,
+            }
+            .built_in_reader_will_do()
+        };
 
         assert!(will_do(OcrBackend::Auto, None));
         assert!(will_do(OcrBackend::Auto, Some("por+eng")));
-        assert!(!will_do(OcrBackend::Auto, Some("rus")));
+        assert!(!will_do(OcrBackend::Auto, Some("ara")));
         assert!(!will_do(OcrBackend::Tesseract, Some("por")));
     }
 

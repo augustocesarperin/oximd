@@ -8,7 +8,7 @@ use super::text_spacing_audit::build_page_text_spacing_audit;
 use oximd_core::{
     AuditSeverity, AuditWarning, DocumentAudit, HIDDEN_TEXT, IMAGE_TABLE_UNREAD, MathKind,
     NO_TEXT_EXTRACTED, OCR_CODE_REVIEW, OcrMode, PAGE_EXTRACTION_FAILED, PageAudit, PageSignals,
-    StructuredBlockRecord, StructuredPageRecord, TableType, body_size_at,
+    StructuredBlockRecord, StructuredPageRecord, TEXT_UNREAD, TableType, body_size_at,
 };
 use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
@@ -52,6 +52,15 @@ fn hidden_text_warning(page: Option<usize>) -> AuditWarning {
         HIDDEN_TEXT,
         AuditSeverity::Info,
         "Text that a reader cannot see was left out.",
+        page,
+    )
+}
+
+fn unread_text_warning(page: Option<usize>) -> AuditWarning {
+    audit_warning(
+        TEXT_UNREAD,
+        AuditSeverity::Warning,
+        "Handwriting or text in letters that the reader does not know was not read.",
         page,
     )
 }
@@ -246,6 +255,7 @@ pub(super) fn build_document_audit_records_with_images(
         unread_table_warning(None),
         ocr_listing_warning(None),
         hidden_text_warning(None),
+        unread_text_warning(None),
     ] {
         if pages.iter().any(|page| page.warns_of(&warning.code)) {
             warnings.push(warning);
@@ -374,6 +384,9 @@ fn audit_page(
     }
     if signals.is_some_and(|s| !s.hidden_text.is_empty()) {
         audit.warnings.push(hidden_text_warning(Some(number)));
+    }
+    if signals.is_some_and(|s| s.unread_text) {
+        audit.warnings.push(unread_text_warning(Some(number)));
     }
     audit
 }

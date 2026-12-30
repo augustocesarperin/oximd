@@ -13,6 +13,7 @@ mod options;
 mod page_marks;
 mod process;
 mod roman_numerals;
+mod sign_shape;
 mod sizes;
 mod structure_words;
 mod timings;
@@ -36,6 +37,7 @@ pub use options::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, 
 pub use page_marks::{marked_page, page_mark};
 pub use process::{full_path, run_bounded};
 pub use roman_numerals::roman_numeral_value;
+pub use sign_shape::SignShape;
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
 pub use structure_words::{
     Division, goes_on_as_a_sentence, has_caption_label, has_table_caption_label,
@@ -114,6 +116,10 @@ pub struct PageSignals {
     #[serde(skip)]
     pub ocr_listing: bool,
     #[serde(skip)]
+    pub text_behind_a_picture: bool,
+    #[serde(skip)]
+    pub unread_text: bool,
+    #[serde(skip)]
     pub unmapped_runs: Vec<(Bbox, (u32, u16))>,
     #[serde(skip)]
     pub vector_forms: Vec<Bbox>,
@@ -187,6 +193,7 @@ pub struct DocumentAudit {
 pub const IMAGE_TABLE_UNREAD: &str = "image_table_unread";
 pub const OCR_CODE_REVIEW: &str = "ocr_code_review";
 pub const HIDDEN_TEXT: &str = "hidden_text";
+pub const TEXT_UNREAD: &str = "text_unread";
 pub const EPUB_MISSING_CHAPTER: &str = "epub_missing_chapter";
 pub const PAGE_EXTRACTION_FAILED: &str = "page_extraction_failed";
 pub const NO_TEXT_EXTRACTED: &str = "no_text_extracted";

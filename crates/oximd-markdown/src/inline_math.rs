@@ -462,6 +462,9 @@ fn push_compact(out: &mut String, body: &str) {
     let mut spaced = false;
     for ch in body.chars() {
         if ch.is_whitespace() {
+            if ends_with_lone_backslash(out) {
+                out.push(' ');
+            }
             spaced = !out.is_empty();
             continue;
         }
@@ -471,6 +474,11 @@ fn push_compact(out: &mut String, body: &str) {
         spaced = false;
         out.push(ch);
     }
+}
+
+fn ends_with_lone_backslash(tex: &str) -> bool {
+    let before = tex.trim_end_matches('\\');
+    (tex.len() - before.len()) % 2 == 1
 }
 
 fn keeps_space_before(tex: &str, next: char) -> bool {
@@ -771,6 +779,12 @@ fn plain_superscript(ch: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_space_that_belongs_to_a_backslash_stays() {
+        assert_eq!(compact_tex("x = 0,\\ y = 1"), "x=0,\\ y=1");
+        assert_eq!(compact_tex("a \\\\ b"), "a\\\\b");
+    }
 
     #[test]
     fn a_stacked_operator_stays_with_its_operand() {

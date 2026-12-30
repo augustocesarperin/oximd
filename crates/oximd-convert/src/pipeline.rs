@@ -48,7 +48,7 @@ mod paragraphs;
 mod private_glyphs;
 mod quality_notice;
 mod reading_order;
-mod seen_edges;
+pub(crate) mod seen_edges;
 mod sentence_breaks;
 mod size_profile;
 mod structural_toc;

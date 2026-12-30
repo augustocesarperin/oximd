@@ -2,17 +2,16 @@ use std::sync::OnceLock;
 
 use oximd_core::{Bbox, BlockRole, PageSignals, StructuredBlockRecord};
 use oximd_document::PageImages;
-use oximd_ocr::{Region, RegionFinder, RegionKind};
+use oximd_ocr::{EdgeFinder, LineBox};
 use oximd_pdf::{page_body_size, reads_as_a_sentence};
 
 use crate::extraction::ocr::on_threads;
 
-const IMAGE_SIDE: f32 = 960.0;
-const MIN_EDGE_SCORE: f32 = 0.4;
+const IMAGE_SIDE: f32 = 1024.0;
 const EDGE_BAND_SHARE: f64 = 0.15;
 const SHAPE_TOLERANCE: f64 = 0.02;
 const ANY_DPI: f32 = 72.0;
-const SHORT_DOCUMENT_PAGES: usize = 20;
+pub(crate) const SHORT_DOCUMENT_PAGES: usize = 20;
 const TITLE_MIN_SIZE: f64 = 1.2;
 
 /// Marks as page edges the blocks a layout model sees as running titles or page numbers, where
@@ -32,7 +31,7 @@ pub(super) fn mark_edges_seen_on_pages(
     if wanted.is_empty() {
         return;
     }
-    let Some(finder) = region_finder() else {
+    let Some(finder) = edge_finder() else {
         return;
     };
     let Ok(images) = PageImages::open(input_pdf, pdf_password, ANY_DPI) else {
@@ -40,25 +39,34 @@ pub(super) fn mark_edges_seen_on_pages(
     };
     let seen = on_threads(&wanted, |&(at, sheet)| {
         let image = images.image_within(at, IMAGE_SIDE).ok()?;
-        let regions = finder.find(&image.pixels).ok()?;
-        let edges = edges_on_sheet(&regions, image.pixels.dimensions(), sheet)?;
+        let edges = finder.find(&image.pixels).ok()?;
+        let edges = edges_on_sheet(&edges, image.pixels.dimensions(), sheet)?;
         Some((at, edges, sheet))
     });
     for (at, edges, sheet) in seen.into_iter().flatten() {
-        let title = (at == 0).then(|| title_size(&pages[at])).flatten();
-        mark_edges_seen(&mut pages[at], &edges, sheet, title);
+        mark_edges_seen(&mut pages[at], &edges, sheet, at == 0);
     }
 }
 
-fn region_finder() -> Option<&'static RegionFinder> {
-    static FINDER: OnceLock<Option<RegionFinder>> = OnceLock::new();
-    FINDER
-        .get_or_init(|| RegionFinder::built_in().ok())
-        .as_ref()
+pub(crate) fn mark_edges_seen_on_picture(
+    page: &mut [StructuredBlockRecord],
+    edges: &[LineBox],
+    dimensions: (u32, u32),
+    sheet: Bbox,
+    is_first: bool,
+) {
+    if let Some(edges) = edges_on_sheet(edges, dimensions, sheet) {
+        mark_edges_seen(page, &edges, sheet, is_first);
+    }
+}
+
+fn edge_finder() -> Option<&'static EdgeFinder> {
+    static FINDER: OnceLock<Option<EdgeFinder>> = OnceLock::new();
+    FINDER.get_or_init(|| EdgeFinder::built_in().ok()).as_ref()
 }
 
 fn edges_on_sheet(
-    regions: &[Region],
+    edges: &[LineBox],
     (width, height): (u32, u32),
     sheet: Bbox,
 ) -> Option<Vec<Bbox>> {
@@ -73,24 +81,20 @@ fn edges_on_sheet(
     }
     let across = |x: f32| sheet.0 + f64::from(x) / width * sheet_width;
     let down = |y: f32| sheet.1 + f64::from(y) / height * sheet_height;
-    Some(
-        regions
-            .iter()
-            .filter(|region| region.kind == RegionKind::PageEdge && region.score >= MIN_EDGE_SCORE)
-            .map(|region| {
-                let [left, top, right, bottom] = region.bbox;
-                (across(left), down(top), across(right), down(bottom))
-            })
-            .collect(),
-    )
+    let on_sheet = |edge: &LineBox| {
+        let (left, top, right, bottom) = edge.bounds();
+        (across(left), down(top), across(right), down(bottom))
+    };
+    Some(edges.iter().map(on_sheet).collect())
 }
 
 fn matching_edges(
     page: &[StructuredBlockRecord],
     sheet: Bbox,
-    title: Option<f64>,
+    is_first: bool,
     recognized: impl Fn(&StructuredBlockRecord) -> bool,
 ) -> Vec<bool> {
+    let title = is_first.then(|| title_size(page)).flatten();
     let band = (sheet.3 - sheet.1) * EDGE_BAND_SHARE;
     let is_title = |block: &StructuredBlockRecord| {
         title.is_some_and(|size| block.largest_size() >= size)
@@ -109,9 +113,13 @@ fn mark_edges_seen(
     page: &mut [StructuredBlockRecord],
     edges: &[Bbox],
     sheet: Bbox,
-    title: Option<f64>,
+    is_first: bool,
 ) {
-    let marked = matching_edges(page, sheet, title, |block| seen_whole(block, edges));
+    let marked = matching_edges(page, sheet, is_first, |block| seen_whole(block, edges));
+    let is_left = |(block, &marked): (&StructuredBlockRecord, &bool)| is_text(block) && !marked;
+    if is_first && !page.iter().zip(&marked).any(is_left) {
+        return;
+    }
     for (block, mark) in page.iter_mut().zip(marked) {
         if mark {
             block.role = Some(BlockRole::PageEdge);
@@ -133,8 +141,7 @@ fn pages_to_inspect(
         let Some(sheet) = signals.get(at).and_then(|s| s.sheet) else {
             continue;
         };
-        let title = (at == 0).then(|| title_size(page)).flatten();
-        let possible = matching_edges(page, sheet, title, |_| true);
+        let possible = matching_edges(page, sheet, at == 0, |_| true);
         let mut edges = Vec::new();
         let mut top = f64::MAX;
         let mut bottom = f64::MIN;
@@ -276,7 +283,7 @@ mod tests {
         ];
         let edges = [(53.0, 29.0, 173.0, 41.0), (298.0, 749.0, 312.0, 760.0)];
 
-        mark_edges_seen(&mut page, &edges, SHEET, None);
+        mark_edges_seen(&mut page, &edges, SHEET, false);
 
         assert_eq!(roles(&page), [true, false, true]);
     }
@@ -293,7 +300,7 @@ mod tests {
         ];
         let edges = [(53.0, 39.0, 201.0, 53.0), (53.0, 59.0, 461.0, 75.0)];
 
-        mark_edges_seen(&mut page, &edges, SHEET, None);
+        mark_edges_seen(&mut page, &edges, SHEET, false);
 
         assert_eq!(roles(&page), [false, false, false]);
     }
@@ -328,7 +335,7 @@ mod tests {
         ];
         let edges = [(77.0, 26.0, 217.0, 35.0), (443.0, 26.0, 570.0, 36.0)];
 
-        mark_edges_seen(&mut page, &edges, SHEET, None);
+        mark_edges_seen(&mut page, &edges, SHEET, false);
 
         assert_eq!(roles(&page), [true, false]);
     }
@@ -353,12 +360,25 @@ mod tests {
             ),
         ];
         let edges = [(53.0, 36.0, 251.0, 60.0), (53.0, 716.0, 320.0, 732.0)];
-        let title = title_size(&page);
 
-        mark_edges_seen(&mut page, &edges, SHEET, title);
+        mark_edges_seen(&mut page, &edges, SHEET, true);
 
-        assert_eq!(title, Some(18.0));
+        assert_eq!(title_size(&page), Some(18.0));
         assert_eq!(roles(&page), [false, false, false]);
+    }
+
+    #[test]
+    fn the_only_text_of_the_first_page_is_no_page_edge() {
+        let line = block("Dummy PDF file", (57.0, 72.0, 200.0, 88.0));
+        let edges = [(56.0, 71.0, 201.0, 89.0)];
+        let marked = |is_first: bool| {
+            let mut page = vec![line.clone()];
+            mark_edges_seen(&mut page, &edges, SHEET, is_first);
+            roles(&page)
+        };
+
+        assert_eq!(marked(true), [false]);
+        assert_eq!(marked(false), [true]);
     }
 
     #[test]
@@ -380,8 +400,8 @@ mod tests {
         let mut coded_note = vec![block("23 <TwoAFC_rawdata>.", (62.0, 750.0, 300.0, 762.0))];
         let edges = [(50.0, 30.0, 560.0, 60.0), (50.0, 715.0, 560.0, 780.0)];
 
-        mark_edges_seen(&mut page, &edges, SHEET, None);
-        mark_edges_seen(&mut coded_note, &edges, SHEET, None);
+        mark_edges_seen(&mut page, &edges, SHEET, false);
+        mark_edges_seen(&mut coded_note, &edges, SHEET, false);
 
         assert_eq!(roles(&page), [false, false, false]);
         assert_eq!(roles(&coded_note), [false]);
@@ -485,17 +505,18 @@ mod tests {
     }
 
     #[test]
-    fn regions_found_on_a_drawing_of_another_shape_are_not_placed_on_the_page() {
-        let regions = [Region {
-            kind: RegionKind::PageEdge,
-            score: 0.9,
-            bbox: [10.0, 10.0, 100.0, 20.0],
+    fn edges_found_on_a_drawing_of_another_shape_are_not_placed_on_the_page() {
+        let edges = [LineBox {
+            center: (55.0, 15.0),
+            along: (1.0, 0.0),
+            length: 90.0,
+            height: 10.0,
         }];
 
         assert_eq!(
-            edges_on_sheet(&regions, (612, 792), SHEET).map(|e| e.len()),
-            Some(1)
+            edges_on_sheet(&edges, (612, 792), SHEET),
+            Some(vec![(10.0, 10.0, 100.0, 20.0)])
         );
-        assert_eq!(edges_on_sheet(&regions, (792, 612), SHEET), None);
+        assert_eq!(edges_on_sheet(&edges, (792, 612), SHEET), None);
     }
 }

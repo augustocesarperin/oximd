@@ -9,6 +9,7 @@ pub(super) fn spans_to_blocks(
     paths: &PathCollector,
     page_top: f64,
     link_targets: &[&str],
+    code_pitch_em: Option<f64>,
 ) -> (Vec<oximd_core::StructuredBlockRecord>, Vec<Bbox>) {
     let stacks = position_math(spans);
     level_scanned_words(spans);
@@ -46,6 +47,7 @@ pub(super) fn spans_to_blocks(
     let mut builder = BlockBuilder {
         page_top,
         prose_pitch_em: typical_prose_pitch_em(&regions),
+        code_pitch_em,
         tags,
         link_targets,
         ..BlockBuilder::default()

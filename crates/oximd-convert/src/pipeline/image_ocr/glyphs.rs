@@ -1,7 +1,8 @@
-use oximd_core::{Bbox, PageSignals, StructuredPageRecord};
-use oximd_document::{PageImage, PageImages};
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+use oximd_core::{Bbox, PageSignals, StructuredPageRecord};
+use oximd_document::{PageImage, PageImages};
 
 fn recognize(image: &PageImage, sheet: Bbox, (x, y, r, b): Bbox, len: usize) -> Option<String> {
     let h = b - y;

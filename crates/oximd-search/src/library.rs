@@ -7,7 +7,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use oximd_convert::{
-    Error, cache_store_index, cached_index, converted_copy, default_cache_dir, is_document,
+    Error, cache_store_index, cached_index, converted_copy, default_cache_dir, files_below,
+    is_document,
 };
 use oximd_core::{Mode, Options};
 use rayon::prelude::*;
@@ -21,7 +22,6 @@ use crate::search::{Findings, search};
 use crate::skill::Skill;
 
 const TEXTS: [&str; 2] = ["md", "markdown"];
-const MAX_FILES_LOOKED_AT: usize = 200_000;
 const TEXTS_MERGED_AT_ONCE: usize = 16;
 const BYTES_READ_BETWEEN_SAVES: u64 = 64 << 20;
 
@@ -70,37 +70,19 @@ pub fn read_text(path: &Path) -> Result<String, Error> {
 }
 
 fn shelf(library: &Path) -> Result<Shelf, Error> {
-    let mut folders = vec![library.to_path_buf()];
     let mut texts = Vec::new();
     let mut sources = Vec::new();
-    let mut looked_at = 0;
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = fs::read_dir(folder) else {
+    for file in files_below(library)? {
+        let path = file.path();
+        if !file.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
-        };
-        for entry in entries.flatten() {
-            looked_at += 1;
-            if looked_at > MAX_FILES_LOOKED_AT {
-                return Err(Error::Conversion(format!(
-                    "the folder holds more than {MAX_FILES_LOOKED_AT} files; name a smaller one"
-                )));
-            }
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let path = entry.path();
-            match entry.file_type() {
-                _ if name.starts_with('.') => {}
-                Ok(kind) if kind.is_dir() && !name.ends_with("_assets") => folders.push(path),
-                Ok(kind) if kind.is_file() && is_markdown(&path) => {
-                    let name = path.strip_prefix(library).unwrap_or(&path);
-                    let version = entry.metadata().and_then(|about| version(name, &about));
-                    texts.extend(version.map(|version| (version, path)));
-                }
-                Ok(kind) if kind.is_file() && is_document(&path) => {
-                    sources.push(path);
-                }
-                _ => {}
-            }
+        }
+        if is_markdown(&path) {
+            let name = path.strip_prefix(library).unwrap_or(&path);
+            let version = file.metadata().and_then(|about| version(name, &about));
+            texts.extend(version.map(|version| (version, path)));
+        } else if is_document(&path) {
+            sources.push(path);
         }
     }
     texts.sort();

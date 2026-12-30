@@ -15,13 +15,29 @@
 `--ai-rag` writes the last three together, and leaves the contents and index pages out of the Markdown.
 
 When some pages need OCR, or hid a sentence from the reader, the Markdown opens with a line that says
-so. The other warnings are in the audit. `--strict-quality` makes the command fail when the audit asks for a review, and `--audit`
-checks a PDF without converting it.
+so, and the terminal says it too. The other warnings are in the audit. `--strict-quality` makes the
+command fail when the audit asks for a review, and `--audit` checks a PDF without converting it.
 
 `--mark-pages` writes `<!-- page 12 -->` where page 12 starts.
 
 EPUB, HTML and Word files have no pages. Their JSON and chunks come as one page. Slides and sheets
 count as pages.
+
+## Pipes
+
+`-o -` prints the Markdown instead of writing it, and `-` in the place of the file takes what comes
+in. This reads a paper from the web without saving it:
+
+```bash
+curl -sL https://arxiv.org/pdf/1706.03762 | oximd - | less
+```
+
+## Speed
+
+A page takes a few milliseconds. In a PDF of up to 20 pages OxiMD also looks at the pages, for the page
+numbers and running titles that do not repeat often enough to be told by their place. `--fast` leaves
+that out: the 200 PDFs of [opendataloader-bench](../BENCHMARKS.md#opendataloader-bench), most of one
+page, take it 2 seconds of processor time instead of 29.
 
 ## Word, Excel and PowerPoint
 
@@ -68,6 +84,9 @@ table opens with its header. Each entry of `chunks` has:
 screenshots, tables pasted as images. A table in a picture becomes a Markdown table. `--ocr force`
 reads every page as an image.
 
+A photo, a screenshot or a scan in PNG, JPEG or WebP is read without an option, as in
+`oximd page.jpg`. `--batch` leaves pictures alone, because many folders keep them beside their books.
+
 The reader is inside the program and runs on the processor. It knows Latin letters, printed or
 written by hand, and formulas, which it writes as LaTeX. For other letters, install Tesseract and name
 the language, as in `--ocr-lang ara`. What it cannot read is left out, and a note at the top names the
@@ -82,8 +101,8 @@ pages. `oximd --ocr-doctor` tells what is available.
 | `search_documents` | finds the places of a document, or of a folder of them, that match a few words |
 | `read_section` | returns a section, a figure or a page whole, with its figures as images |
 | `check_quote` | tells whether a quote stands word for word in a document or a folder of them, and on which page |
-| `read_pdf` | returns a document from start to end, in windows of `max_chars` characters |
-| `convert_pdf` | writes the Markdown to a file |
+| `read_document` | returns a document from start to end, in windows of `max_chars` characters |
+| `convert_document` | writes the Markdown to a file |
 | `analyze_pdf` | names the pages to compare with the original |
 | `get_document_info` | gives the metadata and page count |
 

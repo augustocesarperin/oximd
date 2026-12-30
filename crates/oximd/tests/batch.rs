@@ -1,10 +1,11 @@
-use oximd_core::run_bounded;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
+
+use oximd_core::run_bounded;
 
 #[test]
 fn a_folder_asks_for_the_batch_option_and_an_empty_one_is_named() {
@@ -21,6 +22,38 @@ fn a_folder_asks_for_the_batch_option_and_an_empty_one_is_named() {
 
     assert!(!alone.0 && alone.1.contains("add --batch"), "{alone:?}");
     assert!(batch.0 && batch.1.contains("no document in"), "{batch:?}");
+}
+
+#[test]
+fn a_batch_goes_into_the_folders_inside_and_keeps_them_apart() {
+    let dir = std::env::temp_dir().join(format!("oximd-deep-batch-{}", std::process::id()));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dummy.pdf");
+    let books = dir.join("books");
+    for folder in ["", "databases/old", "saws_assets", ".trash"] {
+        fs::create_dir_all(books.join(folder)).unwrap();
+        fs::copy(&source, books.join(folder).join("same.pdf")).unwrap();
+    }
+    let run = |options: &[&OsStr]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oximd"));
+        command.arg(&books).args(["--batch", "--no-cache"]);
+        command.args(options).output().unwrap()
+    };
+    let beside = run(&[]);
+    let apart = run(&["-o".as_ref(), dir.join("texts").as_ref()]);
+    let is_written = |name: &str| dir.join(name).is_file();
+    let expected = [
+        "books/same.md",
+        "books/databases/old/same.md",
+        "texts/same.md",
+        "texts/databases/old/same.md",
+    ];
+    let missing: Vec<&str> = expected.into_iter().filter(|it| !is_written(it)).collect();
+    let too_many = is_written("books/saws_assets/same.md") || is_written("books/.trash/same.md");
+    fs::remove_dir_all(&dir).unwrap();
+
+    assert!(beside.status.success(), "{beside:?}");
+    assert!(apart.status.success(), "{apart:?}");
+    assert!(missing.is_empty() && !too_many, "{missing:?} {too_many}");
 }
 
 #[test]
@@ -64,8 +97,6 @@ fn parallel_pdfs_can_share_a_cold_layout_model() {
             "--batch",
             "--workers",
             "2",
-            "--mode",
-            "ai",
             "--no-cache",
         ]),
         Duration::from_secs(20),

@@ -9,18 +9,18 @@ preparation: readers of their own turn them into blocks, which join the shared r
 ## Crates
 
 ```
-oximd        oximd-bench                  programs
-      |                      |        /
-oximd-search              |       /                             search and reading, for the CLI
-             \               |      /
-              oximd-convert                                     the pipeline
-       /              |               \            \
+oximd              oximd-bench                        programs
+    |                     /
+oximd-search             /                                search and reading, for the CLI
+            \           /
+             oximd-convert                                the pipeline
+      /           |           \            \
 oximd-document   oximd-markdown   oximd-layout   oximd-ocr
-      |
+    |
 oximd-pdf
-      |
+    |
 oximd-tables
-            every crate depends on oximd-core
+          every crate depends on oximd-core
 ```
 
 | Crate | Role |

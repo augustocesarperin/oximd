@@ -28,8 +28,9 @@ pub use pipeline::time_conversion_phases;
 
 pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
 const COPY_NAME: &str = "text.md";
+const MAX_FILES_LOOKED_AT: usize = 200_000;
 
-pub const DOCUMENT_EXTENSIONS: [&str; 23] = [
+const DOCUMENT_EXTENSIONS: [&str; 23] = [
     "pdf", "epub", "html", "htm", "xhtml", "docx", "docm", "dotx", "dotm", "doc", "xlsx", "xlsm",
     "xltx", "xltm", "xls", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps",
 ];
@@ -50,6 +51,35 @@ pub fn is_document(path: &Path) -> bool {
         && DOCUMENT_EXTENSIONS
             .iter()
             .any(|known| ending.eq_ignore_ascii_case(known))
+}
+
+pub fn files_below(folder: &Path) -> Result<Vec<fs::DirEntry>, Error> {
+    let mut folders = vec![folder.to_path_buf()];
+    let mut files = Vec::new();
+    let mut looked_at = 0;
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            looked_at += 1;
+            if looked_at > MAX_FILES_LOOKED_AT {
+                return Err(Error::Conversion(format!(
+                    "the folder holds more than {MAX_FILES_LOOKED_AT} files; name a smaller one"
+                )));
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            match entry.file_type() {
+                _ if name.starts_with('.') => {}
+                Ok(kind) if kind.is_dir() && name.ends_with("_assets") => {}
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(_) => files.push(entry),
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(files)
 }
 
 pub fn default_cache_dir() -> PathBuf {

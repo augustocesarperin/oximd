@@ -12,42 +12,54 @@ use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use oximd_convert::{
     Error, OcrBackendStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
-    cache_store_markdown, convert_path, default_cache_dir, inspect_path, is_document,
-    markdown_output_paths, ocr_backends,
+    cache_store_markdown, convert_path, default_cache_dir, files_below, inspect_path, is_document,
+    markdown_output_paths, ocr_backends, read_path,
 };
 use oximd_core::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 use oximd_search::{Guide, Library, Pictures};
 use rayon::prelude::*;
 use serde::Serialize;
+use tempfile::NamedTempFile;
 
 mod mcp;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+const STANDARD_STREAM: &str = "-";
+const EXAMPLES: &str = "\
+Examples:
+  oximd book.pdf               writes book.md
+  oximd report.docx -o out.md  writes out.md
+  oximd book.pdf -o -          prints the Markdown
+  oximd books/ --batch         converts every document in the folder
+  oximd scan.pdf --ocr auto    reads the pages and pictures that have no text";
+
 #[derive(Parser, Debug)]
 #[command(
     name = "oximd",
     version,
-    about = "Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to clean Markdown, structured JSON and RAG chunks"
+    about = "Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to clean Markdown, structured JSON and RAG chunks",
+    after_help = EXAMPLES,
+    arg_required_else_help = true
 )]
 struct Args {
-    /// PDF, Word, Excel, PowerPoint, EPUB or HTML file, or a folder with --batch, --search or --quote
+    /// PDF, Word, Excel, PowerPoint, EPUB or HTML file, a picture, - for standard input, or a folder with --batch, --search or --quote
     input: Option<String>,
-    /// Markdown output path [default: the input path with a .md extension]
+    /// Markdown output path, or - to print the Markdown [default: the input path with a .md extension]
     #[arg(short, long)]
     output: Option<String>,
-    /// Convert every document in the input folder
+    /// Convert every document in the input folder and in the folders inside it
     #[arg(long)]
     batch: bool,
     /// Files converted at once with --batch
-    #[arg(long, default_value_t = files_at_once())]
+    #[arg(long, default_value_t = files_at_once(), hide_short_help = true)]
     workers: usize,
     /// Print the places of a document, or of a folder of Markdown, that match a few words
     #[arg(long, value_name = "WORDS")]
     search: Option<String>,
     /// Most places that --search prints
-    #[arg(long, default_value_t = 6)]
+    #[arg(long, default_value_t = 6, hide_short_help = true)]
     limit: usize,
     /// Print a part of a document: a title, "Figure 5-2", "page 213" or "line 8412"; without a value, its titles
     #[arg(long, value_name = "PLACE", num_args = 0..=1, default_missing_value = "")]
@@ -62,25 +74,25 @@ struct Args {
     #[arg(long)]
     mcp: bool,
     /// Convert again instead of reusing a cached result
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     no_cache: bool,
     /// Print how long each conversion phase takes (or set OXIMD_PHASE_TIMINGS)
-    #[arg(short, long)]
+    #[arg(short, long, hide_short_help = true)]
     verbose: bool,
-    /// OCR off, only suspect glyphs, missing text (auto), or every page (force)
+    /// Read the pages and pictures that have no text (auto) or every page (force)
     #[arg(long, default_value_t, value_parser = one_of::<OcrMode>(OcrMode::NAMES))]
     ocr: OcrMode,
     /// OCR engine; tesseract needs the tesseract command on PATH
-    #[arg(long = "ocr-backend", default_value_t, value_parser = one_of::<OcrBackend>(OcrBackend::NAMES))]
+    #[arg(long = "ocr-backend", default_value_t, value_parser = one_of::<OcrBackend>(OcrBackend::NAMES), hide_short_help = true)]
     ocr_backend: OcrBackend,
     /// Tesseract languages, such as eng+por
     #[arg(long = "ocr-lang")]
     ocr_language: Option<String>,
-    /// standard keeps the spacing of the text, clean (alias ai) tidies it for an AI, fast skips the slower repairs
-    #[arg(long, default_value_t)]
-    mode: Mode,
-    /// Keep running headers, footers and page numbers
+    /// Do not look at the pages for page numbers and running titles: many times faster on short PDFs
     #[arg(long)]
+    fast: bool,
+    /// Keep running headers, footers and page numbers
+    #[arg(long, hide_short_help = true)]
     keep_headers_footers: bool,
     /// Mark in the Markdown where each page starts, as <!-- page 12 -->
     #[arg(long)]
@@ -89,37 +101,37 @@ struct Args {
     #[arg(long)]
     export_images: bool,
     /// Also write the structured document as JSON
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     export_json: bool,
     /// Also write retrieval chunks with their heading paths as JSON
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     export_chunks: bool,
     /// Also write the quality audit as JSON
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     export_audit: bool,
     /// Fail when the audit says the result needs review
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     strict_quality: bool,
     /// Everything for retrieval: tidy text without contents and index pages, plus JSON, chunks and audit
     #[arg(long)]
     ai_rag: bool,
     /// Largest chunk, in estimated tokens
-    #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS)]
+    #[arg(long, default_value_t = DEFAULT_CHUNK_MAX_TOKENS, hide_short_help = true)]
     chunk_max_tokens: usize,
     /// Password of an encrypted PDF (or set OXIMD_PASSWORD)
     #[arg(long, env = "OXIMD_PASSWORD", hide_env_values = true)]
     password: Option<String>,
     /// Delete the conversion cache and exit
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     clear_cache: bool,
     /// Print the entry for an MCP client and exit
     #[arg(long)]
     setup: bool,
     /// Report which OCR engines are available and exit
-    #[arg(long = "ocr-doctor")]
+    #[arg(long = "ocr-doctor", hide_short_help = true)]
     ocr_doctor: bool,
     /// Print a quick quality audit of the input and exit
-    #[arg(long)]
+    #[arg(long, hide_short_help = true)]
     audit: bool,
 }
 
@@ -192,32 +204,57 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let input = PathBuf::from(
-        args.input
-            .as_deref()
-            .ok_or("input file or folder is required")?,
-    );
-    let answer = ask(&input, &args).map_err(|err| format_typed_runtime_error(&input, &err))?;
+    let name = args
+        .input
+        .as_deref()
+        .ok_or("input file or folder is required")?;
+    let piped = match name {
+        STANDARD_STREAM => Some(saved_standard_input().map_err(|err| err.to_string())?),
+        _ => None,
+    };
+    let input = piped.as_ref().map_or(Path::new(name), NamedTempFile::path);
+    let answer = ask(input, &args).map_err(|err| format_typed_runtime_error(input, &err))?;
     if let Some(code) = answer {
         return Ok(code);
     }
     if input.is_dir() && !args.batch {
-        let folder = input.display();
         return Err(format!(
-            "{folder} is a folder: add --batch to convert every document in it"
+            "{name} is a folder: add --batch to convert every document in it"
         ));
     }
     let options = build_cli_options(&args);
+    let output = args.output.as_deref();
     if args.audit {
-        print_audits(&input, args.batch, args.password.as_deref())
-    } else if args.batch {
-        run_batch(&input, args.output.as_deref(), &options, &args)
-    } else {
-        let output = output_for_single(&input, args.output.as_deref());
-        convert_one(&input, &output, &options, &args, &default_cache_dir())
-            .map_err(|err| format_typed_runtime_error(&input, &err))?;
-        Ok(ExitCode::SUCCESS)
+        return print_audits(input, args.batch, args.password.as_deref());
     }
+    if output == Some(STANDARD_STREAM) || piped.is_some() && output.is_none() {
+        print_markdown(input, options, &args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.batch {
+        return run_batch(input, output, &options, &args);
+    }
+    let output = output_for_single(input, output);
+    convert_one(input, &output, &options, &args, &default_cache_dir())
+        .map_err(|err| format_typed_runtime_error(input, &err))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn saved_standard_input() -> io::Result<NamedTempFile> {
+    let mut file = NamedTempFile::new()?;
+    io::copy(&mut io::stdin().lock(), &mut file)?;
+    Ok(file)
+}
+
+fn print_markdown(input: &Path, options: Options, args: &Args) -> Result<(), String> {
+    if args.batch || writes_other_files(&options) {
+        return Err("only the Markdown of one document can be printed: name a file with -o".into());
+    }
+    let markdown = read_path(&input.to_string_lossy(), args.password.as_deref(), options)
+        .map_err(|err| format_typed_runtime_error(input, &err))?;
+    print_line(&markdown).map_err(|err| err.to_string())?;
+    warn_of_missing_text(input, &markdown);
+    Ok(())
 }
 
 fn ask(input: &Path, args: &Args) -> Result<Option<ExitCode>, Error> {
@@ -311,12 +348,13 @@ fn documents_in(folder: &Path, is_wanted: fn(&Path) -> bool) -> Result<Vec<PathB
     if !folder.is_dir() {
         return Err("batch mode requires a folder input".to_string());
     }
-    let mut documents: Vec<PathBuf> = fs::read_dir(folder)
+    let mut documents: Vec<PathBuf> = files_below(folder)
         .map_err(|err| err.to_string())?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| is_wanted(path))
+        .iter()
+        .map(fs::DirEntry::path)
+        .filter(|path| is_wanted(path) && path.is_file())
         .collect();
-    documents.sort();
+    documents.sort_by(|left, right| (left.parent(), left).cmp(&(right.parent(), right)));
     if documents.is_empty() {
         eprintln!("[WARNING] no document in {}", folder.display());
     }
@@ -326,7 +364,11 @@ fn documents_in(folder: &Path, is_wanted: fn(&Path) -> bool) -> Result<Vec<PathB
 fn build_cli_options(args: &Args) -> Options {
     let language = args.ocr_language.as_deref().map(str::trim);
     Options {
-        mode: args.mode,
+        mode: if args.fast {
+            Mode::Fast
+        } else {
+            Mode::Standard
+        },
         ai_rag: args.ai_rag,
         ocr_mode: args.ocr,
         ocr_backend: args.ocr_backend,
@@ -395,17 +437,17 @@ fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, Error)]) -> 
     ))
 }
 
+fn writes_other_files(options: &Options) -> bool {
+    options.export_images || options.export_json || options.export_chunks || options.export_audit
+}
+
 fn cache_allowed(input: &Path, args: &Args, options: &Options) -> bool {
-    let needs_side_outputs = options.export_images
-        || options.export_json
-        || options.export_chunks
-        || options.export_audit;
     let protected = args
         .password
         .as_deref()
         .is_some_and(|password| !password.is_empty());
     let external_ocr = oximd_convert::extraction::ocr::uses_external_reader(options);
-    if args.no_cache || needs_side_outputs || protected || external_ocr {
+    if args.no_cache || writes_other_files(options) || protected || external_ocr {
         return false;
     }
     options.ocr_mode == OcrMode::Off
@@ -446,6 +488,7 @@ fn convert_one(
             oximd_convert::write_cached_markdown(input_path, output_path, &markdown)?;
             timer.log_total();
             print_line(format_args!("Cached -> {}", output_path.display()))?;
+            warn_of_missing_text(input_path, &markdown);
             return Ok(());
         }
     }
@@ -472,7 +515,22 @@ fn convert_one(
 
     timer.log_total();
     print_line(format_args!("Saved -> {}", output_path.display()))?;
+    warn_of_missing_text(input_path, &markdown);
     Ok(())
+}
+
+fn warn_of_missing_text(input: &Path, markdown: &str) {
+    let mut notices = markdown
+        .split("\n\n")
+        .take_while(|part| part.starts_with("> "));
+    let missing = notices.find_map(|notice| {
+        notice
+            .strip_prefix("> OxiMD: ")
+            .or_else(|| notice.strip_prefix("> [!WARNING]\n> "))
+    });
+    if let Some(missing) = missing {
+        eprintln!("[WARNING] {}: {missing}", input.display());
+    }
 }
 
 struct StageTimer<'a> {
@@ -512,12 +570,15 @@ fn run_batch(
     args: &Args,
 ) -> Result<ExitCode, String> {
     let inputs = documents_in(folder, is_document)?;
-    let output_dir = output.map_or_else(|| folder.to_path_buf(), PathBuf::from);
-    fs::create_dir_all(&output_dir).map_err(|err| err.to_string())?;
-    let jobs: Vec<(&PathBuf, PathBuf)> = inputs
-        .iter()
-        .zip(markdown_output_paths(&inputs, Some(&output_dir)))
-        .collect();
+    let output_dir = output.map_or(folder, Path::new);
+    fs::create_dir_all(output_dir).map_err(|err| err.to_string())?;
+    let mut jobs: Vec<(&PathBuf, PathBuf)> = Vec::with_capacity(inputs.len());
+    for together in inputs.chunk_by(|left, right| left.parent() == right.parent()) {
+        let parent = together[0].parent().unwrap_or(folder);
+        let output_dir = output_dir.join(parent.strip_prefix(folder).unwrap_or(parent));
+        let outputs = markdown_output_paths(together, Some(&output_dir));
+        jobs.extend(together.iter().zip(outputs));
+    }
 
     let convert = |(input, output): &(&PathBuf, PathBuf)| {
         convert_one(input, output, options, args, &default_cache_dir())

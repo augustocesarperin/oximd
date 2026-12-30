@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 hayro = "0.10"
-image.workspace = true
+image = { workspace = true, features = ["webp"] }
 lopdf.workspace = true
 pic-scale = { version = "0.7.12", default-features = false, features = ["avx", "neon", "sse"] }
 png = "0.18.1"

@@ -18,7 +18,7 @@ impl fmt::Display for UnknownChoice {
 impl std::error::Error for UnknownChoice {}
 
 macro_rules! choice {
-    ($choice:ident { $($(#[$default:meta])? $value:ident = $name:literal $(| $alias:literal)*),+ $(,)? }) => {
+    ($choice:ident { $($(#[$default:meta])? $value:ident = $name:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
         pub enum $choice {
             $($(#[$default])? #[serde(rename = $name)] $value),+
@@ -46,7 +46,7 @@ macro_rules! choice {
 
             fn from_str(name: &str) -> Result<Self, UnknownChoice> {
                 match name.trim().to_ascii_lowercase().as_str() {
-                    $($name $(| $alias)* => Ok(Self::$value),)+
+                    $($name => Ok(Self::$value),)+
                     _ => Err(UnknownChoice(Self::NAMES)),
                 }
             }
@@ -54,17 +54,18 @@ macro_rules! choice {
     };
 }
 
-choice!(Mode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
     #[default]
-    Standard = "standard",
-    Clean = "clean" | "ai",
-    Fast = "fast",
-});
+    Standard,
+    Clean,
+    Fast,
+}
 
 choice!(OcrMode {
     #[default]
     Off = "off",
-    Glyphs = "glyphs",
     Auto = "auto",
     Force = "force",
 });

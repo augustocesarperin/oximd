@@ -32,7 +32,6 @@ pack_wheel() {
   cp "$root"/packaging/pip/*.py "$wheel/oximd/"
   cp "$programs"/LICENSE* "$info/licenses/"
   install -m 755 "$programs/oximd$suffix" "$scripts/"
-  printf '[console_scripts]\noximd-mcp = oximd.mcp_server:main\n' >"$info/entry_points.txt"
   cat >"$info/WHEEL" <<WHEEL
 Wheel-Version: 1.0
 Generator: packaging/pack.sh

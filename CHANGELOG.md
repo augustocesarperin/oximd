@@ -2,7 +2,7 @@
 
 ## 2.0.0 (unreleased)
 
-A rewrite in Rust that replaces the Python 1.x package.
+A rewrite in Rust with a new name. It replaces ThinkPDF 1.x, the Python package.
 
 ### Added
 
@@ -11,6 +11,7 @@ A rewrite in Rust that replaces the Python 1.x package.
   sheet shows it, and slides come in reading order with their notes. The formulas come out as LaTeX,
   also those of MathType and of the equation editor that Office had before 2007. The `.doc`, `.xls` and
   `.ppt` files of that time are read as well.
+- Photos, screenshots and scans in PNG, JPEG and WebP.
 - Code listings in code blocks, with their indentation and a language label.
 - Formulas set in math fonts, written as LaTeX with their fractions, roots, limits and matrices.
 - Footnotes linked to their marks.
@@ -24,6 +25,8 @@ A rewrite in Rust that replaces the Python 1.x package.
 - `--export-images` saves each figure whole, as the page shows it, drawings with their labels
   included.
 - `--mark-pages` writes `<!-- page 12 -->` above the first line that starts on page 12.
+- `-o -` prints the Markdown, and `-` in the place of the file reads what comes through a pipe.
+- `--fast` does not look at the pages of a short PDF for its page numbers and running titles.
 - `--export-json`, `--export-chunks` and `--export-audit` write the structure of the document, chunks
   for retrieval and what to check in the conversion; `--ai-rag` writes all three.
 - `--audit` tells which pages of a PDF to check, and `--strict-quality` fails the run when the audit
@@ -37,18 +40,21 @@ A rewrite in Rust that replaces the Python 1.x package.
 - `--search`, `--read` and `--quote` give the same answers in the terminal.
 - `--skill` writes a skill for Claude Code, Codex and other AI programs from a folder of books, with
   its subjects, books and chapters.
+- A cache of conversions, which `OXIMD_CACHE_DIR` puts in another folder.
 - One program, ready to run, on GitHub, pip and npm. On Linux it needs glibc 2.17 or later, and on
   Windows no Visual C++ runtime.
 
 ### Changed
 
-- The program is a native binary. The 1.x options and `oximd setup` still work, and so do
-  `from oximd import convert` and `python -m oximd.mcp_server`.
-- The classes `PDFExtractor` and `PDFConverter` are gone, and so are Docling and the other Python
-  libraries.
+- ThinkPDF is now OxiMD. The program, the packages and the Python module are called `oximd`.
+- The program is a native binary. The 1.x options and `oximd setup` still work, and
+  `from oximd import convert` takes the place of `from thinkpdf import convert`. It takes the options of
+  the program, as in `convert("scan.pdf", ocr="auto")`.
+- The classes `PDFExtractor` and `PDFConverter` are gone, and so are the window, Docling and the other
+  Python libraries.
 - OCR is off unless you ask for it.
-- `--batch` converts four files at once, or as many as the computer has processors when it has fewer.
-  `--workers 1` takes them one by one.
+- `--batch` also takes the folders inside the folder. It converts four files at once, or as many as the
+  computer has processors when it has fewer; `--workers 1` takes them one by one.
 - Running heads, footers and page numbers are told by where they stand and how they repeat, and left
   out. `--keep-headers-footers` keeps them.
 - Headings take their level from the bookmarks of the PDF, their numbers and their print.

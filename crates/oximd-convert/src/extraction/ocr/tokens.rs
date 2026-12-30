@@ -1,5 +1,6 @@
-use oximd_ocr::{LineBox, ReadLine, ReadWord};
 use std::collections::HashSet;
+
+use oximd_ocr::{LineBox, ReadLine, ReadWord};
 
 fn identifier(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_ascii_punctuation() && c != '_')

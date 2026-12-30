@@ -55,7 +55,9 @@ impl fmt::Display for Error {
         match self {
             Self::NotFound(path) => write!(f, "file not found: {}", path.display()),
             Self::Io(err) => err.fmt(f),
-            Self::NotPdf => f.write_str("the file is not a PDF document"),
+            Self::NotPdf => {
+                f.write_str("the file is not a PDF, Word, Excel, PowerPoint, EPUB or HTML document, nor a picture")
+            }
             Self::PasswordRequired => f.write_str("the PDF is encrypted and needs a password"),
             Self::WrongPassword => f.write_str("the password does not open this PDF"),
             Self::UnsupportedEncryption => {

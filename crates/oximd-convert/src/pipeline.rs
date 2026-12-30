@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -287,12 +288,12 @@ fn write_markup_outputs(
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     let options = &request.options;
     let built_in = crate::extraction::ocr::OcrOptions::of(options).built_in_reader_will_do();
-    if options.ocr_mode == OcrMode::Glyphs && !built_in {
-        return Err("Glyph OCR requires the built-in reader.".into());
-    }
     let read_glyphs = options.ocr_mode != OcrMode::Off && built_in;
     let input = request.input_pdf.as_str();
     let output = request.paths.output_md.as_str();
+    if oximd_document::is_picture(Path::new(input)) {
+        return convert_picture(request);
+    }
     if crate::extraction::office::file_looks_like_office(input) {
         let source =
             crate::extraction::office::extract_office(input, output, options.export_images)?;
@@ -318,10 +319,22 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
         return write_markup_outputs(source, request);
     }
     match options.ocr_mode {
-        OcrMode::Off | OcrMode::Glyphs => compile_without_ocr(request),
+        OcrMode::Off => compile_without_ocr(request),
         OcrMode::Auto => compile_with_ocr_where_text_is_missing(request),
         OcrMode::Force => compile_with_ocr_on_every_page(request),
     }
+}
+
+fn convert_picture(request: &ConvertRequest) -> Result<String, Error> {
+    let folder = create_temp_dir()?;
+    let picture = Path::new(&request.input_pdf);
+    let name = picture.file_name().unwrap_or_default();
+    let sheet = folder.path().join(name).with_extension("pdf");
+    oximd_document::save_picture_as_pdf(picture, &sheet)?;
+    let mut request = request.clone();
+    request.input_pdf = sheet.to_string_lossy().into_owned();
+    request.options.ocr_mode = OcrMode::Force;
+    compile_with_ocr_on_every_page(&request)
 }
 
 pub fn read_path(
@@ -386,7 +399,7 @@ fn read_document(
     options: &Options,
 ) -> Result<NativeDocument, Error> {
     let mut document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
-    if matches!(options.ocr_mode, OcrMode::Auto | OcrMode::Glyphs)
+    if options.ocr_mode == OcrMode::Auto
         && crate::extraction::ocr::OcrOptions::of(options).built_in_reader_will_do()
     {
         image_ocr::recover_unmapped_runs(
@@ -584,7 +597,7 @@ fn compile_prepared_document_outputs(
         audit.pages[index].warnings.push(audit::audit_warning(
             "navigation_omitted",
             oximd_core::AuditSeverity::Info,
-            "Contents or index page left out. Convert with --mode clean to keep it.",
+            "Contents or index page left out. Convert without --ai-rag to keep it.",
             Some(index + 1),
         ));
     }

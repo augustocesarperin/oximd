@@ -55,7 +55,7 @@ impl WindowedText {
             }
         }
         format!(
-            "{slice}\n\n[oximd: characters {start} to {end} of {total}; call read_pdf with offset={end} for the rest]"
+            "{slice}\n\n[oximd: characters {start} to {end} of {total}; call read_document with offset={end} for the rest]"
         )
     }
 }

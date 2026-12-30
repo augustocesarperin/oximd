@@ -8,7 +8,7 @@ use std::thread;
 use oximd_convert::{
     Error, conversion_request, convert_request, document_info, inspect_path, read_path,
 };
-use oximd_core::{DocumentReport, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
+use oximd_core::{DocumentReport, Mode, OcrMode, Options, UnknownChoice};
 use oximd_search::{Guide, Library, Pictures, is_markdown, read_text};
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ const DEFAULT_HITS: usize = 6;
 const MAX_HITS: usize = 20;
 const GUIDE: Guide = Guide {
     to_read: "Read one with read_section: its document and \"line N\".",
-    to_convert: "convert_pdf with export_images writes it.",
+    to_convert: "convert_document with export_images writes it.",
 };
 
 #[derive(Debug)]
@@ -161,7 +161,7 @@ fn instructions(library: &Library) -> String {
         "OxiMD reads PDF, Word, Excel, PowerPoint, EPUB, HTML and Markdown documents. To answer a \
          question from one or many of them, call search_documents with a few words the text itself would use, more than once with \
          other words if needed, then read_section for the whole section with its figures. \
-         read_pdf is for reading a document from start to end.{library} Say in your answer which \
+         read_document is for reading a document from start to end.{library} Say in your answer which \
          document, section and page each fact comes from, pass each quote to check_quote before \
          you give it, and do not claim to have read what you did not open."
     )
@@ -189,18 +189,9 @@ fn list_tools(library: &Library) -> Value {
         "type": "string",
         "enum": OcrMode::NAMES,
         "default": OcrMode::default(),
-        "description": "glyphs checks suspect glyphs with the built-in reader; auto also reads pages without text and large pictures; force reads every page",
+        "description": "auto reads the pages without text and the large pictures; force reads every page",
     });
-    let ocr_backend =
-        json!({ "type": "string", "enum": OcrBackend::NAMES, "default": OcrBackend::default() });
-    let ocr_lang =
-        json!({ "type": "string", "description": "Tesseract languages, such as eng or eng+por" });
-    let mode = json!({
-        "type": "string",
-        "enum": ["ai", "standard"],
-        "default": "ai",
-        "description": "ai gives tidier Markdown for language models",
-    });
+    let ocr_lang = json!({ "type": "string", "description": "Tesseract languages for letters that are not Latin, such as ara or jpn+eng" });
     json!({
         "tools": [
             {
@@ -241,16 +232,14 @@ fn list_tools(library: &Library) -> Value {
                 },
             },
             {
-                "name": "read_pdf",
+                "name": "read_document",
                 "description": "Read a PDF, Word, Excel, PowerPoint, EPUB, HTML or Markdown document from start to end as Markdown, without its pictures. Long documents come in windows of max_chars characters cut at a paragraph; the text ends with the offset to pass for the next window. <!-- page 12 --> stands where page 12 starts; slides and sheets count as pages.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "path": path,
                         "password": password,
-                        "mode": mode,
                         "ocr_mode": ocr_mode,
-                        "ocr_backend": ocr_backend,
                         "ocr_lang": ocr_lang,
                         "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Character offset to start from" },
                         "max_chars": { "type": "integer", "minimum": 1, "default": DEFAULT_READ_CHARS, "description": "Most characters to return" },
@@ -269,7 +258,7 @@ fn list_tools(library: &Library) -> Value {
                 },
             },
             {
-                "name": "convert_pdf",
+                "name": "convert_document",
                 "description": "Convert a PDF, Word, Excel, PowerPoint, EPUB or HTML document to a Markdown file. ai_rag also writes structured JSON, retrieval chunks and an audit.",
                 "inputSchema": {
                     "type": "object",
@@ -280,9 +269,7 @@ fn list_tools(library: &Library) -> Value {
                         "export_images": { "type": "boolean", "default": false, "description": "Also save the figures in name_assets and link them" },
                         "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json, and leave out contents and index pages" },
                         "password": password,
-                        "mode": mode,
                         "ocr_mode": ocr_mode,
-                        "ocr_backend": ocr_backend,
                         "ocr_lang": ocr_lang,
                     },
                     "required": ["path"],
@@ -311,9 +298,9 @@ fn call_tool(params: &Value, library: &Library) -> Result<Value, RpcError> {
         "search_documents" => search_tool(args, library),
         "read_section" => section_tool(args, library),
         "check_quote" => quote_tool(args, library),
-        "read_pdf" => read_tool(args),
+        "read_document" => read_tool(args),
         "analyze_pdf" => analyze_tool(args),
-        "convert_pdf" => convert_tool(args),
+        "convert_document" => convert_tool(args),
         "get_document_info" => info_tool(args),
         _ => {
             return Err(RpcError::new(
@@ -515,10 +502,9 @@ fn export_options(args: &Value) -> Result<Options, RpcError> {
 }
 
 fn conversion_options(args: &Value) -> Result<Options, RpcError> {
-    let mut options = Options::of(choice_arg(args, "mode")?.unwrap_or(Mode::Clean));
+    let mut options = Options::of(Mode::Clean);
     options.mark_pages = true;
     options.ocr_mode = choice_arg(args, "ocr_mode")?.unwrap_or_default();
-    options.ocr_backend = choice_arg(args, "ocr_backend")?.unwrap_or_default();
     options.ocr_language = string_arg(args, "ocr_lang")
         .map(str::trim)
         .filter(|lang| !lang.is_empty())
@@ -724,7 +710,7 @@ mod tests {
         assert!(first.starts_with(&"a".repeat(40)));
         assert!(!first.contains('b'));
         assert!(
-            first.ends_with("call read_pdf with offset=40 for the rest]"),
+            first.ends_with("call read_document with offset=40 for the rest]"),
             "{first}"
         );
         let second = markdown.window(40, 70);
@@ -738,7 +724,6 @@ mod tests {
         let options = |args| export_options(&args).unwrap();
         assert_eq!(options(json!({})).mode, Mode::Clean);
         assert!(!options(json!({})).export_json);
-        assert_eq!(options(json!({"mode": "standard"})).mode, Mode::Standard);
         let rag = options(json!({"ai_rag": true}));
         assert!(rag.ai_rag && rag.export_json && rag.export_chunks && rag.export_audit);
     }
@@ -765,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn convert_pdf_does_not_overwrite_or_write_other_than_markdown() {
+    fn convert_document_does_not_overwrite_or_write_other_than_markdown() {
         let output = temp_output("oximd_mcp_overwrite");
         fs::write(&output, "keep").unwrap();
         let existing = convert_tool(&json!({
@@ -790,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn list_tools_includes_read_pdf() {
+    fn list_tools_includes_read_document() {
         let request = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -804,9 +789,9 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert!(names.contains(&"read_pdf"));
+        assert!(names.contains(&"read_document"));
         assert!(names.contains(&"analyze_pdf"));
-        assert!(names.contains(&"convert_pdf"));
+        assert!(names.contains(&"convert_document"));
         assert!(names.contains(&"get_document_info"));
     }
 
@@ -817,7 +802,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|tool| tool["name"] == "read_pdf")
+            .find(|tool| tool["name"] == "read_document")
             .unwrap();
         let shown = read["_meta"]["anthropic/maxResultSizeChars"].as_u64();
         let window = WindowedText::new("word ".repeat(MAX_READ_CHARS)).window(0, MAX_READ_CHARS);
@@ -907,7 +892,7 @@ mod tests {
         );
         let expected = format!(
             "Best places in {}. Read one with read_section: its document and \"line N\". \
-             Found nowhere: jigs. Not searched, for want of Markdown beside it: 1 document; convert_pdf with export_images writes it.\n\n\
+             Found nowhere: jigs. Not searched, for want of Markdown beside it: 1 document; convert_document with export_images writes it.\n\n\
              1. {}, line 5: Saws > Teeth (7 tokens)\nFile the teeth.",
             folder.display(),
             saws.display()
@@ -927,7 +912,7 @@ mod tests {
         let arguments = json!({ "path": saws, "section": "line 5" });
         let answer = call_a_tool(&library, "read_section", arguments);
         assert!(text_of(&answer).ends_with("Saws > Teeth\n\n## Teeth\n\nFile the teeth."));
-        let answer = call_a_tool(&library, "read_pdf", json!({ "path": saws }));
+        let answer = call_a_tool(&library, "read_document", json!({ "path": saws }));
         assert!(text_of(&answer).starts_with("# Saws\n\nIntro."));
         let arguments = json!({ "path": folder.join("glue.epub.md"), "query": "teeth" });
         let answer = call_a_tool(&library, "search_documents", arguments);
@@ -1000,25 +985,10 @@ mod tests {
             "jsonrpc": "2.0",
             "id": 7,
             "method": "tools/call",
-            "params": { "name": "read_pdf", "arguments": { "path": "/no/such/file.pdf" } },
+            "params": { "name": "read_document", "arguments": { "path": "/no/such/file.pdf" } },
         });
         let response = handle_request(&request, &library()).expect("response");
         assert_eq!(response["result"]["isError"], true);
-    }
-
-    #[test]
-    fn an_unknown_ocr_backend_is_rejected_as_invalid_params() {
-        let request = json!({
-            "jsonrpc": "2.0",
-            "id": 8,
-            "method": "tools/call",
-            "params": {
-                "name": "read_pdf",
-                "arguments": { "path": fixture_path("dummy.pdf"), "ocr_backend": "rust" },
-            },
-        });
-        let response = handle_request(&request, &library()).expect("response");
-        assert_eq!(response["error"]["code"], RpcError::INVALID_PARAMS);
     }
 
     fn call(id: u64, method: &str, params: Value) -> Value {
@@ -1083,8 +1053,8 @@ mod tests {
                 4,
                 "tools/call",
                 json!({
-                    "name": "read_pdf",
-                    "arguments": { "path": fixture_path("dummy.pdf"), "mode": "loud" },
+                    "name": "read_document",
+                    "arguments": { "path": fixture_path("dummy.pdf"), "ocr_mode": "loud" },
                 })
             )),
             RpcError::INVALID_PARAMS
@@ -1143,19 +1113,19 @@ mod tests {
     }
 
     #[test]
-    fn every_advertised_ocr_backend_is_accepted() {
+    fn every_advertised_ocr_mode_is_accepted() {
         let tools = list_tools(&library());
-        let read_pdf = tools["tools"]
+        let read = tools["tools"]
             .as_array()
-            .and_then(|tools| tools.iter().find(|tool| tool["name"] == "read_pdf"))
-            .expect("read_pdf");
-        let backends = read_pdf["inputSchema"]["properties"]["ocr_backend"]["enum"]
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == "read_document"))
+            .expect("read_document");
+        let modes = read["inputSchema"]["properties"]["ocr_mode"]["enum"]
             .as_array()
-            .expect("backends")
+            .expect("modes")
             .clone();
-        for backend in backends {
-            let args = json!({ "ocr_backend": backend });
-            assert!(conversion_options(&args).is_ok(), "{backend}");
+        for mode in modes {
+            let args = json!({ "ocr_mode": mode });
+            assert!(conversion_options(&args).is_ok(), "{mode}");
         }
     }
 }

@@ -1,6 +1,7 @@
 mod page_cutter;
 mod page_images;
 mod palette;
+mod picture_page;
 mod saved_picture;
 
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,7 @@ use rayon::prelude::*;
 
 use page_cutter::{DPI, PageCutter};
 pub use page_images::{PageImage, PageImages};
+pub use picture_page::{is_picture, save_picture_as_pdf};
 use saved_picture::{SavedPicture, lighter};
 
 const MIN_IMAGE_DIMENSION: i64 = 24;

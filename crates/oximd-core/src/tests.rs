@@ -21,7 +21,6 @@ fn a_choice_is_read_and_written_by_its_name() {
         assert_eq!(serde_json::to_string(&mode).unwrap(), format!("\"{mode}\""));
     }
     assert_eq!(" Force ".parse(), Ok(OcrMode::Force));
-    assert_eq!(" AI ".parse(), Ok(Mode::Clean));
 }
 
 #[test]

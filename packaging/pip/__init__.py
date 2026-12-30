@@ -12,17 +12,28 @@ __all__ = ["convert", "__version__"]
 __version__ = version("oximd")
 
 
-def convert(input_path, output_path=None):
-    """Convert a document and return its Markdown."""
+def convert(input_path, output_path=None, **options):
+    """Convert a document and return its Markdown.
+
+    The options are those of the program: ocr="auto" for --ocr auto, mark_pages=True for --mark-pages.
+    """
     with tempfile.TemporaryDirectory() as folder:
         output = Path(output_path or Path(folder, "document.md"))
-        command = [program(), str(input_path), "-o", str(output)]
+        command = [program(), str(input_path), "-o", str(output), *arguments(options)]
         subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         return output.read_text(encoding="utf-8")
 
 
-def run(*options):
-    sys.exit(subprocess.call([program(), *options, *sys.argv[1:]]))
+def arguments(options):
+    for name, value in options.items():
+        if value not in (None, False):
+            yield f"--{name.replace('_', '-')}"
+        if value not in (None, False, True):
+            yield str(value)
+
+
+def run():
+    sys.exit(subprocess.call([program(), *sys.argv[1:]]))
 
 
 def program():

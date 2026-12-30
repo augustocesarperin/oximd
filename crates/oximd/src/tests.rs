@@ -21,12 +21,12 @@ fn temp_output_dir(prefix: &str) -> PathBuf {
 }
 
 fn base_args() -> Args {
-    Args::try_parse_from(["oximd"]).expect("default args")
+    Args::try_parse_from(["oximd", "book.pdf"]).expect("default args")
 }
 
 #[test]
 fn setup_names_this_very_program_as_the_server() {
-    let here = Path::new("/opt/think pdf/oximd");
+    let here = Path::new("/opt/oxi md/oximd");
     assert_eq!(
         mcp_entry(Some(here)),
         serde_json::json!({ "oximd": { "command": here, "args": ["--mcp"] } })
@@ -49,7 +49,7 @@ fn ocr_of_external_html_assets_is_not_keyed_by_the_html_alone() {
     let mut options = Options::default();
     let html = Path::new("chapter.xhtml");
     assert!(cache_allowed(html, &args, &options));
-    for mode in [OcrMode::Glyphs, OcrMode::Auto, OcrMode::Force] {
+    for mode in [OcrMode::Auto, OcrMode::Force] {
         options.ocr_mode = mode;
         assert!(!cache_allowed(html, &args, &options));
         assert!(cache_allowed(Path::new("book.epub"), &args, &options));
@@ -159,8 +159,7 @@ fn the_options_of_the_command_line_reach_the_conversion() {
     let args = Args::try_parse_from([
         "oximd",
         "book.pdf",
-        "--mode",
-        "ai",
+        "--fast",
         "--ocr",
         "force",
         "--ocr-backend",
@@ -180,19 +179,19 @@ fn the_options_of_the_command_line_reach_the_conversion() {
         keep_headers_footers: true,
         mark_pages: true,
         chunk_max_tokens: 256,
-        ..Options::of(Mode::Clean)
+        ..Options::of(Mode::Fast)
     };
     assert_eq!(build_cli_options(&args), expected);
 }
 
 #[test]
-fn an_unknown_mode_names_the_valid_choices() {
-    let err = Args::try_parse_from(["oximd", "--mode", "xyz"])
-        .expect_err("unknown mode")
+fn an_unknown_choice_names_the_valid_ones() {
+    let err = Args::try_parse_from(["oximd", "--ocr", "xyz"])
+        .expect_err("unknown choice")
         .to_string();
 
     assert!(err.contains("'xyz'"), "{err}");
-    assert!(err.contains("clean"), "{err}");
+    assert!(err.contains("force"), "{err}");
 }
 
 #[test]
@@ -331,12 +330,6 @@ fn args_parse_audit_mode() {
     let parsed = Args::try_parse_from(["oximd", "--audit", "dummy.pdf"]).expect("args");
     assert!(parsed.audit);
     assert_eq!(parsed.input.as_deref(), Some("dummy.pdf"));
-}
-
-#[test]
-fn glyph_only_ocr_is_selectable() {
-    let args = Args::try_parse_from(["oximd", "--ocr", "glyphs", "book.pdf"]).unwrap();
-    assert_eq!(args.ocr, OcrMode::Glyphs);
 }
 
 #[test]

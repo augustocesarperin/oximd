@@ -1,0 +1,15 @@
+name: Feature request
+description: Something OxiMD does not do yet
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The kind of document, and what you need from it.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work

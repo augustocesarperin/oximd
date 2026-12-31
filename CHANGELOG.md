@@ -20,9 +20,9 @@ A rewrite in Rust with a new name. It replaces ThinkPDF 1.x, the Python package.
 - Pages with several columns, notes in the margin and Arabic, Hebrew, Chinese and Japanese text, read
   in their order.
 - OCR built into the program. A scan is read without being asked, and `--ocr pictures` also reads the
-  text in the pictures of other documents. It reads Latin
-  letters, printed or written by hand, formulas and listings of code, and turns a page that was
-  scanned on its side or upside down. Other letters go through Tesseract.
+  text in the pictures of other documents. It reads Latin letters, printed or written by hand, formulas
+  and listings of code, and turns a page that was scanned on its side or upside down. Other alphabets
+  go through Tesseract.
 - `--export-images` saves each figure whole, as the page shows it, drawings with their labels
   included.
 - `--mark-pages` writes `<!-- page 12 -->` above the first line that starts on page 12.
@@ -68,3 +68,20 @@ A rewrite in Rust with a new name. It replaces ThinkPDF 1.x, the Python package.
 - Input is bounded: limits on decompression, on the size of pictures and on nested elements, and time
   limits on Tesseract. An HTML page brings in pictures only from its own folder, and the text of a
   protected PDF is never kept in the cache.
+
+## 1.0.5 (2026-01-20)
+
+The last version of ThinkPDF in Python.
+
+- Packages for npm, Chocolatey and snap.
+- `from thinkpdf import convert` and `python -m thinkpdf`.
+- The MCP server tells how far a conversion is.
+- The fast engine is the default, and Docling is used on request.
+
+## 1.0.0 (2025-12-05)
+
+A Python package with a command, a window and an MCP server. It finds headings, tables and formulas.
+
+## 0.1.0 (2024-06-21)
+
+The first version, in Python. It takes the text out of a PDF and writes it as Markdown.

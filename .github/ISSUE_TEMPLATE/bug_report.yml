@@ -1,0 +1,26 @@
+name: Bug report
+description: A document came out wrong, or the program failed
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `oximd --version` prints, and your system.
+      placeholder: oximd 2.0.0, Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: document
+    attributes:
+      label: Document
+      description: A link or the file, and the page. A single page is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What came out, and what should have
+      render: markdown
+    validations:
+      required: true

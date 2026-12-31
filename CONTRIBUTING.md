@@ -61,7 +61,8 @@ for known flaws.
 2. Push the tag `v<version>`. The Release workflow tests everything, builds the programs for each
    system and publishes them on GitHub.
 3. Try the published programs, then start the Packages workflow with that tag. It sends the same
-   programs to pip and npm, and the crates to crates.io. A version sent there cannot be replaced.
+   programs to pip, npm, NuGet and ghcr.io, and the crates to crates.io. A version sent there cannot
+   be replaced. `packaging/README.md` tells how the other package managers get theirs.
 
 ## License
 

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.augustocesarperin/oximd",
+  "title": "OxiMD",
+  "description": "Search, read and quote PDF, Word, EPUB and HTML documents, and convert them to Markdown",
+  "repository": {
+    "url": "https://github.com/augustocesarperin/oximd",
+    "source": "github"
+  },
+  "version": "@VERSION@",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "oximd",
+      "version": "@VERSION@",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "named", "name": "--mcp" },
+        {
+          "type": "positional",
+          "valueHint": "library",
+          "description": "Folder of documents to search when a question names none",
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

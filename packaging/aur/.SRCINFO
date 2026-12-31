@@ -1,0 +1,18 @@
+pkgbase = oximd-bin
+	pkgdesc = Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to Markdown
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://github.com/augustocesarperin/oximd
+	arch = x86_64
+	arch = aarch64
+	license = AGPL-3.0-or-later
+	depends = gcc-libs
+	depends = glibc
+	provides = oximd
+	conflicts = oximd
+	source_x86_64 = oximd-bin-@VERSION@-x86_64.tar.gz::https://github.com/augustocesarperin/oximd/releases/download/v@VERSION@/oximd-x86_64-unknown-linux-gnu.tar.gz
+	sha256sums_x86_64 = @x86_64-unknown-linux-gnu@
+	source_aarch64 = oximd-bin-@VERSION@-aarch64.tar.gz::https://github.com/augustocesarperin/oximd/releases/download/v@VERSION@/oximd-aarch64-unknown-linux-gnu.tar.gz
+	sha256sums_aarch64 = @aarch64-unknown-linux-gnu@
+
+pkgname = oximd-bin

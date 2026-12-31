@@ -1,0 +1,39 @@
+name: oximd
+version: "@VERSION@"
+title: OxiMD
+summary: Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to Markdown
+description: |
+  OxiMD turns documents, scans and photos into Markdown, with their headings, tables, formulas and
+  code listings. It works offline, and an AI program can search a library of books with it.
+
+  Run `oximd book.pdf` in a terminal: it writes `book.md`. It reads the files of your home folder;
+  for other disks, run `sudo snap connect oximd:removable-media`.
+license: AGPL-3.0-or-later
+website: https://github.com/augustocesarperin/oximd
+source-code: https://github.com/augustocesarperin/oximd
+issues: https://github.com/augustocesarperin/oximd/issues
+base: core24
+grade: stable
+confinement: strict
+
+platforms:
+  amd64:
+    build-on: [amd64]
+    build-for: [amd64]
+  arm64:
+    build-on: [amd64]
+    build-for: [arm64]
+
+apps:
+  oximd:
+    command: oximd
+    plugs: [home, removable-media]
+
+parts:
+  oximd:
+    plugin: dump
+    source:
+      - to amd64: https://github.com/augustocesarperin/oximd/releases/download/v@VERSION@/oximd-x86_64-unknown-linux-gnu.tar.gz
+      - to arm64: https://github.com/augustocesarperin/oximd/releases/download/v@VERSION@/oximd-aarch64-unknown-linux-gnu.tar.gz
+    source-type: tar
+    stage: [oximd]

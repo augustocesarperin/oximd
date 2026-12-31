@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>oximd</id>
+    <version>@VERSION@</version>
+    <title>OxiMD</title>
+    <authors>Augusto Cesar Perin</authors>
+    <owners>augustocesarperin</owners>
+    <projectUrl>https://github.com/augustocesarperin/oximd</projectUrl>
+    <projectSourceUrl>https://github.com/augustocesarperin/oximd</projectSourceUrl>
+    <packageSourceUrl>https://github.com/augustocesarperin/oximd/tree/main/packaging/chocolatey</packageSourceUrl>
+    <docsUrl>https://github.com/augustocesarperin/oximd/blob/main/docs/GUIDE.md</docsUrl>
+    <bugTrackerUrl>https://github.com/augustocesarperin/oximd/issues</bugTrackerUrl>
+    <licenseUrl>https://github.com/augustocesarperin/oximd/blob/main/LICENSES/AGPL-3.0-or-later.txt</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <releaseNotes>https://github.com/augustocesarperin/oximd/blob/v@VERSION@/CHANGELOG.md</releaseNotes>
+    <tags>oximd pdf markdown docx xlsx pptx epub ocr rag mcp cli</tags>
+    <summary>Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to Markdown</summary>
+    <description>OxiMD turns documents, scans and photos into Markdown, with their headings, tables, formulas and code listings. It works offline, and an AI program can search a library of books with it.
+
+Run `oximd book.pdf` in a terminal: it writes `book.md`.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

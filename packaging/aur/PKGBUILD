@@ -1,0 +1,21 @@
+# Maintainer: Augusto César Perin <augustocesarperin@gmail.com>
+pkgname=oximd-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to Markdown"
+arch=(x86_64 aarch64)
+url="https://github.com/augustocesarperin/oximd"
+license=(AGPL-3.0-or-later)
+depends=(gcc-libs glibc)
+provides=(oximd)
+conflicts=(oximd)
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/oximd-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/oximd-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=(@x86_64-unknown-linux-gnu@)
+sha256sums_aarch64=(@aarch64-unknown-linux-gnu@)
+
+package() {
+  cd "oximd-$CARCH-unknown-linux-gnu"
+  install -Dm755 oximd "$pkgdir/usr/bin/oximd"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/oximd/README.md"
+}

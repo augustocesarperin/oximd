@@ -27,13 +27,13 @@ pub(super) fn headed_tables(
     page_top: f64,
     horizontal: &[Ruling],
     pieces: &[TextPiece],
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     let (visible, drawn_spaces): (Vec<&TextPiece>, Vec<&TextPiece>) =
         pieces.iter().partition(|piece| is_visible(piece));
     let bars = filled_bars(paths, page_top);
-    let mut tables: Vec<NativeTable> = Vec::new();
+    let mut tables: Vec<PdfTable> = Vec::new();
     for columns in bars.iter().filter(|bar| bar.len() >= 2) {
-        let read = |table: &NativeTable| table.bbox.is_some_and(|b| overlaps(b, columns[0]));
+        let read = |table: &PdfTable| table.bbox.is_some_and(|b| overlaps(b, columns[0]));
         if tables.iter().any(read) {
             continue;
         }
@@ -93,7 +93,7 @@ fn headed_table(
     mut lines: Lines,
     pieces: &[&TextPiece],
     drawn_spaces: &[&TextPiece],
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     let (bar, columns) = (lines.bar, lines.columns);
     let on_the_bar: Vec<&TextPiece> = pieces
         .iter()
@@ -152,7 +152,7 @@ fn headed_table(
     } else {
         bar.1
     };
-    Some(NativeTable {
+    Some(PdfTable {
         bbox: Some((bar.0, top, bar.2, extent.3.max(bar.3) + TEXT_MARGIN)),
         cells: without_empty_columns(rows.iter().map(cells_of).collect()),
         score: HEADED_TABLE_SCORE,

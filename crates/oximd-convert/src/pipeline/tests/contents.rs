@@ -1,5 +1,10 @@
 use super::*;
 
+use oximd_core::BlockKind;
+
+use crate::pipeline::compile::structural_toc::normalize_remaining_toc_records;
+use crate::pipeline::prepare::tables::page_fragments::assemble_adjacent_page_fragments;
+
 #[test]
 fn isolated_definition_page_does_not_trip_toc_suppression_without_toc_anchors() {
     let page = vec![

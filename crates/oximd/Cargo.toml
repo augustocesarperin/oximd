@@ -16,10 +16,10 @@ workspace = true
 [dependencies]
 clap = { workspace = true, features = ["env"] }
 mimalloc.workspace = true
+oximd-convert.workspace = true
+oximd-core.workspace = true
+oximd-search.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
-oximd-core.workspace = true
-oximd-search.workspace = true
-oximd-convert.workspace = true

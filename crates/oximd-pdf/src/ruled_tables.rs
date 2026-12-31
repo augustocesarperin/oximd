@@ -1,5 +1,5 @@
 use crate::extract::{SidewaysText, WordGaps};
-use crate::tables::NativeTable;
+use crate::tables::PdfTable;
 use oximd_core::{
     SCRIPT_MAX_SIZE_RATIO, TableType, is_bullet_glyph, opens_a_caption, weighted_median,
 };
@@ -56,7 +56,7 @@ pub(crate) fn detect(
     page_top: f64,
     page_area: Option<Bbox>,
     pieces: &[TextPiece],
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     let mut tables = detect_in(&paths.segments, page_top, page_area, pieces, None);
     if !paths.fills.is_empty() {
         let mut with_shading: Vec<&Segment> = paths.segments.iter().collect();
@@ -102,7 +102,7 @@ fn contains(outer: Bbox, inner: Bbox) -> bool {
         && inner.3 <= outer.3 + SNAP
 }
 
-fn on_the_page(table: &NativeTable, page_area: Option<Bbox>) -> bool {
+fn on_the_page(table: &PdfTable, page_area: Option<Bbox>) -> bool {
     table.bbox.is_some_and(|bbox| {
         page_area.is_none_or(|page| {
             bbox.0 >= page.0 - PAGE_MARGIN
@@ -114,7 +114,7 @@ fn on_the_page(table: &NativeTable, page_area: Option<Bbox>) -> bool {
 }
 
 fn set_at_reading_size(
-    table: &NativeTable,
+    table: &PdfTable,
     pieces: &[TextPiece],
     body_size: f64,
     min_ratio: f64,

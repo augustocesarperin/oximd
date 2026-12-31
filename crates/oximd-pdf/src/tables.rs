@@ -11,7 +11,7 @@ const MAX_HEADER_PITCH_EM: f64 = 2.5;
 const MAX_COLUMN_SHIFT_EM: f64 = 0.6;
 
 #[derive(Debug, Clone)]
-pub struct NativeTable {
+pub struct PdfTable {
     pub bbox: Option<Bbox>,
     pub cells: Vec<Vec<String>>,
     pub score: f64,
@@ -31,7 +31,7 @@ struct Row {
 
 pub fn extract_tables_from_pages(
     pages: &[Vec<StructuredBlockRecord>],
-) -> Vec<(usize, Vec<NativeTable>)> {
+) -> Vec<(usize, Vec<PdfTable>)> {
     pages
         .par_iter()
         .enumerate()
@@ -42,7 +42,7 @@ pub fn extract_tables_from_pages(
         .collect()
 }
 
-pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable> {
+pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<PdfTable> {
     let mut rows: Vec<Row> = page
         .iter()
         .filter(|block| block.table_grid.is_none() && block.role != Some(BlockRole::Code))
@@ -94,7 +94,7 @@ pub fn detect_tables_on_page(page: &[StructuredBlockRecord]) -> Vec<NativeTable>
                 cells.push(sparse);
                 end += 1;
             }
-            tables.push(NativeTable {
+            tables.push(PdfTable {
                 bbox: rows[first..end]
                     .iter()
                     .map(|row| row.bbox)
@@ -270,7 +270,7 @@ fn contains(outer: Bbox, inner: Bbox) -> bool {
 /// table detector read instead of copying the entire row into both outputs.
 fn table_fragments(
     line: &StructuredLineRecord,
-    tables: &[NativeTable],
+    tables: &[PdfTable],
     parts: &mut Vec<(Option<usize>, StructuredLineRecord)>,
 ) {
     let owner = |bbox| {
@@ -321,7 +321,7 @@ fn table_fragments(
 
 pub fn apply_tables_to_page(
     page: &[StructuredBlockRecord],
-    tables: &[NativeTable],
+    tables: &[PdfTable],
 ) -> Vec<StructuredBlockRecord> {
     if tables.is_empty() {
         return page.to_vec();
@@ -427,8 +427,8 @@ mod tests {
         }
     }
 
-    fn table(x: f64, key: &str, value: &str) -> NativeTable {
-        NativeTable {
+    fn table(x: f64, key: &str, value: &str) -> PdfTable {
+        PdfTable {
             bbox: Some((x, 20., x + 150., 45.)),
             cells: vec![
                 vec![key.into(), value.into()],

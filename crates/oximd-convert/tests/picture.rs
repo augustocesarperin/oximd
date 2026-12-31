@@ -2,7 +2,7 @@ use std::path::Path;
 
 use oximd_convert::convert_path;
 use oximd_core::Options;
-use oximd_document::PageImages;
+use oximd_pdf::PageImages;
 
 #[test]
 fn a_photo_of_a_page_is_read_without_being_asked_to() {

@@ -21,7 +21,7 @@ pub(super) fn is_labelled(grid: &[Vec<String>]) -> bool {
     header || label_column
 }
 
-pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
+pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<PdfTable> {
     let page_pieces = pieces.iter().filter(|piece| is_visible(piece)).count();
     let rows = text_rows(pieces.iter().filter(|piece| is_visible(piece)).collect());
     let sized: Vec<(f64, Vec<f64>)> = rows
@@ -83,7 +83,7 @@ pub(super) fn aligned_tables(pieces: &[TextPiece]) -> Vec<NativeTable> {
                 TableType::Aligned,
             )
             .filter(|table| is_labelled(&table.cells) && !is_book_index(&table.cells))
-            .map(|table| NativeTable {
+            .map(|table| PdfTable {
                 score: table.score.min(ALIGNED_TABLE_SCORE),
                 ..table
             }),

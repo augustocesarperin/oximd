@@ -19,7 +19,7 @@ use crate::outline::{PdfOutlineEntry, extract_outline_from_document};
 use crate::ruled_tables::{self, Bbox, PathCollector, TextPiece, curve_extent};
 use crate::stream::decode_stream;
 use crate::structure::{PageTags, TagRole, TaggedElement, document_tags};
-use crate::tables::{NativeTable, apply_tables_to_page};
+use crate::tables::{PdfTable, apply_tables_to_page};
 use crate::unicode::{FontCache, FontMaps, decode_pdf_text_string, page_resources};
 
 mod blocks;
@@ -63,7 +63,7 @@ use turned::*;
 const PARALLEL_EXTRACT_MIN_PAGES: usize = 24;
 const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const LETTER_PAGE_AREA: f64 = 612.0 * 792.0;
-const MIN_NATIVE_TEXT_CHARS: usize = 40;
+const MIN_TEXT_CHARS: usize = 40;
 const GARBLED_TEXT_RATIO: f64 = 0.20;
 const SCANNED_IMAGE_COVERAGE: f64 = 0.3;
 const WHOLE_PAGE_COVERAGE: f64 = 0.9;
@@ -109,7 +109,7 @@ fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn extract_document_bundle(
+pub(crate) fn extract_blocks(
     input_pdf: &str,
     pdf_password: Option<&str>,
     limit: usize,
@@ -224,7 +224,7 @@ impl PageExtractSignals {
     }
 
     pub fn likely_needs_ocr(&self) -> bool {
-        let little_text = self.text_chars < MIN_NATIVE_TEXT_CHARS;
+        let little_text = self.text_chars < MIN_TEXT_CHARS;
         self.replacement_char_ratio() >= GARBLED_TEXT_RATIO
             || little_text
                 && (self.image_coverage >= SCANNED_IMAGE_COVERAGE
@@ -439,7 +439,7 @@ fn ink_box(span: &TextSpanOut, page_top: f64) -> Bbox {
     (span.ink_x, top, span.ink_end_x, baseline)
 }
 
-fn cover_whole_strings(table: &mut NativeTable, spans: &[TextSpanOut], page_top: f64) {
+fn cover_whole_strings(table: &mut PdfTable, spans: &[TextSpanOut], page_top: f64) {
     let (Some(area), TableType::Learned) = (table.bbox, table.table_type) else {
         return;
     };
@@ -502,7 +502,7 @@ fn turn_that_levels_the_text(spans: &[TextSpanOut]) -> Option<u32> {
     if up + down > level {
         Some(if up >= down { 90 } else { 270 })
     } else {
-        (level >= MIN_NATIVE_TEXT_CHARS).then_some(0)
+        (level >= MIN_TEXT_CHARS).then_some(0)
     }
 }
 

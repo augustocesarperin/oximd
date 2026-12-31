@@ -5,7 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Conversion pipeline for OxiMD"
+description = "Converts PDF, Office, EPUB and HTML to Markdown, JSON and chunks: the library behind OxiMD"
+readme = "README.md"
 
 [lints]
 workspace = true
@@ -17,6 +18,10 @@ epub = "2.1"
 flate2.workspace = true
 html5ever = "0.40"
 image.workspace = true
+oximd-core.workspace = true
+oximd-markdown.workspace = true
+oximd-ocr.workspace = true
+oximd-pdf.workspace = true
 percent-encoding = "2.3"
 quick-xml = "0.41"
 rayon.workspace = true
@@ -26,12 +31,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile = "3"
-oximd-core.workspace = true
-oximd-layout.workspace = true
-oximd-pdf.workspace = true
-oximd-ocr.workspace = true
-oximd-document.workspace = true
-oximd-markdown.workspace = true
 unicode-normalization = "0.1"
 url = "2.5"
 zip = { version = "9", default-features = false, features = ["deflate"] }

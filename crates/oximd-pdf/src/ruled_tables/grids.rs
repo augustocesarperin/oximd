@@ -31,7 +31,7 @@ pub(super) fn detect_in<'s>(
     page_area: Option<Bbox>,
     pieces: &[TextPiece],
     max_cell_words: Option<usize>,
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     let (horizontal, vertical) = rulings(segments, page_top);
     let Some(body_size) = text_size(pieces.iter()) else {
         return Vec::new();
@@ -75,13 +75,13 @@ pub(super) fn grid_tables(
     vertical: &[Ruling],
     pieces: &[TextPiece],
     max_cell_words: Option<usize>,
-) -> Vec<NativeTable> {
-    let extended: Vec<NativeTable> = connected_grids(horizontal, vertical)
+) -> Vec<PdfTable> {
+    let extended: Vec<PdfTable> = connected_grids(horizontal, vertical)
         .into_iter()
         .filter_map(|(hs, vs)| grid_table(&hs, &vs, pieces, true, max_cell_words))
         .collect();
-    let bounds = |table: &NativeTable| table.bbox.unwrap_or_default();
-    let crossing: Vec<NativeTable> = grids_of(horizontal, vertical, false)
+    let bounds = |table: &PdfTable| table.bbox.unwrap_or_default();
+    let crossing: Vec<PdfTable> = grids_of(horizontal, vertical, false)
         .into_iter()
         .filter_map(|(hs, vs)| grid_table(&hs, &vs, pieces, false, max_cell_words))
         .filter(|table| {
@@ -241,7 +241,7 @@ pub(super) fn grid_table(
     pieces: &[TextPiece],
     anchored_only: bool,
     max_cell_words: Option<usize>,
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     let (xs, ys, one_column) = grid_lines(hs, vs)?;
     let bbox = (
         xs[0] - TEXT_MARGIN,
@@ -298,15 +298,12 @@ pub(super) fn grid_table(
     let joined = parted
         .filter(|_| lists_short_lines)
         .unwrap_or_else(|| text_grid(split_cells, &stray_dividers(&xs, &ys, vs)));
-    (cells_hold_the_text && holds_a_table(&grid, &joined, lists_short_lines)).then_some(
-        NativeTable {
-            bbox: Some(bbox),
-            score: grid_support(&joined)
-                * (1.0 - placed.crossing as f64 / placed.count.max(1) as f64),
-            cells: joined,
-            table_type: TableType::Ruled,
-        },
-    )
+    (cells_hold_the_text && holds_a_table(&grid, &joined, lists_short_lines)).then_some(PdfTable {
+        bbox: Some(bbox),
+        score: grid_support(&joined) * (1.0 - placed.crossing as f64 / placed.count.max(1) as f64),
+        cells: joined,
+        table_type: TableType::Ruled,
+    })
 }
 
 fn grid_lines(hs: &[Ruling], vs: &[Ruling]) -> Option<(Vec<f64>, Vec<f64>, bool)> {

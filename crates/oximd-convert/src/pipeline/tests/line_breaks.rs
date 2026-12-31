@@ -1,5 +1,8 @@
 use super::*;
-use crate::pipeline::paragraphs::settle_paragraphs;
+
+use oximd_core::{BlockKind, BlockRole};
+
+use crate::pipeline::prepare::paragraphs::settle_paragraphs;
 
 const LETTER: f64 = 5.0;
 const MEASURE: usize = 60;

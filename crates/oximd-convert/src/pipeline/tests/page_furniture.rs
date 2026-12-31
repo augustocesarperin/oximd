@@ -1,5 +1,13 @@
 use super::*;
 
+use oximd_core::{BlockKind, BlockRole};
+
+use crate::pipeline::compile::page_plan::classify_pages;
+use crate::pipeline::prepare::page_furniture::{
+    mark_repeated_page_furniture, mark_standalone_page_number_blocks,
+};
+use crate::pipeline::prepare::tables::page_fragments::assemble_adjacent_page_fragments;
+
 #[test]
 fn page_furniture_is_not_merged_into_its_neighbour() {
     let tab_piece = |index: usize, text: &str, top: f64| {
@@ -54,7 +62,7 @@ fn a_page_number_that_closes_an_index_entry_is_not_furniture() {
             )
         })
         .collect();
-    let (semantics, _) = super::super::structured_output::classify_pages(&[page], &[9.0]);
+    let (semantics, _) = classify_pages(&[page], &[9.0]);
     let kinds: Vec<BlockKind> = semantics[0].iter().map(|block| block.kind).collect();
     assert_eq!(kinds, vec![BlockKind::Paragraph; 4]);
 }
@@ -87,7 +95,7 @@ fn a_running_head_seen_once_is_furniture_where_running_heads_sit() {
         page("Case Study", None),
     ];
 
-    super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
+    mark_repeated_page_furniture(&mut pages);
 
     let heads: Vec<_> = pages.iter().map(|page| page[0].role).collect();
     assert_eq!(heads, [Some(BlockRole::Furniture); 6]);
@@ -127,7 +135,7 @@ fn a_line_in_the_running_head_slot_that_runs_on_into_the_text_below_stays() {
         body(),
     ];
 
-    super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
+    mark_repeated_page_furniture(&mut pages);
 
     assert_eq!(pages[1][0].role, Some(BlockRole::Furniture));
     assert_eq!(pages[3][0].role, None);
@@ -152,7 +160,7 @@ fn a_running_head_just_under_a_line_above_a_large_title_is_furniture() {
         set_lines(2, &RUNNING_TEXT, 10.0, false, (72.0, 140.0, 516.0)),
     ];
 
-    super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
+    mark_repeated_page_furniture(&mut pages);
 
     assert_eq!(pages[0][0].role, Some(BlockRole::Furniture));
     assert_eq!(pages[0][1].role, None);
@@ -177,7 +185,7 @@ fn a_heading_repeated_at_a_few_page_tops_makes_no_running_head_slot() {
         })
         .collect();
 
-    super::super::page_furniture::mark_repeated_page_furniture(&mut pages);
+    mark_repeated_page_furniture(&mut pages);
 
     let kept = pages
         .iter()
@@ -280,7 +288,7 @@ fn numbers_alone_on_their_lines_inside_the_text_are_not_page_numbers() {
 
 #[test]
 fn a_small_number_between_the_lines_of_a_paragraph_is_taken_out_of_it() {
-    use super::super::page_furniture::leave_out_detached_scripts;
+    use crate::pipeline::prepare::page_furniture::leave_out_detached_scripts;
     let set = |index: usize, top: f64, lines: Vec<(&str, f64, bool)>| {
         let bottom = top + 12.0 * lines.len() as f64;
         multiline_block(index, lines, Some((72.0, top, 400.0, bottom)))
@@ -389,8 +397,8 @@ fn numeric_graph_labels_are_not_running_page_numbers() {
             vec![labels, body, page]
         })
         .collect();
-    crate::pipeline::page_furniture::mark_standalone_page_number_blocks(&mut pages);
-    crate::pipeline::page_furniture::mark_repeated_page_furniture(&mut pages);
+    mark_standalone_page_number_blocks(&mut pages);
+    mark_repeated_page_furniture(&mut pages);
     for page in pages {
         assert_eq!(page[0].role, Some(BlockRole::FigureText));
         assert_eq!(page[2].role, Some(BlockRole::Furniture));

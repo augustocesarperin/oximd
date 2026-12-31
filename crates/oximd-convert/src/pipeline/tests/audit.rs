@@ -1,9 +1,14 @@
 use super::*;
-use crate::pipeline::audit::{audit_pages, audit_warning, drop_settled_doubts, unreadable_pages};
-use crate::pipeline::structured_output::PlannedBlock;
+
 use oximd_core::{
-    AuditSeverity, HIDDEN_TEXT, IMAGE_TABLE_UNREAD, LeftOutLine, OCR_CODE_REVIEW, TextCoverageAudit,
+    AuditSeverity, BlockKind, BlockRole, HIDDEN_TEXT, IMAGE_TABLE_UNREAD, LeftOutLine,
+    OCR_CODE_REVIEW, TextCoverageAudit,
 };
+
+use crate::pipeline::audit::{
+    audit_pages, audit_warning, drop_settled_doubts, flag_empty_pdf, unreadable_pages,
+};
+use crate::pipeline::compile::page_plan::PlannedBlock;
 
 fn notice(audit: &DocumentAudit, ocr_mode: OcrMode) -> String {
     put_notices_on_top("Body".to_string(), audit, ocr_mode)
@@ -570,7 +575,7 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
     let audit = check(title, 60.0, 110.0, None);
     assert!(audit.warns_of(IMAGE_TABLE_UNREAD));
     assert_eq!(audit.pages_requiring_attention, [1]);
-    assert!(!audit.pages[0].needs_ocr, "do not reroute the native page");
+    assert!(!audit.pages[0].needs_ocr, "the page has its text");
     assert!(strict_quality_error(&audit, OcrMode::Off).is_some());
     let unread = notice(&audit, OcrMode::Off);
     assert!(unread.contains("(page 1): try --ocr pictures"), "{unread}");
@@ -612,7 +617,7 @@ fn only_code_on_pages_accepted_from_ocr_requires_symbol_review() {
         ..Default::default()
     };
     let last = "The last page is only prose, with no source code to check.";
-    let document = NativeDocument {
+    let document = PdfDocument {
         pages: vec![code.clone(), code, prose_page(0, last)],
         page_signals: vec![PageSignals::default(), scan.clone(), scan],
         outline: Vec::new(),

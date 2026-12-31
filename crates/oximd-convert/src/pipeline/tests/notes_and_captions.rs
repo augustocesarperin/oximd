@@ -1,5 +1,11 @@
 use super::*;
 
+use oximd_core::{BlockKind, BlockRole};
+
+use crate::pipeline::compile::block_semantics::code::annotate_pre_repair_semantic_roles;
+use crate::pipeline::compile::block_semantics::separate_caption_lines;
+use crate::pipeline::compile::footnote_links;
+
 #[test]
 fn detached_note_numbers_survive_page_number_removal() {
     let mut body = set_lines(
@@ -687,7 +693,7 @@ fn a_centered_caption_can_end_in_a_separate_line_before_its_credit() {
     tail.lines[0].spans[0].bbox = tail.bbox;
     let source = spans_block(2, &[("Source: original drawing", 10., false, 0.)], 177.);
     let mut page = vec![caption, tail, source];
-    super::super::block_semantics::separate_caption_lines(&mut page);
+    separate_caption_lines(&mut page);
     assert_eq!(page.len(), 2);
     assert!(page[0].text.ends_with("example.c"));
     assert_eq!(page[1].index, 1);

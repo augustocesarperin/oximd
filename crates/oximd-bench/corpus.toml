@@ -1,7 +1,7 @@
 [[cases]]
 id = "dummy"
 category = "simple_digital"
-input_pdf = "../fixtures/dummy.pdf"
+input = "../../fixtures/dummy.pdf"
 expect_ocr_recommended = false
 expect_warnings = []
 notes = "Short clean digital PDF. Baseline sanity case."
@@ -9,7 +9,7 @@ notes = "Short clean digital PDF. Baseline sanity case."
 [[cases]]
 id = "dummy_encrypted"
 category = "encrypted_simple"
-input_pdf = "../fixtures/dummy-encrypted.pdf"
+input = "../../fixtures/dummy-encrypted.pdf"
 password = "123456"
 expect_ocr_recommended = false
 expect_warnings = []
@@ -18,7 +18,7 @@ notes = "Password-protected simple PDF. Confirms encrypted path is still stable.
 [[cases]]
 id = "multi_column_interleaved"
 category = "multi_column"
-input_pdf = "../fixtures/multi-column-interleaved.pdf"
+input = "../../fixtures/multi-column-interleaved.pdf"
 expect_ocr_recommended = false
 expect_warnings = []
 expect_markdown_contains = [
@@ -40,7 +40,7 @@ notes = "Interleaved drawing-order fixture with two short balanced column bands 
 [[cases]]
 id = "scientific_math_mixed"
 category = "math_scientific"
-input_pdf = "../fixtures/scientific-math-mixed.pdf"
+input = "../../fixtures/scientific-math-mixed.pdf"
 expect_ocr_recommended = false
 expect_warnings = ["document_math_review"]
 expect_markdown_contains = [
@@ -57,7 +57,7 @@ notes = "Inline math plus display math. The output should preserve formulas but 
 [[cases]]
 id = "table_borderless_whitespace"
 category = "table_heavy"
-input_pdf = "../fixtures/table-borderless-whitespace.pdf"
+input = "../../fixtures/table-borderless-whitespace.pdf"
 expect_ocr_recommended = false
 expect_warnings = ["document_tables"]
 expect_markdown_contains = [
@@ -72,7 +72,7 @@ notes = "Borderless whitespace-aligned table that should reconstruct cleanly."
 [[cases]]
 id = "table_numeric_misaligned"
 category = "table_heavy"
-input_pdf = "../fixtures/table-numeric-misaligned.pdf"
+input = "../../fixtures/table-numeric-misaligned.pdf"
 expect_ocr_recommended = false
 expect_warnings = ["document_tables", "table_structure_review"]
 expect_markdown_contains = [
@@ -90,7 +90,7 @@ notes = "Positioned numeric columns. The missing Units values are recovered, and
 [[cases]]
 id = "table_ambiguous_review"
 category = "table_review"
-input_pdf = "../fixtures/table-ambiguous-review.pdf"
+input = "../../fixtures/table-ambiguous-review.pdf"
 expect_ocr_recommended = false
 expect_warnings = ["document_tables", "table_structure_review"]
 expect_markdown_contains = [

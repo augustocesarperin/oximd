@@ -32,13 +32,13 @@ const MIN_CERTAINTY: f64 = 0.8;
 type Run<'p> = Vec<&'p TextPiece<'p>>;
 
 pub(crate) fn with_learned_tables(
-    mut tables: Vec<NativeTable>,
+    mut tables: Vec<PdfTable>,
     pieces: &[TextPiece],
     paths: &PathCollector,
     page_top: f64,
     page: Bbox,
     text_columns: &[Bbox],
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     let drawn = rulings(&paths.segments, page_top);
     let lines = lines_of(pieces, &drawn.1);
     let readings: Vec<Reading> = tables
@@ -50,7 +50,7 @@ pub(crate) fn with_learned_tables(
     }
     let mut learned = learned_tables(&lines, pieces, &drawn, page);
     learned.retain(|table| {
-        let gives_way = |(ours, reading): (&NativeTable, &Reading)| {
+        let gives_way = |(ours, reading): (&PdfTable, &Reading)| {
             !overlaps(area_of(table), reading.area)
                 || !reading.is_well_drawn && keeps_more_apart(table, ours, &lines)
         };
@@ -72,7 +72,7 @@ struct Reading {
 }
 
 impl Reading {
-    fn of(table: &NativeTable, lines: &[Vec<Run>]) -> Self {
+    fn of(table: &PdfTable, lines: &[Vec<Run>]) -> Self {
         let area = area_of(table);
         let (kept, parted) = lines_kept_apart(table, area, lines);
         Self {
@@ -84,7 +84,7 @@ impl Reading {
     }
 }
 
-fn area_of(table: &NativeTable) -> Bbox {
+fn area_of(table: &PdfTable) -> Bbox {
     table.bbox.unwrap_or_default()
 }
 
@@ -100,13 +100,13 @@ fn stands_in_two_columns(table: Bbox, text_columns: &[Bbox]) -> bool {
         .any(|&left| held.iter().any(|&right| is_left_of(left, right)))
 }
 
-fn keeps_more_apart(table: &NativeTable, ours: &NativeTable, lines: &[Vec<Run>]) -> bool {
+fn keeps_more_apart(table: &PdfTable, ours: &PdfTable, lines: &[Vec<Run>]) -> bool {
     let both = bbox_union(area_of(table), area_of(ours));
     let kept = |table| lines_kept_apart(table, both, lines).0;
     kept(table) > kept(ours)
 }
 
-fn lines_kept_apart(table: &NativeTable, area: Bbox, lines: &[Vec<Run>]) -> (usize, usize) {
+fn lines_kept_apart(table: &PdfTable, area: Bbox, lines: &[Vec<Run>]) -> (usize, usize) {
     let bare = |text: &str| -> String { text.split_whitespace().collect() };
     let rows: Vec<Vec<String>> = table
         .cells
@@ -279,7 +279,7 @@ fn learned_tables(
     pieces: &[TextPiece],
     rulings: &(Vec<Ruling>, Vec<Ruling>),
     page: Bbox,
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     static READER: OnceLock<Option<TableReader>> = OnceLock::new();
     let Some(reader) = READER.get_or_init(|| TableReader::built_in().ok()) else {
         return Vec::new();
@@ -453,7 +453,7 @@ fn extent(boxes: impl Iterator<Item = Bbox>) -> Bbox {
     boxes.fold(nothing, bbox_union)
 }
 
-fn table_of(seen: &SeenTable, runs: &[Run], pieces: &[TextPiece]) -> Option<NativeTable> {
+fn table_of(seen: &SeenTable, runs: &[Run], pieces: &[TextPiece]) -> Option<PdfTable> {
     let mut cells: Vec<Vec<Run>> = seen
         .cells
         .iter()
@@ -492,7 +492,7 @@ fn table_of(seen: &SeenTable, runs: &[Run], pieces: &[TextPiece]) -> Option<Nati
         .collect();
     let refers_to_pages =
         lists_page_numbers(&cells) || ends_in_rising_pages(&cells) || is_book_index(&cells);
-    (!refers_to_pages && !is_a_numbered_list(&cells)).then_some(NativeTable {
+    (!refers_to_pages && !is_a_numbered_list(&cells)).then_some(PdfTable {
         bbox: Some(bbox),
         cells,
         score: (seen.certainty * 100.0).round() / 100.0,

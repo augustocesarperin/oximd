@@ -5,18 +5,23 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Native PDF text, font and table extraction for OxiMD"
+description = "Reads PDF files for OxiMD: text, fonts, tables, formulas and pictures"
+readme = "README.md"
 
 [lints]
 workspace = true
 
 [dependencies]
 flate2.workspace = true
-rustc-hash = "2.1"
-weezl = "0.2"
+hayro = "0.10"
+image = { workspace = true, features = ["webp"] }
 lopdf.workspace = true
-ttf-parser = { version = "0.25", default-features = false, features = ["std", "glyph-names"] }
-rayon.workspace = true
-unicode-normalization = "0.1"
 oximd-core.workspace = true
 oximd-tables.workspace = true
+pic-scale = { version = "0.7.12", default-features = false, features = ["avx", "neon", "sse"] }
+png = "0.18.1"
+rayon.workspace = true
+rustc-hash = "2.1"
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "glyph-names"] }
+unicode-normalization = "0.1"
+weezl = "0.2"

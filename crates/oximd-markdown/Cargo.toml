@@ -5,11 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Markdown rendering for OxiMD"
+description = "Writes the Markdown of OxiMD: headings, lists, code, tables and formulas"
+readme = "README.md"
 
 [lints]
 workspace = true
 
 [dependencies]
-regex.workspace = true
 oximd-core.workspace = true
+regex.workspace = true

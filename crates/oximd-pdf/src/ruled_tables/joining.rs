@@ -5,15 +5,15 @@ pub(super) const MAX_STACKED_GAP_ROWS: usize = 2;
 pub(super) const MAX_TRAILING_ROWS: usize = 2;
 pub(super) const MAX_HEADER_OVERHANG_EM: f64 = 3.0;
 pub(super) fn join_stacked_tables(
-    mut tables: Vec<NativeTable>,
+    mut tables: Vec<PdfTable>,
     pieces: &[TextPiece],
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     if tables.is_empty() {
         return tables;
     }
     let rows = text_rows(pieces.iter().filter(|piece| is_visible(piece)).collect());
     tables.sort_by(|a, b| table_top(a).total_cmp(&table_top(b)));
-    let mut joined: Vec<NativeTable> = Vec::new();
+    let mut joined: Vec<PdfTable> = Vec::new();
     for table in tables {
         if let Some(upper) = joined.last_mut()
             && let Some(gap_rows) = rows_joining(upper, &table, &rows)
@@ -38,7 +38,7 @@ pub(super) fn join_stacked_tables(
     joined
 }
 
-pub(super) fn extend_with_header_above(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
+pub(super) fn extend_with_header_above(table: &mut PdfTable, rows: &[Vec<&TextPiece>]) {
     let Some(mut bbox) = table.bbox else {
         return;
     };
@@ -94,7 +94,7 @@ pub(super) fn extend_with_header_above(table: &mut NativeTable, rows: &[Vec<&Tex
     table.bbox = Some(bbox);
 }
 
-pub(super) fn split_merged_rows(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
+pub(super) fn split_merged_rows(table: &mut PdfTable, rows: &[Vec<&TextPiece>]) {
     let (Some(bbox), Some(gutters)) = (table.bbox, table_gutters(table, rows)) else {
         return;
     };
@@ -131,11 +131,11 @@ pub(super) fn words(cells: &[String]) -> impl Iterator<Item = &str> {
     cells.iter().flat_map(|cell| cell.split_whitespace())
 }
 
-pub(super) fn table_top(table: &NativeTable) -> f64 {
+pub(super) fn table_top(table: &PdfTable) -> f64 {
     table.bbox.map_or(f64::INFINITY, |bbox| bbox.1)
 }
 
-pub(super) fn columns(table: &NativeTable) -> usize {
+pub(super) fn columns(table: &PdfTable) -> usize {
     table.cells.first().map_or(0, Vec::len)
 }
 
@@ -150,7 +150,7 @@ pub(super) fn rows_within<'r, 'p>(
     })
 }
 
-pub(super) fn table_gutters(table: &NativeTable, rows: &[Vec<&TextPiece>]) -> Option<Vec<f64>> {
+pub(super) fn table_gutters(table: &PdfTable, rows: &[Vec<&TextPiece>]) -> Option<Vec<f64>> {
     let bbox = table.bbox?;
     let inside: Vec<Vec<&TextPiece>> = rows_within(rows, bbox).cloned().collect();
     let size = text_size(inside.iter().flatten().copied())?;
@@ -180,8 +180,8 @@ pub(super) fn row_cells(row: &[&TextPiece], bbox: Bbox, gutters: &[f64]) -> Opti
 }
 
 pub(super) fn rows_joining(
-    upper: &NativeTable,
-    lower: &NativeTable,
+    upper: &PdfTable,
+    lower: &PdfTable,
     rows: &[Vec<&TextPiece>],
 ) -> Option<Vec<Vec<String>>> {
     let (above, below) = (upper.bbox?, lower.bbox?);
@@ -227,7 +227,7 @@ pub(super) fn keeps_labels(table: &[Vec<String>], row: &[String]) -> bool {
     row.first().is_some_and(|cell| !cell.is_empty()) || labelled * 2 < table.len()
 }
 
-pub(super) fn extend_with_trailing_rows(table: &mut NativeTable, rows: &[Vec<&TextPiece>]) {
+pub(super) fn extend_with_trailing_rows(table: &mut PdfTable, rows: &[Vec<&TextPiece>]) {
     let Some(mut bbox) = table.bbox else {
         return;
     };
@@ -280,7 +280,7 @@ pub(super) fn extend_with_trailing_rows(table: &mut NativeTable, rows: &[Vec<&Te
     }
 }
 
-pub(super) fn add_where_free(tables: &mut Vec<NativeTable>, found: Vec<NativeTable>) {
+pub(super) fn add_where_free(tables: &mut Vec<PdfTable>, found: Vec<PdfTable>) {
     let taken: Vec<Bbox> = tables.iter().filter_map(|table| table.bbox).collect();
     tables.extend(found.into_iter().filter(|table| {
         table
@@ -289,7 +289,7 @@ pub(super) fn add_where_free(tables: &mut Vec<NativeTable>, found: Vec<NativeTab
     }));
 }
 
-pub(super) fn add_widening(tables: &mut Vec<NativeTable>, found: Vec<NativeTable>) {
+pub(super) fn add_widening(tables: &mut Vec<PdfTable>, found: Vec<PdfTable>) {
     for table in found {
         let Some(outer) = table.bbox else {
             continue;

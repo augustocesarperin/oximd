@@ -338,8 +338,8 @@ mod tests {
             ("Wood/oak.md", book("Oak", true)),
             ("notes.md", book("Note", false)),
         ]);
-        let skill = Path::new("skills/My Library");
-        let skill = Skill::of(index.texts(), Path::new("/books"), skill, "oximd");
+        let (skill, books) = (Path::new("skills/My Library"), Path::new("/books"));
+        let skill = Skill::of(index.texts(), books, skill, "oximd");
         let files = &skill.files;
         assert_eq!(skill.texts, 3);
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
@@ -357,7 +357,8 @@ mod tests {
             guide.contains(" the library. 3 texts: hand tools; Wood.\"\n---\n"),
             "{guide}"
         );
-        assert!(guide.contains("`oximd \"/books\" --search \"write skew\"`"));
+        let search = format!("`oximd \"{}\" --search \"write skew\"`", for_a_shell(books));
+        assert!(guide.contains(&search), "{guide}");
         assert!(guide.contains("- [`01_HAND_TOOLS`](subjects/hand-tools.md): 1 text\n"));
 
         let tools = &files.iter().find(|(name, _)| name == lists[1]).unwrap().1;

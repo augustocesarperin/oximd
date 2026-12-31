@@ -113,7 +113,7 @@ pub(super) fn table_in(
     page_pieces: usize,
     max_mean_words: f64,
     table_type: TableType,
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     let inside: Vec<&TextPiece> = pieces
         .iter()
         .filter(|piece| {
@@ -231,7 +231,7 @@ pub(super) fn table_in(
             .all(|&words| words <= MAX_BAND_CELL_WORDS))
     .then(|| {
         let cells = join_wrapped_rows(grid);
-        NativeTable {
+        PdfTable {
             bbox: Some(bbox),
             score: grid_support(&cells),
             cells,

@@ -18,8 +18,6 @@ lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 mimalloc = "0.1"
 oximd-convert = { version = "=2.0.0", path = "crates/oximd-convert" }
 oximd-core = { version = "=2.0.0", path = "crates/oximd-core" }
-oximd-document = { version = "=2.0.0", path = "crates/oximd-document" }
-oximd-layout = { version = "=2.0.0", path = "crates/oximd-layout" }
 oximd-markdown = { version = "=2.0.0", path = "crates/oximd-markdown" }
 oximd-ocr = { version = "=2.0.0", path = "crates/oximd-ocr" }
 oximd-pdf = { version = "=2.0.0", path = "crates/oximd-pdf" }

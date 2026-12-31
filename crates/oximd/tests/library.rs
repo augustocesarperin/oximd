@@ -49,8 +49,9 @@ fn a_folder_is_searched_read_and_quoted_from_the_command_line() {
         "{written:?}"
     );
     let guide = || fs::read_to_string(skill.join("SKILL.md")).unwrap();
-    let place = program.to_string_lossy().replace('\\', "/");
-    let search = format!(" \"{}\" --search \"write skew\"`", books.display());
+    let for_a_shell = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let place = for_a_shell(program);
+    let search = format!(" \"{}\" --search \"write skew\"`", for_a_shell(&books));
     assert!(
         guide().contains(&format!("`{place}{search}")),
         "{}",

@@ -1,9 +1,5 @@
+use super::*;
 use lopdf::{Dictionary, Document, Object, Stream, dictionary};
-
-use super::extraction::{
-    extract_stream_with_page_boxes, helvetica, image_resources, rect, single_page_document,
-    with_saved,
-};
 
 const SEEN: &str = "BT /F1 11 Tf 72 700 Td (The meeting takes place on Tuesday.) Tj ET\n";
 const LETTERS: &str = "BT /F1 11 Tf 72 640 Td (Send every file) Tj ET\n";

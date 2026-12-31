@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use oximd_convert::convert_path;
 use oximd_core::{Mode, OcrMode, Options};
-use oximd_document::{PageImages, save_picture_as_pdf};
+use oximd_pdf::{PageImages, save_picture_as_pdf};
 
 fn scan_of_the_fixture(folder: &Path) -> PathBuf {
     std::fs::create_dir_all(folder).unwrap();

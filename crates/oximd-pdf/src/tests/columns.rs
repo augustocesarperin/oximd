@@ -1,4 +1,4 @@
-use super::extraction::{block_texts, extract_stream};
+use super::*;
 use oximd_core::{BlockRole, LeftOutReason};
 
 const RIVER: &str = "the river runs along a wide valley where small farms keep their fields green \
@@ -873,4 +873,392 @@ fn blanks_drawn_on_their_own_fill_the_room_before_the_code() {
 fn words_moved_apart_behind_a_blank_taken_back_stay_apart() {
     let page = "BT /F1 10 Tf -5 Tw 50 700 Td [(River )-500(towns)] TJ ET";
     assert_eq!(lines_of(page), ["River towns"]);
+}
+
+#[test]
+fn a_title_word_space_aligned_with_the_gutter_does_not_split_the_title() {
+    let pages = extract_stream(
+        b"BT /F1 24 Tf 60 780 Td (A wide headline) Tj 188 0 Td (about science) Tj ET \
+          BT /F1 10 Tf \
+          40 690 Td (The left column opens with text and) Tj 235 0 Td (The right column opens with text and) Tj \
+          -235 -12 Td (continues with more text over here) Tj 235 0 Td (continues with more text over there) Tj \
+          -235 -12 Td (until the first paragraph is done.) Tj 235 0 Td (until the second paragraph is done.) Tj ET",
+    );
+    assert_eq!(pages[0][0].text, "A wide headline about science");
+}
+
+#[test]
+fn a_plot_beside_a_caption_does_not_break_the_page_gutter() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 740 Td (The left column opens with text and) Tj 235 0 Td (The right column opens with text and) Tj \
+          -235 -12 Td (continues with more text over here) Tj 235 0 Td (continues with more text over there) Tj \
+          -235 -12 Td (until the first paragraph is done.) Tj 235 0 Td (until the second paragraph is done.) Tj \
+          -235 -12 Td (Another one follows it right away) Tj 235 0 Td (Another one follows it just as soon) Tj \
+          -235 -12 Td (and says somewhat more about the) Tj 235 0 Td (and says somewhat more about those) Tj \
+          -235 -12 Td (samples before the figure is shown.) Tj 235 0 Td (that remain at the end of the week.) Tj ET \
+          BT /F1 10 Tf 40 620 Td (Figure 1: The effects on the samples) Tj ET \
+          BT /F1 5 Tf 414 620 Td (Group A) Tj ET \
+          BT /F1 5 Tf 414 613 Td (Group B) Tj ET \
+          BT /F1 10 Tf 275 530 Td (Figure 2: The remainder) Tj ET",
+    );
+    let blocks = &pages[0];
+    let position = |part: &str| {
+        blocks
+            .iter()
+            .position(|block| block.text.contains(part))
+            .unwrap()
+    };
+    assert_eq!(
+        blocks[position("Figure 1:")].text,
+        "Figure 1: The effects on the samples"
+    );
+    assert!(position("Figure 1:") < position("right column"));
+    assert!(position("right column") < position("Group A"));
+}
+
+#[test]
+fn a_space_inside_one_column_does_not_interrupt_reading_order() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf \
+          40 740 Td (Intro sentence that runs across the full width of this page here.) Tj \
+          0 -30 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
+          -280 -14 Td (until the left column ends.) Tj 280 0 Td (until the right column ends.) Tj ET \
+          BT /F1 10 Tf 390 689 Td ( ) Tj ET",
+    );
+    let text = pages[0]
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.find("left column ends").unwrap() < text.find("right column opens").unwrap(),
+        "{text}"
+    );
+}
+
+#[test]
+fn two_column_rows_become_column_blocks_in_reading_order() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf \
+          40 740 Td (Intro sentence that runs across the full width of this page here.) Tj \
+          0 -30 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
+          -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj \
+          -280 -100 Td (Outro.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Intro sentence that runs across the full width of this page here.",
+            "The left column opens and\nkeeps the sentence going on\nfor as many lines as it needs\nto say what it has to say\nuntil it stops right here.",
+            "The right column opens and\nkeeps its own sentence going\nfor as many lines as it takes\nto say something else again\nuntil it also stops here.",
+            "Outro.",
+        ]
+    );
+    let right = &pages[0][2];
+    assert_eq!(right.bbox.unwrap().0, 320.0);
+}
+
+#[test]
+fn headings_side_by_side_over_two_columns_stay_with_their_column() {
+    let pages = extract_stream(
+        b"BT /F1 16 Tf 40 740 Td (1. Left Topic) Tj 280 0 Td (2. Right Topic) Tj ET \
+          BT /F1 12 Tf 40 712 Td (The left column opens and) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (keeps the sentence going on) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
+          -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "1. Left Topic",
+            "The left column opens and\nkeeps the sentence going on\nfor as many lines as it needs\nto say what it has to say\nuntil it stops right here.",
+            "2. Right Topic",
+            "The right column opens and\nkeeps its own sentence going\nfor as many lines as it takes\nto say something else again\nuntil it also stops here.",
+        ]
+    );
+}
+
+#[test]
+fn lines_above_two_columns_split_at_the_gutter_even_when_one_side_is_short() {
+    let pages = extract_stream(
+        b"BT /F1 16 Tf 40 740 Td (Notes) Tj ET \
+          BT /F1 12 Tf 320 740 Td (and the right column ends here.) Tj ET \
+          BT /F1 12 Tf 40 718 Td (The left column opens and) Tj ET \
+          BT /F1 16 Tf 320 718 Td (Next Part) Tj ET \
+          BT /F1 12 Tf 40 704 Td (keeps the sentence going on) Tj 280 0 Td (The right column opens and) Tj \
+          -280 -14 Td (still keeps the sentence going) Tj 280 0 Td (keeps its own sentence going) Tj \
+          -280 -14 Td (for as many lines as it needs) Tj 280 0 Td (for as many lines as it takes) Tj \
+          -280 -14 Td (to say what it has to say) Tj 280 0 Td (to say something else again) Tj \
+          -280 -14 Td (until it stops right here.) Tj 280 0 Td (until it also stops here.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert!(
+        texts.iter().all(|text| !text.contains("Notes and")),
+        "{texts:?}"
+    );
+    let at = |needle: &str| texts.iter().position(|text| text.contains(needle)).unwrap();
+    assert!(at("Notes") < at("until it stops right here."), "{texts:?}");
+    assert!(
+        at("until it stops right here.") < at("right column ends here."),
+        "{texts:?}"
+    );
+    assert!(
+        at("right column ends here.") <= at("Next Part"),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_sidebar_set_a_little_lower_keeps_its_own_lines() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf 170 700 Td (The main column holds) Tj 0 -14 Td (the longer lines that) Tj \
+          0 -14 Td (the reader follows on) Tj 0 -14 Td (to the end of it all) Tj \
+          0 -14 Td (on the page after it.) Tj ET \
+          BT /F1 10 Tf 30 696 Td (Sidebars that carry) Tj 0 -14 Td (some shorter notes) Tj \
+          0 -14 Td (are set alongside) Tj 0 -14 Td (the running text of) Tj 0 -14 Td (many a new book.) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "Sidebars that carry\nsome shorter notes\nare set alongside\nthe running text of\nmany a new book.",
+            "The main column holds\nthe longer lines that\nthe reader follows on\nto the end of it all\non the page after it.",
+        ]
+    );
+}
+
+#[test]
+fn aligned_single_spaces_in_a_fixed_pitch_listing_are_not_a_gutter() {
+    let text = text_of(extract_stream(
+        b"BT /F1 6 Tf 28 710 Td (1) Tj 0 -12 Td (2) Tj 0 -12 Td (3) Tj ET \
+          BT /F3 10 Tf \
+          40 710 Td (Read all three inputs) Tj 132 0 Td (in the same order.) Tj \
+          -132 -12 Td (Keep all three values) Tj 132 0 Td (in the same array.) Tj \
+          -132 -12 Td (Send all three values) Tj 132 0 Td (to the next stage.) Tj ET",
+    ));
+    assert!(
+        text.contains("Read all three inputs in the same order."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_narrow_gutter_still_separates_columns() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 740 Td (A heading line that crosses the gutter of the page) Tj \
+          0 -24 Td (Left one alpha words here) Tj 131 0 Td (Right one alpha words here) Tj \
+          -131 -12 Td (Left two betas words here) Tj 131 0 Td (Right two betas words here) Tj \
+          -131 -12 Td (Left six gamma words here) Tj 131 0 Td (Right six gamma words here) Tj \
+          -131 -12 Td (Left ten delta words here) Tj 131 0 Td (Right ten delta words here) Tj \
+          -131 -12 Td (Left one sigma words here) Tj 131 0 Td (Right one sigma words) Tj ET",
+    );
+    let texts: Vec<&str> = pages[0].iter().map(|block| block.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "A heading line that crosses the gutter of the page",
+            "Left one alpha words here\nLeft two betas words here\nLeft six gamma words here\nLeft ten delta words here\nLeft one sigma words here",
+            "Right one alpha words here\nRight two betas words here\nRight six gamma words here\nRight ten delta words here\nRight one sigma words",
+        ]
+    );
+}
+
+fn side_by_side(size: f64, columns: &[(f64, &[&str])]) -> String {
+    let rows = columns
+        .iter()
+        .map(|(_, lines)| lines.len())
+        .max()
+        .unwrap_or(0);
+    (0..rows)
+        .flat_map(|row| {
+            columns.iter().filter_map(move |(x, lines)| {
+                let y = 700.0 - row as f64 * size * 1.2;
+                let line = lines.get(row)?;
+                Some(format!("BT /F1 {size} Tf {x} {y} Td ({line}) Tj ET "))
+            })
+        })
+        .collect()
+}
+
+const HARBOUR: [&str; 5] = [
+    "The harbour wakes before the sun does",
+    "and the first boats leave while the",
+    "streets behind the docks stay silent",
+    "for another hour or so each morning,",
+    "until the first nets are carried in.",
+];
+const MARKET: [&str; 5] = [
+    "Markets open later on the high square",
+    "where farmers bring fruit and bread",
+    "from villages scattered over the hills",
+    "that close the valley to the north",
+    "and keep the wind out of its streets.",
+];
+const STATION: [&str; 5] = [
+    "Trains arrive at noon with the papers",
+    "and the few visitors who come to walk",
+    "along the old walls until the evening",
+    "bells call everyone back for dinner",
+    "in the one inn that has a warm stove.",
+];
+const THEATRE: [&str; 5] = [
+    "The theatre opens its doors at eight",
+    "and fills with people from the whole",
+    "region who talk until the lights are",
+    "dimmed and the first actor walks in",
+    "to tell them what the play is about.",
+];
+
+#[test]
+fn three_columns_of_text_are_read_one_after_the_other() {
+    let stream = side_by_side(
+        8.0,
+        &[(54.0, &HARBOUR), (226.0, &MARKET), (398.0, &STATION)],
+    );
+    let pages = extract_stream(stream.as_bytes());
+    assert_eq!(
+        block_texts(&pages),
+        [HARBOUR, MARKET, STATION].map(|lines| lines.join("\n"))
+    );
+}
+
+#[test]
+fn columns_of_an_invisible_ocr_layer_are_read_one_after_the_other() {
+    let stream = side_by_side(6.0, &[(54.0, &HARBOUR), (226.0, &MARKET)]);
+    let pages = extract_scan(&stream.replace("/F1", "3 Tr /F3"));
+    assert_eq!(
+        block_texts(&pages),
+        [HARBOUR, MARKET].map(|lines| lines.join("\n"))
+    );
+}
+
+#[test]
+fn four_columns_of_text_are_read_one_after_the_other() {
+    let stream = side_by_side(
+        6.0,
+        &[
+            (54.0, &HARBOUR),
+            (182.0, &MARKET),
+            (310.0, &STATION),
+            (438.0, &THEATRE),
+        ],
+    );
+    let pages = extract_stream(stream.as_bytes());
+    assert_eq!(
+        block_texts(&pages),
+        [HARBOUR, MARKET, STATION, THEATRE].map(|lines| lines.join("\n"))
+    );
+}
+
+#[test]
+fn word_gaps_that_line_up_inside_one_of_two_columns_do_not_split_it() {
+    let left = [
+        "The harbour wakes before the sun does",
+        "and the first boats leave while the",
+        "streets behind the docks stay silent",
+        "for another hour or so each morning",
+        "before the gulls come back to land",
+        "and the nets are hung along the pier",
+        "where children run between the poles",
+        "until the school bell calls them in.",
+    ];
+    let mut stream = side_by_side(8.0, &[(54.0, &left)]);
+    let right = [
+        ("Markets open later", "on the high square"),
+        ("where farmers come", "with fruit and bread"),
+        ("from many villages", "spread over the hills"),
+    ];
+    for row in 0..left.len() {
+        let y = 700.0 - row as f64 * 9.6;
+        stream += &match right.get(row) {
+            Some((start, end)) => format!(
+                "BT /F1 8 Tf 320 {y} Td ({start}) Tj ET BT /F1 8 Tf 397 {y} Td ({end}) Tj ET "
+            ),
+            None => {
+                format!("BT /F1 8 Tf 320 {y} Td (that close the valley to the north side,) Tj ET ")
+            }
+        };
+    }
+    let texts = block_texts(&extract_stream(stream.as_bytes()));
+    assert!(
+        texts.iter().any(|text| text.contains(
+            "Markets open later on the high square\nwhere farmers come with fruit and bread"
+        )),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn word_spaces_as_wide_as_the_shared_gutter_stay_in_one_column() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td [(left) -510 (side) -510 (has) -510 (text) -470 (and) -510 (more) -510 (words) -510 (here)] TJ \
+          0 -12 Td [(left) -510 (side) -510 (has) -510 (text) -470 (so) -510 (more) -510 (words) -510 (fit)] TJ \
+          0 -12 Td [(left) -510 (side) -510 (has) -510 (text) -470 (to) -510 (show) -510 (the) -510 (point.)] TJ ET",
+    );
+    let text = text_of(pages);
+    assert!(text.contains("has text and more words here"), "{text}");
+    assert!(text.contains("has text to show the point."), "{text}");
+}
+
+#[test]
+fn justified_word_gaps_that_line_up_are_not_a_gutter() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td (Left one alpha words here) Tj 131 0 Td (and then more words here) Tj \
+          -131 -12 Td (Left two betas words here) Tj 136 0 Td (and then more words here) Tj \
+          -136 -12 Td (Left six gamma words here) Tj 141 0 Td (and then more words here) Tj ET",
+    );
+    let text = text_of(pages);
+    assert!(
+        text.contains("Left one alpha words here and then more words here"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Left six gamma words here and then more words here"),
+        "{text}"
+    );
+}
+
+#[test]
+fn table_rows_are_not_mistaken_for_columns() {
+    let pages = extract_stream(
+        b"BT /F1 10 Tf \
+          40 700 Td (Alpha row label one) Tj 191 0 Td (Bravo value with five words) Tj \
+          -191 -12 Td (Charlie row label two) Tj 191 0 Td (Delta value with five words) Tj \
+          -191 -12 Td (Echo row label three) Tj 191 0 Td (Foxtrot value with four) Tj \
+          -191 -12 Td (Golf row label four) Tj 191 0 Td (Hotel value with four) Tj ET",
+    );
+    let text = text_of(pages).replace(" | ", " ");
+    assert!(
+        text.contains("Alpha row label one Bravo value with five words"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Golf row label four Hotel value with four"),
+        "{text}"
+    );
+}
+
+#[test]
+fn single_wide_gap_line_is_not_split_into_columns() {
+    let pages = extract_stream(
+        b"BT /F1 12 Tf 40 700 Td (Some words on the left.) Tj 280 0 Td (Some words on the right.) Tj ET",
+    );
+    assert_eq!(pages[0].len(), 1);
+    assert_eq!(
+        pages[0][0].text,
+        "Some words on the left. Some words on the right."
+    );
 }

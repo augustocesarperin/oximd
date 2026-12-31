@@ -1,5 +1,12 @@
 use super::*;
 
+use oximd_core::{BlockKind, BlockRole};
+
+use crate::pipeline::audit::text_coverage;
+use crate::pipeline::compile::page_plan::PlannedBlock;
+use crate::pipeline::compile::structured_output::build_structured_block_output_records;
+use crate::pipeline::prepare::tables::table_candidate_block_evidence;
+
 #[test]
 fn publication_keeps_the_last_good_conversion() {
     let dir = tempfile::tempdir().unwrap();
@@ -238,7 +245,8 @@ fn exported_code_keeps_its_indent_after_a_page_turn() {
 
 #[test]
 fn exported_code_keeps_the_same_indentation_as_markdown() {
-    use super::super::structured_output::{PlannedBlock, build_structured_block_output_records};
+    use crate::pipeline::compile::page_plan::PlannedBlock;
+    use crate::pipeline::compile::structured_output::build_structured_block_output_records;
     let mut block = monospace_block(0, vec!["def answer():", "return 42"], None);
     for (at, line) in block.lines.iter_mut().enumerate() {
         let left = 60.0 + at as f64 * 24.0;
@@ -564,8 +572,7 @@ fn coverage_measures_the_markdown_that_is_actually_saved() {
 #[test]
 fn a_single_requested_export_does_not_build_the_other() {
     for json in [true, false] {
-        let records =
-            extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None).unwrap();
+        let records = pages_of(&fixture_path("dummy.pdf"), None).unwrap();
         let outputs = compile_records(
             records,
             &Options {
@@ -596,8 +603,7 @@ fn a_planned_heading_exports_its_heading_role() {
         text: "Test Heading".to_string(),
         ..Default::default()
     };
-    let block_out =
-        super::super::build_structured_block_output_records(0, &block, &plan_item, &[]).unwrap();
+    let block_out = build_structured_block_output_records(0, &block, &plan_item, &[]).unwrap();
     assert_eq!(block_out.kind, BlockKind::Heading);
     assert_eq!(block_out.semantic_role.as_deref(), Some("heading"));
 }
@@ -658,8 +664,7 @@ fn an_encrypted_pdf_opens_with_its_password() {
 
 #[test]
 fn markdown_only_compile_skips_structured_payload_generation() {
-    let extracted = extract_native_document_bundle_from_pdf_path(&fixture_path("dummy.pdf"), None)
-        .expect("extract dummy");
+    let extracted = pages_of(&fixture_path("dummy.pdf"), None).expect("extract dummy");
     let outputs = compile_records(extracted, &Options::default()).expect("compile markdown only");
     assert!(outputs.markdown.contains("Dummy PDF file"));
     assert!(outputs.sidecars.json.is_none());

@@ -13,9 +13,9 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+oximd-convert.workspace = true
+oximd-core.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml = "1"
-oximd-core.workspace = true
-oximd-convert.workspace = true

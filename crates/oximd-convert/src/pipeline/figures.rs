@@ -1,3 +1,5 @@
+pub(super) mod drawn_figures;
+
 use oximd_core::{
     Bbox, BlockRole, PageSignals, StructuredBlockRecord, StructuredLineRecord,
     StructuredPageRecord, StructuredSpanRecord, bbox_union, has_caption_label,
@@ -232,7 +234,7 @@ fn panels(page: &mut StructuredPageRecord, signal: &mut PageSignals) {
 pub(super) fn settle_labels(
     pages: &mut [StructuredPageRecord],
     signals: &[PageSignals],
-    exports: &[Vec<oximd_document::ExportedImage>],
+    exports: &[Vec<oximd_pdf::ExportedImage>],
 ) {
     for (i, page) in pages.iter_mut().enumerate() {
         if !page
@@ -286,7 +288,7 @@ fn image_grid(page: &StructuredPageRecord, signal: &PageSignals) -> Option<Bbox>
             area.3.max(cap.1 - 2.),
         )
     } else {
-        if signal.images.len() <= oximd_document::MAX_IMAGES_PER_PAGE
+        if signal.images.len() <= oximd_pdf::MAX_IMAGES_PER_PAGE
             || boxes().any(|b| b.2 - b.0 < 24. || b.3 - b.1 < 24.)
         {
             return None;
@@ -437,7 +439,7 @@ pub(super) fn identify(page: &mut StructuredPageRecord, signal: &mut PageSignals
         signal.composite_figures.push(grid);
         return;
     }
-    if signal.images.is_empty() || signal.images.len() > oximd_document::MAX_IMAGES_PER_PAGE {
+    if signal.images.is_empty() || signal.images.len() > oximd_pdf::MAX_IMAGES_PER_PAGE {
         return;
     }
     for i in 0..page.len() {
@@ -553,7 +555,7 @@ mod tests {
             sheet: Some((0., 0., 500., 600.)),
             ..Default::default()
         };
-        for i in 0..=oximd_document::MAX_IMAGES_PER_PAGE {
+        for i in 0..=oximd_pdf::MAX_IMAGES_PER_PAGE {
             let x = 40. * (i % 8) as f64;
             let y = 40. * (i / 8) as f64;
             signal.images.push(oximd_core::PlacedImage {
@@ -625,7 +627,7 @@ mod tests {
         settle_labels(
             &mut pages,
             &[signal],
-            &[vec![oximd_document::ExportedImage {
+            &[vec![oximd_pdf::ExportedImage {
                 bbox,
                 path: "map.png".into(),
             }]],

@@ -17,7 +17,7 @@ const TOP_PHASES: usize = 6;
     about = "Run the regression corpus: convert each case, check its expectations, time it"
 )]
 struct Args {
-    #[arg(long, default_value = "benchmarks/corpus.toml")]
+    #[arg(long, default_value = "crates/oximd-bench/corpus.toml")]
     manifest: PathBuf,
     #[arg(long, default_value = "target/benchmarks")]
     output_dir: PathBuf,
@@ -46,7 +46,7 @@ struct Manifest {
 struct Case {
     id: String,
     category: String,
-    input_pdf: String,
+    input: String,
     password: Option<String>,
     expect_ocr_recommended: Option<bool>,
     expect_warnings: Vec<String>,
@@ -160,7 +160,7 @@ fn write_report(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn run_case(case: &Case, manifest_dir: &Path, args: &Args) -> CaseReport {
-    let input = resolve_path(manifest_dir, &case.input_pdf);
+    let input = resolve_path(manifest_dir, &case.input);
     let output = args.output_dir.join(&case.id).join("out.md");
     let mut report = CaseReport {
         id: case.id.clone(),

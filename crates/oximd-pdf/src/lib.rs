@@ -4,9 +4,13 @@ use oximd_core::Error;
 mod bidi;
 mod bytes;
 mod content_stream;
+mod document;
 mod extract;
-pub mod objects;
+mod objects;
 mod outline;
+mod page_images;
+mod picture_page;
+mod pictures;
 mod repair;
 mod ruled_tables;
 mod standard_fonts;
@@ -19,18 +23,24 @@ mod unicode;
 #[cfg(test)]
 mod tests;
 
+pub use document::{PdfDocument, document_info, needs_ocr_probe, read_pdf};
 #[cfg(test)]
-pub(crate) use extract::extract_document_bundle;
+pub(crate) use extract::extract_blocks;
 pub use extract::{
     ExtractedDocument, ExtractedPage, PageExtractSignals, ReadPage, ReadSign, ReadText, TextTurn,
     extract_document, lay_out_read_page, mark_page_edges, page_body_size, probe_page_signals,
     reads_as_a_sentence, sample_needs_ocr,
 };
 pub use outline::PdfOutlineEntry;
-pub use stream::{DecodedStream, decode_stream};
+pub use page_images::{PageImage, PageImages};
+pub use picture_page::{is_picture, save_picture_as_pdf};
+pub use pictures::{
+    ExportedImage, ImageForOcr, MAX_IMAGES_PER_PAGE, export_pdf_images,
+    write_selected_images_for_ocr,
+};
 pub use symbol_fonts::symbol_font_char;
 pub use tables::{
-    NativeTable, apply_tables_to_page, detect_tables_on_page, extract_tables_from_pages,
+    PdfTable, apply_tables_to_page, detect_tables_on_page, extract_tables_from_pages,
 };
 pub use unicode::is_monospace_font_name;
 
@@ -141,7 +151,7 @@ mod smoke {
         );
         let path = std::env::temp_dir().join(format!("oximd-no-length-{}.pdf", std::process::id()));
         std::fs::write(&path, &pdf).expect("write fixture");
-        let pages = crate::extract_document_bundle(path.to_str().expect("utf-8 path"), None, 1);
+        let pages = crate::extract_blocks(path.to_str().expect("utf-8 path"), None, 1);
         std::fs::remove_file(&path).expect("remove fixture");
         let text: Vec<String> = pages.expect("extract")[0]
             .iter()
@@ -153,7 +163,7 @@ mod smoke {
     #[test]
     fn dummy_pdf_line_has_no_false_spaces() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/dummy.pdf");
-        let pages = crate::extract_document_bundle(path, None, 1).expect("extract");
+        let pages = crate::extract_blocks(path, None, 1).expect("extract");
         let text = &pages[0][0].text;
         assert_eq!(text, "Dummy PDF file");
     }

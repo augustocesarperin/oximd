@@ -1,17 +1,23 @@
-use super::TABLE_SPLIT_RE;
-use super::block_semantics::looks_like_sentence;
-use super::math::is_explicit_math_line;
-use super::reading_order::{build_two_column_plan, holds_two_columns_of_text, layout_of};
-use super::structured_output::DocumentPlan;
-use super::table_processing::{block_lines, looks_sticky_numeric_cell};
-use super::text_normalization::squeeze_spaces;
-use super::text_spacing_audit::build_page_text_spacing_audit;
+pub(super) mod compare_page;
+pub(super) mod quality_notice;
+pub(super) mod text_coverage;
+mod text_spacing;
+
 use oximd_core::{
     AuditSeverity, AuditWarning, BlockKind, DocumentAudit, HIDDEN_TEXT, IMAGE_TABLE_UNREAD,
     MathKind, NO_TEXT_EXTRACTED, OCR_CODE_REVIEW, OcrMode, PAGE_EXTRACTION_FAILED, PageAudit,
     PageSignals, StructuredBlockRecord, StructuredPageRecord, TEXT_UNREAD, TableType, body_size_at,
 };
-use oximd_document::{detect_document_math_signal, detect_encoding_issues};
+
+use super::compile::block_semantics::looks_like_sentence;
+use super::compile::page_plan::DocumentPlan;
+use super::prepare::math::is_explicit_math_line;
+use super::prepare::reading_order::{build_two_column_plan, holds_two_columns_of_text, layout_of};
+use super::prepare::tables::TABLE_SPLIT_RE;
+use super::prepare::tables::positioned_tables::{block_lines, looks_sticky_numeric_cell};
+use super::prepare::text_normalization::squeeze_spaces;
+use super::text_signals::{detect_document_math_signal, detect_encoding_issues};
+use text_spacing::build_page_text_spacing_audit;
 
 const OCR_RECOMMENDED: &str = "document_ocr_recommended";
 const TABLE_STRUCTURE_REVIEW: &str = "table_structure_review";
@@ -410,7 +416,7 @@ fn audit_page(
     };
     audit.garbled_text = text_is_garbled(&audit, &shares, columns.is_some());
     audit.warnings = page_warnings(&audit, high_risk_table, extraction_error, table_error);
-    if signals.is_some_and(|s| super::image_ocr::has_unread_table(page, s, body_size)) {
+    if signals.is_some_and(|s| super::scans::pictures::has_unread_table(page, s, body_size)) {
         audit.warnings.push(unread_table_warning(Some(number)));
     }
     if signals.is_some_and(|s| s.ocr_listing) {

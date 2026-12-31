@@ -1,5 +1,12 @@
 use super::*;
 
+use oximd_core::{BlockKind, BlockRole, HeadingSource};
+
+use crate::pipeline::compile::block_semantics::heading_levels::normalize_document_heading_levels;
+use crate::pipeline::compile::block_semantics::headings::looks_like_heading_line_normalized;
+use crate::pipeline::compile::structured_output::build_document_outline_from_structured_pages;
+use crate::pipeline::prepare::tables::page_fragments::assemble_adjacent_page_fragments;
+
 #[test]
 fn a_numbered_hanging_paragraph_keeps_its_first_line() {
     for second_line_left in [62., 98.] {

@@ -45,8 +45,8 @@ fn page_with_sales() -> Vec<TextPiece<'static>> {
     pieces
 }
 
-fn drawn(cells: Vec<Vec<String>>) -> NativeTable {
-    NativeTable {
+fn drawn(cells: Vec<Vec<String>>) -> PdfTable {
+    PdfTable {
         bbox: Some((70.0, 224.0, 465.0, 300.0)),
         cells,
         score: 1.0,
@@ -54,7 +54,7 @@ fn drawn(cells: Vec<Vec<String>>) -> NativeTable {
     }
 }
 
-fn cells_with(tables: Vec<NativeTable>, pieces: &[TextPiece]) -> Vec<Vec<Vec<String>>> {
+fn cells_with(tables: Vec<PdfTable>, pieces: &[TextPiece]) -> Vec<Vec<Vec<String>>> {
     with_learned_tables(
         tables,
         pieces,
@@ -281,7 +281,7 @@ fn the_even_blanks_of_a_justified_cell_part_no_columns() {
         ],
         vec!["scope".to_string(), "Where the value is".to_string()],
     ]);
-    let grid = NativeTable {
+    let grid = PdfTable {
         bbox: Some((70.0, 85.0, 305.0, 135.0)),
         ..grid
     };
@@ -485,7 +485,7 @@ fn trees() -> Vec<TextPiece<'static>> {
         .collect()
 }
 
-fn read_as_trees(pieces: &[TextPiece]) -> Option<NativeTable> {
+fn read_as_trees(pieces: &[TextPiece]) -> Option<PdfTable> {
     let runs: Vec<Run> = pieces.iter().map(|piece| vec![piece]).collect();
     let seen = SeenTable {
         bbox: extent(pieces[..6].iter().map(|piece| piece.bbox)),
@@ -511,7 +511,7 @@ fn what_the_model_leaves_out_of_a_table_goes_to_the_nearest_cell() {
     );
 }
 
-fn read_as_a_list_of_trees(baselines: [f64; 6], left_out: [TextPiece<'static>; 2]) -> NativeTable {
+fn read_as_a_list_of_trees(baselines: [f64; 6], left_out: [TextPiece<'static>; 2]) -> PdfTable {
     let names = ["Name", "Oak", "Ash", "Elm", "Birch", "Pine"];
     let sizes = ["Size", "20", "18", "21", "15", "31"];
     let mut pieces: Vec<TextPiece> = baselines

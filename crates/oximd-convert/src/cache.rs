@@ -6,11 +6,15 @@ use std::fs::{self, DirEntry};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
+use oximd_core::{Error, Options};
 use sha2::{Digest, Sha256};
+
+use crate::convert_path;
 
 const HASH_BUFFER_BYTES: usize = 64 << 10;
 const MAX_CACHE_BYTES: u64 = 500 << 20;
@@ -18,6 +22,70 @@ const MIN_KEY_DIGITS: usize = 16;
 const OLD_INDEXES: [&str; 2] = ["cache_index.json", "index.json"];
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub const DEFAULT_CACHE_DIR: &str = ".oximd/cache";
+const COPY_NAME: &str = "text.md";
+
+pub fn default_cache_dir() -> PathBuf {
+    cache_dir_from(std::env::var_os("OXIMD_CACHE_DIR"), dirs_home())
+}
+
+fn cache_dir_from(chosen: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {
+    let chosen = chosen.filter(|folder| !folder.is_empty());
+    chosen.map_or_else(
+        || home.unwrap_or(PathBuf::from(".")).join(DEFAULT_CACHE_DIR),
+        PathBuf::from,
+    )
+}
+
+fn dirs_home() -> Option<PathBuf> {
+    home_from(std::env::var_os("USERPROFILE"), std::env::var_os("HOME"))
+}
+
+fn home_from(
+    user_profile: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    [user_profile, home]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn converted_copy(input: &Path, cache_dir: &Path, options: Options) -> Result<PathBuf, Error> {
+    let build = build_fingerprint().unwrap_or(env!("CARGO_PKG_VERSION"));
+    let options_hash = format!("{build}:{}", options.cache_key()?);
+    let key = cache_key(input, &options_hash).map_err(|error| Error::opening(input, error))?;
+    let folder = cache_store_folder(cache_dir, &key, |folder| {
+        let text = folder.join(COPY_NAME);
+        if text.is_file() {
+            return Ok(());
+        }
+        convert_path(
+            &input.to_string_lossy(),
+            &text.to_string_lossy(),
+            None,
+            options,
+        )
+        .map(drop)
+    })?;
+    Ok(folder.join(COPY_NAME))
+}
+
+pub fn build_fingerprint() -> Option<&'static str> {
+    static FINGERPRINT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FINGERPRINT
+        .get_or_init(|| fingerprint_of(&std::env::current_exe().ok()?))
+        .as_deref()
+}
+
+fn fingerprint_of(program: &Path) -> Option<String> {
+    let about = fs::metadata(program).ok()?;
+    let changed = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let (version, size) = (env!("CARGO_PKG_VERSION"), about.len());
+    Some(format!("{version}-{size}-{}", changed.as_nanos()))
+}
 
 /// The key of a file as it is now. Its name counts too: the ending may tell its format, and the
 /// links of a page to itself name it.
@@ -352,5 +420,52 @@ mod tests {
             assert_eq!(cache_get_markdown(&dir, key).as_ref(), Some(key));
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_was_built_again_has_another_fingerprint() {
+        let name = format!("oximd-build-{}", std::process::id());
+        let program = std::env::temp_dir().join(name);
+        fs::write(&program, "one").unwrap();
+        let first = fingerprint_of(&program).unwrap();
+        assert_eq!(fingerprint_of(&program).unwrap(), first);
+
+        fs::write(&program, "other").unwrap();
+        let second = fingerprint_of(&program).unwrap();
+        let file = fs::File::options().write(true).open(&program).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+        let third = fingerprint_of(&program).unwrap();
+        fs::remove_file(&program).unwrap();
+
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        assert!(build_fingerprint().is_some());
+    }
+
+    #[test]
+    fn an_empty_home_variable_does_not_count_as_a_home() {
+        let set = |value: &str| Some(std::ffi::OsString::from(value));
+
+        assert_eq!(
+            home_from(set(""), set("/home/reader")),
+            Some(PathBuf::from("/home/reader"))
+        );
+        assert_eq!(
+            home_from(set("C:\\Users\\reader"), set("/home/reader")),
+            Some(PathBuf::from("C:\\Users\\reader"))
+        );
+        assert_eq!(home_from(set(""), set("")), None);
+        assert_eq!(home_from(None, None), None);
+    }
+
+    #[test]
+    fn the_cache_is_in_the_home_folder_unless_another_is_chosen() {
+        let folder = |chosen: Option<&str>| {
+            let folder = cache_dir_from(chosen.map(Into::into), Some("/home/ana".into()));
+            folder.to_string_lossy().replace('\\', "/")
+        };
+        assert_eq!(folder(None), "/home/ana/.oximd/cache");
+        assert_eq!(folder(Some("")), "/home/ana/.oximd/cache");
+        assert_eq!(folder(Some("/data/cache")), "/data/cache");
     }
 }

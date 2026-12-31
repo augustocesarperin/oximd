@@ -1,0 +1,495 @@
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use oximd_core::CodeFences;
+use regex::Regex;
+
+static CLICK_HERE_CODE_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\s*(?:\[\s*)?Click here to view code image(?:\s*\]\([^)]*\))?\s*:?\s*")
+        .expect("valid click-here regex")
+});
+
+static ESCAPED_UNDERSCORE_IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b[A-Za-z][A-Za-z0-9]*(?:\\_[A-Za-z0-9]+)+\b").expect("valid us regex")
+});
+
+static ESCAPED_LEADING_UNDERSCORE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:\\_)+[A-Za-z][A-Za-z0-9]*(?:(?:\\_)+[A-Za-z0-9]*)*").expect("valid lus regex")
+});
+
+static ESCAPED_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:#include +)?\\<[A-Za-z0-9_/.+\\-]+\.h\\>").expect("valid header regex")
+});
+
+static FORMULA_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\$[^$]+\$\$|\$[^$\s](?:[^$]*[^$\s])?\$").expect("valid formula regex")
+});
+
+pub(crate) fn strip_zero_width_noise(markdown: &str) -> String {
+    if !markdown.contains('\u{200b}') && !markdown.contains('\u{feff}') {
+        return markdown.to_string();
+    }
+    markdown
+        .chars()
+        .filter(|&c| c != '\u{200b}' && c != '\u{feff}')
+        .collect()
+}
+
+pub(crate) fn apply_format_independent_cleanups(markdown: &str) -> String {
+    let mut out = strip_zero_width_noise(markdown);
+    out = strip_click_here_code_links(out.as_str());
+    out = normalize_exotic_bullet_glyphs(out.as_str());
+    oximd_markdown::map_prose_lines(&out, mark_escaped_names_as_code)
+}
+
+pub(crate) fn clean_markup_prose(blocks: &mut Vec<oximd_markdown::Block>) {
+    use oximd_markdown::Block;
+    blocks.retain_mut(|block| match block {
+        Block::Paragraph(text) | Block::Term(text) | Block::Heading { text, .. } => {
+            clean_markup_inline(text);
+            !text.trim().is_empty()
+        }
+        Block::Quote(inner) | Block::Detail(inner) => {
+            clean_markup_prose(inner);
+            !inner.is_empty()
+        }
+        Block::List { items, .. } => {
+            items.retain_mut(|item| {
+                clean_markup_prose(item);
+                !item.is_empty()
+            });
+            !items.is_empty()
+        }
+        Block::Table(rows) => {
+            rows.iter_mut().flatten().for_each(clean_markup_inline);
+            true
+        }
+        Block::Note { text, .. } => {
+            clean_markup_inline(text);
+            true
+        }
+        Block::Code { .. } | Block::Rule => true,
+    });
+}
+
+fn clean_markup_inline(text: &mut String) {
+    if text.contains("Click here to view code") && !text.contains('`') {
+        *text = strip_click_here_code_links(text);
+    }
+    if let Cow::Owned(marked) = mark_escaped_names_as_code(text) {
+        *text = marked;
+    }
+}
+
+fn mark_escaped_names_as_code(text: &str) -> Cow<'_, str> {
+    if !text.contains("\\_") && !text.contains("\\<") {
+        return Cow::Borrowed(text);
+    }
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`+").unwrap());
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut fence = 0;
+    for ticks in TICKS.find_iter(text) {
+        if fence == 0 {
+            if text[..ticks.start()].ends_with('\\') {
+                continue;
+            }
+            out.push_str(&mark_escaped_names(&text[start..ticks.start()]));
+            start = ticks.start();
+            fence = ticks.len();
+        } else if ticks.len() == fence {
+            out.push_str(&text[start..ticks.end()]);
+            start = ticks.end();
+            fence = 0;
+        }
+    }
+    if fence == 0 {
+        out.push_str(&mark_escaped_names(&text[start..]));
+    } else {
+        out.push_str(&text[start..]);
+    }
+    Cow::Owned(out)
+}
+
+fn mark_escaped_names(prose: &str) -> String {
+    let mut out = String::with_capacity(prose.len());
+    let mut start = 0;
+    for formula in FORMULA_RE.find_iter(prose) {
+        out.push_str(&mark_escaped_names_in_words(&prose[start..formula.start()]));
+        out.push_str(formula.as_str());
+        start = formula.end();
+    }
+    out + &mark_escaped_names_in_words(&prose[start..])
+}
+
+fn mark_escaped_names_in_words(words: &str) -> String {
+    let marked = ESCAPED_HEADER_RE.replace_all(words, unescaped_code);
+    let marked = ESCAPED_UNDERSCORE_IDENT_RE.replace_all(&marked, unescaped_code);
+    ESCAPED_LEADING_UNDERSCORE_RE
+        .replace_all(&marked, |caps: &regex::Captures| {
+            let start = caps.get(0).map_or(0, |whole| whole.start());
+            if marked[..start].ends_with(char::is_alphanumeric) {
+                return caps[0].to_string();
+            }
+            unescaped_code(caps)
+        })
+        .into_owned()
+}
+
+fn unescaped_code(caps: &regex::Captures) -> String {
+    format!("`{}`", caps[0].replace('\\', ""))
+}
+
+pub(crate) fn strip_click_here_code_links(markdown: &str) -> String {
+    if !markdown.contains("Click here to view code") {
+        return markdown.to_string();
+    }
+    let mut out = String::with_capacity(markdown.len());
+    let mut fences = CodeFences::default();
+    for line in markdown.split_inclusive('\n') {
+        let (content, newline) = split_line_ending(line);
+        if fences.classify(content).is_code() || !CLICK_HERE_CODE_LINK_RE.is_match(content) {
+            out.push_str(line);
+            continue;
+        }
+        let cleaned = CLICK_HERE_CODE_LINK_RE.replace_all(content, " ");
+        let cleaned = cleaned.trim();
+        if cleaned
+            .chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '*' | '#' | '_' | '-'))
+        {
+            continue;
+        }
+        out.push_str(cleaned);
+        out.push_str(newline);
+    }
+    out
+}
+
+pub(crate) fn normalize_exotic_bullet_glyphs(markdown: &str) -> String {
+    const GLYPHS: &[char] = &[
+        '\u{274d}', '\u{274f}', '\u{2751}', '\u{25aa}', '\u{25b8}', '\u{2023}', '\u{2043}',
+        '\u{25d8}',
+    ];
+    if !GLYPHS.iter().any(|g| markdown.contains(*g)) {
+        return markdown.to_string();
+    }
+    let mut out = String::with_capacity(markdown.len());
+    let mut fences = CodeFences::default();
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if fences.classify(line).is_code()
+            || trimmed.starts_with('|')
+            || !line.contains(|ch| splits_into_bullets(ch, trimmed))
+        {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+
+        let mut segments: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for ch in line.chars() {
+            if splits_into_bullets(ch, trimmed) {
+                segments.push(std::mem::take(&mut current));
+            } else {
+                current.push(ch);
+            }
+        }
+        segments.push(current);
+        let head = segments.remove(0);
+        if !head.trim().is_empty() {
+            out.push_str(head.trim_end());
+            out.push('\n');
+        }
+        for seg in segments {
+            let item = seg.trim();
+            if !item.is_empty() {
+                out.push_str("- ");
+                out.push_str(item);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+fn splits_into_bullets(ch: char, line: &str) -> bool {
+    match ch {
+        '\u{25b8}' | '\u{2023}' => line.starts_with(ch),
+        _ => matches!(
+            ch,
+            '\u{274d}' | '\u{274f}' | '\u{2751}' | '\u{25aa}' | '\u{2043}' | '\u{25d8}'
+        ),
+    }
+}
+
+fn starts_with_declaration(line: &str) -> bool {
+    const KEYWORDS: [&str; 14] = [
+        "def",
+        "fn",
+        "func",
+        "function",
+        "class",
+        "package",
+        "import",
+        "type",
+        "struct",
+        "interface",
+        "defer",
+        "let",
+        "const",
+        "var",
+    ];
+    let mut words = line.split_whitespace();
+    let (Some(keyword), Some(name)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let after = words.next().unwrap_or_default();
+    KEYWORDS.contains(&keyword)
+        && name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && (name.contains(['(', '{', ':', ';', '<', '.', '='])
+            || after.is_empty() && matches!(keyword, "import" | "package")
+            || keyword == "type" && matches!(after, "struct" | "interface")
+            || after.starts_with(['=', '(', '{', ':', '<']))
+}
+
+pub(crate) fn markdown_line_looks_like_code(line: &str) -> bool {
+    let trimmed = line.trim();
+    let lower = trimmed.to_lowercase();
+    let word_count = trimmed.split_whitespace().count();
+    starts_with_declaration(trimmed)
+        || markdown_control_keyword_line_looks_like_code(trimmed, lower.as_str())
+        || trimmed.ends_with(';')
+        || trimmed.contains("=>")
+        || trimmed.contains("->")
+        || trimmed.contains(":=")
+        || trimmed.contains("::")
+        || trimmed.contains('{')
+        || trimmed.contains('}')
+        || (word_count <= 32 && markdown_line_starts_with_code_call(trimmed))
+}
+
+fn markdown_control_keyword_line_looks_like_code(trimmed: &str, lower: &str) -> bool {
+    let first = lower.split_whitespace().next().unwrap_or_default();
+    if !matches!(
+        first,
+        "if" | "for" | "while" | "return" | "match" | "switch"
+    ) {
+        return false;
+    }
+
+    let word_count = trimmed.split_whitespace().count();
+    let structural = trimmed.contains('{')
+        || trimmed.contains('}')
+        || trimmed.contains('(')
+        || trimmed.contains(')')
+        || trimmed.contains(":=")
+        || trimmed.contains("==")
+        || trimmed.contains("!=")
+        || trimmed.contains("&&")
+        || trimmed.contains("||")
+        || trimmed.ends_with(';');
+    if structural {
+        return true;
+    }
+
+    let sentence_like =
+        word_count >= 4 && matches!(trimmed.chars().last(), Some('.' | '!' | '?' | ';' | ':'));
+    !sentence_like && word_count <= 5
+}
+
+fn markdown_line_starts_with_code_call(trimmed: &str) -> bool {
+    let mut saw_identifier = false;
+    for ch in trimmed.chars() {
+        if ch == '(' {
+            return saw_identifier;
+        }
+        if ch.is_whitespace() {
+            return false;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.') {
+            saw_identifier = true;
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+pub(crate) fn split_line_ending(line: &str) -> (&str, &str) {
+    if let Some(content) = line.strip_suffix("\r\n") {
+        (content, "\r\n")
+    } else if let Some(content) = line.strip_suffix('\n') {
+        (content, "\n")
+    } else {
+        (line, "")
+    }
+}
+
+pub(crate) fn markdown_table_cell_looks_numeric_like(cell: &str) -> bool {
+    let trimmed = cell.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized: String = trimmed
+        .chars()
+        .filter(|ch| !matches!(*ch, ',' | '%' | '(' | ')' | '[' | ']' | '\\'))
+        .collect();
+    let normalized = normalized.trim();
+    if matches!(normalized, "-" | "—" | "–") {
+        return true;
+    }
+    let mut saw_digit = false;
+    for ch in normalized.chars() {
+        if ch.is_ascii_digit() {
+            saw_digit = true;
+        } else if !matches!(ch, '.' | '+' | '-' | ' ') {
+            return false;
+        }
+    }
+    saw_digit
+}
+
+const COMMON_WORDS: [&str; 56] = [
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "how",
+    "in", "into", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when",
+    "where", "which", "with", "you", "ao", "aos", "com", "como", "da", "das", "de", "do", "dos",
+    "e", "em", "na", "nas", "no", "nos", "o", "os", "ou", "para", "por", "que", "se", "um", "uma",
+];
+
+pub(crate) fn is_common_word(word: &str) -> bool {
+    COMMON_WORDS.contains(&word)
+}
+
+pub(crate) fn cell_has_common_prose_stopword(cell: &str) -> bool {
+    cell.split(|ch: char| !ch.is_alphabetic())
+        .map(str::to_lowercase)
+        .filter(|word| word.chars().count() > 1)
+        .any(|word| is_common_word(&word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        apply_format_independent_cleanups as clean, normalize_exotic_bullet_glyphs as norm,
+    };
+
+    #[test]
+    fn converts_line_start_glyph_to_bullet() {
+        let md = "\u{274d} First item\n\u{274d} Second item";
+        let out = norm(md);
+        assert!(out.contains("- First item"), "line-start bullet: {out}");
+        assert!(!out.contains('\u{274d}'), "glyph gone: {out}");
+    }
+
+    #[test]
+    fn splits_inline_flattened_list() {
+        let md = "Categories: \u{274d} Shopping \u{274d} Social \u{274d} News";
+        let out = norm(md);
+        assert!(out.contains("Categories:"), "lead-in kept: {out}");
+        assert!(out.contains("- Shopping") && out.contains("- Social") && out.contains("- News"));
+    }
+
+    #[test]
+    fn leaves_plain_text() {
+        let md = "No exotic bullets here.";
+        assert_eq!(norm(md), md);
+    }
+
+    #[test]
+    fn epub_grade_noise_is_removed_by_the_shared_chain() {
+        let md = "Intro text.\n\nClick here to view code image\n\n```\nlet x = 1;\n```\n";
+        let out = clean(md);
+        assert!(
+            !out.contains("Click here to view code image"),
+            "accessibility boilerplate dropped: {out}"
+        );
+        assert!(out.contains("Intro text."), "prose kept: {out}");
+        assert!(out.contains("let x = 1;"), "code kept: {out}");
+    }
+
+    #[test]
+    fn code_examples_may_contain_the_publishers_link_text() {
+        let code = "````md\n```\nClick here to view code image\n```\n````\n";
+        let md = format!("**Click here to view code image**\n{code}");
+        assert_eq!(clean(&md), code);
+    }
+
+    #[test]
+    fn code_keeps_every_backslash() {
+        let md = "```sh\ngrep 'a\\{2,3\\}' notes\nsed 's/\\<word\\>/x/'\n```\n";
+        assert_eq!(clean(md), md);
+    }
+
+    #[test]
+    fn shared_chain_normalizes_publisher_bullets() {
+        let md = "\u{274d} first item\n\u{274d} second item\n";
+        let out = clean(md);
+        assert!(!out.contains('\u{274d}'), "exotic bullet converted: {out}");
+        assert!(out.contains("first item"), "list text kept: {out}");
+    }
+
+    #[test]
+    fn a_star_after_a_word_is_not_a_pointer() {
+        for line in [
+            "The weak\\* topology is not metrizable.",
+            "You earn commissions\\* on all sales.",
+            "R. Ames1\\* and T. Burke2",
+        ] {
+            assert_eq!(clean(line), line);
+        }
+    }
+
+    #[test]
+    fn a_name_that_ends_like_an_instruction_stays_whole() {
+        let code = "```cs\nwordsToTest [12345] = \"one\";     // a comment\n```\n";
+        assert_eq!(clean(code), code);
+    }
+
+    #[test]
+    fn a_c_header_is_marked_as_code() {
+        for (line, marked) in [
+            (
+                "It is declared in \\<sys/types.h\\>, once.",
+                "It is declared in `<sys/types.h>`, once.",
+            ),
+            (
+                "#include \\<my\\_file.h\\> comes first.",
+                "`#include <my_file.h>` comes first.",
+            ),
+        ] {
+            assert_eq!(clean(line), marked);
+        }
+        let key = "Press \\<Enter\\> to go on.";
+        assert_eq!(clean(key), key);
+    }
+
+    #[test]
+    fn a_name_already_marked_as_code_is_left_alone() {
+        let line = "The function is `db\\_open()`, and `b\\_c` too.";
+        assert_eq!(clean(line), line);
+    }
+
+    #[test]
+    fn a_name_in_a_formula_is_not_marked_as_code() {
+        for (line, marked) in [
+            ("$$t ∈ FT\\_STUDENT$$", "$$t ∈ FT\\_STUDENT$$"),
+            (
+                "In $a\\_b = 1$ the column a\\_b is meant.",
+                "In $a\\_b = 1$ the column `a_b` is meant.",
+            ),
+            (
+                "It costs $5 in my\\_shop and $6 here.",
+                "It costs $5 in `my_shop` and $6 here.",
+            ),
+        ] {
+            assert_eq!(clean(line), marked);
+        }
+    }
+
+    #[test]
+    fn an_underscore_inside_a_word_opens_no_code_mark() {
+        assert_eq!(clean("| 100\\_i8 | \\_start |"), "| 100\\_i8 | `_start` |");
+    }
+}

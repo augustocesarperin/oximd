@@ -17,7 +17,7 @@ fn the_manifest_reads_cases_and_rejects_unknown_keys() {
             [[cases]]
             id = "dummy"
             category = "simple_digital"
-            input_pdf = "fixtures/dummy.pdf"
+            input = "fixtures/dummy.pdf"
             expect_markdown_ordered = [["first", "second"]]
         "#,
     )
@@ -153,7 +153,7 @@ fn the_summary_lists_every_case_and_its_failures() {
 
 #[test]
 fn the_corpus_fixture_converts_and_meets_its_expectations() {
-    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/corpus.toml");
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus.toml");
     let manifest = load_manifest(&manifest_path).expect("corpus manifest");
     let case = manifest
         .cases

@@ -13,7 +13,7 @@ pub(super) fn rule_bounded_tables(
     horizontal: &[Ruling],
     vertical: &[Ruling],
     pieces: &[TextPiece],
-) -> Vec<NativeTable> {
+) -> Vec<PdfTable> {
     let page_pieces = pieces
         .iter()
         .filter(|piece| !piece.text.trim().is_empty())
@@ -32,7 +32,7 @@ pub(super) fn rule_bounded_tables(
     let mut rules: Vec<&Ruling> = horizontal.iter().collect();
     rules.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     let rotated = pieces.iter().any(|p| p.sideways.is_some());
-    let mut tables: Vec<NativeTable> = Vec::new();
+    let mut tables: Vec<PdfTable> = Vec::new();
     let mut tests = 0usize;
     let mut scanned = 0usize;
     for (index, top) in rules.iter().enumerate() {
@@ -107,7 +107,7 @@ pub(super) fn grouped_rows(
     ends: &[&Ruling],
     pieces: &[TextPiece],
     rules: &[&Ruling],
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     if ends.len() < 2 {
         return None;
     }
@@ -133,7 +133,7 @@ pub(super) fn grouped_rows(
         if header.len() >= 4
             && let Some(cells) = nested_groups(&bands, &header, ends, rules, size)
         {
-            return Some(NativeTable {
+            return Some(PdfTable {
                 bbox: Some(bbox),
                 score: grid_support(&cells),
                 cells,
@@ -194,7 +194,7 @@ pub(super) fn grouped_rows(
             cells.push(vec![std::mem::take(&mut label), value]);
         }
     }
-    (spanning && !lists_page_numbers(&cells)).then_some(NativeTable {
+    (spanning && !lists_page_numbers(&cells)).then_some(PdfTable {
         bbox: Some(bbox),
         score: grid_support(&cells),
         cells,
@@ -300,7 +300,7 @@ fn aligned_bands<'p>(
     bands: Vec<Vec<&'p TextPiece<'p>>>,
     header: Vec<Vec<&'p TextPiece<'p>>>,
     size: f64,
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     if bands[0]
         .iter()
         .any(|p| p.sideways.is_some() || !same_line(bands[0][0], p))
@@ -376,7 +376,7 @@ fn aligned_bands<'p>(
     (words as f64 <= MAX_BAND_MEAN_CELL_WORDS * (cells.len() * columns) as f64
         && is_labelled(&cells)
         && !lists_page_numbers(&cells))
-    .then_some(NativeTable {
+    .then_some(PdfTable {
         bbox: Some(bbox),
         score: grid_support(&cells),
         cells,
@@ -411,12 +411,12 @@ pub(super) fn side_label(mut parts: Vec<&TextPiece>, left: f64) -> Option<String
 }
 
 pub(super) fn with_outer_rows(
-    table: &NativeTable,
+    table: &PdfTable,
     rules: &[f64],
     rule: &Ruling,
     pieces: &[TextPiece],
-    find: impl Fn(&Ruling, &Ruling) -> Option<NativeTable>,
-) -> Option<NativeTable> {
+    find: impl Fn(&Ruling, &Ruling) -> Option<PdfTable>,
+) -> Option<PdfTable> {
     let (&top, &bottom) = (rules.first()?, rules.last()?);
     let pitch = (bottom - top) / (rules.len() - 1) as f64;
     let one_row_apart = rules.len() >= MIN_ROW_RULES
@@ -482,7 +482,7 @@ pub(super) fn band_table(
     header_ruled_off: bool,
     pieces: &[TextPiece],
     page_pieces: usize,
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     let bbox = (
         top.start - TEXT_MARGIN,
         top.pos,

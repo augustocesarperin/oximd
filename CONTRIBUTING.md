@@ -7,7 +7,7 @@ OxiMD needs Rust 1.94 or later.
 ```bash
 cargo build --release -p oximd
 cargo test --workspace
-cargo run -p oximd-bench -- --output-dir target/bench    # converts crates/oximd-bench/corpus.toml
+cargo run -p oximd-bench -- --output-dir target/bench    # converts what corpus.toml lists
 ```
 
 Before you push, run what the lint job runs:
@@ -15,7 +15,6 @@ Before you push, run what the lint job runs:
 ```bash
 cargo fmt --all --check
 CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked
-git diff --check
 ```
 
 After a change to what reads a file, or to the library that does it, feed it broken files for a while:

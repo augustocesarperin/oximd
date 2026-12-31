@@ -1,7 +1,11 @@
 use super::*;
-use crate::pipeline::reading_order::{
-    LayoutBlock, TwoColumnPlan, build_two_column_plan, layout_of, stands_in_columns,
+
+use crate::pipeline::prepare::reading_order::{
+    LayoutBlock, TwoColumnPlan, build_two_column_plan, layout_of,
+    reorder_structured_document_for_reading, stands_in_columns,
 };
+use crate::pipeline::prepare::tables::apply_basic_table_heuristics_to_page;
+use crate::pipeline::prepare::tables::page_fragments::assemble_adjacent_page_fragments;
 
 fn column_plan_of(boxes: &[(usize, f64, f64, f64, f64)]) -> Option<TwoColumnPlan> {
     let layout: Vec<LayoutBlock> = boxes
@@ -618,12 +622,8 @@ fn read_path_reorders_interleaved_multicolumn_fixture() {
 }
 
 #[test]
-fn native_bundle_reorders_interleaved_multicolumn_fixture() {
-    let pages = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("multi-column-interleaved.pdf"),
-        None,
-    )
-    .expect("native bundle");
+fn interleaved_columns_are_read_one_after_the_other() {
+    let pages = pages_of(&fixture_path("multi-column-interleaved.pdf"), None).expect("pages");
     let text = pages[0]
         .iter()
         .map(|block| block.text.as_str())
@@ -638,11 +638,7 @@ fn native_bundle_reorders_interleaved_multicolumn_fixture() {
 
 #[test]
 fn prepared_records_keep_interleaved_multicolumn_order() {
-    let pages = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("multi-column-interleaved.pdf"),
-        None,
-    )
-    .expect("native bundle");
+    let pages = pages_of(&fixture_path("multi-column-interleaved.pdf"), None).expect("pages");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
     let text = prepared.transformed[0]
         .iter()
@@ -658,11 +654,7 @@ fn prepared_records_keep_interleaved_multicolumn_order() {
 
 #[test]
 fn compiled_markdown_keeps_interleaved_multicolumn_order() {
-    let pages = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("multi-column-interleaved.pdf"),
-        None,
-    )
-    .expect("native bundle");
+    let pages = pages_of(&fixture_path("multi-column-interleaved.pdf"), None).expect("pages");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
     let outputs = compile_prepared_document_outputs(prepared, &Options::default(), &[], false)
         .expect("compiled");
@@ -676,11 +668,7 @@ fn compiled_markdown_keeps_interleaved_multicolumn_order() {
 
 #[test]
 fn pre_render_processors_keep_interleaved_multicolumn_order() {
-    let pages = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("multi-column-interleaved.pdf"),
-        None,
-    )
-    .expect("native bundle");
+    let pages = pages_of(&fixture_path("multi-column-interleaved.pdf"), None).expect("pages");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
     let processed = apply_structured_pre_render_processors(prepared.transformed.as_slice(), true);
     let text = processed[0]
@@ -697,11 +685,7 @@ fn pre_render_processors_keep_interleaved_multicolumn_order() {
 
 #[test]
 fn post_pre_render_reorder_is_idempotent_for_interleaved_multicolumn_order() {
-    let pages = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("multi-column-interleaved.pdf"),
-        None,
-    )
-    .expect("native bundle");
+    let pages = pages_of(&fixture_path("multi-column-interleaved.pdf"), None).expect("pages");
     let prepared = prepare_document_records(pages, &Options::default()).expect("prepared");
     let processed = apply_structured_pre_render_processors(prepared.transformed.as_slice(), true);
     let processed = reorder_structured_document_for_reading(processed);

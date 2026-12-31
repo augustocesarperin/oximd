@@ -12,7 +12,7 @@ pub(super) fn grouped(
     ends: &[&Ruling],
     vertical: &[Ruling],
     pieces: &[TextPiece],
-) -> Option<NativeTable> {
+) -> Option<PdfTable> {
     let mut bands = vec![Vec::new(); ends.len()];
     for piece in pieces.iter().filter(|p| is_visible(p)) {
         let (x, y) = center(piece.bbox);
@@ -65,7 +65,7 @@ pub(super) fn grouped(
         top.end + TEXT_MARGIN,
         ends[end - 1].pos + TEXT_MARGIN,
     );
-    Some(NativeTable {
+    Some(PdfTable {
         bbox: Some(bbox),
         score: grid_support(&cells),
         cells,

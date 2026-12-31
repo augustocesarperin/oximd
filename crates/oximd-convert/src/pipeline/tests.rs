@@ -10,15 +10,24 @@ mod paragraphs;
 mod reading_order;
 mod tables;
 
-use std::path::Path;
+use super::*;
 
 use oximd_core::{
-    LeftOutReason, MathKind, Mode, NoTitle, Options, StructuredBlockOut, StructuredBlockRecord,
-    StructuredLineOut, StructuredLineRecord, StructuredPageOut, StructuredSpanRecord, TableType,
+    LeftOutReason, MathKind, Mode, NoTitle, StructuredBlockOut, StructuredBlockRecord,
+    StructuredDocumentRecord, StructuredLineOut, StructuredLineRecord, StructuredPageOut,
+    StructuredSpanRecord, TableType,
 };
+use oximd_markdown::finalize_markdown_output;
+use oximd_pdf::PdfOutlineEntry;
 
 use super::audit::build_document_audit_records_with_images;
-use super::*;
+use super::compile::block_semantics::page_context::{PageDocumentContext, page_document_context};
+use super::compile::block_semantics::{BlockClassificationInput, BlockSemantics, classify_block};
+use super::compile::compile_prepared_document_outputs;
+use super::compile::page_markdown::{PageAssembly, render_planned_markdown};
+use super::compile::page_plan::{DocumentPlan, structured_plan_from_records_with_flags};
+use super::compile::structural_toc::prepare_render_pages;
+use super::prepare::prepare_document_records;
 
 fn apply_structured_pre_render_processors(
     pages: &[StructuredPageRecord],
@@ -46,12 +55,11 @@ fn build_document_audit_records(
     build_document_audit_records_with_images(pages, page_body_sizes, &[])
 }
 
-pub(super) fn extract_native_document_bundle_from_pdf_path(
-    input_pdf: &str,
+pub(super) fn pages_of(
+    input: &str,
     pdf_password: Option<&str>,
 ) -> Result<Vec<Vec<StructuredBlockRecord>>, Error> {
-    extract_native_document_from_pdf_path(input_pdf, pdf_password, &Options::default())
-        .map(|document| document.pages)
+    read_pages(input, pdf_password, &Options::default()).map(|document| document.pages)
 }
 
 fn structured_plan_from_records(

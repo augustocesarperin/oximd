@@ -1,5 +1,14 @@
 use super::*;
 
+use oximd_core::BlockRole;
+
+use crate::pipeline::prepare::math::is_explicit_math_line;
+use crate::pipeline::prepare::tables::positioned_tables::normalize_table_grid_row_labels;
+use crate::pipeline::prepare::tables::{
+    GapCellSegment, apply_basic_table_heuristics, demote_mirrored_diagram_table_blocks,
+    detect_line_table_grid, detect_table_grid_from_lines, split_line_into_gap_segments,
+};
+
 #[test]
 fn gap_table_detector_tracks_recurring_boundaries() {
     let lines = vec![
@@ -472,11 +481,8 @@ fn read_path_recovers_numeric_cells_in_positioned_table_fixture() {
 
 #[test]
 fn raw_extraction_keeps_numeric_units_in_positioned_table_fixture() {
-    let extracted = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("table-numeric-misaligned.pdf"),
-        None,
-    )
-    .expect("extract fixture");
+    let extracted =
+        pages_of(&fixture_path("table-numeric-misaligned.pdf"), None).expect("extract fixture");
     let page_text = extracted[0]
         .iter()
         .map(|block| block.text.as_str())
@@ -495,11 +501,8 @@ fn raw_extraction_keeps_numeric_units_in_positioned_table_fixture() {
 
 #[test]
 fn prepared_records_keep_numeric_units_in_positioned_table_fixture() {
-    let extracted = extract_native_document_bundle_from_pdf_path(
-        &fixture_path("table-numeric-misaligned.pdf"),
-        None,
-    )
-    .expect("extract fixture");
+    let extracted =
+        pages_of(&fixture_path("table-numeric-misaligned.pdf"), None).expect("extract fixture");
     let prepared = prepare_document_records(extracted, &Options::default()).expect("prepare");
     let page_text = prepared.transformed[0]
         .iter()

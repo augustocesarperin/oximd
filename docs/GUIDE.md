@@ -96,10 +96,11 @@ tables pasted as images. A table in a picture becomes a Markdown table. `--ocr f
 as a picture, for a PDF whose own text is no good, and `--ocr off` reads none. `--batch` leaves picture
 files alone, because many folders keep them beside their books.
 
-The reader is inside the program and runs on the processor. It knows Latin letters, printed or
-written by hand, and formulas, which it writes as LaTeX. For other letters, install Tesseract and name
-the language, as in `--ocr-lang ara`. What it cannot read is left out, and a note at the top names the
-pages. `oximd --ocr-doctor` tells what is available.
+The reader is inside the program and runs on the processor. It knows the letters A to Z with their
+accents, printed or written by hand, and formulas, which it writes as LaTeX. For other alphabets, such
+as Arabic, Chinese or Russian, install Tesseract and name the language, as in `--ocr-lang ara`. What
+it cannot read is left out, and a note at the top names the pages. `oximd --ocr-doctor` tells what is
+available.
 
 ## MCP server
 

@@ -1,5 +1,12 @@
 use super::*;
 
+use oximd_core::{BlockKind, BlockRole};
+
+use crate::pipeline::prepare::tables::page_fragments::{
+    AdjacentFragmentMergeKind, assemble_adjacent_page_fragments, merge_adjacent_plain_blocks,
+};
+use crate::pipeline::prepare::text_normalization::squeeze_spaces;
+
 const COLUMN: [&str; 9] = [
     "The harbour office keeps a list of every boat that leaves before",
     "noon and of the crew that is on board when the gate opens for the",

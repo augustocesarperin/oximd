@@ -1,5 +1,16 @@
 use super::*;
+
+use oximd_core::{BlockKind, BlockRole};
 use oximd_markdown::code_line_signals;
+
+use crate::pipeline::compile::block_semantics::code::{
+    annotate_code_related_semantics, annotate_pre_repair_semantic_roles,
+};
+use crate::pipeline::compile::page_plan::estimate_body_sizes_from_structured_document_records;
+use crate::pipeline::prepare::math;
+use crate::pipeline::prepare::math::annotate_math_document_records;
+use crate::pipeline::prepare::tables::page_fragments::assemble_adjacent_page_fragments;
+use crate::test_pdf::Font;
 
 #[test]
 fn author_emails_are_text_even_in_math_and_listing_fonts() {
@@ -1025,7 +1036,7 @@ fn rows_of_signs_set_in_the_code_font_are_a_listing_and_no_formula() {
         "SFX T   y     iest       [^aeiou]y",
         "SFX T   0     est        [^ey]",
     ];
-    let lines = rows.map(|row| [(crate::test_pdf::Font::Courier, 72.0, row)]);
+    let lines = rows.map(|row| [(Font::Courier, 72.0, row)]);
     let lines: Vec<&[_]> = lines.iter().map(|line| &line[..]).collect();
     let markdown = markdown_of_pdf(&page_that_ends_with(&lines), Options::default());
     assert!(markdown.contains(&rows.join("\n")), "{markdown}");

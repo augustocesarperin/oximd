@@ -1,6 +1,12 @@
+use std::fs;
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use oximd_convert::{build_fingerprint, cache_key, cache_store_markdown, markdown_output_paths};
+use oximd_core::{Mode, OcrBackend, OcrMode, Options};
+
 use super::*;
+use crate::convert::{cache_allowed, failure_summary, options_cache_hash};
 
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -123,14 +129,14 @@ fn strict_gates_judge_markup_by_its_own_text() {
 }
 
 #[test]
-fn output_defaults_to_pdf_stem() {
+fn the_output_is_named_like_the_input() {
     let path = PathBuf::from("sample.pdf");
     assert_eq!(output_for_single(&path, None), PathBuf::from("sample.md"));
 }
 
 #[test]
 fn format_typed_runtime_error_prefixes_kind_and_path() {
-    let formatted = format_typed_runtime_error(Path::new("secure.pdf"), &Error::PasswordRequired);
+    let formatted = error_line(Path::new("secure.pdf"), &Error::PasswordRequired);
     assert_eq!(
         formatted,
         "[encrypted_pdf] secure.pdf: the PDF is encrypted and needs a password"
@@ -139,7 +145,7 @@ fn format_typed_runtime_error_prefixes_kind_and_path() {
 
 #[test]
 fn format_batch_failure_summary_groups_failure_kinds() {
-    let summary = format_batch_failure_summary(
+    let summary = failure_summary(
         4,
         &[
             (PathBuf::from("a.pdf"), Error::PasswordRequired),
@@ -227,7 +233,7 @@ fn ai_rag_writes_the_text_files_and_images_only_when_asked() {
 }
 
 #[test]
-fn convert_one_writes_markdown_via_service_runtime() {
+fn convert_one_writes_the_markdown() {
     let input = fixture_path("dummy.pdf");
     let dir = temp_output_dir("oximd_cli_smoke");
     let output = dir.join("dummy.md");
@@ -340,7 +346,7 @@ fn args_parse_ocr_doctor_without_input() {
 }
 
 #[test]
-fn args_reject_removed_legacy_ocr_backend() {
+fn an_ocr_engine_of_the_first_version_is_no_choice() {
     let err = Args::try_parse_from(["oximd", "--ocr-backend", "legacy_ocr", "dummy.pdf"])
         .expect_err("removed backend should fail");
     let text = err.to_string();
@@ -348,7 +354,7 @@ fn args_reject_removed_legacy_ocr_backend() {
 }
 
 #[test]
-fn args_reject_unavailable_rust_ocr_backend() {
+fn an_unknown_ocr_engine_is_no_choice() {
     Args::try_parse_from(["oximd", "--ocr-backend", "rust", "dummy.pdf"])
         .expect_err("unavailable backend should fail");
 }
@@ -435,7 +441,7 @@ fn a_missing_input_is_reported_as_not_found() {
         panic!("a missing file converted");
     };
     assert!(matches!(err, Error::NotFound(_)));
-    assert!(format_typed_runtime_error(&input, &err).contains("absent.pdf"));
+    assert!(error_line(&input, &err).contains("absent.pdf"));
 }
 
 #[test]

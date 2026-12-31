@@ -83,15 +83,18 @@ pub(super) fn compile_with_ocr_where_text_is_missing(
     let selected_page_indexes = pages_to_read_with_ocr(request, &prepared, &native.page_signals)?;
 
     let tmpdir = create_temp_dir()?;
-    let images_read = read_text_in_page_images(
-        &mut native.pages,
-        &mut native.page_signals,
-        &selected_page_indexes,
-        &request.input_pdf,
-        pdf_password,
-        options,
-        tmpdir.path(),
-    )?;
+    let mut images_read = 0;
+    if options.ocr_mode.reads_pictures() {
+        images_read = read_text_in_page_images(
+            &mut native.pages,
+            &mut native.page_signals,
+            &selected_page_indexes,
+            &request.input_pdf,
+            pdf_password,
+            options,
+            tmpdir.path(),
+        )?;
+    }
     if selected_page_indexes.is_empty() && images_read == 0 {
         prepared.page_images = native.page_signals;
         prepared.exported_images = exported_images;
@@ -120,6 +123,9 @@ fn pages_to_read_with_ocr(
         prepared.body_sizes.as_slice(),
         signals,
     );
+    if !audit.ocr_recommended && !request.options.ocr_mode.reads_pictures() {
+        return Ok(Vec::new());
+    }
     let mut wanted: Vec<usize> = unreadable_pages(&audit.pages)
         .into_iter()
         .map(|page| page - 1)

@@ -70,6 +70,7 @@ const MIN_LEFT_EDGE_JUMP_SHARE: f64 = 0.16;
 const MIN_CENTER_GAP_SHARE: f64 = 0.12;
 const SIDE_TOLERANCE_SHARE: f64 = 0.03;
 const MIN_SIDE_OVERLAP: f64 = 0.25;
+const COLUMN_MIN_TEXT_SHARE: f64 = 0.2;
 
 pub(super) fn build_two_column_plan(blocks: &[LayoutBlock]) -> Option<TwoColumnPlan> {
     plan_columns(blocks.to_vec(), None)
@@ -192,6 +193,21 @@ fn sides_of(
         }
     }
     (left, right, full_width)
+}
+
+pub(super) fn holds_two_columns_of_text(page: &[StructuredBlockRecord]) -> bool {
+    let layout = layout_of(page);
+    let (x0, x1) = horizontal_extent(&layout);
+    let Some(split_x) = column_split(&layout, x0, x1) else {
+        return false;
+    };
+    let (left, right, _) = sides_of(layout, split_x, x1 - x0);
+    let letters_of = |side: Vec<LayoutBlock>| -> usize {
+        side.iter().map(|block| page[block.index].text.len()).sum()
+    };
+    let letters: usize = page.iter().map(|block| block.text.len()).sum();
+    let fewer = letters_of(left).min(letters_of(right));
+    fewer as f64 >= letters as f64 * COLUMN_MIN_TEXT_SHARE
 }
 
 fn sides_run_together(left: &[LayoutBlock], right: &[LayoutBlock]) -> bool {

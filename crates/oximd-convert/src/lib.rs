@@ -82,6 +82,13 @@ pub fn files_below(folder: &Path) -> Result<Vec<fs::DirEntry>, Error> {
     Ok(files)
 }
 
+pub fn has_pages(input: &Path) -> bool {
+    let input = input.to_string_lossy();
+    !extraction::office::file_looks_like_office(&input)
+        && !extraction::epub::file_looks_like_epub(&input)
+        && !extraction::html::file_looks_like_html(&input)
+}
+
 pub fn default_cache_dir() -> PathBuf {
     cache_dir_from(std::env::var_os("OXIMD_CACHE_DIR"), dirs_home())
 }
@@ -146,6 +153,7 @@ pub fn conversion_request(
             output_json: sibling(options.export_json, "structured.json"),
             output_chunks: sibling(options.export_chunks, "chunks.json"),
             output_audit: sibling(options.export_audit, "audit.json"),
+            output_compare: sibling(options.compare, "compare.html"),
         },
         options,
     }

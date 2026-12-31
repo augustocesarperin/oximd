@@ -19,7 +19,8 @@ A rewrite in Rust with a new name. It replaces ThinkPDF 1.x, the Python package.
   page. Rules read them first, and a small model trained for OxiMD fills in what they leave open.
 - Pages with several columns, notes in the margin and Arabic, Hebrew, Chinese and Japanese text, read
   in their order.
-- OCR built into the program, for pages without text and for large pictures. It reads Latin
+- OCR built into the program. A scan is read without being asked, and `--ocr pictures` also reads the
+  text in the pictures of other documents. It reads Latin
   letters, printed or written by hand, formulas and listings of code, and turns a page that was
   scanned on its side or upside down. Other letters go through Tesseract.
 - `--export-images` saves each figure whole, as the page shows it, drawings with their labels
@@ -29,6 +30,7 @@ A rewrite in Rust with a new name. It replaces ThinkPDF 1.x, the Python package.
 - `--fast` does not look at the pages of a short PDF for its page numbers and running titles.
 - `--export-json`, `--export-chunks` and `--export-audit` write the structure of the document, chunks
   for retrieval and what to check in the conversion; `--ai-rag` writes all three.
+- `--compare` writes a page that shows the original beside the Markdown, the doubtful pages first.
 - `--audit` tells which pages of a PDF to check, and `--strict-quality` fails the run when the audit
   finds damaged or missing text.
 - The MCP server, `oximd --mcp`, searches one document or a folder of them and gives a section, a
@@ -49,10 +51,9 @@ A rewrite in Rust with a new name. It replaces ThinkPDF 1.x, the Python package.
 - ThinkPDF is now OxiMD. The program, the packages and the Python module are called `oximd`.
 - The program is a native binary. The 1.x options and `oximd setup` still work, and
   `from oximd import convert` takes the place of `from thinkpdf import convert`. It takes the options of
-  the program, as in `convert("scan.pdf", ocr="auto")`.
+  the program, as in `convert("slides.pdf", ocr="pictures")`.
 - The classes `PDFExtractor` and `PDFConverter` are gone, and so are the window, Docling and the other
   Python libraries.
-- OCR is off unless you ask for it.
 - `--batch` also takes the folders inside the folder. It converts four files at once, or as many as the
   computer has processors when it has fewer; `--workers 1` takes them one by one.
 - Running heads, footers and page numbers are told by where they stand and how they repeat, and left

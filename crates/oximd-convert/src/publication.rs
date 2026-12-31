@@ -173,10 +173,11 @@ impl Output {
 
 pub(super) fn convert(request: &ConvertRequest) -> Result<String, Error> {
     let mut staged = request.clone();
-    let paths = &mut staged.paths;
     let mut batch = Batch::default();
     let input = Path::new(&request.input_pdf);
-    let opts = &request.options;
+    staged.options.compare &= crate::has_pages(input);
+    let opts = &staged.options;
+    let paths = &mut staged.paths;
     paths.output_md = batch
         .stage(input, Path::new(&paths.output_md))?
         .to_string_lossy()
@@ -185,6 +186,7 @@ pub(super) fn convert(request: &ConvertRequest) -> Result<String, Error> {
         (opts.export_json, &mut paths.output_json),
         (opts.export_chunks, &mut paths.output_chunks),
         (opts.export_audit, &mut paths.output_audit),
+        (opts.compare, &mut paths.output_compare),
     ] {
         if let Some(dest) = path.as_mut().filter(|_| enabled) {
             *dest = batch

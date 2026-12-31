@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::block_semantics::BlockSemantics;
-use crate::extraction::ocr::{OcrOptions, on_threads, read_figure};
+use crate::extraction::ocr::{OcrOptions, read_figure, read_on_threads};
 pub(super) use glyphs::recover_unmapped_runs;
 use oximd_core::{
     Bbox, BlockKind, BlockRole, Error, PageSignals, StructuredBlockRecord, StructuredPageRecord,
@@ -54,7 +54,7 @@ pub(super) fn read_text_in_page_images(
     paths.sort_unstable();
     paths.dedup();
     let reader = OcrOptions::of(options);
-    let readings = on_threads(&paths, |path| {
+    let readings = read_on_threads(&paths, |path| {
         let pixels = image::open(path).ok()?.into_rgb8();
         let reading = read_figure(&pixels, path, &reader).ok()?;
         if reading.texts.len() < MIN_IMAGE_WORDS || !reads_as_words(&reading.texts) {

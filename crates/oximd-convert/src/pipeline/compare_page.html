@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}} beside its Markdown</title>
+<style>
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; display: flex; flex-direction: column; background: #0000aa; color: #55ffff; font: 15px/1.45 Consolas, "DejaVu Sans Mono", Menlo, monospace; }
+header { display: flex; flex-wrap: wrap; gap: 0 28px; padding: 4px 16px; background: #00aaaa; color: #000; }
+main { flex: 1; min-height: 0; }
+section { height: 100%; display: flex; flex-direction: column; }
+section[hidden] { display: none; }
+section > p { margin: 0; padding: 4px 16px; background: #aa0000; color: #fff; }
+section > div { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 14px 4px 4px; }
+figure { position: relative; display: flex; min-width: 0; min-height: 0; margin: 0; border: 4px double #55ffff; }
+figcaption { position: absolute; top: -.85em; left: 50%; max-width: 90%; padding: 0 10px; transform: translateX(-50%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #0000aa; color: #ffff55; }
+figure > div, pre { flex: 1; min-width: 0; margin: 0; padding: 14px; overflow: auto; scrollbar-color: #00aaaa #0000aa; }
+img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+pre { font: inherit; color: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
+.title { color: #ffff55; }
+.code { color: #55ff55; }
+.table { color: #55ffff; }
+.fence { color: #00aaaa; }
+.out { color: #aaa; }
+footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 3px 8px; background: #000; color: #aaa; }
+button { padding: 1px 12px; border: 0; background: #00aaaa; color: #000; font: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid #ffff55; outline-offset: 1px; }
+@media (max-width: 820px) { section > div { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header><strong>OxiMD</strong><span>{{name}}</span><span>{{count}}</span><span id="place"></span></header>
+<main>
+{{sheets}}
+</main>
+<footer>&larr; <button data-step="-1">Previous</button> &rarr; <button data-step="1">Next</button></footer>
+<script>
+const sheets = [...document.querySelectorAll("section")], place = document.getElementById("place");
+let shown = 0;
+function show(at) {
+  shown = (at + sheets.length) % sheets.length;
+  sheets.forEach((sheet, i) => { sheet.hidden = i !== shown; });
+  place.textContent = `page ${sheets[shown].dataset.page}, ${shown + 1} of ${sheets.length}`;
+}
+for (const button of document.querySelectorAll("button")) button.onclick = () => show(shown + Number(button.dataset.step));
+addEventListener("keydown", ({ key }) => {
+  if (key === "ArrowRight") show(shown + 1);
+  if (key === "ArrowLeft") show(shown - 1);
+});
+show(0);
+</script>
+</body>
+</html>

@@ -1159,6 +1159,7 @@ dependencies = [
 name = "oximd-convert"
 version = "2.0.0"
 dependencies = [
+ "base64",
  "encoding_rs",
  "epub",
  "flate2",

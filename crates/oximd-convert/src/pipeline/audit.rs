@@ -1,19 +1,21 @@
 use super::TABLE_SPLIT_RE;
 use super::block_semantics::looks_like_sentence;
 use super::math::is_explicit_math_line;
-use super::reading_order::{build_two_column_plan, layout_of};
+use super::reading_order::{build_two_column_plan, holds_two_columns_of_text, layout_of};
+use super::structured_output::DocumentPlan;
 use super::table_processing::{block_lines, looks_sticky_numeric_cell};
 use super::text_normalization::squeeze_spaces;
 use super::text_spacing_audit::build_page_text_spacing_audit;
 use oximd_core::{
-    AuditSeverity, AuditWarning, DocumentAudit, HIDDEN_TEXT, IMAGE_TABLE_UNREAD, MathKind,
-    NO_TEXT_EXTRACTED, OCR_CODE_REVIEW, OcrMode, PAGE_EXTRACTION_FAILED, PageAudit, PageSignals,
-    StructuredBlockRecord, StructuredPageRecord, TEXT_UNREAD, TableType, body_size_at,
+    AuditSeverity, AuditWarning, BlockKind, DocumentAudit, HIDDEN_TEXT, IMAGE_TABLE_UNREAD,
+    MathKind, NO_TEXT_EXTRACTED, OCR_CODE_REVIEW, OcrMode, PAGE_EXTRACTION_FAILED, PageAudit,
+    PageSignals, StructuredBlockRecord, StructuredPageRecord, TEXT_UNREAD, TableType, body_size_at,
 };
 use oximd_document::{detect_document_math_signal, detect_encoding_issues};
 
 const OCR_RECOMMENDED: &str = "document_ocr_recommended";
 const TABLE_STRUCTURE_REVIEW: &str = "table_structure_review";
+const READING_ORDER_SUSPECT: &str = "reading_order_suspect";
 
 pub(super) fn audit_warning(
     code: &str,
@@ -103,11 +105,13 @@ fn position_table_needs_numeric_review(grid: &[Vec<String>]) -> bool {
     reliable_numeric_columns >= 3
 }
 
-fn table_risk_profile(page: &[StructuredBlockRecord]) -> (bool, bool) {
+fn table_risk_profile<'a>(
+    blocks: impl IntoIterator<Item = &'a StructuredBlockRecord>,
+) -> (bool, bool) {
     let mut suspicious_tables = false;
     let mut high_risk_table = false;
 
-    for block in page {
+    for block in blocks {
         let ambiguous_line = block_has_ambiguous_line_table_signal(block);
         let strong_gap_signal = block_has_strong_gap_table_signal(block);
 
@@ -242,14 +246,44 @@ pub(super) fn build_document_audit_records_with_images(
     page_body_sizes: &[f64],
     page_images: &[PageSignals],
 ) -> DocumentAudit {
-    let pages: Vec<PageAudit> = pages
-        .iter()
-        .enumerate()
-        .map(|(index, page)| {
-            let body_size = body_size_at(page_body_sizes, index).max(1.0);
-            audit_page(index + 1, page, body_size, page_images.get(index))
-        })
-        .collect();
+    audit_of_pages(audit_pages(pages, page_body_sizes, page_images))
+}
+
+pub(super) fn audit_pages(
+    pages: &[StructuredPageRecord],
+    page_body_sizes: &[f64],
+    page_images: &[PageSignals],
+) -> Vec<PageAudit> {
+    let audit = |(index, page)| {
+        let body_size = body_size_at(page_body_sizes, index).max(1.0);
+        audit_page(index + 1, page, body_size, page_images.get(index))
+    };
+    pages.iter().enumerate().map(audit).collect()
+}
+
+/// A listing can look like a table, and a page with a few short lines like two columns.
+pub(super) fn drop_settled_doubts(
+    audits: &mut [PageAudit],
+    pages: &[StructuredPageRecord],
+    plan: &DocumentPlan,
+) {
+    for ((audit, page), planned) in audits.iter_mut().zip(pages).zip(plan) {
+        let is_open = |kind| !matches!(kind, BlockKind::Code | BlockKind::List);
+        let open = page.iter().zip(planned).filter(|(_, it)| is_open(it.kind));
+        let (_, high_risk_table) = table_risk_profile(open.map(|(block, _)| block));
+        audit.suspicious_reading_order &= holds_two_columns_of_text(page);
+        let is_out_of_order = audit.suspicious_reading_order;
+        audit
+            .warnings
+            .retain(|warning| match warning.code.as_str() {
+                TABLE_STRUCTURE_REVIEW => high_risk_table,
+                READING_ORDER_SUSPECT => is_out_of_order,
+                _ => true,
+            });
+    }
+}
+
+pub(super) fn audit_of_pages(pages: Vec<PageAudit>) -> DocumentAudit {
     let mut warnings = document_warnings(&pages);
     for warning in [
         unread_table_warning(None),
@@ -432,7 +466,7 @@ fn page_warnings(
             ),
             (
                 page.suspicious_reading_order,
-                "reading_order_suspect",
+                READING_ORDER_SUSPECT,
                 AuditSeverity::Warning,
                 "The columns of this page may have been read in the wrong order.",
             ),

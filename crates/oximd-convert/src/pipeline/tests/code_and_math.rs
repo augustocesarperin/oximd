@@ -1017,6 +1017,21 @@ fn page_that_ends_with(lines: &[&[(crate::test_pdf::Font, f64, &str)]]) -> Vec<u
 }
 
 #[test]
+fn rows_of_signs_set_in_the_code_font_are_a_listing_and_no_formula() {
+    let rows = [
+        "PFX A Y 1",
+        "PFX A   0     re         .",
+        "SFX T N 4",
+        "SFX T   y     iest       [^aeiou]y",
+        "SFX T   0     est        [^ey]",
+    ];
+    let lines = rows.map(|row| [(crate::test_pdf::Font::Courier, 72.0, row)]);
+    let lines: Vec<&[_]> = lines.iter().map(|line| &line[..]).collect();
+    let markdown = markdown_of_pdf(&page_that_ends_with(&lines), Options::default());
+    assert!(markdown.contains(&rows.join("\n")), "{markdown}");
+}
+
+#[test]
 fn code_that_a_sentence_runs_onto_stays_in_its_paragraph() {
     use crate::test_pdf::Font::{Courier, Helvetica};
     let opening = "A worker that starts late can still read the record if it calls";

@@ -1,5 +1,6 @@
 use super::*;
-use crate::pipeline::audit::{audit_warning, unreadable_pages};
+use crate::pipeline::audit::{audit_pages, audit_warning, drop_settled_doubts, unreadable_pages};
+use crate::pipeline::structured_output::PlannedBlock;
 use oximd_core::{
     AuditSeverity, HIDDEN_TEXT, IMAGE_TABLE_UNREAD, LeftOutLine, OCR_CODE_REVIEW, TextCoverageAudit,
 };
@@ -363,6 +364,54 @@ fn dense_columns_need_review_only_when_the_output_disagrees_with_the_layout() {
     assert!(interleaved.warns_of("reading_order_suspect"));
 }
 
+fn doubts_left(page: StructuredPageRecord, kind: BlockKind, code: &str) -> (bool, bool) {
+    let planned = |_| PlannedBlock {
+        kind,
+        ..PlannedBlock::default()
+    };
+    let plan = vec![page.iter().map(planned).collect()];
+    let pages = [page];
+    let mut audits = audit_pages(&pages, &[11.0], &[]);
+    let at_first = audits[0].warns_of(code);
+    drop_settled_doubts(&mut audits, &pages, &plan);
+    (at_first, audits[0].warns_of(code))
+}
+
+#[test]
+fn a_listing_that_looks_like_a_table_is_no_doubtful_table() {
+    let rows = [
+        "addr value size",
+        "0x10 4096 12",
+        "0x20 8192 16",
+        "0x30 1024 24",
+        "0x40 2048 32",
+    ];
+    let block = record_block(0, &rows.join("\n"), rows.to_vec(), None, None, 0.0);
+    let left = |kind| doubts_left(vec![block.clone()], kind, "table_structure_review");
+    assert_eq!(left(BlockKind::Paragraph), (true, true));
+    assert_eq!(left(BlockKind::Code), (true, false));
+}
+
+#[test]
+fn a_few_short_lines_beside_the_text_are_no_column_out_of_order() {
+    let prose = "Each experiment has a description, a result and a conclusion. ".repeat(10);
+    let left = |right: &str| {
+        let block = |i, text: &str, x, y| {
+            let bbox = Some((x, y, x + 230.0, y + 110.0));
+            record_block(i, text, vec![text], bbox, None, 0.0)
+        };
+        let page = vec![
+            block(0, &prose, 30.0, 10.0),
+            block(1, right, 300.0, 10.0),
+            block(2, &prose, 30.0, 130.0),
+            block(3, right, 300.0, 130.0),
+        ];
+        doubts_left(page, BlockKind::Paragraph, "reading_order_suspect")
+    };
+    assert_eq!(left(&prose), (true, true));
+    assert_eq!(left("Note"), (true, false));
+}
+
 #[test]
 fn columns_put_back_in_order_leave_nothing_to_review() {
     let input = fixture_path("multi-column-interleaved.pdf");
@@ -524,9 +573,9 @@ fn a_caption_is_not_a_substitute_for_a_table_image() {
     assert!(!audit.pages[0].needs_ocr, "do not reroute the native page");
     assert!(strict_quality_error(&audit, OcrMode::Off).is_some());
     let unread = notice(&audit, OcrMode::Off);
-    assert!(unread.contains("(page 1): try --ocr auto"), "{unread}");
+    assert!(unread.contains("(page 1): try --ocr pictures"), "{unread}");
     assert!(unread.ends_with("Body"), "{unread}");
-    assert!(!notice(&audit, OcrMode::Auto).contains("--ocr auto"));
+    assert!(!notice(&audit, OcrMode::Pictures).contains("--ocr"));
     assert!(check("Table II. Costs", 60.0, 220.0, None).warns_of(IMAGE_TABLE_UNREAD));
     assert!(!check("Figure 3: Costs", 60.0, 110.0, None).warns_of(IMAGE_TABLE_UNREAD));
     assert!(!check("Table 3 shows costs.", 60.0, 110.0, None).warns_of(IMAGE_TABLE_UNREAD));

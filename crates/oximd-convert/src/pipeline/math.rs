@@ -1,3 +1,4 @@
+use super::block_semantics::document_sets_code_in_monospace;
 use super::table_processing::{block_reads_as_code, looks_table_like_numeric_row};
 use oximd_core::{
     BlockRole, MathKind, StructuredBlockRecord, StructuredDocumentRecord, StructuredLineRecord,
@@ -168,6 +169,7 @@ fn write_exponents_in_plain_text(block: &mut StructuredBlockRecord) {
 pub(super) fn annotate_math_document_records(
     pages: StructuredDocumentRecord,
 ) -> StructuredDocumentRecord {
+    let code_font_known = document_sets_code_in_monospace(&pages);
     pages
         .into_par_iter()
         .map(|mut page| {
@@ -183,6 +185,7 @@ pub(super) fn annotate_math_document_records(
             for (block, is_prose) in page.iter_mut().zip(is_prose) {
                 if block.table_grid.is_some()
                     || block.role == Some(BlockRole::Code)
+                    || code_font_known && oximd_markdown::set_in_code_font(&block.lines)
                     || oximd_markdown::is_email_line(&block.text)
                 {
                     continue;

@@ -77,7 +77,7 @@ fn a_page_without_text_is_told_in_the_terminal_too() {
     for output in [converted, cached] {
         let messages = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{output:?}");
-        assert!(messages.contains("No text extracted."), "{output:?}");
+        assert!(messages.contains("No text"), "{output:?}");
     }
 }
 

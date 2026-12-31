@@ -64,9 +64,10 @@ pub enum Mode {
 }
 
 choice!(OcrMode {
-    #[default]
     Off = "off",
+    #[default]
     Auto = "auto",
+    Pictures = "pictures",
     Force = "force",
 });
 
@@ -78,7 +79,11 @@ choice!(OcrBackend {
 
 impl OcrMode {
     pub fn reads_pages(self) -> bool {
-        matches!(self, Self::Auto | Self::Force)
+        self != Self::Off
+    }
+
+    pub fn reads_pictures(self) -> bool {
+        matches!(self, Self::Pictures | Self::Force)
     }
 }
 
@@ -96,6 +101,7 @@ pub struct Options {
     pub export_json: bool,
     pub export_chunks: bool,
     pub export_audit: bool,
+    pub compare: bool,
     pub chunk_max_tokens: usize,
     pub strict_quality: bool,
 }
@@ -114,6 +120,7 @@ impl Default for Options {
             export_json: false,
             export_chunks: false,
             export_audit: false,
+            compare: false,
             chunk_max_tokens: DEFAULT_CHUNK_MAX_TOKENS,
             strict_quality: false,
         }

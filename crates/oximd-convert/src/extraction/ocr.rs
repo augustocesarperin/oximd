@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use image::RgbImage;
-use oximd_core::{Error, OcrBackend, OcrMode, StructuredBlockRecord, run_bounded};
+use oximd_core::{Error, OcrBackend, OcrMode, StructuredBlockRecord, run_bounded, tell_progress};
 use oximd_document::PageImages;
 use oximd_ocr::{
     LineBox, PageReader, ReadLine, ReadPicture, ReadWord, find_rules, reads_languages,
@@ -74,7 +74,7 @@ pub(crate) fn read_pages(
         Some(indexes) => indexes.to_vec(),
         None => (0..images.page_count()).collect(),
     };
-    on_threads(&pages, |&page| {
+    read_on_threads(&pages, |&page| {
         let Ok(image) = images.image(page) else {
             return Ok(ReadSheet {
                 page,
@@ -117,6 +117,24 @@ pub(crate) fn pages_that_show_formulas(
         .into_iter()
         .filter(|shown| *shown == Some(true))
         .count())
+}
+
+pub(crate) fn read_on_threads<T: Sync, R: Send>(
+    pictures: &[T],
+    read: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let all = pictures.len();
+    let done = AtomicUsize::new(0);
+    let results = on_threads(pictures, |picture| {
+        let result = read(picture);
+        let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if done < all {
+            tell_progress(done, all);
+        }
+        result
+    });
+    tell_progress(all, all);
+    results
 }
 
 /// Plain threads, not the rayon pool: a pool thread waiting for the reader would start on the next

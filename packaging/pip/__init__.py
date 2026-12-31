@@ -15,7 +15,8 @@ __version__ = version("oximd")
 def convert(input_path, output_path=None, **options):
     """Convert a document and return its Markdown.
 
-    The options are those of the program: ocr="auto" for --ocr auto, mark_pages=True for --mark-pages.
+    The options are those of the program: mark_pages=True for --mark-pages, ocr="pictures" for
+    --ocr pictures.
     """
     with tempfile.TemporaryDirectory() as folder:
         output = Path(output_path or Path(folder, "document.md"))

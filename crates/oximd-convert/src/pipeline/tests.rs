@@ -17,6 +17,7 @@ use oximd_core::{
     StructuredLineOut, StructuredLineRecord, StructuredPageOut, StructuredSpanRecord, TableType,
 };
 
+use super::audit::build_document_audit_records_with_images;
 use super::*;
 
 fn apply_structured_pre_render_processors(

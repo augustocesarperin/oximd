@@ -201,7 +201,8 @@ and formulas.
 
 ## OCR
 
-Native text comes first. `--ocr auto` reads pages without usable text, and large pictures on pages
+Native text comes first. When the audit calls a document a scan, its pages without usable text are read
+as pictures. `--ocr pictures` reads such pages in every document, and the large pictures on the pages
 that have text; `--ocr force` reads every page.
 
 `oximd-document/src/page_images.rs` draws the page and `oximd-ocr` reads it with small models

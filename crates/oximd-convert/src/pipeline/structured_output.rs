@@ -61,7 +61,7 @@ pub(super) fn estimate_body_sizes_from_structured_document_records(
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct PlannedBlock {
     pub(super) kind: BlockKind,
     pub(super) heading_level: Option<usize>,

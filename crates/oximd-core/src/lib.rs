@@ -12,6 +12,7 @@ mod math_tex;
 mod options;
 mod page_marks;
 mod process;
+mod progress;
 mod roman_numerals;
 mod sign_shape;
 mod sizes;
@@ -36,6 +37,7 @@ pub use math_tex::{
 pub use options::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
 pub use page_marks::{marked_page, page_mark};
 pub use process::{full_path, run_bounded};
+pub use progress::{listen_to_progress, tell_progress};
 pub use roman_numerals::roman_numeral_value;
 pub use sign_shape::SignShape;
 pub use sizes::{DEFAULT_BODY_SIZE, body_size_at, median, weighted_median};
@@ -235,6 +237,7 @@ pub struct ConvertPaths {
     pub output_json: Option<String>,
     pub output_chunks: Option<String>,
     pub output_audit: Option<String>,
+    pub output_compare: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

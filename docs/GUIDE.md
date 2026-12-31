@@ -11,12 +11,19 @@
 | `name.structured.json` | `--export-json` | every block with its kind, page and position |
 | `name.chunks.json` | `--export-chunks` | pieces to embed, with their titles and pages |
 | `name.audit.json` | `--export-audit` | warnings per page, how much of the text was kept, and every line left out with its reason |
+| `name.compare.html` | `--compare` | the pages of the original beside their Markdown, for you to check |
 
-`--ai-rag` writes the last three together, and leaves the contents and index pages out of the Markdown.
+`--ai-rag` writes the three JSON files together, and leaves the contents and index pages out of the
+Markdown.
 
-When some pages need OCR, or hid a sentence from the reader, the Markdown opens with a line that says
-so, and the terminal says it too. The other warnings are in the audit. `--strict-quality` makes the
-command fail when the audit asks for a review, and `--audit` checks a PDF without converting it.
+`--compare` opens with the pages that the audit doubts, up to 100 of them. When they are fewer than 40,
+others spread over the document follow. The arrow keys turn the pages. The file holds the pictures of
+the pages, so it can be opened anywhere, without the PDF.
+
+When the text of some pages is missing, or a page hides a sentence from its reader, the Markdown opens
+with a line that says so, and the terminal says it too. The other warnings are in the audit.
+`--strict-quality` makes the command fail when the audit asks for a review, and `--audit` checks a PDF
+without converting it.
 
 `--mark-pages` writes `<!-- page 12 -->` where page 12 starts.
 
@@ -35,9 +42,10 @@ curl -sL https://arxiv.org/pdf/1706.03762 | oximd - | less
 ## Speed
 
 A page takes a few milliseconds. In a PDF of up to 20 pages OxiMD also looks at the pages, for the page
-numbers and running titles that do not repeat often enough to be told by their place. `--fast` leaves
-that out: the 200 PDFs of [opendataloader-bench](../BENCHMARKS.md#opendataloader-bench), most of one
-page, take it 2 seconds of processor time instead of 29.
+numbers and running titles that do not repeat often enough to be told by their place. `--fast` looks at
+no page, and so reads no scan: the 200 PDFs of
+[opendataloader-bench](../BENCHMARKS.md#opendataloader-bench), most of one page, take it 2 seconds of
+processor time instead of 29.
 
 ## Word, Excel and PowerPoint
 
@@ -80,12 +88,13 @@ table opens with its header. Each entry of `chunks` has:
 
 ## OCR
 
-`--ocr auto` reads the pages without text, and the large pictures on the other pages: charts,
-screenshots, tables pasted as images. A table in a picture becomes a Markdown table. `--ocr force`
-reads every page as an image.
+A document that is a scan is read without being asked, and so is a photo or a screenshot in PNG, JPEG
+or WebP, as in `oximd page.jpg`. A page takes a second or two, and the terminal shows how far it is.
 
-A photo, a screenshot or a scan in PNG, JPEG or WebP is read without an option, as in
-`oximd page.jpg`. `--batch` leaves pictures alone, because many folders keep them beside their books.
+`--ocr pictures` also reads the text in the pictures of every other document: charts, screenshots,
+tables pasted as images. A table in a picture becomes a Markdown table. `--ocr force` reads every page
+as a picture, for a PDF whose own text is no good, and `--ocr off` reads none. `--batch` leaves picture
+files alone, because many folders keep them beside their books.
 
 The reader is inside the program and runs on the processor. It knows Latin letters, printed or
 written by hand, and formulas, which it writes as LaTeX. For other letters, install Tesseract and name

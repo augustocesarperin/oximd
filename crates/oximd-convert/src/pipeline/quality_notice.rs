@@ -59,10 +59,10 @@ fn notices(audit: &DocumentAudit, ocr_mode: OcrMode) -> Vec<String> {
     let mut notices = Vec::new();
     if audit.warns_of(IMAGE_TABLE_UNREAD) {
         let pages = pages_that_warn_of(IMAGE_TABLE_UNREAD);
-        let action = if ocr_mode.reads_pages() {
+        let action = if ocr_mode.reads_pictures() {
             "check the original for missing values"
         } else {
-            "try --ocr auto or check the original for missing values"
+            "try --ocr pictures or check the original for missing values"
         };
         notices.push(format!(
             "> Table image without a recovered grid ({pages}): {action}."

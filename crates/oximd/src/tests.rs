@@ -49,7 +49,7 @@ fn ocr_of_external_html_assets_is_not_keyed_by_the_html_alone() {
     let mut options = Options::default();
     let html = Path::new("chapter.xhtml");
     assert!(cache_allowed(html, &args, &options));
-    for mode in [OcrMode::Auto, OcrMode::Force] {
+    for mode in [OcrMode::Pictures, OcrMode::Force] {
         options.ocr_mode = mode;
         assert!(!cache_allowed(html, &args, &options));
         assert!(cache_allowed(Path::new("book.epub"), &args, &options));

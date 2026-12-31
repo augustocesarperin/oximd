@@ -27,6 +27,7 @@ mod bylines;
 mod chapter_lists;
 mod chunks;
 mod code_in_sentences;
+mod compare_page;
 mod dehyphenation;
 mod drawn_figures;
 mod figures;
@@ -61,7 +62,7 @@ mod text_frame;
 mod text_normalization;
 mod text_spacing_audit;
 
-use self::audit::{build_document_audit_records_with_images, flag_empty_pdf};
+use self::audit::flag_empty_pdf;
 use self::block_semantics::*;
 use self::chunks::build_chunks;
 use self::drawn_figures::Drawings;
@@ -198,6 +199,7 @@ struct PreparedDocumentRecords {
 
 struct CompiledDocumentOutputs {
     markdown: String,
+    text_by_page: Option<String>,
     sidecars: Sidecars,
     audit: DocumentAudit,
 }
@@ -288,7 +290,7 @@ fn write_markup_outputs(
 pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     let options = &request.options;
     let built_in = crate::extraction::ocr::OcrOptions::of(options).built_in_reader_will_do();
-    let read_glyphs = options.ocr_mode != OcrMode::Off && built_in;
+    let read_glyphs = options.ocr_mode.reads_pictures() && built_in;
     let input = request.input_pdf.as_str();
     let output = request.paths.output_md.as_str();
     if oximd_document::is_picture(Path::new(input)) {
@@ -320,7 +322,7 @@ pub fn convert_path(request: &ConvertRequest) -> Result<String, Error> {
     }
     match options.ocr_mode {
         OcrMode::Off => compile_without_ocr(request),
-        OcrMode::Auto => compile_with_ocr_where_text_is_missing(request),
+        OcrMode::Auto | OcrMode::Pictures => compile_with_ocr_where_text_is_missing(request),
         OcrMode::Force => compile_with_ocr_on_every_page(request),
     }
 }
@@ -399,7 +401,7 @@ fn read_document(
     options: &Options,
 ) -> Result<NativeDocument, Error> {
     let mut document = extract_native_document_from_pdf_path(input_pdf, pdf_password, options)?;
-    if options.ocr_mode == OcrMode::Auto
+    if matches!(options.ocr_mode, OcrMode::Auto | OcrMode::Pictures)
         && crate::extraction::ocr::OcrOptions::of(options).built_in_reader_will_do()
     {
         image_ocr::recover_unmapped_runs(
@@ -575,23 +577,22 @@ fn compile_prepared_document_outputs(
     let assembly = PageAssembly::new(
         &processed,
         &plan,
-        options.mark_pages,
+        options.mark_pages || options.compare,
         &prepared.exported_images,
     );
     let markdown = render_planned_markdown(&processed, &plan, &assembly);
     log_phase_timing("compile.render_markdown", phase);
-    let markdown = finalize_pdf_markdown(&markdown, options);
+    let (markdown, text_by_page) = finalize_pdf_markdown(&markdown, options);
     let phase = Instant::now();
     let mut navigation = Vec::with_capacity(omitted.len());
     for (index, page) in omitted {
         navigation.push(index);
         processed[index] = page;
     }
-    let mut audit = build_document_audit_records_with_images(
-        processed.as_slice(),
-        prepared.body_sizes.as_slice(),
-        prepared.page_images.as_slice(),
-    );
+    let mut page_audits =
+        audit::audit_pages(&processed, &prepared.body_sizes, &prepared.page_images);
+    audit::drop_settled_doubts(&mut page_audits, &processed, &plan);
+    let mut audit = audit::audit_of_pages(page_audits);
     for &index in &navigation {
         processed[index] = Vec::new();
         audit.pages[index].warnings.push(audit::audit_warning(
@@ -633,6 +634,7 @@ fn compile_prepared_document_outputs(
     }
     Ok(CompiledDocumentOutputs {
         markdown,
+        text_by_page,
         sidecars,
         audit,
     })
@@ -694,12 +696,18 @@ fn compile_without_ocr(request: &ConvertRequest) -> Result<String, Error> {
     write_outputs(request, outputs)
 }
 
-fn finalize_pdf_markdown(markdown: &str, options: &Options) -> String {
-    if !options.mark_pages {
-        return clean_pdf_markdown(markdown, options);
+fn finalize_pdf_markdown(markdown: &str, options: &Options) -> (String, Option<String>) {
+    if !options.mark_pages && !options.compare {
+        return (clean_pdf_markdown(markdown, options), None);
     }
     let (bare, pages) = take_page_marks_out(markdown);
-    put_page_marks_in(&clean_pdf_markdown(&bare, options), &pages)
+    let clean = clean_pdf_markdown(&bare, options);
+    let by_page = put_page_marks_in(&clean, &pages);
+    if options.mark_pages {
+        (by_page.clone(), options.compare.then_some(by_page))
+    } else {
+        (clean, Some(by_page))
+    }
 }
 
 fn clean_pdf_markdown(markdown: &str, options: &Options) -> String {
@@ -719,11 +727,15 @@ fn write_outputs(
 ) -> Result<String, Error> {
     let CompiledDocumentOutputs {
         markdown,
+        text_by_page,
         sidecars,
         audit,
     } = outputs;
     let markdown = put_notices_on_top(markdown, &audit, request.options.ocr_mode);
     write_files(request, &markdown, sidecars, &audit)?;
+    if let (Some(path), Some(text)) = (&request.paths.output_compare, text_by_page) {
+        fs::write(path, compare_page::html(request, &text, &audit)?)?;
+    }
     Ok(markdown)
 }
 

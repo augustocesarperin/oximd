@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -12,10 +12,12 @@ use clap::Parser;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use oximd_convert::{
     Error, OcrBackendStatus, build_fingerprint, cache_clear_all, cache_get_markdown, cache_key,
-    cache_store_markdown, convert_path, default_cache_dir, files_below, inspect_path, is_document,
-    markdown_output_paths, ocr_backends, read_path,
+    cache_store_markdown, convert_path, default_cache_dir, files_below, has_pages, inspect_path,
+    is_document, markdown_output_paths, ocr_backends, read_path,
 };
-use oximd_core::{DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice};
+use oximd_core::{
+    DEFAULT_CHUNK_MAX_TOKENS, Mode, OcrBackend, OcrMode, Options, UnknownChoice, listen_to_progress,
+};
 use oximd_search::{Guide, Library, Pictures};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -29,11 +31,11 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const STANDARD_STREAM: &str = "-";
 const EXAMPLES: &str = "\
 Examples:
-  oximd book.pdf               writes book.md
-  oximd report.docx -o out.md  writes out.md
-  oximd book.pdf -o -          prints the Markdown
-  oximd books/ --batch         converts every document in the folder
-  oximd scan.pdf --ocr auto    reads the pages and pictures that have no text";
+  oximd book.pdf                   writes book.md
+  oximd report.docx -o out.md      writes out.md
+  oximd book.pdf -o -              prints the Markdown
+  oximd books/ --batch             converts every document in the folder
+  oximd slides.pdf --ocr pictures  reads the text in pictures too";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -79,16 +81,16 @@ struct Args {
     /// Print how long each conversion phase takes (or set OXIMD_PHASE_TIMINGS)
     #[arg(short, long, hide_short_help = true)]
     verbose: bool,
-    /// Read the pages and pictures that have no text (auto) or every page (force)
-    #[arg(long, default_value_t, value_parser = one_of::<OcrMode>(OcrMode::NAMES))]
-    ocr: OcrMode,
+    /// Read scans (auto), the text in pictures too (pictures), every page as a picture (force) or none (off) [default: auto, or off with --fast]
+    #[arg(long, value_parser = one_of::<OcrMode>(OcrMode::NAMES))]
+    ocr: Option<OcrMode>,
     /// OCR engine; tesseract needs the tesseract command on PATH
     #[arg(long = "ocr-backend", default_value_t, value_parser = one_of::<OcrBackend>(OcrBackend::NAMES), hide_short_help = true)]
     ocr_backend: OcrBackend,
     /// Tesseract languages, such as eng+por
     #[arg(long = "ocr-lang")]
     ocr_language: Option<String>,
-    /// Do not look at the pages for page numbers and running titles: many times faster on short PDFs
+    /// Take the text of the PDF without looking at its pages: many times faster on short PDFs
     #[arg(long)]
     fast: bool,
     /// Keep running headers, footers and page numbers
@@ -100,6 +102,9 @@ struct Args {
     /// Save the figures and pictures next to the Markdown and link them
     #[arg(long)]
     export_images: bool,
+    /// Also write a page that shows the original beside the Markdown, the doubtful pages first
+    #[arg(long)]
+    compare: bool,
     /// Also write the structured document as JSON
     #[arg(long, hide_short_help = true)]
     export_json: bool,
@@ -222,6 +227,9 @@ fn run() -> Result<ExitCode, String> {
             "{name} is a folder: add --batch to convert every document in it"
         ));
     }
+    if !args.batch && io::stderr().is_terminal() {
+        listen_to_progress(show_progress);
+    }
     let options = build_cli_options(&args);
     let output = args.output.as_deref();
     if args.audit {
@@ -238,6 +246,14 @@ fn run() -> Result<ExitCode, String> {
     convert_one(input, &output, &options, &args, &default_cache_dir())
         .map_err(|err| format_typed_runtime_error(input, &err))?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn show_progress(done: usize, all: usize) {
+    if done < all {
+        eprint!("\rRead {done} of {all} pictures");
+    } else {
+        eprint!("\r{:40}\r", "");
+    }
 }
 
 fn saved_standard_input() -> io::Result<NamedTempFile> {
@@ -370,7 +386,11 @@ fn build_cli_options(args: &Args) -> Options {
             Mode::Standard
         },
         ai_rag: args.ai_rag,
-        ocr_mode: args.ocr,
+        ocr_mode: args.ocr.unwrap_or(if args.fast {
+            OcrMode::Off
+        } else {
+            OcrMode::default()
+        }),
         ocr_backend: args.ocr_backend,
         ocr_language: language
             .filter(|language| !language.is_empty())
@@ -381,6 +401,7 @@ fn build_cli_options(args: &Args) -> Options {
         export_json: args.export_json || args.ai_rag,
         export_chunks: args.export_chunks || args.ai_rag,
         export_audit: args.export_audit || args.ai_rag,
+        compare: args.compare,
         chunk_max_tokens: args.chunk_max_tokens,
         strict_quality: args.strict_quality,
     }
@@ -438,7 +459,11 @@ fn format_batch_failure_summary(total: usize, failures: &[(PathBuf, Error)]) -> 
 }
 
 fn writes_other_files(options: &Options) -> bool {
-    options.export_images || options.export_json || options.export_chunks || options.export_audit
+    options.export_images
+        || options.export_json
+        || options.export_chunks
+        || options.export_audit
+        || options.compare
 }
 
 fn cache_allowed(input: &Path, args: &Args, options: &Options) -> bool {
@@ -450,7 +475,7 @@ fn cache_allowed(input: &Path, args: &Args, options: &Options) -> bool {
     if args.no_cache || writes_other_files(options) || protected || external_ocr {
         return false;
     }
-    options.ocr_mode == OcrMode::Off
+    !options.ocr_mode.reads_pictures()
         || !oximd_convert::extraction::html::file_looks_like_html(&input.to_string_lossy())
 }
 
@@ -515,6 +540,15 @@ fn convert_one(
 
     timer.log_total();
     print_line(format_args!("Saved -> {}", output_path.display()))?;
+    if options.compare && has_pages(input_path) {
+        let page = output_path.with_extension("compare.html");
+        print_line(format_args!("Compare -> {}", page.display()))?;
+    } else if options.compare {
+        eprintln!(
+            "[WARNING] {}: only a PDF or a picture has pages to compare",
+            input_path.display()
+        );
+    }
     warn_of_missing_text(input_path, &markdown);
     Ok(())
 }

@@ -189,7 +189,7 @@ fn list_tools(library: &Library) -> Value {
         "type": "string",
         "enum": OcrMode::NAMES,
         "default": OcrMode::default(),
-        "description": "auto reads the pages without text and the large pictures; force reads every page",
+        "description": "auto reads a scan; pictures reads the text in pictures too, which takes longer; force reads every page as a picture; off reads none",
     });
     let ocr_lang = json!({ "type": "string", "description": "Tesseract languages for letters that are not Latin, such as ara or jpn+eng" });
     json!({
@@ -267,6 +267,7 @@ fn list_tools(library: &Library) -> Value {
                         "output": { "type": "string", "description": "Output .md path; defaults to the input path with .md" },
                         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing output file" },
                         "export_images": { "type": "boolean", "default": false, "description": "Also save the figures in name_assets and link them" },
+                        "compare": { "type": "boolean", "default": false, "description": "Also write name.compare.html, a page that shows the original beside the Markdown, for the user to open and check" },
                         "ai_rag": { "type": "boolean", "default": false, "description": "Also write name.structured.json, name.chunks.json and name.audit.json, and leave out contents and index pages" },
                         "password": password,
                         "ocr_mode": ocr_mode,
@@ -443,6 +444,7 @@ fn convert_tool(args: &Value) -> Result<Value, ToolFailure> {
             paths.output_json.as_ref(),
             paths.output_chunks.as_ref(),
             paths.output_audit.as_ref(),
+            paths.output_compare.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -494,6 +496,7 @@ fn export_options(args: &Value) -> Result<Options, RpcError> {
     Ok(Options {
         ai_rag,
         export_images: flag_arg(args, "export_images"),
+        compare: flag_arg(args, "compare"),
         export_json: ai_rag,
         export_chunks: ai_rag,
         export_audit: ai_rag,
@@ -564,7 +567,7 @@ fn describe(report: &DocumentReport) -> String {
     let warnings = audit.warnings.iter();
     lines.extend(warnings.map(|warning| format!("- {}", warning.message)));
     if audit.ocr_recommended {
-        lines.push("Read or convert it with ocr_mode auto.".to_string());
+        lines.push("Its pages without text are read as pictures.".to_string());
     }
     let pages = &audit.pages_requiring_attention;
     let listed: Vec<String> = pages

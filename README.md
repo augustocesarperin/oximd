@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/augustocesarperin/oximd/main/docs/images/oximd.gif" alt="OxiMD: PDF, Word and EPUB to Markdown for LLMs" width="640">
+  <img src="https://raw.githubusercontent.com/augustocesarperin/oximd/main/docs/images/oximd.gif" alt="OxiMD" width="640">
 </h1>
 
 <p align="center">
@@ -21,16 +21,12 @@ programming books, where the code has to come out right: of the 3,535 listings i
 
 ## Why OxiMD
 
-- Code keeps its lines and its indentation, tables come out as tables and formulas as LaTeX. A sentence
-  goes on over the page break, and running titles and page numbers are left out.
+- Code keeps its lines and its indentation, tables come out as tables and formulas as LaTeX.
 - It is one program of under 40 MB that works offline, without Python, Java or a GPU. The 802 pages of
   the Spring manual take it 5 seconds.
-- It reads Word, Excel and PowerPoint, also the old .doc, .xls and .ppt. Scans and photos are read by
-  models made for it, which come inside the program.
-- It shows its doubts: `--compare` puts the original beside the Markdown, the doubtful pages first, and
-  lists every line that was left out.
-- An AI can search your whole library with it, open the section it needs and check a quote against the
-  book.
+- Scans and photos are read by models made for it, which come inside the program.
+- `--compare` puts the original beside the Markdown, the doubtful pages first.
+- An AI can search your whole library with it and check a quote against the book.
 
 For old scans and handwriting, Marker on a GPU reads more. Scans in other alphabets, such as Arabic,
 Chinese or Russian, need Tesseract.
@@ -45,8 +41,8 @@ npm install -g oximd
 cargo install --locked oximd
 ```
 
-Any of the three will do. pip and npm bring it ready to run, for Windows, macOS and Linux, and so does
-the [releases page](https://github.com/augustocesarperin/oximd/releases).
+Any of the three will do. The [releases page](https://github.com/augustocesarperin/oximd/releases) has
+the program for Windows, macOS and Linux.
 
 ## Use
 
@@ -58,46 +54,29 @@ oximd books/ --batch               # every document in the folder
 oximd book.pdf --compare           # also a page to check the result by eye
 oximd book.pdf --export-images     # also the figures, in book_assets/
 oximd paper.pdf --ai-rag           # also JSON, chunks to embed and an audit
-oximd book.pdf -o -                # prints the Markdown
 ```
-
-A scanned PDF is read like any other. `--ocr pictures` also reads the text in the pictures of a
-document, such as charts and screenshots.
 
 ```python
 from oximd import convert
 
 markdown = convert("book.pdf")
-markdown = convert("slides.pdf", ocr="pictures")    # any option of the program
 ```
 
-`--compare` opens with the pages that OxiMD doubts, 120 of the 3,067 in the PostgreSQL manual. On this
-one the doubt is right: what it took for a table is a drawing.
+The [guide](docs/GUIDE.md) has the other options. `--compare` opens with the pages that OxiMD doubts. On
+this one the doubt is right: what it took for a table is a drawing.
 
 ![Page 113 of the PostgreSQL manual beside its Markdown, under a red line that says what to look at](https://raw.githubusercontent.com/augustocesarperin/oximd/main/docs/images/compare.png)
 
-The lines that were left out stand at the end of each page, also text that the page hides from the
-reader, such as white letters on white paper.
-
-The [guide](docs/GUIDE.md) explains the options, the files and the OCR.
-
 ## Use it from an AI
 
-Convert your books once, with their figures and page numbers:
+Convert your books once, then give the folder to your AI as a [skill](https://agentskills.io):
 
 ```bash
 oximd library/ --batch --export-images --mark-pages
-```
-
-An AI can then search all of them at once, read the section it needs with its figures, and check a quote
-against the book. Give it the folder as a skill, for Claude Code, Codex and the other programs that read
-[Agent Skills](https://agentskills.io):
-
-```bash
 oximd library/ --skill ~/.claude/skills/library
 ```
 
-Or as an MCP server, for Claude, Cursor or any other client:
+Or as an [MCP server](docs/GUIDE.md#mcp-server):
 
 ```json
 {
@@ -107,13 +86,10 @@ Or as an MCP server, for Claude, Cursor or any other client:
 }
 ```
 
-The [guide](docs/GUIDE.md#mcp-server) lists the tools and the same commands for the terminal.
-
 ## Compared with other tools
 
 PostgreSQL and Spring publish the source of their manuals, so every listing and paragraph can be checked
-against what the authors wrote. The first has 3,067 pages, with SQL, C and shell; the second 802, with
-Java and XML:
+against what the authors wrote:
 
 | | PostgreSQL listings | PostgreSQL paragraphs | Spring listings | Spring paragraphs |
 |---|---|---|---|---|
@@ -124,11 +100,6 @@ Java and XML:
 | LiteParse 2.26 | 42.1% | 34.0% | 5.8% | 35.2% |
 | anymd 8.5 | 0.0% | 91.7% | 0.0% | 92.1% |
 | MarkItDown 0.1 | refused | refused | 0.0% | 6.9% |
-
-A listing counts when it comes out line for line, with its indentation, and a paragraph when it comes out
-in one piece. anymd and MarkItDown write code as plain text. The PostgreSQL manual is over MarkItDown's
-limit of characters, and anydoc 0.2 refuses both files, because it takes a few of their pages for scans.
-The Spring manual takes OxiMD 5 seconds and PyMuPDF4LLM 11 minutes.
 
 [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench) scores 200 PDFs
 of all kinds, which OxiMD was also developed on:
@@ -148,17 +119,15 @@ of all kinds, which OxiMD was also developed on:
 | anymd 8.5 | 0.763 | 0.863 | 0.588 | 0.565 | one program |
 | MarkItDown 0.1 | 0.589 | 0.844 | 0.273 | 0.000 | Python |
 
-[olmOCR-Bench](https://github.com/allenai/olmocr/tree/main/olmocr/bench) checks 7,018 facts on 1,403
-pages, many of them scans and formulas. Without a GPU, OxiMD scores 71.7, Marker 66.6 and Pleias-OCR
-74.2; on a GPU, Marker gets 83.7. [BENCHMARKS.md](BENCHMARKS.md) has the scores by category, the
-versions, and the commands to repeat each test.
+[olmOCR-Bench](https://github.com/allenai/olmocr/tree/main/olmocr/bench) has many scans and formulas.
+Without a GPU, OxiMD gets 71.7, Marker 66.6 and Pleias-OCR 74.2; on a GPU, Marker gets 83.7.
+
+[BENCHMARKS.md](BENCHMARKS.md) has every table and the commands to repeat each test.
 
 ## Coming from ThinkPDF
 
-OxiMD began in 2024 as ThinkPDF, a Python package, and was written again in Rust in 2026. The options
-of ThinkPDF 1.x and `oximd setup` still work, and `from thinkpdf import convert` is now
-`from oximd import convert`. `PDFExtractor`, `PDFConverter` and Docling are gone, and OCR is built in.
-On the 200 PDFs above 1.x scores 0.695. The rest is in the [change log](CHANGELOG.md).
+OxiMD is ThinkPDF, written again in Rust. The options of 1.x still work, and in Python `thinkpdf` is now
+`oximd`. The [change log](CHANGELOG.md) has the rest.
 
 ## Build
 
@@ -167,16 +136,9 @@ cargo build --release --locked -p oximd
 cargo test --workspace
 ```
 
-It needs Rust 1.94 or newer. [CONTRIBUTING.md](CONTRIBUTING.md) says how a change is made, and
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) follows a PDF through the program.
+Rust 1.94 or newer. See [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 
-[AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt), copyright (C) 2024-2026 Augusto Cesar Perin.
-
-The models that read [scans](crates/oximd-ocr/models/README.md) and
-[tables](crates/oximd-tables/models/README.md) were made for OxiMD and trained from nothing on free
-material, which their pages name. The Adobe Glyph List (Adobe, BSD-style terms) and the TeX glyph list
-of lcdf-typetools (Eddie Kohler, GPL-2.0-or-later) come with the program, each with its notice. The
-pages in the pictures are from the PostgreSQL documentation, copyright (C) 1996-2026 PostgreSQL Global
-Development Group, under the [PostgreSQL License](https://www.postgresql.org/about/licence/).
+[AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt). [LICENSES](LICENSES/README.md) names what comes from
+others.

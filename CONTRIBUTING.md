@@ -31,20 +31,16 @@ for known flaws.
 
 ## How a change is made
 
-- **Test first.** Write the test that shows the defect, watch it fail for the right reason, then
-  fix it. Tests build their PDF in code or use the files in `fixtures/`; never put text from a real
-  book in a test.
-- **Fix the class, not the document.** A defect is fixed where it starts (fonts, spacing,
-  geometry, typography), not with word lists or patches for one file.
-- **Show the effect.** A change that alters output is checked on a set of real documents: what
-  changed, and that nothing got worse. A refactor leaves every output byte for byte the same.
-  The `characterization` test holds what the PDFs in `fixtures/` convert to today, in
-  `fixtures/expected/`; when a change to that output is intended, run it with `OXIMD_BLESS=1`
-  and commit the diff of `fixtures/expected/` with the change.
-- **Inputs come from strangers.** No panics on malformed files, no slicing a `str` at a byte
-  offset that may not be a character boundary, and an optional step such as table detection never
-  costs a page its text.
-- **One change per commit**, with a short message: `Fix broken paragraphs`.
+- Write the test that shows the defect first, and watch it fail. Tests build their PDF in code or use the
+  files in `fixtures/`, never text from a real book.
+- Fix a defect where it starts (fonts, spacing, geometry), for every document that has it. No word lists
+  and no patches for one file.
+- Check a change that alters output on a set of real documents. The `characterization` test compares the
+  PDFs in `fixtures/` with `fixtures/expected/`. When the new output is right, run it with
+  `OXIMD_BLESS=1` and commit the difference.
+- No panics on malformed files, and no slicing a `str` at a byte offset that may not be a character
+  boundary. A step that fails, such as table detection, never costs a page its text.
+- One change per commit, with a short message: `Fix broken paragraphs`.
 
 ## Style
 

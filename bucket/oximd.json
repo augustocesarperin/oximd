@@ -1,0 +1,24 @@
+{
+    "version": "2.0.0",
+    "description": "Convert PDF, Word, Excel, PowerPoint, EPUB and HTML to Markdown",
+    "homepage": "https://github.com/augustocesarperin/oximd",
+    "license": "AGPL-3.0-or-later",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/augustocesarperin/oximd/releases/download/v2.0.0/oximd-x86_64-pc-windows-msvc.zip",
+            "hash": "c5947ce64232a9036391afd1cecbf4e1b581b35e68ca832adaf96c12b223c459"
+        }
+    },
+    "bin": "oximd.exe",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/augustocesarperin/oximd/releases/download/v$version/oximd-x86_64-pc-windows-msvc.zip",
+                "hash": {
+                    "url": "$url.sha256"
+                }
+            }
+        }
+    }
+}
